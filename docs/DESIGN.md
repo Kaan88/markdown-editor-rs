@@ -4450,9 +4450,10 @@ Notes are proved again and written in card order through `moves::rewrite_note` (
 compare-before-replace helper). At pin `a8ee3b2`, each proved note edit has its own `PlacedParts`
 receipt. The card caches those receipts; the writer counts their ranges and keeps the receipt
 only after a checked write or byte-identical success. A destination that already held its lines
-counts only after the last disk check and only when taking those lines out of the source; its
-bytes are not rewritten. A failed destination contributes no cut. The card names just that file
-and says why in this task's words.
+counts only after the last disk check and only in **Take the lines out** mode; its bytes are not
+rewritten. A failed destination contributes no cut. The card names just that file and says why
+in this task's words. The composer trims blank lines at a newly exposed end of the source;
+the comparison and the write both use that text.
 The initial source digest is empty. The composer proves the actual source text, and
 `save_parts_outcome` seals its digest and drops the failed destinations before any source write.
 It refuses a stale record or a failed destination still holding the proposed replacement.
@@ -4473,5 +4474,5 @@ or already be original; if it changed or is missing, no note goes back. A destin
 since is kept, and the result says undo left any lines filed into it. The question uses
 `restore_already_original` for files that already match, and names the gone or unreadable notes
 separately. Refused undo returns to the same report with the reason on it. Undo in AI runs never
-drops an unrelated parked review. The report shots exercise
-the writer and undo on local fixtures. Other run kinds keep their dialog and undo behavior.
+drops an unrelated parked review. The report shots exercise the writer and undo on local
+fixtures. Other run kinds keep their dialog and undo behavior.

@@ -81,9 +81,9 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and i
 
 - **File its parts** (`f/parts-run`, not on `main`, toolkit `a8ee3b2`, DESIGN 100): one bounded
   request, a parkable review, notes written before the source, a report and undo from it or
-  AI runs. The setup shows the actual in-flight request, returns typing after mouse choices,
-  and can change the source mode of a kept plan. Stop and tooltips are wired; segment focus is B3.
-  Waiting for the owner's look at the shots and a real request by the owner on scratch copies.
+  AI runs. Setup shows the in-flight request and can change the source mode of a kept plan.
+  Windows tests passed and [measurements](measurements/2026-11-28-file-its-parts.md) are within
+  budget. Awaiting the owner's look at the shots and a real request on scratch copies.
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next
@@ -117,7 +117,7 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and i
   itself is unchanged.
 - **The move**: a crash between the library rewrites and the digest update gives a half-undo;
   folders emptied in a home outside the library stay.
-- The `runs*` shots draw the clock, so two runs of `tests/shots.sh` are not byte-identical.
+- `runs*` shots draw the clock; `dialog-recent` includes the checkout path.
 
 ## Not checked by hand
 
