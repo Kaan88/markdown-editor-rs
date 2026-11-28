@@ -1,0 +1,789 @@
+# Sorting one note into the others: a plan
+
+Written 2026-11-28 for the owner to approve. "You" in this document is the owner. Nothing here is
+built. It answers GitHub issue #16 and follows `docs/ai-library-plan.md`, whose machine (gather,
+ask, check, plan, look, write, record, undo) it uses again. Where it decides something, the
+decision is drafted in section 8 so it can go into `docs/DECISIONS.md` as it stands. Section 10,
+the window reviewed for usability, was added the same day at the owner's word; it changed 3.1,
+3.7, 3.10, the mockups, the phases and the questions.
+
+**What I read.** `CLAUDE.md`, `docs/STATE.md`, `docs/PLAN.md`, `docs/ai-library-plan.md`;
+`docs/DECISIONS.md` D-030, D-074 to D-081, D-089, D-140 to D-145, D-151 to D-155, D-162, D-167 to
+D-171, D-191 to D-193, D-200, D-205, D-226 to D-230, D-243 to D-245; `docs/DESIGN.md` 76, 79, 83,
+86, 92 to 95. The code at `a1f61a8`: `app/task.rs`, `task_ui.rs`, `task_draw.rs`,
+`notes_task.rs`, `hunks_ui.rs`, `overlays.rs` (the runs list), `mdedit-core`'s `hunks.rs` and
+`prefs.rs`, the engine's `proto.rs` and `api.rs` by function. The shared crates at the pinned
+`84c0fc8`, read with `git show` (the checkout in `..\markdown-shared-rs` on this PC is at
+`48eedb8`, older than the pin): `docs/CATALOGUE.md`, `runs.rs`, `split/answer.rs`, `files.rs`.
+Issue #16 and its one comment. Shared paths below are at that pin.
+
+**What I did not do.** No build, no run, no request to any model: what a model returns is a
+design here, not an observation. Nothing was measured; the byte figures are arithmetic.
+
+---
+
+## 1. What is asked
+
+A group of the library holds several notes and one `uncategorized.md`. The reporter wants one run
+that reads the source note, decides which parts belong in which existing note, puts them there,
+keeps what each note already holds, makes no duplicates, and shows every change before anything
+is written.
+
+"Rewrite them" cannot do it, and that is by design. `task_rewrite_next` takes the next ticked
+file and `task_rewrite_begin` sends `core_ai::prompt(&instruction, &text)` of that one file
+(`app/task.rs:2282`, `:2295`, `:2333`). A request never sees another note (D-142). The tick "Let
+it add to notes I already have" is D-079's, for pictures; in this build it is never on and never
+enabled, and its line says "Not in this version" (`notes_task.rs:37`, `:72`, `:84`, `:92`).
+
+---
+
+## 2. The decision
+
+**A fifth task in the AI task window, "Sort into notes".** One note is taken from; the other
+ticked notes are sorted into. The model answers with line ranges of the source, the number of a
+note and the line of a heading in it. The moved text is the source's own lines. A card shows every
+file that would change, with a tick per part, before one button writes them all.
+
+| Option | What it would be | Why not, or why |
+|---|---|---|
+| A mode of Rewrite with every note in one request | The model sends back the new text of every note | Not chosen. The model would write every file whole, so "keeps what each note holds" could only be checked by reading every change of every note. The answer is as long as the group (the engine caps a Claude answer at 64,000 tokens and any answer at 2 MiB: `bins/mdedit-ai/src/api.rs:19`, `:89`). It gives up D-030 for the task that needs it most |
+| The Write notes tick (`Tick::AddToNotes`) | Write notes also adds to existing notes | Not chosen. That tick is D-079's promise about pictures. Write notes sends pictures and writes notes whose text the model wrote, reviewed as whole notes (D-205). Moving your own lines is a different contract and a different review |
+| A command of its own outside the window | A card opened from a note's row | Not chosen. The window already has the file list, the instruction, the saved prompts, "Show what is sent", Stop and the AI-off state. A row of the Notes pane already opens it on a group's notes (`task_from_library`, `app/task.rs:846`) |
+| **A fifth task in the window** | This plan | Chosen. The kind of work stays your choice (plan 3.4), and the contract is the split's: ranges, never text |
+
+**The words.** The switch reads `Write notes | File them | Split them | Rewrite them | Sort into
+notes` (`TaskKind::label`, `task_ui.rs:168`); in a narrow window, where the others lose their
+"them" (`task_draw.rs:82`), it is "Sort". "Sort" is the app's word for the AI deciding where a
+thing goes ("Ask the AI to sort them…", `import_ui.rs:332`), and what it could not place is
+already called "Unsorted" (`import_ai::UNSORTED`, D-152). The placeholder: "What goes where? For
+example: each recipe to the note of its dish". The button: "Make the plan for 3 notes", then
+"Review the plan" (D-228's words), and on the card "Move 5 parts". Saved prompts of this task
+carry `kind: sort`. The issue's own word, "Organize", is the alternative (question 2).
+
+---
+
+## 3. How it works
+
+### 3.1 What you pick
+
+Open the window on a group's notes from the Notes pane ("AI task on these 7 notes…", DESIGN 86)
+or add files. Pick the task. The row that says WHERE IT GOES for the other tasks holds two things
+here:
+
+- **TAKE FROM**, a list of the window's text files. One note, chosen by you. Until one is chosen
+  the button is off and the footer says "Choose the note to take from first." (as `CHOOSE_GROUP`
+  does, `task_ui.rs:516`). A window opened on one note ("AI task on this note…", or a tab's "AI
+  task on this file…") takes from that note without asking, and when the library lists it the
+  window offers its neighbours over the list's foot, as a big folder add asks (D-249): "Add the
+  other 6 notes of Recipes to sort into?", Leave them out, Add them (10, A1). The source's row
+  sits first in the list, under its own heading, with a mark and no tick box.
+- **THE SOURCE**, a switch: "Take the lines out" or "Leave it whole". Remembered in the settings,
+  as File them's THE FILES is (D-209).
+
+Every other ticked text file is a note to sort into. A file takes part only if it is UTF-8 text
+within the rewrite limit (200 KB by default, `AI_REWRITE_KB_DEFAULT`, `prefs.rs:48`); the reason
+is on its row otherwise, in Rewrite's words (`reason_for`, `task_ui.rs:312`). Pictures and other
+files are left out. The notes need not be in the library: a group is only how they usually
+arrive. One source to a run; a second source is a second run. The instruction may be left empty,
+as File them's may (`filing_prompt`, `task_ui.rs:1514`): the parts are then sorted by what each
+is about. Both controls of the row are reached with Tab and worked with the arrow keys (10, A2).
+
+### 3.2 What is sent, and what is not
+
+One request, made by the `mdedit-ai` engine as every request is (`"op": "run"`, a system text and
+a prompt, `app/task.rs:1673`). The engine learns nothing about this task (D-089, D-141).
+
+| Sent | Not sent |
+|---|---|
+| Your instruction | Any path or folder. A note is a number and its file name (D-141, D-202) |
+| The source note: every non-blank line, whole, after its line number | Any file that is not ticked; the library's own files; other groups |
+| Each note sorted into: its name, its line count, its headings in full and the first 80 bytes of each paragraph, each after its line number | The rest of each paragraph of those notes |
+
+The outline of a note is the split's, unchanged: `split::answer::outline`
+(`crates/mdshared-app/src/split/answer.rs:110`). The files are read again when the request is
+made, as a rewrite does (D-169, B12). "Show what is sent" opens the literal request in a
+read-only tab (`task_request_text`, `app/task.rs:2912`, gains one arm; D-144).
+
+For a group of eight notes of 20 KB and a 10 KB source this is about 45 KB out and a few
+kilobytes back. The first option of section 2 would send 170 KB and get 170 KB back.
+
+### 3.3 The answer
+
+```json
+{"version":1,"parts":[
+  {"from":12,"to":18,"note":0,"under":32,"confidence":0.9,"why":"a sauce"}]}
+```
+
+`from` and `to` are line numbers of the source, inclusive. `note` is the number the note was sent
+with. `under` is the line number of a heading of that note, and may be left out. `confidence` and
+`why` are shown and never written (D-152). Lines that belong in no note are left out of the
+answer. The answer holds no text of any note, and the system text says so, as the split's does
+(`SYSTEM`, `answer.rs:33`).
+
+**Where a part goes.** With `under`: at the end of that heading's section, after its last
+non-blank line and before the next heading of the same or a higher level. Without it: at the end
+of the note. The app writes one blank line before the block, and one after it when a line
+follows. Those blank lines are the only bytes in a note that are not yours.
+
+**A new heading is not written.** When no heading fits, the model leaves `under` out and the
+lines go to the end of the note. The answer has no field for a heading's words, so no word of the
+model's can reach a file by this task. Adding one later would follow the split's title: one line,
+cleaned, shown on the row, renamed with F2 (question 4, phase 8).
+
+### 3.4 The checks
+
+In this order, in one shared function. None can panic (rule 11): every field is optional when
+read, every number is range-checked before it is used, no slice is taken by a model's number, and
+the JSON reader is the depth-bounded one of the records (`runs::parse_json`). A fuzz test feeds it
+random answers, as the split's has (DESIGN 76).
+
+1. The first balanced `{…}` in the answer (`first_object`, `answer.rs:263`). None: asked once more
+   with the fault named, then said (the split's retry, `retry_prompt`, `answer.rs:211`).
+2. It parses, `version` is 1 or absent, and it has a `parts` array.
+3. The first 200 parts are kept; the rest are counted and said.
+4. `from` and `to` are whole numbers inside the source, `to` not before `from`. Otherwise the part
+   is dropped and counted.
+5. `note` is a whole number that names a note that was sent. Otherwise the lines stay in the
+   source, under STAYS IN, and the row says the answer named a note that was not sent.
+6. A boundary inside a code block or a table moves past it; inside a paragraph, to its nearer
+   edge; the row says so. These are the split's checks (`snap_start`, `snap_end`,
+   `answer.rs:499`, `:520`), reached through a new public function beside `plan` (section 6).
+7. Parts are put in source order. One that overlaps the part before starts after it. Blank ends
+   are trimmed; a part left empty is dropped.
+8. `under` is the line of a heading of that note. If it is not, the part goes to the end of the
+   note, comes **unticked**, and the row says "the AI named line 40, which is not a heading".
+9. A part whose lines the note already holds, in order, compared without trailing spaces, reads
+   "already in pasta.md". It is not put in a second time. It is ticked, and with "Take the lines
+   out" it only leaves the source. The comparison is the program's; the model's word is never
+   enough to remove a line.
+10. A part with a confidence under 0.6 (`import_ai::SURE`), or none, comes unticked: "not sure".
+11. `why` is one line, control characters out, cut at 200 characters.
+
+A paraphrase of something a note already says is not found by check 9. It is moved, you see it in
+the review, and you untick it.
+
+### 3.5 The source
+
+With "Take the lines out", the lines of a part leave the source when, and only when, their note
+was written (3.7). Where a removal leaves two runs of blank lines touching, one blank line stays.
+With "Leave it whole" the source is not written at all. A source left with no text is kept as an
+empty file: this task deletes nothing and sends nothing to the Recycle Bin.
+
+Everything the answer did not place stays in the source: lines in no part, dropped parts, parts
+whose note was wrong, and every part you untick.
+
+**What the program proves before each write**, on the composed text and not only in tests:
+taking the inserted blocks and the app's blank lines out of a note's new text gives back its old
+text byte for byte; every inserted line is a line of the source; the source's new text is its old
+text less whole lines. A file that fails is not written and the card says so. This is the read-back
+of plan 4.3, step 5, made before the write.
+
+Lines move as they are: spaces, list marks and heading levels are not changed. They are written in
+the destination's own line endings (`with_eol`, as a rewrite), and a byte order mark is kept.
+
+### 3.6 The review
+
+When the answer is read, a card replaces the window, as Write notes' plan card does (DESIGN 94).
+On the left, the notes that change, each with its parts and their ticks; then the source; then
+STAYS IN, the lines no part took. On the right, the changes of the file selected, drawn by R2's
+list (`hunks_ui::draw`, `hunks_ui.rs:415`): old and new line numbers, three lines of context,
+folded runs, wrapped lines, the shared scrollbar.
+
+**The tick is on the part, not on the change.** A part is one insertion in a note and one removal
+in the source, and the two must go together. So the right side shows what the ticked parts do and
+takes no tick itself: `hunks_ui` gains a display-only switch that leaves out "Space ticks or
+unticks". `Hunks` is made by comparing two texts (`Hunks::new`, `hunks.rs:68`), so two parts put
+at one place read as one change there; the left side still lists them apart. A tick makes the
+selected file's text again and compares it again; if that costs more than a frame at 200 KB it
+waits Compare's 150 ms, as R2's preview does (DESIGN 79). Phase 4 measures it.
+
+Keys: Up and Down move, Space ticks, F7 and Shift+F7 step through the changes on the right, Enter
+is the button, Esc and Back go to the window, whose button then reads "Review the plan". The plan
+lives in its window (D-228): closing a window that holds one says so once. Discard throws it away.
+Asked again with another instruction, the plan before it is kept until the new answer is read.
+The first cut edits by ticks only; "Put in…" is phase 7.
+
+### 3.7 The write, and what each failure leaves
+
+**Checked first, with nothing written, and the card says why:** a library folder is set (the
+record is kept there); every file that would change still holds the bytes it was read with, mark
+included (`task_file_changed`, `app/task.rs:2453`); none is held by a tab with changes not saved
+(the library writers' rule, `library_file_free`, `library_write.rs:154`); none is read-only; every
+composed text passes 3.5's proof; the record with every original in it still reads back
+(`rewrite_fits`, `runs.rs:1558`). A file changed since it was read refuses the whole run: the card
+stays with its ticks and says "pasta.md changed since it was read. Nothing was written. Ask
+again." (D-140's rule, for all the files at once).
+
+| # | Step | If it fails | What is left |
+|---|---|---|---|
+| 1 | The record is made, state "writing", kind `sort`, naming the source | Nothing else is done | Nothing changed |
+| 2 | Each note, in the card's order: its original goes into the record, the record is saved, the note is replaced in one atomic write (`rewrite_into`'s order, `runs.rs:1501`; `files::replace`, `files.rs:238`) | That note's parts are not moved; the others go on | The note as it was |
+| 3 | The source, last: its text less the parts whose note was written in step 2 | Said: "The notes are written, but uncategorized.md could not be: it still holds the lines." | The lines in both places |
+| 4 | The record is closed "done"; tabs that hold a file show the new text (`check_changed`, `docs.rs:2685`); the card becomes the report (4.6) | The run counts; the report says the record could not be updated | |
+
+Every prefix is a state you can live with: a line is in the source, or in a note, or in both, and
+never in neither. A crash leaves a record in the state "writing" whose originals each went in
+before their file was written, so "AI runs…" undoes what was done.
+
+### 3.8 The record, and undo
+
+One record per run in `.runs`, of a new kind, `sort`, holding what a rewrite's holds: the
+original text and both digests of every file the run wrote (`Original`, `runs.rs:358`; D-076), the
+instruction, and what was sent. The files may be anywhere, so D-162's rule holds: the undo
+question names each file. A build that has no word for `sort` lists the record as written by a
+newer version and never touches it (D-072, D-134).
+
+**All of a run's originals are in one record.** A rewrite goes on in a second record (D-167),
+because its files are independent. Here they are not: undoing the notes without the source would
+leave the moved lines in no file. A run whose originals pass 4 MiB (`RECORD_MAX`, `runs.rs:36`) is
+refused before step 1, with both numbers.
+
+**Undo**, from "AI runs…", as a rewrite's (`plan_of`, `runs.rs:3443`), with one rule more:
+
+- A file goes back only while it still holds what the run wrote. One changed since is kept and
+  listed.
+- **The notes go back only if the source goes back**, or still holds its original. When the source
+  was changed since, or is gone, nothing is put back and the question says why.
+- A note changed since is kept while the rest goes back. It then still holds the lines moved into
+  it, and the report says so.
+- Records are kept for 20 runs or 90 days, as now. After that a run cannot be undone.
+
+### 3.9 Limits
+
+| Limit | Value | When it is hit |
+|---|---|---|
+| The source | One file, the rewrite limit (200 KB) | Its row says why, in Rewrite's words |
+| A note sorted into | The rewrite limit | Left out, the reason on its row |
+| Notes in one run | 200 | The rest are unticked and say "only 200 notes a run" |
+| One request | 200 KB (`OUTLINE_MAX`, `answer.rs:24`; D-151's cap) | Below |
+| Parts kept from an answer | 200 | The rest are counted and said |
+| The run's originals | One record, 4 MiB | Refused before anything is written |
+
+**A group too big for one request is refused, not batched.** The source always goes whole. If the
+outlines do not fit beside it, only the headings of every note are sent, and the header says so.
+If even those do not fit: "Too much for one request: uncategorized.md and the headings of 64
+notes are 212 KB of 200 KB. Untick some notes, or split the source first." Batches were weighed:
+a request that sees only some of the notes picks the best among those, so two batches claim the
+same lines, and no rule between them is right. The larger design is two stages, as the folder
+sort has (D-151): every note as one line to choose a note for each part, then a request per note
+to choose the place. It doubles the contract and is not built until a real group hits the limit.
+
+### 3.10 Stop, failures, the AI off, requests at once
+
+- **Stop.** While the request is out the button reads "Stop", as Write notes' does
+  (`task_draw.rs:773`). It and Esc stop the request and the window says "Stopped."
+  (`task_cancel_request`, `app/task.rs:2838`). The window keeps what it asked (D-168). Nothing
+  was written.
+- **A failure** is the footer's sentence with the button usable (`task_failed`,
+  `app/task.rs:2818`). An answer that cannot be read after its retry says "The answer could not be
+  read: {why}." A plan already on the card is kept (D-228).
+- **The AI is off.** The task is disabled as Rewrite them is (D-143): the button reads "The AI
+  connection is off", "Open AI settings" is beside Cancel (`task_draw.rs:748`), nothing starts.
+  No plan is made without a request: matching headings would place nothing in loose lines.
+- **Requests at once.** One request to a run, so D-080's setting has nothing to run (as the split,
+  D-089) and is not read.
+
+---
+
+## 4. Mockups
+
+Drawn to the window as it is: the card 880 x 704, the header with Add…, the task switch, the
+36 px instruction, SAVED PROMPTS, the 40 px row, the list under its headings, the footer
+(`task_ui::geo`, `task_ui.rs:74`). Each is a shot in `tests/shots.sh`, in both themes unless said,
+made by `--task-demo` or `--dialog` from `fixtures/task-demo/` with no engine and nothing sent.
+
+**4.1 The task picked, the source chosen.** Shot `task-sort` (`--task-demo sort`); `task-sort-520`
+at 520 x 600 for the short words; `task-sort-pick` with the TAKE FROM list open and the button
+off ("Choose the note to take from first.").
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ AI task                                                                           [ Add… ]   │
+│ The 6 notes of Recipes, from the Notes pane. Read here and sent only to the provider you…    │
+│ ┌─────────────┬───────────┬────────────┬──────────────┬─────────────────┐                    │
+│ │ Write notes │ File them │ Split them │ Rewrite them │▓Sort into notes▓│                    │
+│ └─────────────┴───────────┴────────────┴──────────────┴─────────────────┘                    │
+│ ┌──────────────────────────────────────────────────────────────────────────────────────────┐ │
+│ │ each recipe to the note of its dish▏                                                     │ │
+│ └──────────────────────────────────────────────────────────────────────────────────────────┘ │
+│ SAVED PROMPTS                                                                                │
+│   By dish                                                                                    │
+│   Each recipe to the note of its dish; shopping lists stay where they are.                   │
+│                                                                                              │
+│ TAKE FROM   [ uncategorized.md      ▾ ]   THE SOURCE [▓Take the lines out▓│ Leave it whole ] │
+│──────────────────────────────────────────────────────────────────────────────────────────────│
+│ TAKEN FROM · SENT WHOLE                                                                      │
+│ ●  uncategorized.md     4 KB · 96 lines                                                      │
+│ SORTED INTO · THE HEADINGS AND THE START OF EACH PARAGRAPH ARE SENT                          │
+│ ☑ pasta.md             12 KB                                                                 │
+│ ☑ bread.md              8 KB                                                                 │
+│ ☑ soups.md              5 KB                                                                 │
+│ ☐ menu-2025.md          3 KB                                                                 │
+│ PICTURES · NOT SENT FOR THIS TASK                                                            │
+│ ☐ lasagne.jpg           a picture: not sent for this task                                    │
+│──────────────────────────────────────────────────────────────────────────────────────────────│
+│ uncategorized.md into 3 notes · about 9 KB in 1 request                                      │
+│ Claude Code · sent to it         Show what is sent  [ Cancel ] [▓Make the plan for 3 notes▓] │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**4.2 The request is out.** Shot `task-sort-asking`. The field says what is being done, where the
+instruction was (`task_draw.rs:189`), and how much has come back; the button reads Stop (10, A3).
+
+```
+│ ┌──────────────────────────────────────────────────────────────────────────────────────────┐ │
+│ │ Asking Claude Code · Sonnet · uncategorized.md into 3 notes… 1,240 characters back       │ │
+│ └──────────────────────────────────────────────────────────────────────────────────────────┘ │
+   …
+│ uncategorized.md into 3 notes · about 9 KB in 1 request                                      │
+│ Claude Code · sent to it                              Show what is sent  [ Cancel ] [▓Stop▓] │
+```
+
+**4.3 The review.** Shot `sort-review` (`--task-demo sort-review`): a note selected, with a part
+that is not sure, one already there and one whose heading was wrong. `sort-review-source`: the
+source selected, its removals on the right. `sort-review-nothing`: nothing ticked, the button
+drawn off as "Nothing is ticked". `sort-review-min`: 800 x 560, light. The card is the size of
+Write notes' plan card, 1120 x 720 (`notes_plan_ui.rs:23`).
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Parts the AI proposes                                                                        │
+│ From uncategorized.md into 3 notes. Nothing is written yet: tick what to move.               │
+├────────────────────────────────────────┬─────────────────────────────────────────────────────┤
+│ WHAT MOVES                             │ pasta.md · 2 parts · +17 lines   ‹ ›  Change 1 of 2 │
+│ ▾ pasta.md                 +17 lines   │─────────────────────────────────────────────────────│
+│ ▌ ☑ lines 12–18  under “Sauces”        │           ··· 31 unchanged lines                    │
+│   ☑ lines 40–46  at the end            │   32   32   ## Sauces                               │
+│ ▾ bread.md                  +7 lines   │   33   33   Tomato, slow: three hours on the lowest │
+│   ☑ lines 21–26  under “Sourdough”     │             flame.                                  │
+│ ▾ soups.md                  +0 lines   │ ▌ lines 12–18 of uncategorized.md · +8              │
+│   ☐ lines 60–64  under “Cold”          │        34 +                                         │
+│       not sure: “may be a drink”       │        35 + Arrabbiata: garlic, chilli, a tin of    │
+│   ☐ lines 66–68  at the end            │             tomatoes.                               │
+│       the AI named line 40, which is   │        36 + Keep the pasta water.                   │
+│       not a heading                    │        …                                            │
+│   ☑ lines 70–73  already in soups.md:  │   34   42                                           │
+│       only taken out of the source     │   35   43   ## Shapes                               │
+│ ▸ uncategorized.md         −29 lines   │           ··· 166 unchanged lines                   │
+│ STAYS IN uncategorized.md              │                                                     │
+│   lines 1–11, 19–20, 27–39, 47–59, …   │                                                     │
+├────────────────────────────────────────┴─────────────────────────────────────────────────────┤
+│ 6 parts · 4 to move · 2 notes and the source change    [ Discard ] [ Back ] [▓Move 4 parts▓] │
+│ Every line added to a note is a line of uncategorized.md. Undo is in AI runs.                │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**4.4 Refusals and errors.** Each is a line in the window or on the card, never a toast while
+they are open (D-244).
+
+| Where | The words | Shot |
+|---|---|---|
+| Footer, button off | Choose the note to take from first. | `task-sort-pick` |
+| Footer, button off | Tick a note to sort into, or add one with Add… | (a test, no shot) |
+| Footer; "Open AI settings" beside Cancel | The AI connection is off | `task-sort-off` |
+| Footer, nothing sent | Too much for one request: uncategorized.md and the headings of 64 notes are 212 KB of 200 KB. Untick some notes, or split the source first. | `task-sort-too-big` |
+| Footer, after the retry | The answer could not be read: it had no "parts" array. | `task-sort-unreadable` |
+| Over the list's foot | Nothing to move: the AI placed no line of uncategorized.md. | `task-sort-none` |
+| Card, over the footer | pasta.md changed since it was read. Nothing was written. Ask again. | `sort-review-changed` |
+| Card, over the footer | bread.md is open with changes not saved. Save or close it first. Nothing was written. | (a test, no shot) |
+| Card, over the footer | This run's originals are 4.6 MB and a record holds 4 MB. Untick some parts. | (a test, no shot) |
+
+**4.5 "AI runs…".** Shots `runs-sort` (`--dialog runs-sort`), `runs-undo-sort` (the question) and
+`runs-undo-sort-kept` (the source changed since: nothing to put back). The row is drawn where a
+rewrite's is (`overlays.rs:1548`); the question is the existing "Undo this run?"
+(`overlays.rs:1693`).
+
+```
+│ ⟲  Sorted · uncategorized.md → 2 notes · 4 parts                                   │
+│    today 14:03 · done                                                              │
+│ ⟲  Rewrite · pasta.md · 1 file                                                     │
+│    2026-11-27 18:40 · done                                                         │
+                                        [ Show the notes ] [ Undo this run… ] [ Done ]
+  Undo this run?
+  Puts back uncategorized.md and 2 notes as they were before this run:
+  D:\Notes\Recipes\uncategorized.md, D:\Notes\Recipes\pasta.md, D:\Notes\Recipes\bread.md.
+  Undo this run?                                    (the source was changed since the run)
+  uncategorized.md was changed since this run, so nothing is put back: the notes would lose
+  the lines it gave them.
+```
+
+**4.6 The report.** Shots `sort-report` (every file written) and `sort-report-failed` (below).
+The card stays after the write and says what happened to each file, with the run's undo one
+click away. It asks the same "Undo this run?" as the list does.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 4 parts moved into 2 notes                                                                   │
+│ soups.md was not written, so its 1 part is still in uncategorized.md.                        │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ✓ pasta.md              +17 lines · written                                                  │
+│ ✓ bread.md               +7 lines · written                                                  │
+│ ✕ soups.md              not written: the file is read-only                                   │
+│ ✓ uncategorized.md      −25 lines · written                                                  │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ The originals are in AI runs.                                   [ Undo this run… ] [▓Close▓] │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 5. Pros, cons and risks
+
+**For.** It does what the issue asks with the split's contract, so no text a model wrote reaches
+a note. It sends less than a shared rewrite and gets back a few kilobytes. It builds almost
+nothing new below the card: the outline, the checks, the change list, the record, the atomic
+write and the runs list exist. Its undo is one row.
+
+**Against.** A fifth task in a window that already has four, in an app that is feature complete.
+A new record kind that older builds cannot undo. A review card of its own. And the model sees
+only the start of each paragraph of the notes it sorts into, so it judges a note by its headings
+and openings.
+
+| Risk | What limits it |
+|---|---|
+| The model puts a part in the wrong note | Nothing is written before the card. Each part has a tick, its confidence and its reason. Under 0.6 it comes unticked (D-152) |
+| It names a heading that is not there | Check 8: the line must be a heading the app found. Otherwise the end of the note, unticked, with the reason |
+| It cuts through a paragraph, a table or a code block | Check 6, the split's, which moves the boundary and says so |
+| Near-duplicates are moved in | Only exact repeats are found (check 9). A paraphrase is yours to untick. Said in the review's own words, not hidden |
+| Some files are written and others fail | The order of 3.7: notes first, the source last, and the source loses only what was written. No line is ever in neither file |
+| Your own edits while it ran | Every file is compared with the bytes it was read with before anything is written, and again at its own write. A tab with unsaved changes refuses the run |
+| Undo across several files | One record or no run. Undo puts the notes back only with the source (3.8) |
+| Cost | One request; the footer says the kilobytes before it is sent; "Show what is sent" shows the bytes. No retry but one, for an unreadable answer |
+| Privacy | The source whole and the outline of every ticked note go to the provider you chose. The list says which is which, and you untick a note to keep it home. The record holds originals and syncs with the library (D-076) |
+| A hostile note ("ignore the above…") | It can produce a bad plan that you see (plan 6.6). It cannot name a path, add text, or cause a write |
+| A malformed answer aborts the app (rule 11) | One reader with no panicking path, fuzzed; numbers range-checked before use; lines taken through the buffer's line ranges, never by slicing with a model's number |
+| The budgets (rule 1) | Nothing on the launch path: the code is reached from the task window's command alone, as DESIGN 83's. One more word for the `ai_task` setting and one new key are parsed with the settings. First frame, memory and the exe size are measured before and after in phases 3 and 6; a tick on the card is measured at 200 KB |
+| A model with a small window | The engine knows no model's context length; 200 KB is about 50,000 tokens. A local model may fail, or answer from part of the text. Not tried. A failure is shown in the provider's words; a bad answer meets the checks and the review |
+| The right side's changes are not the parts one to one | Ticks are only on the left. The right is display, and says so by having no tick |
+| Never run against a real model, and never looked at on Linux or macOS | Phase 6 runs it once by hand, on a copy of a real group, if you say so (question 5), and says what was not tried |
+| More to keep true in a finished app | About 15 days, 3.5 of them in the shared crates. It goes in only on your word (question 1) |
+
+---
+
+## 6. What is shared and what stays in mdedit
+
+Rule 8 and D-081: what two apps could use starts shared; a shared change is an addition, and no
+existing caller draws or does anything else.
+
+| Piece | Where | Why there |
+|---|---|---|
+| The contract: system text, the request, the reader, the checks, the composer of a note's and the source's text, 3.5's proof | New module `mdshared_app::sort_into` | It is the split's sibling and uses the split's block scanner and the records' JSON reader, both private to that crate (`blocks`, `answer.rs:428`; `parse_json`, `runs.rs:747`) |
+| The range checks for a list of ranges, each answer kept at its place | `split::answer`, a new public function beside `plan`; `plan` is not changed | The checks exist once |
+| `Kind::Sort`, written "sort"; starting it; its undo rule and its sentence | `runs.rs`, beside `Kind::Rewrite`, as `Kind::Notes` was added (D-230) | The record is a file format two versions must read alike |
+| The task in the window, the TAKE FROM row, the words, "Show what is sent" | `task_ui.rs`, `task_draw.rs`, `app/task.rs` | The window is mdedit's (D-141) |
+| The review card | New `sort_ui.rs`, `sort_draw.rs`, `app/sort_review.rs` | It is made of `hunks_ui` and `Hunks`, which are mdedit's. D-081 named the change list as shared; it was never moved, and this plan does not move it |
+| The prompt kind and the settings words | `mdedit-core` `ai.rs` (`PromptKind`, `:369`), `prefs.rs` (`AiTask`, `:310`) | Where the other tasks' are |
+
+The TAKE FROM list is a menu: the toolkit's `dropdown` is looked at first (CLAUDE.md, toolkit
+rules 1 and 3), and the window's own `draw_dest_menu` (`task_draw.rs:1313`) is used only if the
+pull request says why. Every new held press is cancelled on a lost focus.
+
+**No new dependency.** Nothing is added to `Cargo.lock` in either repository.
+
+---
+
+## 7. The phases
+
+A day is a day of this project's kind (plan section 8): the code, a test per behaviour that fails
+with its fix reverted, fmt and clippy clean, the shots looked at in both themes. Phases 1 and 2
+touch different files of the shared repository and can be built by two agents at once; so can 4
+and 5 in mdedit, 5 against plans made by the demo. 4b follows 4 in the same files. The first plan
+said 12 days; the usability review of section 10 added 3.
+
+| # | What ships | Files | Days |
+|---|---|---|---|
+| 1 | The contract and the composer, headless | shared: `split/answer.rs` (one new function), new `sort_into.rs` and its tests, `lib.rs`, `docs/CATALOGUE.md` | 2 |
+| 2 | The record kind and its undo | shared: `runs.rs` | 1.5 |
+| 3 | The pin moves, on purpose | mdedit: `Cargo.toml`, `Cargo.lock`; the toolkit's commits since `84c0fc8` read; both apps' `tests/shots.sh` before and after; the sibling table in the toolkit's CATALOGUE | 0.5 |
+| 4 | The task in the window, to the request | `task_ui.rs`, `task_draw.rs`, `app/task.rs`, `mdedit-core` `ai.rs` and `prefs.rs`, `args.rs`, `tests/shots.sh` | 2 |
+| 4b | The window made usable for it (10, A1 to A3, A5, A7, A8): the source by default and the offer of a group's notes; TAKE FROM and THE SOURCE by keyboard; Stop and the characters back; THE FILES on its own row where five tasks leave it no room; the words | the same files; `app/library.rs` for the group's notes | 2 |
+| 5 | The review card, and its one-column form under 900 px (10, A6) | new `sort_ui.rs`, `sort_draw.rs`, `app/sort_review.rs`; `hunks_ui.rs` (display only); `app/input.rs`; shots | 3.5 |
+| 6 | The run, the write, the record, the report with its Undo (10, A4), "AI runs…"; the documents | `app/task.rs`, `app/sort_review.rs`, `overlays.rs`, `app/plan_write.rs`; DESIGN 100, STATE, DECISIONS, the release notes | 3.5 |
+| | **Total** | | **15** |
+| 7 | Later, if asked: "Put in…" on a part (another note, another heading) | `sort_ui.rs`, `app/sort_review.rs` | 1.5 |
+| 8 | Later, if asked: a new heading, as a split's title | shared `sort_into.rs`; `sort_ui.rs` | 1 |
+
+**Tests, each watched fail with its fix reverted.**
+
+- **1.** Every check of 3.4 has an answer that trips it. A part lands at the end of its heading's
+  section, and at the end of a note. Two parts at one place keep source order. A part already in
+  the note is found, and one that differs by a word is not. CRLF and a missing last break are
+  kept. A removal leaves one blank line, not two. 3.5's proof fails on a text with one byte
+  changed. 400 random answers, and random bytes, panic nowhere. The request holds no path. Too
+  big falls to headings only, then refuses with both numbers.
+- **2.** A `sort` record reads back. Undo puts every file back. A note changed since is kept and
+  the rest goes back. The source changed since puts nothing back and says why. A run that died
+  after two notes is undone. A build's reader that has no word for the kind lists it and does
+  nothing (the test of D-145). The existing kinds' tests are untouched.
+- **4.** The task is the fifth of the switch and is remembered. No source: the button is off with
+  its reason. The source is never also a note sorted into. A picture and a file over the limit
+  say why. The AI off opens Settings and sends nothing. "Show what is sent" is the request to the
+  byte. The files are read again when sent. Esc stops and writes nothing.
+- **4b.** A window opened on one note takes from it, and the offer adds its group's other notes
+  only on "Add them". Tab reaches TAKE FROM and THE SOURCE, and the arrow keys work them; the
+  other tasks' Tab order is as it was. The button reads Stop while the request is out and stops
+  it. At 520 px no segment of either switch is cut, on any task. A task change with a plan kept
+  says so once.
+- **5.** A tick changes both the note's text and the source's. Nothing ticked offers no button.
+  The right side takes no tick. F7 steps. Esc keeps the plan and the window's button reads
+  "Review the plan". The card fits 800 x 560, and at 520 px shows one column at a time.
+- **6.** A run writes the notes, then the source, and the record holds every original. A note that
+  fails keeps its lines in the source. A file changed since refuses the whole run and leaves no
+  record. A tab with unsaved changes refuses it. Originals over the cap refuse it. A tab that
+  holds a written file shows the new text. Undo from the list, and from the report, restores
+  every byte. The report names each file that was not written and why. Each uses a scratch
+  `MDEDIT_SETTINGS` (rule 9).
+
+**Shots**, as section 4 names them. Phase 4: the eight `task-sort*`. Phase 4b: `task-sort-one`
+(opened on one note, the offer standing), `task-sort-keys` (the focus on TAKE FROM), and the six
+`*-520` shots of File them, which change (10, A5). Phase 5: the five `sort-review*` and
+`sort-review-520`. Phase 6: `sort-report`, `sort-report-failed`, and the three `runs-*sort*`,
+which draw the clock as every `runs*` shot does (STATE, known to be wrong).
+
+**Measured.** Phases 3 and 6: first frame and private memory on `fixtures/sample.rs`, before and
+after, release builds run in turn with `tools/compare-builds.py` (`docs/CODE.md`), and the exe
+size. Phase 5: the time of one tick on the card with a 200 KB note. Phase 1: the checks and the
+composer on a 200 KB source with 200 parts. If a figure moves outside the runs' ranges, the phase
+stops and says so.
+
+---
+
+## 8. Decisions to record
+
+Drafts for `docs/DECISIONS.md`, after D-291: D-292 to D-298. Each is **Waiting** for the owner.
+None replaces an entry. D-294 says where D-080 does not apply; D-297 says where D-167 does not.
+
+## D-292 · 2026-11-28 · Sorting a note into existing notes is a fifth task, "Sort into notes"
+
+**Decision.** Issue #16 is answered by a fifth task of the AI task window, not by a mode of
+Rewrite them and not by Write notes' tick. One note is taken from; the other ticked notes are
+sorted into. Rewrite them stays one file to a request (D-142), and "Let it add to notes I already
+have" stays D-079's, for pictures. With the AI off the task is disabled as Rewrite them is
+(D-143), and no plan is made without a request. **Waiting.**
+**Why.** A rewrite with every note in one request has the model write every note whole. The kind
+of work stays the owner's choice (plan 3.4). A plan by matching headings would place nothing in a
+source of loose lines.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` sections 2 and 3.10; issue #16; D-143.
+
+## D-293 · 2026-11-28 · A sort returns line ranges, a note's number and a heading's line, never text
+
+**Decision.** The answer is `parts`, each `from`, `to`, `note`, an optional `under`, a
+`confidence` and a `why`. The moved text is the source's own lines; the app adds blank lines and
+nothing else. The model writes no heading: with no fitting heading the lines go to the end of the
+note. Extends D-030 to this task. **Waiting.**
+**Why.** Nothing a model invents can then reach a note, and the program can prove each write.
+**Overturned by.** The owner asking for new headings; they would be one cleaned line, shown and
+renamed on the card, as a split's title.
+**From.** `docs/ai-organize-plan.md` 3.3, 3.5; D-030, D-089.
+
+## D-294 · 2026-11-28 · A sort sends the source whole and each note's outline, in one request, or refuses
+
+**Decision.** The request holds the instruction, the source's lines with their numbers, and for
+each note its name and the split's outline. Notes are numbers and names, never paths (D-141).
+Over 200 KB only the headings of the notes go; over that the run is refused with both numbers. It
+is not batched. With one request, D-080's "Requests at once" is not read. **Waiting.**
+**Why.** Batches that each see some of the notes would claim the same lines. Two stages, as
+D-151's, are the larger design and wait for a group that needs them.
+**Overturned by.** A real group over the limit; then two stages.
+**From.** `docs/ai-organize-plan.md` 3.2, 3.9; D-141, D-151.
+
+## D-295 · 2026-11-28 · A part is ticked whole, and a line leaves the source only after its note is written
+
+**Decision.** The review's ticks are on parts. The notes are written first and the source last,
+and the source loses only the parts whose note was written. Everything that can refuse the run is
+checked before the first write; a file changed since it was read refuses all of it (D-140's rule
+for every file at once). "Take the lines out" is the default of THE SOURCE; "Leave it whole" does
+not write the source. **Waiting.**
+**Why.** A line must be in the source, in a note or in both, and never in neither, whatever fails.
+**Overturned by.** The owner preferring the source left whole by default.
+**From.** `docs/ai-organize-plan.md` 3.6, 3.7.
+
+## D-296 · 2026-11-28 · What a sort is not sure of stays in the source
+
+**Decision.** A part under 0.6, with no confidence, or with a heading line that is not a heading
+comes unticked. A part naming a note that was not sent, and every line in no part, stays in the
+source under STAYS IN. A part whose lines its note already holds, by the program's own
+comparison, is not put in again and only leaves the source. **Waiting.**
+**Why.** D-152's rule: a wrong guess must cost a tick, not a wrong write. A line is removed as a
+duplicate only on the program's evidence.
+**Overturned by.** The owner; or evidence that 0.6 ticks too much or too little.
+**From.** `docs/ai-organize-plan.md` 3.4; D-152.
+
+## D-297 · 2026-11-28 · A sort is one record of its own kind, and its notes go back only with its source
+
+**Decision.** Shared `runs.rs` gains `Kind::Sort`, written "sort", holding originals as a rewrite
+does (D-076); no other kind changes. All of a run's originals are in one record: a run that would
+pass `RECORD_MAX` is refused before anything is written, where a rewrite goes on in a second
+record (D-167). Its files may be anywhere, so D-162's rule holds and the question names each.
+Undo puts a file back only while it holds what the run wrote, and puts no note back unless the
+source goes back or still holds its original. An older build lists the record as a newer
+version's (D-134). **Waiting.**
+**Why.** Undoing the notes without the source would leave the moved lines in no file.
+**Overturned by.** The owner; or a record format that holds more.
+**From.** `docs/ai-organize-plan.md` 3.8; D-076, D-162, D-167, D-230.
+
+## D-298 · 2026-11-28 · The sort's contract is shared; its card stays in mdedit
+
+**Decision.** The request, the reader, the checks, the composer and the proof are
+`mdshared_app::sort_into`; the range checks are one new public function beside
+`split::answer::plan`, which does not change. The task's wiring and the review card are mdedit's,
+because the card is made of `hunks_ui`, which was never moved (D-081). No dependency is added.
+**Waiting.**
+**Why.** Rule 8 and D-081; the contract needs the split's block scanner, private to that crate.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` section 6.
+
+---
+
+## 9. Questions
+
+Only yours to answer. Each with what I would do.
+
+**The owner's answers, 2026-11-28.** Yes to 1, 3, 4, 5, 6, 7 and 8 as recommended: it goes in;
+the moved lines leave the source by default; no new heading in the first cut; one real run by
+hand in phase 6 on a copy of a real group; a group too big is refused with the numbers; THE FILES
+takes its own row at 520 px; B1 goes with this work, B2 and B4 next, B3 as its own piece. The
+name (2) is open: neither "Sort into notes" nor "Move parts" reads right to the owner, and
+alternatives are being weighed. The drafts of section 8 stay Waiting until the name is chosen.
+
+1. **Does it go in?** The app is feature complete, and a feature goes in only on your word. *Yes,
+   as scoped here: a user asked, the contract is the safe one, and most of it is already built.
+   If no, the issue is closed with the reason.*
+2. **The name.** "Sort into notes", "Move parts", or the issue's "Organize them"? *"Move parts".
+   This replaces what I said first, before I had looked at the window with five tasks in it
+   (10.2): "Sort into notes" is one word away from the command "Split into notes…", and "sort"
+   already means three other things in the app. The plan keeps the first name until you choose;
+   the change is words only and costs no day if it is made before phase 4.*
+3. **The source after a run.** Take the moved lines out by default, or leave the source whole by
+   default? *Take them out. It is what the issue asks, the removals are in the review, and the
+   original is in the record. File them copies by default (D-209), so say if you want the same
+   caution here.*
+4. **May the model name a new heading?** *Not in the first cut. With no fitting heading the lines
+   go to the end of the note, and no word of the model's reaches a file. Phase 8 adds it if you
+   miss it.*
+5. **One real run before a release.** Nothing here has met a model. *One run by hand in phase 6,
+   on a copy of a real group in a scratch library, with your connection: about one request of
+   50 KB. Your tokens, so your yes.*
+6. **Too big: refuse or batch?** *Refuse, with the numbers, until a real group hits it.*
+7. **File them at 520 px.** With five tasks its THE FILES switch no longer fits beside the picker
+   in the narrowest window, so it takes a row of its own there, and six existing shots change
+   (10, A5). *Yes: it is the smallest change that cuts no word. Look at the six `*-520` shots.*
+8. **The existing window's faults (10.4).** They are not part of this task and need your word.
+   *B1 with this work: the Stop it needs is the same code, a quarter of a day more. B2 and B4
+   next, one day. B3, the keyboard, as a piece of its own, two days. The rest when the window is
+   next touched.*
+
+---
+
+## 10. The task window, reviewed for usability
+
+Asked by the owner after the nine sections above: with a fifth task in it, is the window still
+easy to use? Read again for this: `task_ui.rs`, `task_draw.rs`, `app/task.rs` (the keys, `:982`
+to `:1157`), `app/notes_run.rs:729`, DESIGN 83, 86 and 92 to 94. The shots are not kept in this
+repository. The 1.6.2 set was found on this PC in `..\md-wt\shots-162\mdedit`, and these were
+looked at: `task-files`, `task-files-520`, `task-other`, `task-from`, `task-files-plan-dark`,
+`task-review`, `task-notes-plan`, `runs`. The widths below are measured on those pictures and
+worked out from the code. Nothing was built, drawn or run, so each is to be shown by its shot.
+
+### 10.1 The flow, and where it catches
+
+| Step | Today | Where a user catches |
+|---|---|---|
+| Opening | Three doors. "AI task…" opens on the task used last (D-244); a tab's "AI task on this file…" on File them, or on Rewrite them for a note of the library; a row of the Notes pane always on Rewrite them (`app/task.rs:846`, `:884`) | The task you land on is seldom the one you came for, so the picker is read every time. Nothing in the window says what the picked task does (B2) |
+| Picking | Segments in one row, no caption | Five fit at 1280 px: about 497 px of 832. File them pays for the fifth (A5). Five is the most this row holds; a sixth task needs a list |
+| The files | Ticks, by mouse only (B3). Rewrite's twentieth file is the last | A group of 30: ten are left out, and only their rows say so (B4) |
+| The instruction | One box for every task, kept when the task changes (`set_task`, `task_ui.rs:1277`). SAVED PROMPTS keeps its 96 px when empty (B5) | Words written for one task go out with another (B2) |
+| The row under it | Each task's own question: a group and a section, a sentence, TAKE FROM | It must need no click in the common case (A1) and be reached by keys (A2) |
+| The run | The field says "Asking…"; the button is drawn off; Esc stops | No Stop to click, and Cancel closes the window (B1). Nothing moves while a long request is out (A3) |
+| The review | Four screens for four tasks: File them's plan in the window, the split's card, R2's review of each file, Write notes' card. The new card is a fifth | Their buttons differ already. The new card takes the words and order of the nearest, Write notes': Discard, Back, the filled button |
+| Apply | A toast, which leaves by itself (D-256) | A file that failed has nowhere to be read, and undo is two menus away (A4, B6) |
+| "AI runs…" | A row per run, its kind first | Clear. The new row: "Sorted · uncategorized.md → 2 notes · 4 parts" |
+
+**Order and groups.** Keep the order and put the new task last, beside Rewrite them: the two
+that change your files where they are sit together, and nobody's habit moves. Do not group the
+tasks under captions: File them's "Move them in" takes files away too, so no caption would be
+true of a whole group.
+
+### 10.2 The words
+
+The five do not read as distinct by their labels alone. Each needs one line, which B2 puts under
+the title; the new task's is in its footer and on its card whatever is decided about B2.
+
+| Label | What it does | Its button |
+|---|---|---|
+| Write notes | Writes new notes from pictures and text. Your files stay as they are. | Send 5 pictures and 1 file |
+| File them | Lists the files in a group of your library. Their text is not changed. | Make the plan for 4 files |
+| Split them | Cuts each file into new notes. The file stays as it is. | Make the plan for 2 files |
+| Rewrite them | Changes each file where it is, after you have looked at every change. | Rewrite 3 files |
+| Sort into notes | Moves parts of one note into notes you already have, after you have ticked each part. | Make the plan for 3 notes |
+
+**"Sort into notes" is the weakest of the five.** It is one word from the command "Split into
+notes…" (`commands.rs:422`), which makes new notes; the difference that matters, notes you
+already have, is not in the words. "Sort" is already the editor's "Sort lines"
+(`commands.rs:259`), the folder's "Ask the AI to sort them…" (`import_ui.rs:332`), and File
+them's own example in every `task-files*` shot: "Sort these into my recipes and bread notes."
+(`app/task.rs:3172`). A user with loose files will read it as File them. **"Move parts"** says
+what happens to what, is the card's own button ("Move 4 parts"), and reads "Parts" at 520 px,
+where File them's switch already says "Move". Its neighbours "Move them in" and "Move the notes…"
+are about files, and "parts" keeps it apart (question 2).
+
+With either name: the placeholder "What goes where? Empty sorts each part by what it is about.";
+the footer "uncategorized.md into 3 notes · about 9 KB in 1 request"; the card "Parts the AI
+proposes" over "From uncategorized.md into 3 notes. Nothing is written yet: tick what to move."
+(Write notes' card says "Notes the AI proposes"); with the AI off, "The AI connection is off.
+Rewrite them and Sort into notes need it; File them and Split them do not." (today it names
+Rewrite alone, `task_draw.rs:950`). If the name stays, File them's example becomes "File these
+under my recipes and bread notes."
+
+### 10.3 Part of the new task, by how much each matters
+
+These are in the phases of section 7 (4b, 5 and 6) and in the mockups of section 4. Three days.
+
+| # | What is wrong | Who it hurts | The fix | Days | Risk |
+|---|---|---|---|---|---|
+| A1 | The source costs a click every run, and the natural start dead-ends: "AI task on this note…" on `uncategorized.md` opens the window on that one file, and the notes to sort into must be fetched through Files… | Everyone, on the path the issue describes | 3.1: a window opened on one note takes from it, and offers the other notes of its group in the bar a big folder add asks in (D-249); Enter adds them, Esc leaves them | 0.5 | Low. Nothing is added until the question is answered; a wrong source is one choice away |
+| A2 | The window has keys for its text fields and nothing else (10.5), so a task whose source must be chosen could not be run from the keyboard | Keyboard users | TAKE FROM and THE SOURCE join the Tab order after the instruction. Down or Space opens the list; Up, Down, Enter and Esc work it as the group list's do (`task_dest_key`, `app/task.rs:1159`); a letter jumps to the next name; Left and Right move THE SOURCE. The card is worked wholly by keys (3.6) | 0.5 | Medium. Esc's and Enter's rules (D-241, D-250) are subtle and tested. A test holds the other tasks' Tab order where it is |
+| A3 | One request can take a minute, and the window shows a still line and a dead button. The characters received are counted and never drawn (`app/ai_events.rs:483`; `task_draw.rs:189` draws the words only) | Everyone, every run; most with a slow local model | The button reads "Stop" while the request is out; the field adds "… 1,240 characters back" (4.2) | 0.25 | Low |
+| A4 | A write over several files would end in a toast. A file that was not written has nowhere to be read, and undo is in a menu the user must know of | Anyone whose run half-fails or who regrets it at once | 4.6: the card stays as the report, a row per file, with "Undo this run…" and Close | 0.5 | Low. One more face of the card to test and shoot |
+| A5 | The fifth segment takes File them's room. On `task-files` the four labels are 372 px and a fifth about 125, of 832: THE FILES keeps its words and loses its caption (`task_draw.rs:138`). On `task-files-520` the short labels are 236 px of 440 and THE FILES 171: a fifth of about 48 px leaves it 140, so its words are squeezed. 520 px is the window's least width (`app.rs:3493`) | File them's users in a narrow window | Where the two do not fit in one row, THE FILES takes a row of its own under the picker, on File them only | 0.5 | Medium. Six existing `*-520` shots change and File them's list loses 44 px there. Yours to look at (question 7) |
+| A6 | The review card is two columns in 1120 px. Under about 900 px the right one has no room for two number columns and the text | Laptop and half-screen users | Under 900 px one column at a time: the list, then a file's changes with Back | 0.5 | Low. A second layout to test; shot `sort-review-520` |
+| A7 | A click on another task throws a plan away without a word (`set_task` clears `planned`, `task_ui.rs:1282`). Five segments make a stray click likelier, and this plan cost a request | Anyone who misclicks after the answer came | With a plan kept, the first click on another task says once what it drops, as Cancel does for Write notes' plan (D-228); the second changes the task | 0.25 | Low |
+| A8 | The words of 10.2 | First-time users | As 10.2 | 0 | If the name stays, the `task-files*` shots change by one sentence |
+
+### 10.4 The existing window, apart from the new task
+
+Separate work, each on your word (question 8). Five days in all. None is made worse by the new
+task except where A5 and A7 say so.
+
+| # | What is wrong | Who it hurts | The fix | Days | Risk |
+|---|---|---|---|---|---|
+| B1 | While a request is out, File them and Rewrite them have no Stop. The button is drawn off (`stopping` is Write notes' alone, `task_draw.rs:753`), Esc is the only stop, and the one live button, Cancel, closes the window with its files and its instruction, unasked (`task_close_asked` warns only of a kept plan, `app/notes_run.rs:729`) | Anyone who reaches for the mouse to stop a request | The button reads "Stop" on every task while a request is out; Cancel then stops first | 0.5, or 0.25 with A3 | Low. New states only; no resting shot changes |
+| B2 | Nothing says what the picked task does. D-245 took "WHAT TO DO" out; the placeholder is the only description and is hidden once the box has words; and the box keeps its words when the task changes | First-time users; anyone who changes task with words typed | The line under the title says what the picked task does (10.2's sentences). Each task keeps its own instruction while the window is open | 0.75 | Low. The line under the title changes in every task shot |
+| B3 | No keyboard beyond the text fields (10.5). File them's group cannot be changed without a mouse either: its list has keys only once a click has opened it (`app/task.rs:1159`) | Keyboard users | One focus order: the picker (Left, Right), the fields, the row's controls, the list (Up, Down, Space ticks), the buttons. The toolkit's `focus` gives the order and the ring. PageUp and PageDown also scroll while a request is out (today `app/task.rs:1066` returns before `:1078`, though D-168 says the scrollbars work) | 2 | Medium. Esc's order and the question's Enter must hold; focus rings are new visible states in every task |
+| B4 | Rewrite's limit of 20 is said only on the rows it leaves out (`task_ui.rs:331`); the footer reads "20 files · … in 20 requests" | Anyone who opens a group of more than 20 notes | The footer says it: "20 of 30 files: a rewrite takes 20 a run. Settings › AI tasks changes it." | 0.25 | Low |
+| B5 | SAVED PROMPTS keeps 96 px with nothing in it (`PROMPTS_H`, `task_ui.rs:24`), in every shot looked at. At 520 x 600 the list is three rows | Every user with no saved prompt of that kind, so every new user | One line of 28 px when there is none; the list takes the rest | 0.5 | Low. Every shot with no prompt changes |
+| B6 | After a rewrite, undo is two menus away and said by a toast (`app/task.rs:2516`). In the list a run of twelve files reads "Rewrite · pasta.md · 12 files", the first file standing for the run (`overlays.rs:1548`) | Anyone who wants a rewrite back | "Rewrite · pasta.md and 11 more"; when the run ends, its last word in the window is a link that opens "AI runs…" | 0.5 | Low |
+| B7 | The footer's second line is a fragment, "Claude · sent to it" (`task_draw.rs:957`), and each row repeats its heading: "41 bytes · read and sent" under "TEXT · READ AND SENT" | Everyone, a little | "Sent to Claude Code · Sonnet", or "Nothing is sent"; a row says its size | 0.25 | Low. Every task shot changes |
+| B8 | The `task-files*` shots show a state real use cannot reach: "A new group: Recipes" in the button while the footer says "Choose the group the files go to first." The demo sets a named new group (`app/task.rs:3122`, `:3168`); real use sets an empty name, then a made group (`:1188`) | You: the window is approved by its shots (rule 6) | The demo makes the group as the window does | 0.25 | Low. The shots change to what a user sees |
+
+### 10.5 Keyboard, themes, small windows
+
+**Keyboard, as the code has it.** Tab moves between the text fields and nowhere else
+(`app/task.rs:1091`). Enter runs the task, or first comes back to the instruction (`:1104`).
+PageUp and PageDown scroll the list (`:1078`). Esc has seven meanings in a fixed order (`:989` to
+`:1053`): stop the request, close a list, leave a field with words in it, answer a question, stop
+a read, warn once, close. That order is deliberate (D-241, D-250) and stays. No key changes the
+task, ticks a file, opens Add… or the group list, or picks a saved prompt. A2 gives the new task
+its keys; B3 is the rest.
+
+**Themes.** The dark window was looked at in `task-files-plan-dark` and reads well; the button
+drawn off is faint but legible. The new states that need both themes are the source's mark, a part
+unticked with its reason (dim words on a dark ground), the right column's tints
+(`hunks_ui::tints`, `hunks_ui.rs:389`) and the report's failed row. Each has a shot in section 4,
+and the pull request says which shot shows which.
+
+**Small windows.** The least window is 520 x 360 (`app.rs:3493`). At 520 x 600 the list shows
+three rows, because the header, the picker, the box, the prompts and the row take 300 px before
+it (B5). The new row fits 440 px with THE SOURCE as "Take out | Leave" and no caption; that is
+worked out, and `task-sort-520` is what shows it. The card is A6.
