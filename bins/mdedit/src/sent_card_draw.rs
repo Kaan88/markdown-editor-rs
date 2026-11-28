@@ -468,3 +468,43 @@ fn caption(p: &mut Painter, pal: &Palette, x: f32, cy: f32, text: &str, max: f32
         max,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+
+    #[test]
+    fn the_ai_off_sent_card_draws_the_write_them_up_sentence() {
+        let pal = &mdshared_ui::theme::LIGHT;
+        for (w, h) in [(1280, 800), (520, 600)] {
+            let mut c = SentCard {
+                off: true,
+                ..SentCard::default()
+            };
+            let r = card(&c, w as f32, h as f32);
+            let mut actual = Bitmap::new(w, h);
+            let mut expected = Bitmap::new(w, h);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut actual, &mut gfx, 1.0);
+            draw(&mut p, pal, &mut c, &[], w as f32, h as f32);
+            let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
+            draw_dialog_card(&mut p, pal, r);
+            let x = r.x + PAD;
+            let y = r.y + 50.0;
+            let inner = r.w - 2.0 * PAD;
+            let text = "The AI is off: nothing is sent. Write them up makes the notes here.";
+            assert!(p.measure(Face::Ui, 12.5, text) <= inner);
+            p.text(Face::Ui, 12.5, x, y, text, pal.muted, inner);
+            assert!(
+                crate::task_draw::same_pixels_in(
+                    &actual,
+                    &expected,
+                    Rect::new(x, y - 8.0, inner, 16.0),
+                ),
+                "the sent card's sentence at {w}"
+            );
+        }
+    }
+}

@@ -3391,8 +3391,9 @@ is applied or the window is closed; an empty record (nothing applied) is removed
 
 **The AI is off.** The window still opens. Write them up makes notes here; File them makes a plan
 and writes without a request; Cut into notes cuts at headings. Only Edit each needs the AI:
-its disabled button reads "Edit each needs AI", even when the footer has no room for the
-explanation. "Open AI settings" is beside Cancel.
+its disabled button reads "The AI connection is off", and "Open AI settings" is beside Cancel.
+The footer explains which tasks need the connection below the buttons. If the explanation
+will not fit, it keeps just the first sentence, "The AI connection is off."
 
 **Show what is sent** (`task_request_text`) is the literal text of every request the window would
 send: the system text and prompt per batch, per file, or per split outline; with the AI off it

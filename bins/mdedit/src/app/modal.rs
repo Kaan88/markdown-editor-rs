@@ -1454,6 +1454,26 @@ mod tests {
     use mdshared_ui::gfx::{Gfx, Painter, Rect};
     use std::collections::HashSet;
 
+    #[test]
+    fn ai_tasks_settings_names_edit_each_in_the_help_not_the_row_title() {
+        let mut a = app();
+        let pages = a.settings_pages_offering(true);
+        let page = pages.iter().find(|p| p.name == AI_TASKS).expect("AI tasks");
+        let row = page
+            .items
+            .iter()
+            .map(Item::row)
+            .find(|r| r.id() == Some(AI_REWRITE_FILES));
+        let Some(Row::Number { label, help, .. }) = row else {
+            panic!("the rewrite run's limit");
+        };
+        assert_eq!(label, "Files in one rewrite run");
+        assert_eq!(
+            help,
+            "Edit each sends each file whole, one request per file."
+        );
+    }
+
     /// The states that give each page its most rows and its longest help, made up as the engine
     /// would have answered: the tab rules on and off, every AI connection (a custom provider with
     /// no key stored, a program found at a long path, a model list that failed with a long

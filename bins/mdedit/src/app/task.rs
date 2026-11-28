@@ -960,7 +960,7 @@ impl App {
         let start = start.as_deref().and_then(Path::parent);
         // Windows opens the dialog here; the other systems open it on a thread, so its answer
         // comes back as `Picked::TaskFiles` (`App::dialog_done`).
-        // Write notes takes pictures: its dialog lists them with the text (finding 5).
+        // Write them up takes pictures: its dialog lists them with the text (finding 5).
         let pictures = self
             .task
             .as_ref()
@@ -2803,7 +2803,7 @@ impl App {
         match asking.task {
             TaskKind::File => self.task_file_answer(text),
             TaskKind::Rewrite => self.task_rewrite_answer(text),
-            // Split them asks through each file's plan card, and Write notes through its own
+            // Cut into notes asks through each file's plan card, and Write them up through its own
             // run, never through the window's one request.
             TaskKind::Split | TaskKind::Notes => {
                 if let Some(s) = self.task.as_mut() {
@@ -2849,7 +2849,7 @@ impl App {
         }
     }
 
-    /// "Show what is sent": on Write notes a card over the window, with the pictures as they go
+    /// "Show what is sent": on Write them up a card over the window, with the pictures as they go
     /// (pictures plan 13); on the other tasks the literal request text in a read-only tab.
     pub(super) fn task_show_sent(&mut self) {
         if self.task.as_ref().is_some_and(|s| s.busy()) {
@@ -3066,7 +3066,7 @@ impl App {
 
     /// The primary button's work on the plan face: the links.
     pub(super) fn task_primary(&mut self) {
-        // While Write notes looks or arranges, the button is Stop.
+        // While Write them up looks or arranges, the button is Stop.
         if self.notes_stop() {
             return;
         }
@@ -3087,13 +3087,16 @@ impl App {
         }
     }
 
-    /// `--ai-demo files|files-other|files-off|files-plan|sent`: the window for a shot, made
+    /// `--task-demo files|files-other|files-other-off|files-off|files-plan|sent`: the window for a shot, made
     /// from the fixtures under `fixtures/task-demo/`, with no engine and nothing sent.
     pub(super) fn task_demo(&mut self, name: &str) -> bool {
         if name.starts_with("notes") {
             return self.notes_demo(name);
         }
-        let dir = Path::new("fixtures/task-demo");
+        self.task_demo_files(name, Path::new("fixtures/task-demo"))
+    }
+
+    pub(super) fn task_demo_files(&mut self, name: &str, dir: &Path) -> bool {
         if !dir.is_dir() {
             return false;
         }
@@ -3106,13 +3109,13 @@ impl App {
         names.sort();
         let kind = match name {
             "files-other" | "files-other-off" => TaskKind::Rewrite,
-            "files-off" => TaskKind::File,
             _ => TaskKind::File,
         };
-        let via = if name == "files-off" {
-            self.ai_via()
-        } else {
+        let ai_on = !matches!(name, "files-off" | "files-other-off");
+        let via = if ai_on {
             "Claude".to_string()
+        } else {
+            self.ai_via()
         };
         self.task_seq += 1;
         let window = self.task_seq;
@@ -3126,7 +3129,7 @@ impl App {
         s.id = window;
         s.win = self.logical();
         s.scale = self.scale;
-        s.ai_on = self.ai_conn() != Connection::Off;
+        s.ai_on = ai_on;
         self.task = Some(s);
         self.close_for_ai_panel();
         let probed: Vec<_> = names.iter().map(|p| self.task_probe(p)).collect();
@@ -3135,18 +3138,6 @@ impl App {
         };
         s.files = probed;
         s.recount_limit();
-        if name == "files-other" {
-            s.task = TaskKind::Rewrite;
-        }
-        s.ai_on = !matches!(name, "files-off" | "files-other-off");
-        s.via = if s.ai_on {
-            "Claude".to_string()
-        } else {
-            via.clone()
-        };
-        if name == "files-off" {
-            s.ai_on = false;
-        }
         if name == "files-long-dest" {
             // A group whose folder is deep and long, made up for the shot: the WHERE IT GOES
             // row must fit it beside the section field at every width.

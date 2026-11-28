@@ -69,6 +69,24 @@ fn a_window_opens_with_no_files_and_no_request() {
 }
 
 #[test]
+fn both_ai_off_file_demos_use_the_connections_own_label() {
+    let dir = scratch("task-off-demo");
+    pasta(&dir);
+    for (name, kind) in [
+        ("files-off", TaskKind::File),
+        ("files-other-off", TaskKind::Rewrite),
+    ] {
+        let mut a = app();
+        a.docs.prefs.ai_connection = Connection::Off;
+        assert!(a.task_demo_files(name, &dir));
+        let s = a.task.as_ref().expect("demo window");
+        assert!(!s.ai_on, "{name}");
+        assert_eq!(s.task, kind, "{name}");
+        assert_eq!(s.via, a.ai_via(), "{name}");
+    }
+}
+
+#[test]
 fn a_previous_rewrite_setting_opens_edit_each() {
     assert_previous_ai_task_setting("rewrite", TaskKind::Rewrite, "Edit each");
 }

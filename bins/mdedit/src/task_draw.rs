@@ -23,17 +23,13 @@ use mdshared_ui::theme::Palette;
 
 const PAD: f32 = DIALOG_PAD;
 
-/// The disabled button gives the reason even when there is no room for the footer's note.
-const EDIT_OFF_BUTTON: &str = "Edit each needs AI";
-
 fn edit_off_note(p: &mut Painter, room: f32) -> &'static str {
-    [
-        "Edit each needs AI; Write them up, File them and Cut into notes do not.",
-        "Only Edit each needs AI.",
-    ]
-    .into_iter()
-    .find(|note| p.measure(Face::Ui, 11.0, note) <= room)
-    .unwrap_or("")
+    let full = "The AI connection is off. Edit each needs it; Write them up, File them and Cut into notes do not.";
+    if p.measure(Face::Ui, 11.0, full) <= room {
+        full
+    } else {
+        "The AI connection is off."
+    }
 }
 
 pub fn draw(
@@ -50,7 +46,7 @@ pub fn draw(
     s.win = (w, h);
     let r = task_ui::card(w, h);
     let mut g = task_ui::geo(r);
-    // The first-time sentence of Write notes takes a band of the list's foot (pictures plan 13).
+    // The first-time sentence of Write them up takes a band of the list's foot (pictures plan 13).
     let whole = crate::sent_card::shows_whole(s);
     if whole {
         g.list.h = (g.list.h - crate::sent_card::WHOLE_H).max(0.0);
@@ -341,7 +337,7 @@ pub fn draw(
             pal.muted,
             100.0,
         );
-        // Write notes keeps its Options at the row's end (pictures plan 5).
+        // Write them up keeps its Options at the row's end (pictures plan 5).
         let options = (s.task == TaskKind::Notes).then(|| {
             let w = dialog_button_w(p, "Options\u{2026}");
             Rect::new(x + inner - w, g.dest.y + 2.0, w, 30.0)
@@ -649,7 +645,7 @@ pub fn draw(
     }
 
     // ---- what the window says, the width of the card, over the list's foot -------------------
-    // What was just done in it first (finding 7), then what stopped Write notes.
+    // What was just done in it first (finding 7), then what stopped Write them up.
     let run_notice = s
         .notes_run
         .as_ref()
@@ -749,7 +745,7 @@ pub fn draw(
     let ai_off = s.task == TaskKind::Rewrite && !s.ai_on;
     let notes = s.task == TaskKind::Notes;
     let run = s.notes_run.as_ref().filter(|_| notes);
-    // Write notes: Stop while it looks or arranges; after a failed look, "Try it again", and
+    // Write them up: Stop while it looks or arranges; after a failed look, "Try it again", and
     // "Go on with N" beside it; when the model reads no pictures, the settings.
     let stopping = run.is_some_and(|r| r.looking() || r.arrange.is_some());
     let failed = run.filter(|r| !stopping && !r.failed.is_empty());
@@ -769,7 +765,7 @@ pub fn draw(
             && (notes_blocked.is_none() || !s.ai_on)
     };
     let label = if ai_off {
-        EDIT_OFF_BUTTON.to_string()
+        "The AI connection is off".to_string()
     } else if stopping {
         "Stop".to_string()
     } else if failed.is_some() || arrange_failed {
@@ -927,11 +923,19 @@ pub fn draw(
     } else {
         (bx - x).max(0.0)
     };
-    let sum = s.summary();
+    let (note_y, note_room) = if ai_off {
+        // The disabled task has no request to count. Use the width below the buttons for
+        // the explanation rather than squeezing it into the space beside them.
+        (footer.bottom() - 10.0, inner)
+    } else {
+        (footer.cy() + 9.0, room)
+    };
     let moving = s.task == TaskKind::File && s.files_go == mdedit_core::prefs::FilesGo::Move;
-    let note = if let Some(why) = &s.blocked {
+    let note = if ai_off {
+        edit_off_note(p, note_room).to_string()
+    } else if let Some(why) = &s.blocked {
         why.clone()
-    } else if let Some(why) = primary_blocked.as_ref().filter(|_| !stopping && !ai_off) {
+    } else if let Some(why) = primary_blocked.as_ref().filter(|_| !stopping) {
         why.clone()
     } else if fault.is_some() {
         "Choose a model that reads pictures in Settings \u{203A} AI.".to_string()
@@ -947,8 +951,6 @@ pub fn draw(
         "The AI is off: the notes are made here, and nothing is sent.".to_string()
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
-    } else if ai_off {
-        edit_off_note(p, room).to_string()
     } else {
         format!(
             "{} \u{00B7} {}",
@@ -960,20 +962,22 @@ pub fn draw(
             }
         )
     };
-    p.text(
-        Face::Semibold,
-        12.0,
-        x,
-        footer.cy() - 8.0,
-        &sum,
-        pal.text,
-        room,
-    );
+    if !ai_off {
+        p.text(
+            Face::Semibold,
+            12.0,
+            x,
+            footer.cy() - 8.0,
+            &s.summary(),
+            pal.text,
+            room,
+        );
+    }
     p.text(
         Face::Ui,
         11.0,
         x,
-        footer.cy() + 9.0,
+        note_y,
         &note,
         if moving && s.blocked.is_none() {
             pal.text
@@ -988,7 +992,7 @@ pub fn draw(
         } else {
             pal.muted
         },
-        room,
+        note_room,
     );
 
     // ---- once ever: a picture is sent whole, above the button --------------------------------
@@ -1031,7 +1035,7 @@ pub fn draw(
     }
 }
 
-/// A picture's row on Write notes: its tick, its thumbnail as the engine made it, its name, what
+/// A picture's row on Write them up: its tick, its thumbnail as the engine made it, its name, what
 /// the model said of it (or its own pixels and size), and at the right what is sent.
 fn draw_picture_row(
     p: &mut Painter,
@@ -1175,8 +1179,8 @@ pub(crate) fn draw_thumb(
     p.blit(&bmp, 0, dh, x0, y0);
 }
 
-/// Write notes' Options (pictures plan 12): How many notes, then the seven ticks, each with the
-/// line under it. Under the Options button, inside the card.
+/// The Options for Write them up (pictures plan 12): How many notes, then seven ticks, each with
+/// a line under it. Under the Options button, inside the card.
 fn draw_options(
     p: &mut Painter,
     pal: &Palette,
@@ -1375,6 +1379,18 @@ fn shown(path: &std::path::Path) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn same_pixels_in(a: &Bitmap, b: &Bitmap, r: Rect) -> bool {
+    let (x0, y0) = (r.x.floor() as u32, r.y.floor() as u32);
+    let (x1, y1) = (r.right().ceil() as u32, r.bottom().ceil() as u32);
+    (y0..y1.min(a.height)).all(|y| {
+        (x0..x1.min(a.width)).all(|x| {
+            let o = ((y * a.width + x) * 4) as usize;
+            a.pixels[o..o + 3] == b.pixels[o..o + 3]
+        })
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::task_ui::Group;
@@ -1421,17 +1437,6 @@ mod tests {
         (bm, at(Hit::Dest), at(Hit::Section))
     }
 
-    fn same(a: &Bitmap, b: &Bitmap, r: Rect) -> bool {
-        let (x0, y0) = (r.x.floor() as u32, r.y.floor() as u32);
-        let (x1, y1) = (r.right().ceil() as u32, r.bottom().ceil() as u32);
-        (y0..y1.min(a.height)).all(|y| {
-            (x0..x1.min(a.width)).all(|x| {
-                let o = ((y * a.width + x) * 4) as usize;
-                a.pixels[o..o + 3] == b.pixels[o..o + 3]
-            })
-        })
-    }
-
     /// The owner's report (2026-11-24): the folder the files go to was drawn over the "under a
     /// section (none)" field. At every width the window allows, the button and the field draw
     /// the same with a long folder beside them as with a one-letter one, and both stay inside the card;
@@ -1455,15 +1460,21 @@ mod tests {
                 button.right() <= section.x && section.right() <= right,
                 "{w}"
             );
-            assert!(same(&with, &without, button.inset(-1.0)), "button at {w}");
-            assert!(same(&with, &without, section.inset(-1.0)), "section at {w}");
+            assert!(
+                same_pixels_in(&with, &without, button.inset(-1.0)),
+                "button at {w}"
+            );
+            assert!(
+                same_pixels_in(&with, &without, section.inset(-1.0)),
+                "section at {w}"
+            );
             let folder = Rect::new(
                 section.right() + 1.0,
                 section.y,
                 right - section.right(),
                 30.0,
             );
-            shown_somewhere |= folder.w > 1.0 && !same(&with, &without, folder);
+            shown_somewhere |= folder.w > 1.0 && !same_pixels_in(&with, &without, folder);
         }
         assert!(shown_somewhere, "the folder is drawn where there is room");
     }
@@ -1486,7 +1497,7 @@ mod flow_tests {
         )
     }
 
-    fn draw_at(s: &mut TaskScreen, w: u32, h: u32) {
+    fn draw_at(s: &mut TaskScreen, w: u32, h: u32) -> Bitmap {
         let mut bm = Bitmap::new(w, h);
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
@@ -1499,6 +1510,7 @@ mod flow_tests {
             false,
             false,
         );
+        bm
     }
 
     fn at(s: &TaskScreen, hit: Hit) -> Option<Rect> {
@@ -1549,17 +1561,65 @@ mod flow_tests {
     }
 
     #[test]
+    fn edit_each_draws_d143s_disabled_button_whole() {
+        let pal = &mdshared_ui::theme::LIGHT;
+        for (w, h) in [(1280, 800), (520, 600)] {
+            let mut s = screen(TaskKind::Rewrite);
+            let actual = draw_at(&mut s, w, h);
+            let settings = at(&s, Hit::OpenSettings).expect("settings button");
+            assert!(at(&s, Hit::Primary).is_none(), "Edit each is disabled");
+            let r = task_ui::card(w as f32, h as f32);
+            let mut expected = Bitmap::new(w, h);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
+            draw_dialog_card(&mut p, pal, r);
+            let label = "The AI connection is off";
+            let bw = dialog_button_w(&mut p, label);
+            let button = Rect::new(r.right() - PAD - bw, settings.y, bw, settings.h);
+            assert!(settings.right() <= button.x, "buttons overlap at {w}");
+            draw_dialog_button_disabled(&mut p, pal, button, label, true);
+            assert!(
+                same_pixels_in(&actual, &expected, button),
+                "the disabled button's caption at {w}"
+            );
+        }
+    }
+
+    #[test]
     fn the_ai_off_footer_names_the_one_task_that_needs_it() {
-        let mut bm = Bitmap::new(1, 1);
+        assert_ai_off_footer(1280, 800);
+    }
+
+    #[test]
+    fn the_narrow_ai_off_footer_keeps_the_first_sentence_whole() {
+        assert_ai_off_footer(520, 600);
+    }
+
+    fn assert_ai_off_footer(w: u32, h: u32) {
+        let pal = &mdshared_ui::theme::LIGHT;
+        let mut s = screen(TaskKind::Rewrite);
+        let actual = draw_at(&mut s, w, h);
+        let r = task_ui::card(w as f32, h as f32);
+        let mut expected = Bitmap::new(w, h);
         let mut gfx = Gfx::new();
-        let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
-        assert_eq!(
-            edit_off_note(&mut p, 440.0),
-            "Edit each needs AI; Write them up, File them and Cut into notes do not."
+        let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
+        let footer = draw_dialog_card(&mut p, pal, r);
+        let full = "The AI connection is off. Edit each needs it; Write them up, File them and Cut into notes do not.";
+        let inner = r.w - 2.0 * PAD;
+        let note = if w == 520 && p.measure(Face::Ui, 11.0, full) > inner {
+            "The AI connection is off."
+        } else {
+            full
+        };
+        assert!(p.measure(Face::Ui, 11.0, note) <= inner);
+        let x = r.x + PAD;
+        let y = footer.bottom() - 10.0;
+        p.text(Face::Ui, 11.0, x, y, note, pal.faint, inner);
+        let band = Rect::new(x, y - 8.0, inner, 16.0);
+        assert!(
+            same_pixels_in(&actual, &expected, band),
+            "the footer should draw {note:?} at {w}"
         );
-        assert_eq!(edit_off_note(&mut p, 145.0), "Only Edit each needs AI.");
-        assert_eq!(edit_off_note(&mut p, 40.0), "");
-        assert_eq!(EDIT_OFF_BUTTON, "Edit each needs AI");
     }
 
     /// Finding 20: "Show what is sent" never overlaps a button, at any width the window allows,
@@ -1600,7 +1660,7 @@ mod flow_tests {
         }
     }
 
-    /// Finding 15: Write notes' Options is drawn whole inside the card, at every height the
+    /// Finding 15: the Options popover for Write them up is drawn whole at every height the
     /// window allows, and last, so the hit on it comes before anything under it.
     #[test]
     fn the_options_popover_is_inside_the_card_and_on_top() {
