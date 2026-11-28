@@ -5,7 +5,9 @@ built. It answers GitHub issue #16 and follows `docs/ai-library-plan.md`, whose 
 ask, check, plan, look, write, record, undo) it uses again. Where it decides something, the
 decision is drafted in section 8 so it can go into `docs/DECISIONS.md` as it stands. Section 10,
 the window reviewed for usability, was added the same day at the owner's word; it changed 3.1,
-3.7, 3.10, the mockups, the phases and the questions.
+3.7, 3.10, the mockups, the phases and the questions. The owner then asked for new headings in
+the first cut (question 4): 3.3 to 3.6, 3.8, the review's mockup, the risks, the phases and the
+draft D-293 were rewritten for it.
 
 **What I read.** `CLAUDE.md`, `docs/STATE.md`, `docs/PLAN.md`, `docs/ai-library-plan.md`;
 `docs/DECISIONS.md` D-030, D-074 to D-081, D-089, D-140 to D-145, D-151 to D-155, D-162, D-167 to
@@ -41,15 +43,17 @@ enabled, and its line says "Not in this version" (`notes_task.rs:37`, `:72`, `:8
 
 **A fifth task in the AI task window, "Sort into notes".** One note is taken from; the other
 ticked notes are sorted into. The model answers with line ranges of the source, the number of a
-note and the line of a heading in it. The moved text is the source's own lines. A card shows every
-file that would change, with a tick per part, before one button writes them all.
+note and the line of a heading in it. The moved text is the source's own lines. The one thing the
+model may word is a new heading where none fits: one line, cleaned, shown and ticked on its own
+(3.3). A card shows every file that would change, with a tick per part, before one button writes
+them all.
 
 | Option | What it would be | Why not, or why |
 |---|---|---|
 | A mode of Rewrite with every note in one request | The model sends back the new text of every note | Not chosen. The model would write every file whole, so "keeps what each note holds" could only be checked by reading every change of every note. The answer is as long as the group (the engine caps a Claude answer at 64,000 tokens and any answer at 2 MiB: `bins/mdedit-ai/src/api.rs:19`, `:89`). It gives up D-030 for the task that needs it most |
 | The Write notes tick (`Tick::AddToNotes`) | Write notes also adds to existing notes | Not chosen. That tick is D-079's promise about pictures. Write notes sends pictures and writes notes whose text the model wrote, reviewed as whole notes (D-205). Moving your own lines is a different contract and a different review |
 | A command of its own outside the window | A card opened from a note's row | Not chosen. The window already has the file list, the instruction, the saved prompts, "Show what is sent", Stop and the AI-off state. A row of the Notes pane already opens it on a group's notes (`task_from_library`, `app/task.rs:846`) |
-| **A fifth task in the window** | This plan | Chosen. The kind of work stays your choice (plan 3.4), and the contract is the split's: ranges, never text |
+| **A fifth task in the window** | This plan | Chosen. The kind of work stays your choice (plan 3.4), and the contract is the split's: ranges for your lines, and no words of the model's but a heading, where the split has its title |
 
 **The words.** The switch reads `Write notes | File them | Split them | Rewrite them | Sort into
 notes` (`TaskKind::label`, `task_ui.rs:168`); in a narrow window, where the others lose their
@@ -111,24 +115,45 @@ kilobytes back. The first option of section 2 would send 170 KB and get 170 KB b
 
 ```json
 {"version":1,"parts":[
-  {"from":12,"to":18,"note":0,"under":32,"confidence":0.9,"why":"a sauce"}]}
+  {"from":12,"to":18,"note":0,"under":32,"confidence":0.9,"why":"a sauce"},
+  {"from":40,"to":46,"note":0,"heading":"Quick dinners","confidence":0.8,"why":"no section fits"}]}
 ```
 
 `from` and `to` are line numbers of the source, inclusive. `note` is the number the note was sent
-with. `under` is the line number of a heading of that note, and may be left out. `confidence` and
+with. `under` is the line number of a heading of that note, and may be left out. `heading` is the
+words of a new heading, and is given only when no heading of the note fits. `confidence` and
 `why` are shown and never written (D-152). Lines that belong in no note are left out of the
 answer. The answer holds no text of any note, and the system text says so, as the split's does
-(`SYSTEM`, `answer.rs:33`).
+(`SYSTEM`, `answer.rs:33`); of `heading` it says: a few plain words, no Markdown, only where
+nothing fits.
 
 **Where a part goes.** With `under`: at the end of that heading's section, after its last
 non-blank line and before the next heading of the same or a higher level. Without it: at the end
 of the note. The app writes one blank line before the block, and one after it when a line
-follows. Those blank lines are the only bytes in a note that are not yours.
+follows.
 
-**A new heading is not written.** When no heading fits, the model leaves `under` out and the
-lines go to the end of the note. The answer has no field for a heading's words, so no word of the
-model's can reach a file by this task. Adding one later would follow the split's title: one line,
-cleaned, shown on the row, renamed with F2 (question 4, phase 8).
+**A new heading** (the owner's answer to question 4). It is the one thing in a note that the
+model words, as a split's title is the one thing in a new note that it may word
+(`# {title}`, `crates/mdshared-app/src/split.rs:1220`). The answer gives the words and nothing
+else: **no level, no `#`, no place.** The app works those out:
+
+- **With `under`**, the new heading is a subsection of that heading. It is written at the end of
+  that heading's section, after the parts that go under the heading itself, and its part follows
+  it. Its level is the level of the subsections that heading already has (the shallowest of
+  them), or one deeper than the heading when it has none.
+- **Without `under`**, it is a section at the end of the note, after the parts that go to the end
+  with no heading. Its level is the level of the note's own sections: when the note opens with one
+  heading that stands alone at its level (its title), the shallowest level among the other
+  headings, or one deeper than the title when there are none; when several headings share the
+  shallowest level, that level; `##` in a note with no heading at all.
+
+So a new heading is a sibling of what is already beside it, never deeper than its neighbours and
+never above the note's title. A level past six is not written: under a level-six heading the part
+goes under that heading with no heading of its own, and the row says so. The heading is always
+written as `#`s, a space and the words, on a line of its own with a blank line before and after.
+
+Besides your own lines, then, a note gains two kinds of bytes: the app's blank lines, and the
+heading lines you ticked on the card.
 
 ### 3.4 The checks
 
@@ -152,15 +177,50 @@ random answers, as the split's has (DESIGN 76).
    are trimmed; a part left empty is dropped.
 8. `under` is the line of a heading of that note. If it is not, the part goes to the end of the
    note, comes **unticked**, and the row says "the AI named line 40, which is not a heading".
-9. A part whose lines the note already holds, in order, compared without trailing spaces, reads
-   "already in pasta.md". It is not put in a second time. It is ticked, and with "Take the lines
-   out" it only leaves the source. The comparison is the program's; the model's word is never
-   enough to remove a line.
-10. A part with a confidence under 0.6 (`import_ai::SURE`), or none, comes unticked: "not sure".
-11. `why` is one line, control characters out, cut at 200 characters.
+9. The place is not inside a code block left open. A note, or a section, whose last block is a
+   fence that never closes takes nothing after it: the part comes unticked and the row says so.
+   Lines put there would be read as code, and a heading would not be a heading.
+10. **The heading's words** become one plain line or nothing. `heading` is taken only when it is
+    a JSON string. At most its first 512 bytes are looked at, counted character by character.
+    Every control character, and the line and paragraph separators U+2028 and U+2029, becomes a
+    space; zero-width and direction marks are dropped; runs of blanks become one space; the ends
+    are trimmed. A run of `#` at either end is taken off, so "## Sauces ##" is "Sauces". What is
+    left is cut at 80 characters, between characters, never inside one. Words with no letter or
+    digit in them are no heading. Words that hold an address (`://`, `www.` or `@`) are no
+    heading: the renderer would make a link of them. With no heading the part goes where it would
+    with none, and the row says why. These plain words are what the card shows and what F2 edits.
+11. **The heading's line** is made only when the note is composed: the `#`s of its level, a
+    space, and the words with every character Markdown reads as a mark escaped (`` \ ` * _ [ ] ! #
+    ~ | $ ``, with `<` and `&` written as `&lt;` and `&amp;`), as Write notes escapes a sentence
+    of the app's (`escape_plain`, `crates/mdedit-core/src/notes_ai.rs:610`). So the words cannot be
+    a link, a picture, HTML, emphasis, code or a formula. They can only be read as written.
+12. **The level** is worked out as 3.3 says, from the headings the app found in the note, and is
+    whole and between 1 and 6 by construction. The model is not asked for one and one it sends is
+    not read.
+13. **A heading the note already has.** The words are compared with every heading of the note by
+    a key: lower case, `ı` and `İ` as `i`, everything that is not a letter or a digit dropped,
+    and each word's final `s` or `es` not counted. "Sauces!", "sauce" and "SAUCES" are one key.
+    When it matches, no heading is written: the part goes under the heading the note has, the
+    first match inside the `under` section when there is one, and the row says "under “Sauces”,
+    which the note has (the AI proposed “sauce”)". A match costs no tick.
+14. **Two parts, one new heading.** Parts of one note whose new headings have one key and one
+    parent share one heading, written once in the first one's spelling, with the parts under it
+    in source order. At most 50 new headings are kept from an answer; past that the parts keep
+    their place and lose their heading, and the card says how many.
+15. A part whose lines the note already holds, in order, compared without trailing spaces, reads
+    "already in pasta.md". It is not put in a second time. It is ticked, and with "Take the lines
+    out" it only leaves the source. The comparison is the program's; the model's word is never
+    enough to remove a line. A heading with no part to put in under it is not written.
+16. A part with a confidence under 0.6 (`import_ai::SURE`), or none, comes unticked: "not sure".
+17. `why` is one line, control characters out, cut at 200 characters.
 
-A paraphrase of something a note already says is not found by check 9. It is moved, you see it in
-the review, and you untick it.
+A paraphrase of something a note already says is not found by check 15. It is moved, you see it
+in the review, and you untick it. The key of check 13 is a rule of thumb for English: a heading
+that means the same in other words, or a plural it does not know, comes as a new heading, which
+you see and untick or rename.
+
+None of 10 to 14 can panic: the words are walked as characters and never sliced by a number, the
+level is a small sum that is clamped, and the comparison works on owned strings.
 
 ### 3.5 The source
 
@@ -173,13 +233,16 @@ Everything the answer did not place stays in the source: lines in no part, dropp
 whose note was wrong, and every part you untick.
 
 **What the program proves before each write**, on the composed text and not only in tests:
-taking the inserted blocks and the app's blank lines out of a note's new text gives back its old
-text byte for byte; every inserted line is a line of the source; the source's new text is its old
-text less whole lines. A file that fails is not written and the card says so. This is the read-back
-of plan 4.3, step 5, made before the write.
+taking the inserted blocks, the app's blank lines and the new heading lines out of a note's new
+text gives back its old text byte for byte; every inserted line is a line of the source, or is
+the line of a heading ticked on the card, made again from its level and its words and found the
+same to the byte; those words pass check 10 unchanged; the source's new text is its old text less
+whole lines. A file that fails is not written and the card says so. This is the read-back of plan
+4.3, step 5, made before the write.
 
-Lines move as they are: spaces, list marks and heading levels are not changed. They are written in
-the destination's own line endings (`with_eol`, as a rewrite), and a byte order mark is kept.
+Lines move as they are: spaces, list marks and the levels of headings that are in the moved lines
+are not changed. They are written in the destination's own line endings (`with_eol`, as a
+rewrite), and a byte order mark is kept.
 
 ### 3.6 The review
 
@@ -197,11 +260,35 @@ at one place read as one change there; the left side still lists them apart. A t
 selected file's text again and compares it again; if that costs more than a frame at 200 KB it
 waits Compare's 150 ms, as R2's preview does (DESIGN 79). Phase 4 measures it.
 
-Keys: Up and Down move, Space ticks, F7 and Shift+F7 step through the changes on the right, Enter
-is the button, Esc and Back go to the window, whose button then reads "Review the plan". The plan
-lives in its window (D-228): closing a window that holds one says so once. Discard throws it away.
-Asked again with another instruction, the plan before it is kept until the new answer is read.
-The first cut edits by ticks only; "Put in…" is phase 7.
+**A new heading is a row of its own**, above the parts that go under it, and not a word on its
+part's row. Two parts can share one heading, and the heading asks a different question from a
+part: a part's tick is "may these lines of mine move?", the heading's is "may these words of the
+AI's go into my note?". The row shows the heading as it will be written, its `#`s with it, so its
+level is seen, and is marked "NEW · the AI's words". It comes ticked.
+
+- **Unticking the heading keeps its parts.** They are your lines and have their own ticks. They
+  go where they would have gone with no heading: to the end of the `under` section, or to the end
+  of the note, and their rows say so. The heading row stays, dim, so it can be ticked again.
+- **A heading with no ticked part under it is not written**, whatever its own tick.
+- **F2 renames it** in place. What you type passes check 10 as the AI's words do, and a name the
+  note already has puts the parts under that heading (check 13). The field is the toolkit's
+  `FieldInput`, wired whole and with the app's edit menu (CLAUDE.md, toolkit rules 2 and 4), as
+  the split plan's rename is (`plan-split-rename-menu*`). The level is not edited in the first
+  cut: it follows the note.
+- **"Untick the new headings"**, a link over the list when the plan has any, unticks them all at
+  once. When more than half of the parts bring a new heading, a line above the list says so:
+  "The AI proposed 9 new headings for 14 parts."
+
+On the right, a heading's line is marked as the AI's: `hunks_ui`'s display-only form takes the
+numbers of those lines in the new text and draws "the AI's words" at their right end, with a
+stripe. Every other added line there is yours.
+
+Keys: Up and Down move, Space ticks, F2 renames a new heading, F7 and Shift+F7 step through the
+changes on the right, Enter is the button, Esc and Back go to the window, whose button then reads
+"Review the plan". The plan lives in its window (D-228): closing a window that holds one says so
+once. Discard throws it away. Asked again with another instruction, the plan before it is kept
+until the new answer is read. Beyond ticks and the rename, the first cut does not edit a plan;
+"Put in…" is phase 7.
 
 ### 3.7 The write, and what each failure leaves
 
@@ -248,6 +335,12 @@ refused before step 1, with both numbers.
   it, and the report says so.
 - Records are kept for 20 runs or 90 days, as now. After that a run cannot be undone.
 
+**New headings need nothing more here.** A heading is part of the text a note was given, so it
+is inside the digest the record keeps of what the run wrote, and undo puts the whole original
+back, heading and all. The record does not say which lines were the AI's: once written, a heading
+is a line of your note like any other, and the library carries no "made by AI" marks (plan
+section 9).
+
 ### 3.9 Limits
 
 | Limit | Value | When it is hit |
@@ -257,6 +350,8 @@ refused before step 1, with both numbers.
 | Notes in one run | 200 | The rest are unticked and say "only 200 notes a run" |
 | One request | 200 KB (`OUTLINE_MAX`, `answer.rs:24`; D-151's cap) | Below |
 | Parts kept from an answer | 200 | The rest are counted and said |
+| A new heading's words | 80 characters, of the first 512 bytes read | Cut between characters; the row shows what is left |
+| New headings kept from an answer | 50 | The rest of the parts keep their place and lose their heading; the card says how many |
 | The run's originals | One record, 4 MiB | Refused before anything is written |
 
 **A group too big for one request is refused, not batched.** The source always goes whole. If the
@@ -339,37 +434,46 @@ instruction was (`task_draw.rs:189`), and how much has come back; the button rea
 │ Claude Code · sent to it                              Show what is sent  [ Cancel ] [▓Stop▓] │
 ```
 
-**4.3 The review.** Shot `sort-review` (`--task-demo sort-review`): a note selected, with a part
-that is not sure, one already there and one whose heading was wrong. `sort-review-source`: the
-source selected, its removals on the right. `sort-review-nothing`: nothing ticked, the button
-drawn off as "Nothing is ticked". `sort-review-min`: 800 x 560, light. The card is the size of
-Write notes' plan card, 1120 x 720 (`notes_plan_ui.rs:23`).
+**4.3 The review.** Shot `sort-review` (`--task-demo sort-review`): a new heading selected, with
+its two parts, its line marked on the right; a part put under a heading the note already has; a
+part that is not sure, one already there and one whose heading was wrong. `sort-review-source`:
+the source selected, its removals on the right. `sort-review-heading-off`: the new heading
+unticked and dim, its parts reading "at the end". `sort-review-rename` and
+`sort-review-rename-menu`: F2 on the heading, and the field's edit menu. `sort-review-headings`:
+the line over the list when most parts bring a heading. `sort-review-nothing`: nothing ticked,
+the button drawn off as "Nothing is ticked". `sort-review-min`: 800 x 560, light. The card is the
+size of Write notes' plan card, 1120 x 720 (`notes_plan_ui.rs:23`).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Parts the AI proposes                                                                        │
 │ From uncategorized.md into 3 notes. Nothing is written yet: tick what to move.               │
 ├────────────────────────────────────────┬─────────────────────────────────────────────────────┤
-│ WHAT MOVES                             │ pasta.md · 2 parts · +17 lines   ‹ ›  Change 1 of 2 │
-│ ▾ pasta.md                 +17 lines   │─────────────────────────────────────────────────────│
-│ ▌ ☑ lines 12–18  under “Sauces”        │           ··· 31 unchanged lines                    │
-│   ☑ lines 40–46  at the end            │   32   32   ## Sauces                               │
-│ ▾ bread.md                  +7 lines   │   33   33   Tomato, slow: three hours on the lowest │
-│   ☑ lines 21–26  under “Sourdough”     │             flame.                                  │
-│ ▾ soups.md                  +0 lines   │ ▌ lines 12–18 of uncategorized.md · +8              │
-│   ☐ lines 60–64  under “Cold”          │        34 +                                         │
-│       not sure: “may be a drink”       │        35 + Arrabbiata: garlic, chilli, a tin of    │
-│   ☐ lines 66–68  at the end            │             tomatoes.                               │
-│       the AI named line 40, which is   │        36 + Keep the pasta water.                   │
-│       not a heading                    │        …                                            │
-│   ☑ lines 70–73  already in soups.md:  │   34   42                                           │
-│       only taken out of the source     │   35   43   ## Shapes                               │
-│ ▸ uncategorized.md         −29 lines   │           ··· 166 unchanged lines                   │
+│ WHAT MOVES     Untick the new headings │ pasta.md · 3 parts, 1 new heading  ‹ › Change 2 of 2│
+│ ▾ pasta.md                 +23 lines   │─────────────────────────────────────────────────────│
+│   ☑ lines 12–18  under “Sauces”        │           ··· 174 unchanged lines                   │
+│ ▌ ☑ ## Quick dinners                   │  209  209   Serve at once.                          │
+│       NEW · the AI's words             │ ▌ a new heading, and lines 40–46 and 52–55 · +15    │
+│       ☑ lines 40–46                    │        210 +                                        │
+│       ☑ lines 52–55                    │        211 + ## Quick dinners        the AI's words │
+│ ▾ bread.md                  +7 lines   │        212 +                                        │
+│   ☑ lines 21–26  under “Sourdough”,    │        213 + Aglio e olio: ten minutes, start to    │
+│       which the note has (the AI       │              finish.                                │
+│       proposed “sourdoughs”)           │        214 + Salt the water like the sea.           │
+│ ▾ soups.md                  +0 lines   │        …                                            │
+│   ☐ lines 60–64  under “Cold”          │        220 +                                        │
+│       not sure: “may be a drink”       │        221 + Cacio e pepe: the cheese goes in off   │
+│   ☐ lines 66–68  at the end            │              the heat.                              │
+│       the AI named line 40, which is   │        …                                            │
+│       not a heading                    │                                                     │
+│   ☑ lines 70–73  already in soups.md:  │                                                     │
+│       only taken out of the source     │                                                     │
+│ ▸ uncategorized.md         −28 lines   │                                                     │
 │ STAYS IN uncategorized.md              │                                                     │
-│   lines 1–11, 19–20, 27–39, 47–59, …   │                                                     │
+│   lines 1–11, 19–20, 27–39, 47–51, …   │                                                     │
 ├────────────────────────────────────────┴─────────────────────────────────────────────────────┤
-│ 6 parts · 4 to move · 2 notes and the source change    [ Discard ] [ Back ] [▓Move 4 parts▓] │
-│ Every line added to a note is a line of uncategorized.md. Undo is in AI runs.                │
+│ 7 parts · 5 ticked · 1 new heading                     [ Discard ] [ Back ] [▓Move 5 parts▓] │
+│ Added lines are lines of uncategorized.md, but the 1 heading marked NEW. Undo: AI runs.      │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -384,6 +488,8 @@ they are open (D-244).
 | Footer, nothing sent | Too much for one request: uncategorized.md and the headings of 64 notes are 212 KB of 200 KB. Untick some notes, or split the source first. | `task-sort-too-big` |
 | Footer, after the retry | The answer could not be read: it had no "parts" array. | `task-sort-unreadable` |
 | Over the list's foot | Nothing to move: the AI placed no line of uncategorized.md. | `task-sort-none` |
+| Card, over the list | The AI proposed 9 new headings for 14 parts. Untick the new headings | `sort-review-headings` |
+| Card, on a part's row | no new heading: the AI's words held a link | (a test, no shot) |
 | Card, over the footer | pasta.md changed since it was read. Nothing was written. Ask again. | `sort-review-changed` |
 | Card, over the footer | bread.md is open with changes not saved. Save or close it first. Nothing was written. | (a test, no shot) |
 | Card, over the footer | This run's originals are 4.6 MB and a record holds 4 MB. Untick some parts. | (a test, no shot) |
@@ -413,13 +519,13 @@ click away. It asks the same "Undo this run?" as the list does.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ 4 parts moved into 2 notes                                                                   │
+│ 4 parts moved into 2 notes, with 1 new heading                                               │
 │ soups.md was not written, so its 1 part is still in uncategorized.md.                        │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
-│ ✓ pasta.md              +17 lines · written                                                  │
+│ ✓ pasta.md              +23 lines, 1 new heading · written                                   │
 │ ✓ bread.md               +7 lines · written                                                  │
 │ ✕ soups.md              not written: the file is read-only                                   │
-│ ✓ uncategorized.md      −25 lines · written                                                  │
+│ ✓ uncategorized.md      −24 lines · written                                                  │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ The originals are in AI runs.                                   [ Undo this run… ] [▓Close▓] │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -429,10 +535,11 @@ click away. It asks the same "Undo this run?" as the list does.
 
 ## 5. Pros, cons and risks
 
-**For.** It does what the issue asks with the split's contract, so no text a model wrote reaches
-a note. It sends less than a shared rewrite and gets back a few kilobytes. It builds almost
-nothing new below the card: the outline, the checks, the change list, the record, the atomic
-write and the runs list exist. Its undo is one row.
+**For.** It does what the issue asks with the split's contract: the text that moves is yours, and
+the model's only words in a note are the headings you tick. It sends less than a shared rewrite
+and gets back a few kilobytes. It builds almost nothing new below the card: the outline, the
+checks, the change list, the record, the atomic write and the runs list exist. Its undo is one
+row.
 
 **Against.** A fifth task in a window that already has four, in an app that is feature complete.
 A new record kind that older builds cannot undo. A review card of its own. And the model sees
@@ -443,8 +550,15 @@ and openings.
 |---|---|
 | The model puts a part in the wrong note | Nothing is written before the card. Each part has a tick, its confidence and its reason. Under 0.6 it comes unticked (D-152) |
 | It names a heading that is not there | Check 8: the line must be a heading the app found. Otherwise the end of the note, unticked, with the reason |
+| **A new heading at the wrong level** | The model gives no level. The app takes it from the note: a sibling of the sections beside it, never deeper than its neighbours, never above the title, never past six (3.3, check 12). The row shows the `#`s. A note that skips levels, or uses underlined headings, is in the tests. A level you dislike is fixed in the note afterwards; the card does not edit it |
+| **A new heading that repeats one the note has** | Check 13: case, punctuation, blanks and an English plural are folded, and a match goes under the existing heading, with the row saying so. Two parts with one new heading share it (check 14). What the key misses, a synonym or another language's plural, comes as a NEW row that you untick or rename onto the old one |
+| **New headings break "never text"** | They narrow it and do not hide it. The model's words reach a note as heading lines only: one line each, 80 characters, controls and marks escaped, no link, no HTML (checks 10 and 11), each on a row of its own marked as the AI's, ticked by you, renamed with F2, marked again on the right. The write proves that every added line is yours or one of those headings. The split already writes a model's title as a note's `# ` line |
+| A model that makes a heading for every part | A line over the list says how many, and "Untick the new headings" takes them all out in one click; 50 at most are kept |
+| A heading whose words mislead or offend | It is words in your note only if you leave it ticked. It cannot be a link, a picture or a script. A plan approved without reading is written as approved (plan 6.7) |
+| A heading lands where it is not a heading | Check 9 keeps a part out of a code block left open. An HTML comment or `<pre>` left open above the place is not looked for: the line would be written and the page would hide it. The review shows the text, not the page |
+| The escapes show in places that read the line raw | `## C\# notes` reads "C# notes" on the page; a list that shows headings as text may show the backslash. Phase 5 looks at the Functions pane and the preview with such a heading |
 | It cuts through a paragraph, a table or a code block | Check 6, the split's, which moves the boundary and says so |
-| Near-duplicates are moved in | Only exact repeats are found (check 9). A paraphrase is yours to untick. Said in the review's own words, not hidden |
+| Near-duplicates are moved in | Only exact repeats are found (check 15). A paraphrase is yours to untick. Said in the review's own words, not hidden |
 | Some files are written and others fail | The order of 3.7: notes first, the source last, and the source loses only what was written. No line is ever in neither file |
 | Your own edits while it ran | Every file is compared with the bytes it was read with before anything is written, and again at its own write. A tab with unsaved changes refuses the run |
 | Undo across several files | One record or no run. Undo puts the notes back only with the source (3.8) |
@@ -456,7 +570,7 @@ and openings.
 | A model with a small window | The engine knows no model's context length; 200 KB is about 50,000 tokens. A local model may fail, or answer from part of the text. Not tried. A failure is shown in the provider's words; a bad answer meets the checks and the review |
 | The right side's changes are not the parts one to one | Ticks are only on the left. The right is display, and says so by having no tick |
 | Never run against a real model, and never looked at on Linux or macOS | Phase 6 runs it once by hand, on a copy of a real group, if you say so (question 5), and says what was not tried |
-| More to keep true in a finished app | About 15 days, 3.5 of them in the shared crates. It goes in only on your word (question 1) |
+| More to keep true in a finished app | About 17 days, 4.5 of them in the shared crates. It goes in only on your word (question 1) |
 
 ---
 
@@ -467,7 +581,7 @@ existing caller draws or does anything else.
 
 | Piece | Where | Why there |
 |---|---|---|
-| The contract: system text, the request, the reader, the checks, the composer of a note's and the source's text, 3.5's proof | New module `mdshared_app::sort_into` | It is the split's sibling and uses the split's block scanner and the records' JSON reader, both private to that crate (`blocks`, `answer.rs:428`; `parse_json`, `runs.rs:747`) |
+| The contract: system text, the request, the reader, the checks, a new heading's words, level and key, the composer of a note's and the source's text, 3.5's proof | New module `mdshared_app::sort_into` | It is the split's sibling and uses the split's block scanner and the records' JSON reader, both private to that crate (`blocks`, `answer.rs:428`; `parse_json`, `runs.rs:747`) |
 | The range checks for a list of ranges, each answer kept at its place | `split::answer`, a new public function beside `plan`; `plan` is not changed | The checks exist once |
 | `Kind::Sort`, written "sort"; starting it; its undo rule and its sentence | `runs.rs`, beside `Kind::Rewrite`, as `Kind::Notes` was added (D-230) | The record is a file format two versions must read alike |
 | The task in the window, the TAKE FROM row, the words, "Show what is sent" | `task_ui.rs`, `task_draw.rs`, `app/task.rs` | The window is mdedit's (D-141) |
@@ -488,20 +602,20 @@ A day is a day of this project's kind (plan section 8): the code, a test per beh
 with its fix reverted, fmt and clippy clean, the shots looked at in both themes. Phases 1 and 2
 touch different files of the shared repository and can be built by two agents at once; so can 4
 and 5 in mdedit, 5 against plans made by the demo. 4b follows 4 in the same files. The first plan
-said 12 days; the usability review of section 10 added 3.
+said 12 days; the usability review of section 10 added 3; new headings in the first cut add 2,
+where the later phase 8 was priced at 1 before its checks and its row were worked out.
 
 | # | What ships | Files | Days |
 |---|---|---|---|
-| 1 | The contract and the composer, headless | shared: `split/answer.rs` (one new function), new `sort_into.rs` and its tests, `lib.rs`, `docs/CATALOGUE.md` | 2 |
+| 1 | The contract and the composer, headless, with a new heading's words, level, key and line (3.3; checks 10 to 14) | shared: `split/answer.rs` (one new function), new `sort_into.rs` and its tests, `lib.rs`, `docs/CATALOGUE.md` | 3 |
 | 2 | The record kind and its undo | shared: `runs.rs` | 1.5 |
 | 3 | The pin moves, on purpose | mdedit: `Cargo.toml`, `Cargo.lock`; the toolkit's commits since `84c0fc8` read; both apps' `tests/shots.sh` before and after; the sibling table in the toolkit's CATALOGUE | 0.5 |
 | 4 | The task in the window, to the request | `task_ui.rs`, `task_draw.rs`, `app/task.rs`, `mdedit-core` `ai.rs` and `prefs.rs`, `args.rs`, `tests/shots.sh` | 2 |
 | 4b | The window made usable for it (10, A1 to A3, A5, A7, A8): the source by default and the offer of a group's notes; TAKE FROM and THE SOURCE by keyboard; Stop and the characters back; THE FILES on its own row where five tasks leave it no room; the words | the same files; `app/library.rs` for the group's notes | 2 |
-| 5 | The review card, and its one-column form under 900 px (10, A6) | new `sort_ui.rs`, `sort_draw.rs`, `app/sort_review.rs`; `hunks_ui.rs` (display only); `app/input.rs`; shots | 3.5 |
+| 5 | The review card, with a new heading's row, its tick, its F2 rename and its mark on the right, and the card's one-column form under 900 px (10, A6) | new `sort_ui.rs`, `sort_draw.rs`, `app/sort_review.rs`; `hunks_ui.rs` (display only, and the marked lines); `app/input.rs`; shots | 4.5 |
 | 6 | The run, the write, the record, the report with its Undo (10, A4), "AI runs…"; the documents | `app/task.rs`, `app/sort_review.rs`, `overlays.rs`, `app/plan_write.rs`; DESIGN 100, STATE, DECISIONS, the release notes | 3.5 |
-| | **Total** | | **15** |
-| 7 | Later, if asked: "Put in…" on a part (another note, another heading) | `sort_ui.rs`, `app/sort_review.rs` | 1.5 |
-| 8 | Later, if asked: a new heading, as a split's title | shared `sort_into.rs`; `sort_ui.rs` | 1 |
+| | **Total** | | **17** |
+| 7 | Later, if asked: "Put in…" on a part (another note, another heading, another level) | `sort_ui.rs`, `app/sort_review.rs` | 1.5 |
 
 **Tests, each watched fail with its fix reverted.**
 
@@ -511,6 +625,20 @@ said 12 days; the usability review of section 10 added 3.
   kept. A removal leaves one blank line, not two. 3.5's proof fails on a text with one byte
   changed. 400 random answers, and random bytes, panic nowhere. The request holds no path. Too
   big falls to headings only, then refuses with both numbers.
+- **1, the headings.** Words with a line break, a tab, U+2028, a zero-width mark or a
+  right-to-left override come out as one plain line. `## x ##` loses its `#`s. Words of 500
+  letters, and of 500 three-byte letters, are cut at 80 characters and never inside one. Words
+  of marks only, an empty string, a number, a list and an object are no heading. Words with
+  `://`, `www.` or `@` are no heading. `[x](y)`, `![x](y)`, `<b>`, `*x*`, a backtick and `$x$`
+  are written escaped, and the line is still one heading with those words. The level: under a
+  heading with subsections, under one with none, under a level six, in a note with a title and
+  sections, with a title alone, with several top headings, with none, with a skipped level,
+  with underlined headings. "Sauces!", "sauce" and "SAUCES" match an existing "Sauces" and write
+  no heading; "Sauce pans" does not match. Two parts with one new heading write it once, a
+  third under another parent writes its own. A heading goes after the parts that go under its
+  parent itself. A heading none of whose parts is put in is not written. The fifty-first new
+  heading is dropped and counted. The proof fails when a heading line differs by one byte from
+  its words and level. Random strings as `heading` panic nowhere and never give two lines.
 - **2.** A `sort` record reads back. Undo puts every file back. A note changed since is kept and
   the rest goes back. The source changed since puts nothing back and says why. A run that died
   after two notes is undone. A build's reader that has no word for the kind lists it and does
@@ -526,7 +654,14 @@ said 12 days; the usability review of section 10 added 3.
   says so once.
 - **5.** A tick changes both the note's text and the source's. Nothing ticked offers no button.
   The right side takes no tick. F7 steps. Esc keeps the plan and the window's button reads
-  "Review the plan". The card fits 800 x 560, and at 520 px shows one column at a time.
+  "Review the plan". The card fits 800 x 560, and at 520 px shows one column at a time. A new
+  heading has a row of its own with its `#`s and its mark. Unticking it leaves its parts ticked
+  and moves them to the end of the section or the note; ticking it brings them back. A heading
+  whose parts are all unticked is not in the note's text. F2 renames it, the name passes check
+  10, and a name the note has puts the parts under that heading. The field takes a drag, a
+  triple click, the right-click menu in the app's words, and lets go on a lost focus.
+  "Untick the new headings" unticks every one. The heading's line, and no other, is marked on
+  the right.
 - **6.** A run writes the notes, then the source, and the record holds every original. A note that
   fails keeps its lines in the source. A file changed since refuses the whole run and leaves no
   record. A tab with unsaved changes refuses it. Originals over the cap refuse it. A tab that
@@ -536,15 +671,17 @@ said 12 days; the usability review of section 10 added 3.
 
 **Shots**, as section 4 names them. Phase 4: the eight `task-sort*`. Phase 4b: `task-sort-one`
 (opened on one note, the offer standing), `task-sort-keys` (the focus on TAKE FROM), and the six
-`*-520` shots of File them, which change (10, A5). Phase 5: the five `sort-review*` and
-`sort-review-520`. Phase 6: `sort-report`, `sort-report-failed`, and the three `runs-*sort*`,
-which draw the clock as every `runs*` shot does (STATE, known to be wrong).
+`*-520` shots of File them, which change (10, A5). Phase 5: the five `sort-review*`,
+`sort-review-520`, and the heading's four: `sort-review-heading-off`, `sort-review-rename`,
+`sort-review-rename-menu` and `sort-review-headings`. Phase 6: `sort-report`,
+`sort-report-failed`, and the three `runs-*sort*`, which draw the clock as every `runs*` shot does
+(STATE, known to be wrong).
 
 **Measured.** Phases 3 and 6: first frame and private memory on `fixtures/sample.rs`, before and
 after, release builds run in turn with `tools/compare-builds.py` (`docs/CODE.md`), and the exe
 size. Phase 5: the time of one tick on the card with a 200 KB note. Phase 1: the checks and the
-composer on a 200 KB source with 200 parts. If a figure moves outside the runs' ranges, the phase
-stops and says so.
+composer on a 200 KB source with 200 parts and 50 new headings. If a figure moves outside the
+runs' ranges, the phase stops and says so.
 
 ---
 
@@ -566,16 +703,26 @@ source of loose lines.
 **Overturned by.** The owner.
 **From.** `docs/ai-organize-plan.md` sections 2 and 3.10; issue #16; D-143.
 
-## D-293 · 2026-11-28 · A sort returns line ranges, a note's number and a heading's line, never text
+## D-293 · 2026-11-28 · A sort returns line ranges and a place, and may word one heading line, nothing else
 
-**Decision.** The answer is `parts`, each `from`, `to`, `note`, an optional `under`, a
-`confidence` and a `why`. The moved text is the source's own lines; the app adds blank lines and
-nothing else. The model writes no heading: with no fitting heading the lines go to the end of the
-note. Extends D-030 to this task. **Waiting.**
-**Why.** Nothing a model invents can then reach a note, and the program can prove each write.
-**Overturned by.** The owner asking for new headings; they would be one cleaned line, shown and
-renamed on the card, as a split's title.
-**From.** `docs/ai-organize-plan.md` 3.3, 3.5; D-030, D-089.
+**Decision.** The answer is `parts`, each `from`, `to`, `note`, an optional `under`, an optional
+`heading`, a `confidence` and a `why`. The moved text is the source's own lines. Where no heading
+of the note fits, the model may give the words of a new one, and that is all it may write: one
+line, at most 80 characters, controls and invisible marks out, every Markdown mark escaped, no
+address in it. The app, not the model, gives it its level (a sibling of the sections beside it,
+never above the note's title, never past six) and its place. Words that match a heading the note
+has, with case, punctuation, blanks and an English plural folded, write no heading: the part goes
+under the one that is there. Two parts with one new heading share it. On the card a new heading is
+a row of its own, marked as the AI's, ticked by the owner and renamed with F2; unticked, its parts
+stay and go to the end of the section or the note. Before each write the program proves that
+every added line is a line of the source or one of those heading lines. Extends D-030 to this
+task as the split's title extends it: a model's words reach a file only as one cleaned, shown,
+editable line. **Waiting.**
+**Why.** The owner, 2026-11-28: new headings in the first cut. One line that is seen and ticked
+keeps the rest of D-030: no body text of a note is ever the model's.
+**Overturned by.** The owner; or headings that prove wrong often enough to be noise.
+**From.** `docs/ai-organize-plan.md` 3.3 to 3.6; the owner's answer to its question 4; D-030,
+D-089.
 
 ## D-294 · 2026-11-28 · A sort sends the source whole and each note's outline, in one request, or refuses
 
@@ -594,7 +741,8 @@ D-151's, are the larger design and wait for a group that needs them.
 and the source loses only the parts whose note was written. Everything that can refuse the run is
 checked before the first write; a file changed since it was read refuses all of it (D-140's rule
 for every file at once). "Take the lines out" is the default of THE SOURCE; "Leave it whole" does
-not write the source. **Waiting.**
+not write the source. A new heading (D-293) has a tick of its own, which does not untick its
+parts, and is written only when a ticked part goes under it. **Waiting.**
 **Why.** A line must be in the source, in a note or in both, and never in neither, whatever fails.
 **Overturned by.** The owner preferring the source left whole by default.
 **From.** `docs/ai-organize-plan.md` 3.6, 3.7.
@@ -640,12 +788,17 @@ because the card is made of `hunks_ui`, which was never moved (D-081). No depend
 
 Only yours to answer. Each with what I would do.
 
-**The owner's answers, 2026-11-28.** Yes to 1, 3, 4, 5, 6, 7 and 8 as recommended: it goes in;
-the moved lines leave the source by default; no new heading in the first cut; one real run by
-hand in phase 6 on a copy of a real group; a group too big is refused with the numbers; THE FILES
-takes its own row at 520 px; B1 goes with this work, B2 and B4 next, B3 as its own piece. The
-name (2) is open: neither "Sort into notes" nor "Move parts" reads right to the owner, and
-alternatives are being weighed. The drafts of section 8 stay Waiting until the name is chosen.
+**The owner's answers, 2026-11-28.** Yes to 1, 3, 5, 6, 7 and 8 as recommended: it goes in; the
+moved lines leave the source by default; one real run by hand in phase 6 on a copy of a real
+group; a group too big is refused with the numbers; THE FILES takes its own row at 520 px; B1
+goes with this work, B2 and B4 next, B3 as its own piece. **Question 4 is yes, and in the first
+cut**, against what was recommended: the model may propose a new heading for a part when no
+heading of the note fits, and it is built with the main phases, not as a later one (3.3 to 3.6;
+the draft D-293). The name (2) is open: neither "Sort into notes" nor "Move parts" reads right to
+the owner, and alternatives are being weighed. The drafts of section 8 stay Waiting until the
+name is chosen. Questions 9 to 11 came from the headings, and are answered: a new heading
+comes ticked and unticking it keeps its parts (9); Turkish `-lar`/`-ler` join the key beside the
+English plural, in phase 1 (10); no switch for headings (11).
 
 1. **Does it go in?** The app is feature complete, and a feature goes in only on your word. *Yes,
    as scoped here: a user asked, the contract is the safe one, and most of it is already built.
@@ -659,9 +812,11 @@ alternatives are being weighed. The drafts of section 8 stay Waiting until the n
    default? *Take them out. It is what the issue asks, the removals are in the review, and the
    original is in the record. File them copies by default (D-209), so say if you want the same
    caution here.*
-4. **May the model name a new heading?** *Not in the first cut. With no fitting heading the lines
-   go to the end of the note, and no word of the model's reaches a file. Phase 8 adds it if you
-   miss it.*
+4. **May the model name a new heading?** Answered: yes, in the first cut. Where no heading of the
+   note fits, the model gives a new heading's words; the app cleans them to one plain line, gives
+   it its level and its place, and shows it as a row of its own that you tick, untick or rename
+   (3.3, checks 10 to 14, 3.6). *I had recommended waiting, so that no word of the model's
+   reached a file; what is built instead keeps that true of everything but those ticked lines.*
 5. **One real run before a release.** Nothing here has met a model. *One run by hand in phase 6,
    on a copy of a real group in a scratch library, with your connection: about one request of
    50 KB. Your tokens, so your yes.*
@@ -673,6 +828,18 @@ alternatives are being weighed. The drafts of section 8 stay Waiting until the n
    *B1 with this work: the Stop it needs is the same code, a quarter of a day more. B2 and B4
    next, one day. B3, the keyboard, as a piece of its own, two days. The rest when the window is
    next touched.*
+9. **A new heading's tick.** Does it come ticked, and what does unticking it do? *Ticked: you
+   asked for headings, and each is marked and one keystroke from gone. Unticking it keeps its
+   parts and puts them at the end of the section or the note, because they are your lines and
+   have ticks of their own. Say if a heading should rather come unticked, so that the AI's words
+   are always opted into, or if unticking it should untick its parts.*
+10. **Which headings count as the same.** The key folds case, punctuation, blanks, `ı` and `İ`,
+    and an English plural (a final `s` or `es`). *Enough for the first cut: a match it misses
+    comes as a NEW row, which you see. If your notes are mostly in Turkish, say so, and the
+    plural of that language (`-lar`, `-ler`) joins the key in phase 1 at no cost in days.*
+11. **A switch for it.** Should the window have a tick to ask for no new headings at all? *No.
+    "Untick the new headings" on the card does the same after the fact, and the window has
+    options enough. A switch is half a day if you want the model never to be asked.*
 
 ---
 
