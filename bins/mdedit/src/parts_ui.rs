@@ -198,8 +198,8 @@ impl Review {
 
     fn compose_note(&self, i: usize) -> Result<Option<NoteEdit>, ProofError> {
         // Both toolkit composers prove the result internally before returning it. Do not run
-        // the proofs a second time on a tick. Phase 6 will pass actual successful writes to
-        // compose_source (and recheck disk identity), rather than these preview successes.
+        // the proofs a second time on a tick. The writer composes the source from the receipts
+        // of the notes it actually wrote (and rechecks each file), not from these previews.
         #[cfg(test)]
         self.composed_notes.borrow_mut().push(i);
         self.plan.compose_note(i)

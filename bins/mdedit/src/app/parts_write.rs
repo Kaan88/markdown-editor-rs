@@ -225,13 +225,9 @@ impl App {
         let mut warnings = Vec::new();
         if !failed.is_empty() {
             warnings.push(format!(
-                "{} not written; {} kept in {}.",
+                "{} not written; the lines meant for {} stay in {}.",
                 crate::import_ui::count(failed.len(), "note", "notes"),
-                if failed.len() == 1 {
-                    "its parts were"
-                } else {
-                    "their parts were"
-                },
+                if failed.len() == 1 { "it" } else { "them" },
                 source.name,
             ));
         }
