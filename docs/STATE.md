@@ -1,7 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-28, after the releases of mdedit 1.6.2 and
-mdview 1.2.2.
+Rewritten, not appended to. Last rewritten 2026-11-28, with the AI task rename on `f/task-names`.
 
 ## Released
 
@@ -74,6 +73,9 @@ mdview 1.2.2.
 
 ## In hand
 
+- **AI task names, phase R** (D-299): on `f/task-names`, not on `main`. The four existing tasks
+  have their new labels and narrow forms. Settings, saved prompts and AI run records keep their
+  stored keys. The fifth task, File its parts, is not built.
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next

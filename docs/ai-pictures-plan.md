@@ -1,5 +1,7 @@
 # Pictures into notes, and the AI workflow over files: the plan
 
+Task names in this plan predate D-299 in `docs/DECISIONS.md`.
+
 Written 2026-11-24 on the branch `mock/ai-pictures`, from `main` at `03bf4ea` (mdedit 1.4.0).
 **Nothing in it is built.** It is a plan and eighteen drawings (`shots/mock/ai-pictures-*.png`,
 made by the throwaway `--mock` flag of this branch, section 5). It builds on

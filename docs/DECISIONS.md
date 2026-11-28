@@ -3134,3 +3134,21 @@ fields' new behaviour visible, the owner chose to port before releasing rather t
 goes), or the owner's look at the shots.
 **From.** The owner, 2026-11-28: "merge the prs for both apps and make another point release",
 "wait for shared prs", and the choice "Port, then release".
+
+## D-299 · 2026-11-28 · The five AI tasks are named for what happens to your files
+
+**Decision.** The task window's switch reads Write them up, File them, Cut into notes, Edit each
+and File its parts; in a narrow window Write up, File, Cut, Edit and File parts. They were Write
+notes, File them, Split them and Rewrite them, and the fifth is new (D-292), not part of phase R.
+This replaces those three names wherever an earlier entry uses them (D-140 to D-145, D-168 to
+D-170, D-200, D-205, D-226 to D-230 and D-242 to D-245 among them), and the sentences of D-143,
+D-170 and D-245 that say them on screen. Nothing else in those entries changes. The stored words
+stay: the code's `TaskKind`, `ai_task` in the settings, the `kind:` line of a saved prompt, and
+the kinds of the records. The new task's stored word will be `parts`. **Decided by the owner,
+2026-11-28.**
+**Why.** The owner chose them: each says what happens to the files; File them and File its parts
+are a pair, whole files and pieces of a note; "Cut" keeps the AI task apart from the command
+"Split into notes…", which needs no AI; "Edit each" says each file is changed where it is, after
+its review. Nothing saved breaks, because no stored word moves.
+**Overturned by.** The owner, by looking at the shots.
+**From.** The owner, 2026-11-28; `docs/ai-organize-plan.md` section 2 and phase R.

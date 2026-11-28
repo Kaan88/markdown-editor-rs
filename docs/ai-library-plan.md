@@ -1,5 +1,7 @@
 # The library and the AI: one plan
 
+Task names in this plan predate D-299 in `docs/DECISIONS.md`.
+
 Written 2026-11-21 for the owner to approve. "You" in this document is the owner. Nothing here is
 built except where it says so. It is the plan the rest of the library and AI work is built from,
 and it replaces, for everything not yet shipped, sections 4, 5, 6, 9 and 10 of

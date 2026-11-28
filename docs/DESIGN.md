@@ -3323,10 +3323,10 @@ Phase W of `docs/ai-library-plan.md` (5.6), on top of R2: the owner asked for "A
 that can file, split or **rewrite files in place** (D-074, D-076). The drawing is the mockup
 `ai-files`; the window takes files, not the open document, and opens none of them in a tab.
 
-**The window** (`task_ui.rs` state and numbers, `task_draw.rs` drawing, `app/task.rs` the three
-tasks). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write notes | File them |
-Split them | Rewrite them`), the 36 px instruction field, the saved prompts of the chosen kind
-(96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
+**The window** (`task_ui.rs` state and numbers, `task_draw.rs` drawing, `app/task.rs` the task
+window). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write them up |
+File them | Cut into notes | Edit each`, D-299), the 36 px instruction field, the saved prompts
+of the chosen kind (96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
 headings, and a footer with "Show what is sent" and the primary button. A review of a file
 (R2's list) is drawn over it as the front panel; keys, pointer, wheel and right click reach the
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
@@ -3347,10 +3347,10 @@ and finds the button and the field the same, pixel for pixel, and inside the car
 does for each task: **Text** (the editor's loader, no NUL, not lossy) is read and sent; **Picture**
 (the image paste's extensions) is never read — its name only is sent, and it is linked; **Other**
 (PDF, Word, archives, bytes that are not text) is never read. "File them" links an Other file by
-name, as the note pane can link any file; "Split them" and "Rewrite them" leave it out with its
+name, as the note pane can link any file; "Cut into notes" and "Edit each" leave it out with its
 reason on the row. A file already listed by a library file reads "already in the library",
-unticked, compared with `same_note`. A Rewrite run takes at most 20 files and 200 KB each; the
-reason says which and how much. What is left out is never counted, never sent and never written.
+unticked, compared with `same_note`. Edit each takes at most 20 files and 200 KB each by default;
+the reason says which and how much. What is left out is never counted, never sent and never written.
 
 **File them.** With a connection, the ticked files go in batches of 40, one request after the
 other, each a digest: name, size, date, first heading, first 1,200 bytes, 2 KB at most. The
@@ -3369,15 +3369,15 @@ read by `library_text` (a byte order mark kept, a file not UTF-8 refused and lef
 written by `library_put_text`.
 The plan face shows each file's title and `→` section, and "Add N to the library".
 
-**Split them.** Each file's plan card in turn (5.1–5.3, unchanged), opened from the file rather
+**Cut into notes.** Each file's plan card in turn (5.1–5.3, unchanged), opened from the file rather
 than a tab, its Recycle Bin box refused by `RECYCLE_ONE_DOCUMENT`, its AI offer the window's
 instruction when one is typed; Writing that plan closes the file's place and opens the next, in
 order. Escape closes the plan back to the window and leaves the file alone (its plan is not
 parked, because it is a step of the run).
 
-**Rewrite them.** One file at a time: the prompt is `core_ai::prompt` of the text and the
-instruction; the answer is fitted (`fit_end`), written in the file's own line endings
-(`with_eol`), and shown in R2's review over the whole file, titled "Rewrite <name>", through the
+**Edit each.** The button reads "Edit N files". One file at a time: the prompt is `core_ai::prompt`
+of the text and the instruction; the answer is fitted (`fit_end`), written in the file's own line
+endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit <name>", through the
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
 is started and each file's original is written into it before the file is** (`runs::start_rewrite`,
 `runs::rewrite_into`, D-076), so a crash between leaves the original where undo finds it. The
@@ -3389,9 +3389,10 @@ Discard leaves a file as it was and the run goes on with the next; Copy result c
 Escape keeps the review (R2), and the run waits. The run's record says `done` when the last file
 is applied or the window is closed; an empty record (nothing applied) is removed.
 
-**The AI is off.** The window still opens. File them "Make the plan" and writes without a
-request; Split them cuts at headings; Rewrite them is disabled, the footer says "The AI connection
-is off", and "Open AI settings" is beside Cancel. Nothing starts.
+**The AI is off.** The window still opens. Write them up makes notes here; File them makes a plan
+and writes without a request; Cut into notes cuts at headings. Only Edit each needs the AI:
+its disabled button reads "Edit each needs AI", even when the footer has no room for the
+explanation. "Open AI settings" is beside Cancel.
 
 **Show what is sent** (`task_request_text`) is the literal text of every request the window would
 send: the system text and prompt per batch, per file, or per split outline; with the AI off it
@@ -3408,18 +3409,18 @@ waits for a second request; unticked files are not sent; a new group is made in 
 chosen; no group means nothing is written; with the AI off the plan is composed and links written,
 a PDF among them linked by name; a rewrite is reviewed then written in place, the record holding
 the original, and `runs::undo` puts it back; a file changed since the answer is not written, says
-why, and leaves no record; the second file waits for the first review; Split opens a plan on the
-file and no tab; Show what is sent is a read-only tab and parks the window; Rewrite with the AI
-off opens Settings; Escape stops the request and a second closes. Each was reverted and watched
+why, and leaves no record; the second file waits for the first review; Cut into notes opens a
+plan on the file and no tab; Show what is sent is a read-only tab and parks the window; Edit each
+with the AI off opens Settings; Escape stops the request and a second closes. Each was reverted and watched
 fail (the record test in `mdshared-app`, the rest here).
 
 **Shots** (`tests/shots.sh`, both themes unless said): `task-files` (File them, a text, a picture
 and a PDF with its reason), `task-files-plan` (the plan face, `PLACED` and `NOT PLACED`),
-`task-files-off` (AI off: "no request", Make the plan), `task-other` (Rewrite them: the picture
-and PDF left out, in place), `task-review` (R2's review over `pasta.md`, the note that Apply
-writes in place), and `task-sent` (light: the read-only request tab). `--task-demo
-files|files-plan|files-off|files-other|review|sent` builds them from `fixtures/task-demo/`, with
-no engine and nothing sent.
+`task-files-off` (AI off: "no request", Make the plan), `task-other` (Edit each: the picture
+and PDF left out, in place), `task-edit-off` and `task-edit-off-520` (Edit each with the AI off),
+`task-review` (R2's review over `pasta.md`, the note that Apply writes in place), and `task-sent`
+(light: the read-only request tab). `--task-demo files|files-plan|files-off|files-other|
+files-other-off|review|sent` builds them from `fixtures/task-demo/`, with no engine and nothing sent.
 
 **Budgets.** Nothing here is on the launch path: `task_ui`, `task_draw` and `app/task.rs` are
 reached from the command and the drop alone, the window reads files only then, and it adds no
@@ -3502,7 +3503,7 @@ Settings is open, so Settings opened from the window takes every key and click a
 connection, its name and the limits again. `Focus::None` is the window with no field: Esc leaves a
 field with words in it, then a window that `holds_setup` says `esc_warning` once and the next Esc
 closes. `TaskScreen::notice` is what `task_say` puts in the window (a toast only with the window
-closed), drawn as the bar over the list's foot before Write notes' own notice; a key or a click
+closed), drawn as the bar over the list's foot before the Write them up notice; a key or a click
 clears it. A rewrite's review has Back (`task_review_back`); a split plan closed unwritten leaves
 the file ticked. The last task closed is the pref `ai_task`. `card` grows from 880 × 704 to 1240 ×
 1000 with the window. On the plan face `rows` puts what no request took under `ListRow::NotSent`
@@ -3616,7 +3617,7 @@ file the same way (`open_note`), so a filed PDF goes to its program, not into a 
 
 **File them never files a picture** (D-204): a picture in the task window is unticked with the
 reason "not filed: a picture is not a note of its own", under the header "PICTURES · NOT FILED".
-Pictures are the work of V1 to V6 (Write notes).
+Pictures are the work of V1 to V6 (Write them up).
 
 **A run of File them leaves a record** (`runs::Kind::Links`, shared `50e3401`): the group file's
 text before the run, the lines added, and the group's own creation when the run made it
@@ -3636,7 +3637,7 @@ every note under it** (`library_pane::notes_under`): the rows of the library mad
 nothing folded, every note row deeper than it until the next row at its depth, each file once,
 missing ones left out; so a folded section takes what it holds.
 
-The line opens the window (`task_from_library`) on those notes, **on Rewrite them**, and the
+The line opens the window (`task_from_library`) on those notes, **on Edit each**, and the
 header says where they came from instead of its usual first sentence: "The 4 notes of Recipes ›
 Pasta, from the Notes pane." (`LibraryPane::came_from`; a note: "Taxes, a note of Personal, from
 the Notes pane."). The sentence is dropped once another file is added. Rows can be unticked there;
@@ -3644,18 +3645,18 @@ there is no selecting in the pane (multi-select, MS, is later, D-208).
 
 **"AI task…" takes the keyboard's row** (`library_keyboard_row`): while the pane has the
 keyboard, the command works on the row the cursor is on, as its menu line would; otherwise it
-opens the window empty on File them. Nothing in the shared tree changed.
+opens the window empty on the last task used (File them the first time).
 
 Shots: `library-ai-menu` (a section's menu, the line at its head) and `task-from` (the window
 opened from a section), both themes. Tests: `app/library_ai_tests.rs`.
 
 **After Fable's review of the milestone.** The notes the line opens the window on take part in
-Rewrite them and Split them: `already` (the library lists the file) keeps a file out of File
+Edit each and Cut into notes: `already` (the library lists the file) keeps a file out of File
 them only. A press on AI edit or the main menu (`Hit::Bar(AiEdit | More)`) no longer takes the
 keyboard from the pane, so "AI task…" chosen there with the mouse takes the pane's row; with
 the keyboard on a row with no note under it, "AI task…" opens the window empty. A window parked
 by "Show what is sent" comes back as it was when the line is used, and says so; the notes are
-not put into it. "AI task on this file…" on a note the library lists starts on Rewrite them.
+not put into it. "AI task on this file…" on a note the library lists starts on Edit each.
 
 ## 87. After a run: what opens, and the task window's settings (2026-11-25, phase O)
 
@@ -3671,7 +3672,7 @@ does now:**
   still loading a `.md` or `.markdown` file counts as previewable by its name).
 - **A split** opens its first note (`open_after_run(path, false)`) as well as putting the Notes
   pane on it; the preview follows the tab if it was showing and is not turned on.
-- **Rewrite them**: after Apply, `check_changed` re-reads a tab that holds the file, so it and a
+- **Edit each**: after Apply, `check_changed` re-reads a tab that holds the file, so it and a
   preview following it show the new text at once; a tab with unsaved changes is told instead.
 - **File them** opens nothing (the files were not changed): the Notes pane shows, unfolded to the
   group's section, its cursor on the first line the run added (`library_show_link`).
@@ -3690,7 +3691,7 @@ was counted with, so its reason says the figure ("only 3 files a run", "12 KB of
 
 **After Fable's review of the milestone.** A note still loading takes the preview mode Settings ›
 Editor chose (`chrome::preview_mode`), since the button's mode needs the text; the preview is
-asked for only when the note came to the front. Split them over several files in the task
+asked for only when the note came to the front. Cut into notes over several files in the task
 window opens the first run's note only (asked at the start of `plan_write`, before the window
 marks the file done). A window brought back after "Largest rewrite" changed reads again the text
 files it kept without their text (`task_read_again`). The Add menu lists only as many tabs as
@@ -3754,9 +3755,9 @@ the keyboard from the Notes pane again (the review of the milestone had let the 
 so the menu's other commands, and the typing after them, went to the pane): the press remembers
 the pane's row (`LibraryPane::menu_row`), "AI task…" chosen from that menu works on it, and
 any other choice, a press outside the menu or Escape forgets it. The task window keeps the size
-it is drawn at (`s.win`), so its menus are placed in the window as it is after a resize. Split
-them opens only its first run's note by a mark of the window's own (`split_opened`), not by its
-files done, which Rewrite them in the same window marks too.
+it is drawn at (`s.win`), so its menus are placed in the window as it is after a resize. Cut
+into notes opens only its first run's note by a mark of the window's own (`split_opened`), not by
+its files done, which Edit each in the same window marks too.
 
 ## 89. File them moves the files in (2026-11-25, phase C2)
 
@@ -3795,10 +3796,12 @@ path with no `..` whose copy is inside the reach.
 **Fable's second review of C1, the nits.** A file that stays after all hands the pictures it was
 to write to another file of the run that shows them; the link passes run until a chain of any
 length settles (at most one more than the files); the row an AI edit or main menu click
-remembered lives in that menu (`Popup::library_row`) and dies with it; a new Split them run opens
-its first note however many the window ran before.
+remembered lives in that menu (`Popup::library_row`) and dies with it; a new Cut into notes run
+opens its first note however many the window ran before.
 
-In a narrow window the task switch drops "them" ("File · Split · Rewrite") and THE FILES reads "Link · Copy · Move" when its shorter words do not fit, so its three segments are never cut.
+In a narrow window the task switch reads "Write up · File · Cut · Edit". On File them it
+reserves room for THE FILES beside it, which reads "Link · Copy · Move" when longer labels do
+not fit, so its three segments are never cut.
 
 **Fable's review of C2.** The files settle before their pictures: a picture goes only when every
 file of the run that shows it goes (`Remove::shown_by`), and `move_out` keeps one whose file the
@@ -3882,7 +3885,7 @@ Tests: `resize.rs` (33), `pictures.rs` (5), `proto.rs` (+1), `api/tests.rs` (+3)
 this PC), `ai.rs` (+1), `ai_tests.rs` (+1). Each was checked to fail with its fix reverted. No
 picture has been sent to a real provider by the engine. V0 sent one through Claude Code by hand.
 
-## 91. Write notes: the answers and the composer (2026-11-25, phase V2)
+## 91. Write them up: the answers and the composer (2026-11-25, phase V2)
 
 `mdedit-core/src/notes_ai.rs`, the core of the pictures task (plan section 8). Nothing of it is
 reached from the window yet (V3).
@@ -3927,10 +3930,10 @@ copy after what it shows (the note rule) or after the original. `numbered` gives
 taken name; whether a name is taken, and whether the same bytes are there already, is the
 writer's (V5).
 
-## 92. Write notes in the task window (2026-11-25, phase V3)
+## 92. Write them up in the task window (2026-11-25, phase V3)
 
 `notes_task.rs` (state, pure), `app/notes_run.rs` (the window's part), `app/notes_demo.rs`
-(`--task-demo notes…`). Write notes is the first of the window's four tasks.
+(`--task-demo notes…`). Write them up is the first of the window's four tasks.
 
 **Measuring.** A picture added to the window is measured at once by the engine's `prepare`
 (nothing sent anywhere): its row says what goes ("sent smaller: 1568 × 1176 · 373 KB") and
@@ -3956,24 +3959,24 @@ offered only when `can_go_on` (a picture or a text file left); with no look and 
 is sent. A note is made only of a picture that was looked at. A notice bar over the list's foot
 says which. The plan card counts `answers` apart from `failures`.
 
-**Pasting.** Ctrl+V on Write notes with no text on the clipboard adds its picture, saved as
+**Pasting.** Ctrl+V on Write them up with no text on the clipboard adds its picture, saved as
 `%TEMP%\mdedit-pasted\Screenshot <ms>.png`; the window's pasted files go when it closes, and any
 older than a day when a picture is pasted (D-227).
 
 ## 93. "What is sent" as a card (2026-11-25, plan section 13)
 
-`sent_card.rs`, `sent_card_draw.rs`, `app/sent_card.rs`. On Write notes, "Show what is sent"
+`sent_card.rs`, `sent_card_draw.rs`, `app/sent_card.rs`. On Write them up, "Show what is sent"
 opens a card over the window (the other tasks keep the text tab): a tab per request, "Look 1 of
 2" … "Arrange", or arrows past four. A look tab lists its pictures as they are sent (thumbnail,
 format, pixels, bytes, what was done, size on disk), read from the window's files at each draw,
 then the request's text word for word, selectable (drag, Shift+click, Ctrl+A, Ctrl+C; nothing
 selected copies all). The arrange tab says no picture is in it and gives its text with the
 group's sections. "Open the text in a tab" does what the old button did. With the AI off the
-card is a short one saying nothing is sent. The first window of Write notes with a picture and
+card is a short one saying nothing is sent. The first Write them up window with a picture and
 the AI on says once, in a band above the button: "A picture is sent whole: everything visible in
 it, a password or a face included." (pref `ai_pictures_told`, D-229).
 
-## 94. The plan card of Write notes (2026-11-25, phase V4)
+## 94. The Write them up plan card (2026-11-25, phase V4)
 
 `notes_plan_ui.rs` (state, edits, the read view), `notes_plan_draw.rs`, `app/notes_plan.rs`.
 When the plan is read, a card replaces the task window: on the left the group, its sections, the
@@ -3989,7 +3992,7 @@ picture sent; the plan before it is kept until the answer is read, and given bac
 is stopped), and "Write N notes". The plan lives in its window: Cancel on a window that keeps one
 says once that closing throws it away (D-228).
 
-## 95. Write notes writes the notes (2026-11-25, phase V5)
+## 95. How Write them up writes the notes (2026-11-25, phase V5)
 
 `app/notes_write.rs` (the window's part), `mdedit-core/src/notes_write.rs` (the names, the
 copies' list, `compose_at`), and shared `runs.rs`'s `Kind::Notes` (`f/move-in` `ac9fde1`).
