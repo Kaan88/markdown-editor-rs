@@ -27,6 +27,8 @@ const TEXT_DX: f32 = 128.0;
 const TEXT_SIZE: f32 = 13.0;
 /// Room kept at the right for the scrollbar.
 const RIGHT_PAD: f32 = 22.0;
+const AI_LABEL_W: f32 = 100.0;
+pub const AI_LABEL: &str = "the AI's words";
 const TOP_PAD: f32 = 4.0;
 const BOTTOM_PAD: f32 = 12.0;
 /// The most characters measured at once when a line is wrapped, so a line of 200 KB is not
@@ -70,6 +72,8 @@ pub enum Item {
         rows: Vec<Range<usize>>,
         /// The words that changed, a byte range of `text`.
         intra: Option<Range<usize>>,
+        /// The composer, not the comparison, knows which new lines came from the AI.
+        marked: bool,
     },
 }
 
@@ -182,7 +186,17 @@ fn expand(text: &str, range: Option<Range<usize>>) -> (String, Option<Range<usiz
 
 impl Layout {
     /// The list of `h` for a text column `text_w` wide.
+    #[cfg(test)]
     pub fn build(h: &Hunks, text_w: f32, measure: &mut dyn FnMut(&str) -> f32) -> Layout {
+        Self::build_marked(h, text_w, &[], measure)
+    }
+
+    fn build_marked(
+        h: &Hunks,
+        text_w: f32,
+        marked: &[usize],
+        measure: &mut dyn FnMut(&str) -> f32,
+    ) -> Layout {
         let mut lay = Layout {
             tops: vec![0.0; h.len()],
             ends: vec![0.0; h.len()],
@@ -207,7 +221,8 @@ impl Layout {
                     let mut push = |lay: &mut Layout, y: &mut f32, i: usize| {
                         let (t, o, nw) = line(i);
                         let (text, _) = expand(&t, None);
-                        let rows = wrap(&text, text_w, measure);
+                        let marked = marked.binary_search(&nw).is_ok();
+                        let rows = wrap(&text, marked_width(text_w, marked), measure);
                         let r = rows.len();
                         put(
                             lay,
@@ -220,6 +235,7 @@ impl Layout {
                                 text,
                                 rows,
                                 intra: None,
+                                marked,
                             },
                             r,
                             LINE_H,
@@ -229,15 +245,25 @@ impl Layout {
                         for i in 0..lead {
                             push(&mut lay, &mut y, i);
                         }
-                        put(
-                            &mut lay,
-                            &mut y,
-                            Item::Fold {
-                                lines: len - lead - tail,
-                            },
-                            1,
-                            LINE_H,
-                        );
+                        // With two identical lines, the diff can pair the new heading with an
+                        // old line. Never fold a composer-marked line out of sight.
+                        let mut start = lead;
+                        let before_fold = b.start + lead;
+                        let end_fold = b.end - tail;
+                        let a = marked.partition_point(|&n| n <= before_fold);
+                        let z = marked.partition_point(|&n| n <= end_fold);
+                        let fold = |lay: &mut Layout, y: &mut f32, lines| {
+                            if lines > 0 {
+                                put(lay, y, Item::Fold { lines }, 1, LINE_H);
+                            }
+                        };
+                        for &n in &marked[a..z] {
+                            let i = n - b.start - 1;
+                            fold(&mut lay, &mut y, i - start);
+                            push(&mut lay, &mut y, i);
+                            start = i + 1;
+                        }
+                        fold(&mut lay, &mut y, len - tail - start);
                         for i in len - tail..len {
                             push(&mut lay, &mut y, i);
                         }
@@ -264,13 +290,15 @@ impl Layout {
                             text,
                             rows,
                             intra,
+                            marked: false,
                         };
                         put(&mut lay, &mut y, item, r, LINE_H);
                     }
                     for (j, l) in c.b.clone().enumerate() {
                         let intra = h.intra(*i, j).map(|(_, b)| b);
                         let (text, intra) = expand(&h.new_line(l), intra);
-                        let rows = wrap(&text, text_w, measure);
+                        let marked = marked.binary_search(&(l + 1)).is_ok();
+                        let rows = wrap(&text, marked_width(text_w, marked), measure);
                         let r = rows.len();
                         let item = Item::Line {
                             change: Some(*i),
@@ -280,6 +308,7 @@ impl Layout {
                             text,
                             rows,
                             intra,
+                            marked,
                         };
                         put(&mut lay, &mut y, item, r, LINE_H);
                     }
@@ -294,6 +323,14 @@ impl Layout {
     /// The index of the first item that ends below `y`.
     fn first_at(&self, y: f32) -> usize {
         self.items.partition_point(|p| p.y + p.h <= y)
+    }
+}
+
+fn marked_width(width: f32, marked: bool) -> f32 {
+    if marked {
+        (width - AI_LABEL_W).max(40.0)
+    } else {
+        width
     }
 }
 
@@ -344,6 +381,7 @@ pub struct ListState {
     go_to: Option<usize>,
     layout: Option<Layout>,
     key: (u32, u32, u64),
+    marked: Vec<usize>,
 }
 
 impl ListState {
@@ -421,16 +459,51 @@ pub fn draw(
     hover: Option<Hit>,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
+    draw_list(p, pal, h, st, area, hover, hits, None);
+}
+
+/// The filing review's display-only list. `marked` is sorted, unique, one-based new-text line
+/// numbers from the composer. No part tick or action on a part is possible in this list.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_display(
+    p: &mut Painter,
+    pal: &Palette,
+    h: &Hunks,
+    st: &mut ListState,
+    area: Rect,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+    marked: &[usize],
+) {
+    draw_list(p, pal, h, st, area, hover, hits, Some(marked));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_list(
+    p: &mut Painter,
+    pal: &Palette,
+    h: &Hunks,
+    st: &mut ListState,
+    area: Rect,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+    display: Option<&[usize]>,
+) {
     #[cfg(test)]
     NOTES.with(|n| n.borrow_mut().clear());
     let text_w = (area.w - TEXT_DX - RIGHT_PAD).max(40.0);
     // The width, the scale, and which comparison: the face and size measured are fixed, but a
     // list made from another `Hunks` (even one of the same size) must never be indexed by it.
     let key = ((text_w * 10.0) as u32, (p.px() * 1000.0) as u32, h.stamp());
-    if st.layout.is_none() || st.key != key {
-        let lay = Layout::build(h, text_w, &mut |s| p.measure(Face::Ui, TEXT_SIZE, s));
+    let marked = display.unwrap_or_default();
+    if st.layout.is_none() || st.key != key || st.marked != marked {
+        let lay = Layout::build_marked(h, text_w, marked, &mut |s| {
+            p.measure(Face::Ui, TEXT_SIZE, s)
+        });
         st.layout = Some(lay);
         st.key = key;
+        st.marked.clear();
+        st.marked.extend_from_slice(marked);
     }
     let Some(lay) = st.layout.as_ref() else {
         return;
@@ -486,7 +559,7 @@ pub fn draw(
             }
             Item::Head { change } => {
                 let i = *change;
-                let on = h.is_ticked(i);
+                let on = display.is_some() || h.is_ticked(i);
                 let cur = i == current;
                 let bg = if cur {
                     mix(pal.popup, pal.accent, 0.13)
@@ -495,11 +568,17 @@ pub fn draw(
                 };
                 p.fill(row, bg);
                 let bx = Rect::new(area.x + 18.0, row.cy() - TICK / 2.0, TICK, TICK);
-                draw_tick(p, pal, bx, Tick::new(on));
-                let hb = Rect::new(bx.x - 6.0, row.y, TICK + 12.0, row.h);
-                tick_hits.push((Hit::Tick(i), clip_to(hb, area)));
+                if display.is_none() {
+                    draw_tick(p, pal, bx, Tick::new(on));
+                    let hb = Rect::new(bx.x - 6.0, row.y, TICK + 12.0, row.h);
+                    tick_hits.push((Hit::Tick(i), clip_to(hb, area)));
+                }
                 let Some(c) = h.change(i) else { continue };
-                let mut x = bx.right() + 12.0;
+                let mut x = if display.is_some() {
+                    bx.x
+                } else {
+                    bx.right() + 12.0
+                };
                 let label = format!("Change {}", i + 1);
                 x += p.text(Face::Semibold, 12.5, x, row.cy(), &label, pal.text, 200.0) + 12.0;
                 let lines = if c.a.is_empty() {
@@ -532,7 +611,7 @@ pub fn draw(
                         80.0,
                     );
                 }
-                let note = header_note(on, cur);
+                let note = display.is_none().then(|| header_note(on, cur)).flatten();
                 #[cfg(test)]
                 NOTES.with(|n| n.borrow_mut().push((i, note)));
                 if let Some(note) = note {
@@ -554,8 +633,9 @@ pub fn draw(
                 text,
                 rows,
                 intra,
+                marked,
             } => {
-                let taken = change.is_none_or(|c| h.is_ticked(c));
+                let taken = display.is_some() || change.is_none_or(|c| h.is_ticked(c));
                 let (bg, mark_c, mark) = match kind {
                     Kind::Same => (None, pal.text, ""),
                     Kind::Removed => (Some(minus_bg), minus, "−"),
@@ -593,6 +673,8 @@ pub fn draw(
                     pal.muted
                 };
                 let width = area.right() - text_x - RIGHT_PAD + 10.0;
+                let old_text_clip = marked
+                    .then(|| p.clip(Rect::new(text_x, row.y, marked_width(text_w, true), row.h)));
                 for (k, r) in rows.iter().enumerate() {
                     let ry = y + k as f32 * LINE_H;
                     if ry + LINE_H < area.y || ry > area.bottom() {
@@ -630,6 +712,18 @@ pub fn draw(
                         part,
                         fg,
                         width + 200.0,
+                    );
+                }
+                if let Some(clip) = old_text_clip {
+                    p.restore(clip);
+                    p.fill(Rect::new(row.right() - 14.0, row.y, 3.0, row.h), pal.accent);
+                    p.text_right(
+                        Face::Semibold,
+                        11.5,
+                        row.right() - RIGHT_PAD,
+                        cy,
+                        AI_LABEL,
+                        pal.accent,
                     );
                 }
             }
@@ -871,5 +965,25 @@ Z
         );
         assert_eq!(header_note(true, true), Some("Space ticks or unticks"));
         assert_eq!(header_note(true, false), None);
+    }
+
+    #[test]
+    fn a_marked_line_is_not_folded_even_if_diff_matched_identical_text() {
+        let text: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let h = Hunks::new(&text, &text);
+        let layout = Layout::build_marked(&h, 300.0, &[6, 14], &mut m);
+        let marks: Vec<_> = layout
+            .items
+            .iter()
+            .filter_map(|p| match &p.item {
+                Item::Line {
+                    new: Some(i),
+                    marked: true,
+                    ..
+                } => Some(*i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks, [6, 14]);
     }
 }

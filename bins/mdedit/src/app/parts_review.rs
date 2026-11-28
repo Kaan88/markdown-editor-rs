@@ -1,0 +1,491 @@
+//! The modal File its parts review and the routes from the app's window loop.
+
+use super::*;
+use crate::hunks_ui;
+use crate::keys::{Key, KeyName};
+use crate::parts_ui::{self, Bar, FileId, Files, Hit, Review, RowId};
+use mdshared_app::parts::Plan;
+use mdshared_ui::scroll::offset_for_thumb;
+use mdshared_ui::textfield::{FieldOutcome, Preedit};
+
+impl App {
+    /// Phase 4 calls this when a checked answer is ready. `files` is the exact source and
+    /// destination snapshots used to parse it, in the same order.
+    pub(super) fn parts_open_review(&mut self, plan: Plan, files: Files) {
+        let owner = self.task.as_ref().map(|s| s.id);
+        let mut next = Review::new(plan, files, owner);
+        // Replacing the answer while a card is on screen must invalidate its painted hits
+        // even if no event has advanced the old card since it opened.
+        next.tick = self.parts_review.as_ref().map_or(0, |c| c.tick);
+        self.parts_review = Some(Box::new(next));
+        self.parts_reopen_review();
+    }
+
+    fn parts_review_owned(&self) -> Option<&Review> {
+        let owner = self.task.as_ref().map(|s| s.id);
+        self.parts_review.as_deref().filter(|c| c.owner == owner)
+    }
+
+    pub(super) fn parts_review_open(&self) -> bool {
+        self.ui.settings.is_none() && self.parts_review_owned().is_some_and(|c| c.shown)
+    }
+
+    /// A parked result takes "Review the plan" on its owning task's primary button.
+    pub(super) fn parts_review_label(&self) -> Option<&'static str> {
+        self.parts_review_owned()
+            .filter(|c| !c.shown)
+            .map(|_| "Review the plan")
+    }
+
+    /// Called by the task's "Review the plan" button. Does not recreate the plan or its ticks.
+    pub(super) fn parts_reopen_review(&mut self) -> bool {
+        if self.parts_review_owned().is_none() {
+            return false;
+        }
+        if let Some(c) = self.parts_review.as_mut() {
+            c.shown = true;
+            c.let_go();
+        }
+        self.ui.popup = None;
+        self.hide_tip();
+        self.set_cursor(CursorIcon::Default);
+        self.caret_reset();
+        self.redraw();
+        true
+    }
+
+    fn parts_back(&mut self) {
+        if let Some(c) = self.parts_review.as_mut() {
+            c.shown = false;
+            c.cancel_rename();
+            c.let_go();
+        }
+        if let Some(label) = self.parts_review_label() {
+            self.task_say(&format!("The plan is kept: {label} opens it again."));
+        }
+        self.set_cursor(CursorIcon::Default);
+        self.redraw();
+    }
+
+    pub(super) fn parts_drop_review(&mut self) {
+        self.parts_review = None;
+        self.set_cursor(CursorIcon::Default);
+        self.redraw();
+    }
+
+    /// Phase 6 replaces this with preflight + writes. This phase closes the card, writes nothing.
+    fn parts_apply(&mut self) {
+        self.parts_drop_review();
+    }
+
+    fn parts_bump(&mut self) {
+        if let Some(c) = self.parts_review.as_mut() {
+            c.tick = c.tick.wrapping_add(1);
+        }
+        self.redraw();
+    }
+
+    fn parts_field_changed(&mut self, outcome: FieldOutcome) -> bool {
+        if outcome.redraw() {
+            if outcome == FieldOutcome::Edited
+                && let Some(c) = self.parts_review.as_mut()
+            {
+                c.notice = None;
+            }
+            self.caret_reset();
+            self.parts_bump();
+        }
+        outcome.taken()
+    }
+
+    pub(super) fn parts_rename_deadline(&self) -> Option<Instant> {
+        let edit = self
+            .parts_review_owned()
+            .filter(|c| c.shown)?
+            .rename
+            .as_ref()?;
+        edit.input.deadline()
+    }
+
+    pub(super) fn parts_rename_tick(&mut self, now: Instant) {
+        if let Some(edit) = self.parts_review.as_mut().and_then(|c| c.rename.as_mut())
+            && let Some(area) = edit.area
+        {
+            let out = edit.input.tick(&mut edit.field, &mut self.gfx, area, now);
+            self.parts_field_changed(out);
+        }
+    }
+
+    pub(super) fn parts_rename_area(&self) -> Option<Rect> {
+        self.parts_review_owned()
+            .filter(|c| c.shown)?
+            .rename
+            .as_ref()?
+            .area
+            .map(|a| a.text().area)
+    }
+
+    pub(super) fn parts_preedit(&mut self, p: Option<Preedit>) -> bool {
+        let out = self
+            .parts_review
+            .as_mut()
+            .and_then(|c| c.rename.as_mut())
+            .map_or(FieldOutcome::Unused, |e| e.input.preedit(&mut e.field, p));
+        self.parts_field_changed(out);
+        out.redraw()
+    }
+
+    pub(super) fn parts_text(&mut self, text: &str) {
+        if let Some(e) = self.parts_review.as_mut().and_then(|c| c.rename.as_mut()) {
+            let out = e.input.text(&mut e.field, text);
+            self.parts_field_changed(out);
+        }
+    }
+
+    pub(super) fn parts_key(&mut self, key: Key, typed: Option<&str>) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let name = match key {
+            Key::Name(name) => name,
+            Key::Menu if c.rename.is_some() => {
+                if let Some(e) = c.rename.as_mut()
+                    && let Some(area) = e.area
+                    && !e.input.menu_open()
+                {
+                    let out = e.input.key(
+                        &mut e.field,
+                        &mut self.gfx,
+                        area,
+                        &KeyName::F(10),
+                        Mods {
+                            shift: true,
+                            ..Mods::default()
+                        },
+                        None,
+                    );
+                    self.parts_field_changed(out);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Some(e) = c.rename.as_mut() {
+            if let Some(area) = e.area {
+                let out = e
+                    .input
+                    .key(&mut e.field, &mut self.gfx, area, &name, self.mods, typed);
+                if out.taken() {
+                    self.parts_field_changed(out);
+                    return;
+                }
+            }
+            match name {
+                KeyName::Enter => c.commit_rename(),
+                KeyName::Escape => c.cancel_rename(),
+                _ => return,
+            }
+            self.parts_bump();
+            return;
+        }
+        if self.mods.ctrl || self.mods.alt || self.mods.control {
+            return;
+        }
+        match name {
+            KeyName::Escape => self.parts_back(),
+            KeyName::Enter if c.apply_label().is_some() => self.parts_apply(),
+            KeyName::Up | KeyName::Down if !c.narrow || !c.changes => {
+                c.move_row(name == KeyName::Up)
+            }
+            KeyName::Space if !c.narrow || !c.changes => c.toggle(c.selected),
+            KeyName::F(2) if !c.narrow || !c.changes => {
+                if let RowId::Heading(i) = c.selected {
+                    c.start_rename(i);
+                    self.caret_reset();
+                }
+            }
+            KeyName::F(7) => c.step(self.mods.shift),
+            KeyName::Left | KeyName::Backspace if c.narrow && c.changes => c.changes = false,
+            KeyName::Right if c.narrow => c.changes = true,
+            _ => return,
+        }
+        self.parts_bump();
+    }
+
+    pub(super) fn parts_pointer(&mut self, x: f32, y: f32) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let at = (x, y);
+        let mut cursor = CursorIcon::Default;
+        if let Some(e) = &mut c.rename
+            && let Some(area) = e.area
+        {
+            let out = e
+                .input
+                .pointer_move(&mut e.field, &mut self.gfx, area, at, Instant::now());
+            if let Some(next) = e.input.cursor_at(area, at) {
+                cursor = next.icon();
+            }
+            if out.taken() {
+                self.set_cursor(cursor);
+                self.parts_field_changed(out);
+                return;
+            }
+        }
+        let hit = c.hit(at);
+        let changed = hit != c.hover || c.grab.is_some();
+        c.hover = hit;
+        if let Some((bar, grab)) = c.grab {
+            scroll_to(c, bar, y - grab);
+        } else if matches!(
+            hit,
+            Some(Hit::UntickHeadings | Hit::Changes | Hit::Parts | Hit::Rename(_))
+        ) {
+            cursor = CursorIcon::Pointer;
+        }
+        self.set_cursor(cursor);
+        if changed {
+            self.parts_bump();
+        }
+    }
+
+    pub(super) fn parts_press(&mut self, button: MouseButton) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let at = self.ui.mouse;
+        if let Some(e) = &mut c.rename {
+            let now = Instant::now();
+            let out = match (button, e.area) {
+                (MouseButton::Left, Some(area)) => {
+                    e.input
+                        .press(&mut e.field, &mut self.gfx, area, at, self.mods, now)
+                }
+                (MouseButton::Right, Some(area)) => {
+                    e.input
+                        .secondary_press(&mut e.field, &mut self.gfx, area, at, now)
+                }
+                _ => e.input.other_press(at),
+            };
+            if out.taken() {
+                self.parts_field_changed(out);
+                return;
+            }
+        }
+        if button != MouseButton::Left {
+            return;
+        }
+        let hit = c.hit(at);
+        c.pressed = hit;
+        let bar = match hit {
+            Some(Hit::ListBar) => Some(Bar::List),
+            Some(Hit::Diff(hunks_ui::Hit::Track)) => Some(Bar::Diff),
+            _ => None,
+        };
+        if let Some(bar) = bar
+            && let Some((_, thumb)) = bar_of(c, bar)
+        {
+            let grab = if thumb.contains(at.0, at.1) {
+                at.1 - thumb.y
+            } else {
+                thumb.h / 2.0
+            };
+            c.grab = Some((bar, grab));
+            scroll_to(c, bar, at.1 - grab);
+        }
+        self.parts_bump();
+    }
+
+    pub(super) fn parts_release(&mut self) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let at = self.ui.mouse;
+        if let Some(e) = &mut c.rename
+            && let Some(area) = e.area
+        {
+            let out = e
+                .input
+                .release(&mut e.field, &mut self.gfx, area, at, Instant::now());
+            if out.taken() {
+                self.parts_field_changed(out);
+                return;
+            }
+        }
+        let hit = c.pressed.take().filter(|h| Some(*h) == c.hit(at));
+        if c.grab.take().is_some() {
+            self.parts_bump();
+            return;
+        }
+        match hit {
+            Some(Hit::Row(row)) => {
+                c.cancel_rename();
+                c.pick(row);
+                if c.narrow && matches!(row, RowId::File(_) | RowId::Stays) {
+                    c.changes = true;
+                }
+            }
+            Some(Hit::Tick(row)) => {
+                c.cancel_rename();
+                c.pick(row);
+                c.toggle(row);
+            }
+            Some(Hit::Rename(i)) => {
+                c.start_rename(i);
+                self.caret_reset();
+            }
+            Some(Hit::UntickHeadings) => {
+                c.cancel_rename();
+                c.untick_headings();
+            }
+            Some(Hit::Diff(hunks_ui::Hit::Change(i))) => c.diff.current = i,
+            Some(Hit::Step(back)) => c.step(back),
+            Some(Hit::Changes) => {
+                c.cancel_rename();
+                c.changes = true;
+            }
+            Some(Hit::Parts) => c.changes = false,
+            Some(Hit::Back) => self.parts_back(),
+            Some(Hit::Discard) => self.parts_drop_review(),
+            Some(Hit::Apply) if c.rename.is_none() && c.apply_label().is_some() => {
+                self.parts_apply()
+            }
+            _ => {}
+        }
+        self.parts_bump();
+    }
+
+    pub(super) fn parts_wheel(&mut self, dy: f32) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let (x, y) = self.ui.mouse;
+        if let Some(e) = &mut c.rename {
+            let out = e.input.wheel((x, y), dy);
+            if out.taken() {
+                self.parts_field_changed(out);
+                return;
+            }
+            if e.input.is_dragging() {
+                return;
+            }
+        }
+        if c.list_area.contains(x, y) {
+            c.list.scroll_by((0., f64::from(dy)));
+        } else if (!c.narrow || c.changes) && c.diff.area.contains(x, y) {
+            c.diff.scroll_by(dy);
+        } else {
+            return;
+        }
+        self.parts_bump();
+    }
+
+    pub(super) fn parts_demo(&mut self, name: &str) -> bool {
+        if !matches!(
+            name,
+            "parts-review"
+                | "parts-review-520"
+                | "parts-review-520-changes"
+                | "parts-review-min"
+                | "parts-review-source"
+                | "parts-review-heading-off"
+                | "parts-review-rename"
+                | "parts-review-rename-menu"
+                | "parts-review-headings"
+                | "parts-review-nothing"
+                | "parts-review-bench"
+        ) {
+            return false;
+        }
+        let Some((plan, files)) = parts_ui::demo(name) else {
+            return false;
+        };
+        self.parts_open_review(plan, files);
+        if let Some(c) = self.parts_review.as_mut() {
+            let heading = c.selected;
+            match name {
+                "parts-review-source" => c.pick(RowId::File(FileId::Source)),
+                "parts-review-520-changes" => c.changes = true,
+                "parts-review-heading-off" => c.toggle(heading),
+                "parts-review-rename" | "parts-review-rename-menu" => {
+                    if let RowId::Heading(i) = heading {
+                        c.start_rename(i);
+                    }
+                }
+                "parts-review-nothing" => {
+                    let ticked: Vec<_> = c
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(r.id, RowId::Part(_)) && r.check == Some((true, true)))
+                        .map(|r| r.id)
+                        .collect();
+                    for row in ticked {
+                        c.toggle(row);
+                    }
+                }
+                _ => {}
+            }
+            if let RowId::Heading(_) = c.selected
+                && c.change_count() > 1
+            {
+                c.diff.go_to(1);
+            }
+        }
+        if name == "parts-review-rename-menu" {
+            // Layout the field, then open precisely the menu a user gets from Shift+F10.
+            self.compose();
+            self.mods.shift = true;
+            self.parts_key(Key::Name(KeyName::F(10)), None);
+            self.mods.shift = false;
+        }
+        true
+    }
+
+    /// The filing demos also work in a real window. For the trace demo, time one Space
+    /// after its settled frame, through paint and present.
+    pub(super) fn parts_run_demo(&mut self) {
+        let Some(name) = self.args.task_demo.clone() else {
+            return;
+        };
+        if !self.parts_demo(&name) || name != "parts-review-bench" || !self.trace.on {
+            return;
+        }
+        if let Some(c) = self.parts_review.as_mut() {
+            c.pick(RowId::Part(0));
+        }
+        self.draw();
+        let start = Instant::now();
+        self.key_pressed(Key::Name(KeyName::Space), None);
+        let changes_ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.draw();
+        self.trace.line(&format!("parts review tick (200000-byte note): {changes_ms:.3} ms update, {:.3} ms through present",
+            start.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
+fn bar_of(c: &Review, bar: Bar) -> Option<(Rect, Rect)> {
+    match bar {
+        Bar::List => c.list.bars(c.list_area).1,
+        Bar::Diff => hunks_ui::bar(c.diff.area, &c.diff),
+    }
+}
+
+fn scroll_to(c: &mut Review, bar: Bar, y: f32) {
+    let Some((track, thumb)) = bar_of(c, bar) else {
+        return;
+    };
+    match bar {
+        Bar::List => {
+            let to = offset_for_thumb(track, thumb.h, y, c.list.content().1 as f32, c.list_area.h);
+            c.list.set_offset((0., f64::from(to)));
+        }
+        Bar::Diff => {
+            c.diff.scroll = offset_for_thumb(track, thumb.h, y, c.diff.content, c.diff.view);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "parts_review_tests.rs"]
+mod tests;

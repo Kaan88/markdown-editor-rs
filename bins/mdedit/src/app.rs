@@ -126,6 +126,7 @@ mod notes_write;
 mod notes_write_tests;
 mod palette_events;
 mod pane_keys;
+mod parts_review;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -465,6 +466,7 @@ struct App {
     task_sent: mdedit_core::runs::Sent,
     /// Write notes' plan card over the task window (phase V4), kept while the window is in front.
     notes_plan: Option<crate::notes_plan_ui::NotesPlan>,
+    parts_review: Option<Box<crate::parts_ui::Review>>,
     /// The Recycle Bin (5.4): the system's, or in a test a bin of the test's own, so no test can
     /// reach the system's.
     recycle: Box<dyn crate::recycle::RecycleBin>,
@@ -661,6 +663,7 @@ impl App {
             task_rewritten: 0,
             task_sent: Default::default(),
             notes_plan: None,
+            parts_review: None,
             #[cfg(not(test))]
             recycle: Box::new(crate::recycle::SystemBin),
             #[cfg(test)]
@@ -713,6 +716,7 @@ impl App {
                 .settings
                 .as_ref()
                 .is_some_and(|f| f.menu_bounds().is_some()),
+            self.parts_review_open(),
         ]
         .into_iter()
         .enumerate()
@@ -923,6 +927,7 @@ impl App {
             && !self.palette_open()
             && !self.ai_panel_open()
             && !self.plan_is_open()
+            && !self.parts_review_open()
             && self.docs.active_ready().is_some()
     }
 
@@ -1741,11 +1746,13 @@ impl App {
                 bounds.push(s.presence_bounds());
             }
         }
+        let parts_shown = self.parts_review_open();
         if self.ui.dialog.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
             || self.plan_is_open()
             || self.task_is_open()
+            || parts_shown
         {
             bounds.push(Rect::new(0.0, 0.0, w, h));
         }
@@ -1851,14 +1858,20 @@ impl App {
             // The move card raises its tick for every change, as the plan screen does.
             self.mover.as_ref().map(|m| m.sig()),
             // The AI task window over files raises its tick for every change too.
-            self.task.as_ref().map(|s| {
-                (
-                    (s.tick, s.hover, s.pressed, self.ui.caret_on),
-                    self.notes_plan
-                        .as_ref()
-                        .map(|c| (c.shown, c.sig(self.ui.caret_on))),
-                )
-            }),
+            (
+                self.task.as_ref().map(|s| {
+                    (
+                        (s.tick, s.hover, s.pressed, self.ui.caret_on),
+                        self.notes_plan
+                            .as_ref()
+                            .map(|c| (c.shown, c.sig(self.ui.caret_on))),
+                    )
+                }),
+                self.parts_review
+                    .as_ref()
+                    .filter(|_| parts_shown)
+                    .map(|c| (c.tick, c.rename.is_some() && self.ui.caret_on)),
+            ),
             // The Markdown note card does too.
             self.note.as_ref().map(|n| n.sig()),
             // So does the import card; the caret blinks in a scheme name being typed.
@@ -1893,6 +1906,7 @@ impl App {
             || self.ai_panel_open()
             || self.plan.is_some()
             || self.task.is_some()
+            || parts_shown
             || self.mover.is_some()
             || self.importer.is_some()
             || self.note.is_some()
@@ -2393,7 +2407,9 @@ impl App {
                 if let Some(plan) = self.plan.as_mut() {
                     plan.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
-                if let Some(s) = self.task.as_mut().filter(|_| task_shown) {
+                if let Some(card) = self.parts_review.as_mut().filter(|_| parts_shown) {
+                    crate::parts_draw::draw(c.p, &pal, card, w, h, self.ui.caret_on);
+                } else if let Some(s) = self.task.as_mut().filter(|_| task_shown) {
                     let waiting = self.task_answer.is_some() || self.task_probing;
                     match self.notes_plan.as_mut().filter(|card| card.shown) {
                         Some(card) => {
@@ -2560,6 +2576,7 @@ impl App {
             || self.palette_open()
             || self.ai_panel_open()
             || self.plan_is_open()
+            || self.parts_review_open()
             || self.ui.settings.is_some();
         let margin = self.shadow.as_ref().map_or(0, |s| s.margin()) as f32 / self.scale;
         let rect = chrome::snap_button_rect(self.areas.title, margin, self.maximized, covered);
@@ -3258,6 +3275,9 @@ impl App {
                 self.redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(c) = self.parts_review.as_mut() {
+                    c.let_go();
+                }
                 self.scale = scale_factor as f32;
                 self.update_shadow(None);
                 if let Some(w) = &self.window {
@@ -3338,6 +3358,9 @@ impl App {
                     (ElementState::Released, MouseButton::Left) => self.left_release(),
                     (ElementState::Pressed, MouseButton::Right) => self.right_press(),
                     (ElementState::Pressed, MouseButton::Middle) => self.middle_press(),
+                    (ElementState::Pressed, button) if self.parts_review_open() => {
+                        self.parts_press(button)
+                    }
                     _ => {}
                 }
             }
@@ -3636,6 +3659,7 @@ impl ApplicationHandler<Wake> for App {
             if self.args.preview_pane && self.preview.is_none() {
                 self.toggle_preview_pane();
             }
+            self.parts_run_demo();
         }
         if self.type_steps.is_some() && self.settled && self.preview_ready() {
             self.type_step();
@@ -4369,7 +4393,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.move_demo.clone() {
         app.move_demo(&kind);
     }
-    if let Some(kind) = app.args.task_demo.clone() {
+    if let Some(kind) = app.args.task_demo.clone()
+        && !app.parts_demo(&kind)
+    {
         app.task_demo(&kind);
     }
     if let Some(kind) = app.args.note_demo.clone() {
@@ -4402,6 +4428,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
         || app.palette_open()
         || app.plan_is_open()
         || app.task_is_open()
+        || app.parts_review_open()
     {
         app.compose();
     }

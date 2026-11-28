@@ -2530,6 +2530,9 @@ impl App {
     }
 
     pub(super) fn dropped(&mut self, path: PathBuf) {
+        if self.parts_review_open() {
+            return;
+        }
         if self.task_is_open() {
             self.task_add_paths(vec![path]);
             return;
@@ -2546,10 +2549,14 @@ impl App {
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
         // Caret blink, only while the window has focus and the text or the find box has the keys.
         let blinking = self.focused
-            && (self.ui.find_focused
-                || self.text_focused()
-                || self.palette_open()
-                || self.task_is_open());
+            && if self.parts_review_open() {
+                self.parts_rename_area().is_some()
+            } else {
+                self.ui.find_focused
+                    || self.text_focused()
+                    || self.palette_open()
+                    || self.task_is_open()
+            };
         if blinking {
             if let Some(period) = platform::caret_blink_time() {
                 let due = *self.ui.caret_due.get_or_insert(now + period);
@@ -2654,6 +2661,14 @@ impl App {
                 self.plan_text_tick(now);
             }
             if let Some(d) = self.plan_text_deadline() {
+                at(d);
+            }
+        }
+        if let Some(due) = self.parts_rename_deadline() {
+            if now >= due {
+                self.parts_rename_tick(now);
+            }
+            if let Some(d) = self.parts_rename_deadline() {
                 at(d);
             }
         }

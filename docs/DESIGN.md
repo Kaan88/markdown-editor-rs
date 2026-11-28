@@ -46,6 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
+| File its parts: review | 100 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -4352,3 +4353,35 @@ explicit absolute `MDV_ENGINE` path. There is no parent-directory or installed-v
 fallback. The shared renderer refuses network image paths before probing the filesystem,
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
+
+## 100. File its parts: review
+
+`app/parts_review.rs` opens a boxed card over the task window, or on its own in
+`--task-demo parts-review`. The task passes the checked `mdshared_app::parts::Plan` and the exact
+source and destination snapshots used to parse it (paths, text, destination order, source option).
+The toolkit does not lend the originals back out. `parts_ui.rs` is the only caller of the
+toolkit's plan API. The card reads no files and makes no request.
+
+Part and heading rows have independent, stable IDs. Unticking a heading keeps its parts and
+shows their fallback placement. F2 (or Rename) edits only the words; the toolkit cleans them,
+may merge the row or retire it in favour of an existing heading, and tells the card if a name
+is not allowed. One `FieldInput` takes mouse and keyboard, IME, the edit menu and its deadline.
+Lost focus and scale changes let go of both the field and the list scrollbar. The edit menu
+draws last. `parts_draw.rs` uses a shared scroll area for the rows; under 900 logical px,
+the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
+the rows; **Back** or Esc returns to the task with its plan kept.
+
+On a tick the card recomposes and proves the affected note and any affected source preview.
+It keeps note counts and proof status, not copies of every proposed destination. Only the
+selected file is compared with `Hunks`. The display-only `hunks_ui` view has no tick hits or
+tick instructions, and marks exactly the composer's one-based new-heading line numbers,
+even if a text comparison paired one with an identical old line. F7 and Shift+F7 move
+through this file's changes. A failed proof or a plan that writes nothing has no Apply hit.
+
+The task owns a parked plan by window ID. Phase 4 uses `parts_review_label` for **Review the
+plan**, `parts_reopen_review` to show it again, and `parts_drop_review` when it discards the
+result. Phase 5's `parts_apply(&mut self)` only closes the card. For phase 6, the preview's
+optimistic note successes are not write outcomes: recheck the disk snapshots and recompute
+source removals from the parts actually filed, including verified duplicates. The original
+paths and bytes stay with the plan for that check. The expected toolkit API change belongs
+in this composer adapter, not in the drawing or the input routes.

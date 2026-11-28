@@ -298,6 +298,7 @@ pub struct Args {
     pub move_demo: Option<String>,
     /// `--task-demo files|files-add|files-from|files-other|files-other-off|files-off|files-plan|files-copy|files-link|files-move|files-long-dest|review|sent|notes|notes-options|notes-looking|notes-failed|notes-arrange-failed|notes-no-vision|notes-limit|notes-off`: the AI task window over
     /// files for a shot, made from `fixtures/task-demo/`, with no engine and nothing sent.
+    /// `parts-review` and its variants open the filing review from fixed, in-memory notes.
     pub task_demo: Option<String>,
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).
