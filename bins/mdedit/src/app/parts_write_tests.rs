@@ -153,6 +153,11 @@ fn record(library: &Path) -> runs::Run {
 fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_recorded() {
     let mut c = Case::new("parts-run-order");
     c.review(true, BREAD);
+    let review = c.a.parts_review.as_mut().unwrap();
+    review.pick(crate::parts_ui::RowId::File(
+        crate::parts_ui::FileId::Source,
+    ));
+    let preview = review.comparison().unwrap().0.result().to_owned();
     let mut steps = Vec::new();
     c.a.parts_apply_with(|step| {
         steps.push(step);
@@ -160,6 +165,10 @@ fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_
             Step::Note(0) => {
                 let rec = record(&c.library).record;
                 assert_eq!(rec.state, runs::State::Writing);
+                assert!(
+                    rec.originals[0].written.is_empty(),
+                    "the source digest is not sealed yet"
+                );
                 assert_eq!(
                     rec.originals
                         .iter()
@@ -168,6 +177,8 @@ fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_
                     [body(SOURCE), body(PASTA), BREAD]
                 );
                 assert!(rec.originals[0].bom && rec.originals[1].bom);
+                assert_eq!(rec.notes[0].ranges, [(3, 3)]);
+                assert_eq!(rec.notes[1].ranges, [(7, 7)]);
                 assert_eq!(rec.instruction, "File the recipes.");
                 assert_eq!(rec.sent.unwrap().requests, 1);
                 assert_eq!(text(&c.pasta), PASTA);
@@ -203,8 +214,9 @@ fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_
             Step::Close
         ]
     );
-    // The last cut is at EOF, not between two blank runs; its preceding blank stays.
-    assert_eq!(text(&c.src), "\u{feff}# Loose\r\n\r\nKeep this.\r\n\r\n");
+    // The final composer trims the blank line at the newly exposed end.
+    assert_eq!(text(&c.src), "\u{feff}# Loose\r\n\r\nKeep this.\r\n");
+    assert_eq!(text(&c.src), preview);
     let rec = record(&c.library).record;
     assert_eq!(rec.state, runs::State::Done);
     assert_eq!(
@@ -712,4 +724,83 @@ fn middle_press_does_not_reach_a_parts_rename_under_split_or_ai() {
     c.a.ai.panel = None;
     c.a.middle_press();
     assert!(!open(&c.a), "the visible rename menu closes");
+}
+
+#[test]
+fn a_stale_record_refuses_sealing_before_any_source_write() {
+    let mut c = Case::new("parts-run-stale-record");
+    c.review(true, BREAD);
+    c.a.parts_apply_with(|step| {
+        if step == Step::SaveOutcome {
+            let mut disk = record(&c.library);
+            disk.record
+                .instruction
+                .push_str(" Changed by another writer.");
+            disk.record.close(&disk.path, &c.library).unwrap();
+        }
+        assert!(!matches!(step, Step::Source | Step::Close));
+        Ok(())
+    });
+    let disk = record(&c.library).record;
+    assert_eq!(disk.state, runs::State::Writing);
+    assert!(disk.originals[0].written.is_empty());
+    assert!(disk.instruction.ends_with(" Changed by another writer."));
+    assert_eq!(text(&c.src), SOURCE);
+    assert!(text(&c.bread).contains("A sourdough loaf."));
+    assert!(
+        c.report()
+            .warning
+            .contains("The record could not be updated: The parts record on disk")
+    );
+}
+
+#[test]
+fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_write() {
+    let mut c = Case::new("parts-run-failed-note-with-output");
+    c.review(true, BREAD);
+    let replacement =
+        c.a.parts_review
+            .as_ref()
+            .unwrap()
+            .plan
+            .compose_note(1)
+            .unwrap()
+            .unwrap()
+            .text;
+    c.a.parts_apply_with(|step| {
+        if step == Step::Note(1) {
+            fs::write(&c.bread, &replacement).unwrap();
+        }
+        assert!(!matches!(step, Step::Source | Step::Close));
+        Ok(())
+    });
+    assert_eq!(text(&c.src), SOURCE);
+    let disk = record(&c.library);
+    assert_eq!(disk.record.state, runs::State::Writing);
+    assert!(disk.record.originals[0].written.is_empty());
+    assert_eq!(disk.record.originals.len(), 3);
+    assert!(
+        c.report()
+            .warning
+            .contains("The record could not be updated: bread.md holds the text")
+    );
+    assert!(!c.report().warning.contains(c.bread.to_str().unwrap()));
+    c.a.run_undo(disk.path);
+    c.all_original();
+}
+
+#[test]
+fn the_undo_question_names_a_gone_note_separately_from_already_original_files() {
+    let mut c = Case::new("parts-run-undo-gone");
+    c.review(false, BREAD);
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    fs::write(&c.pasta, PASTA).unwrap();
+    fs::remove_file(&c.bread).unwrap();
+    c.a.run_undo_ask(run);
+    let (_, sentence, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can);
+    assert!(sentence.contains("still holds its original text"));
+    assert!(sentence.contains("1 other file already holds its original text"));
+    assert!(sentence.contains(&format!("Gone or unreadable: {}.", c.bread.display())));
 }

@@ -1302,13 +1302,60 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
     } else {
         words.push("Nothing needs putting back.".into());
     }
-    // In this pin `restore_gone` conflates missing and original. A non-refused source
-    // absent from `restore` is known to be original by the toolkit's prepare.
-    if !plan.restore.contains(&record.source.path) {
+    let source_original = plan.restore_already_original > 0
+        && !plan
+            .restore
+            .iter()
+            .any(|path| same_path(path, &record.source.path));
+    if source_original {
         words.push(format!(
             "{} still holds its original text.",
             record.source.path.display()
         ));
+    }
+    match plan
+        .restore_already_original
+        .saturating_sub(usize::from(source_original))
+    {
+        0 => {}
+        1 => words.push("1 other file already holds its original text.".into()),
+        n => words.push(format!("{n} other files already hold their original text.")),
+    }
+    if plan.restore_gone > 0 {
+        // The toolkit counts unreadable originals without returning paths. Among
+        // destinations it did not classify by path, only originals and gone files remain.
+        let gone: Vec<_> = record
+            .originals
+            .iter()
+            .skip(1)
+            .filter(|o| {
+                !plan
+                    .restore
+                    .iter()
+                    .chain(&plan.restore_kept)
+                    .chain(&plan.notes_kept)
+                    .any(|path| same_path(path, &o.path))
+            })
+            .filter(|o| {
+                !std::fs::symlink_metadata(&o.path).is_ok_and(|m| m.is_file())
+                    || !usize::try_from(o.len)
+                        .ok()
+                        .and_then(|len| mdshared_app::files::read_stable(&o.path, len).ok())
+                        .is_some_and(|loaded| {
+                            mdshared_app::update::sha256_hex(&loaded.bytes)
+                                .eq_ignore_ascii_case(&o.sha256)
+                        })
+            })
+            .map(|o| o.path.clone())
+            .collect();
+        if gone.len() == plan.restore_gone {
+            words.push(format!("Gone or unreadable: {}.", paths(&gone)));
+        } else {
+            words.push(format!(
+                "{} gone or unreadable; check the files again.",
+                crate::import_ui::count(plan.restore_gone, "file is", "files are")
+            ));
+        }
     }
     if !plan.restore_kept.is_empty() {
         words.push(format!(

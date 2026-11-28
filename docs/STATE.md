@@ -79,7 +79,7 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and i
 
 ## In hand
 
-- **File its parts** (`f/parts-run`, not on `main`, toolkit `7cc27f6`, DESIGN 100): one bounded
+- **File its parts** (`f/parts-run`, not on `main`, toolkit `a8ee3b2`, DESIGN 100): one bounded
   request, a parkable review, notes written before the source, a report and undo from it or
   AI runs. The setup shows the actual in-flight request, returns typing after mouse choices,
   and can change the source mode of a kept plan. Stop and tooltips are wired; segment focus is B3.
@@ -137,7 +137,7 @@ cannot restore an original (D-071).
 ## Pins, branches, worktrees
 
 - Shared crates and embedded preview: `84c0fc8` (D-291), the toolkit's main with `FieldInput`.
-  `f/parts-run` uses `7cc27f6` (`integ/parts`; D-301).
+  `f/parts-run` uses `a8ee3b2` (toolkit PR #89; D-301); the 1.0.6 updater test pin stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local

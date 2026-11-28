@@ -4,7 +4,7 @@ use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
     files, moves,
-    parts::{NoteEdit, Plan},
+    parts::{NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
     runs::{self, PartsNote, RewriteFile},
     update::sha256_hex,
@@ -96,12 +96,17 @@ impl App {
                 if edit.text != note.text {
                     check_writable(note)?;
                 }
-                let ranges: Vec<_> = plan
+                let ranges: Vec<_> = edit
+                    .placed
                     .parts()
                     .iter()
-                    .filter(|p| p.ticked && p.note == Some(index))
-                    .map(|p| (p.range.start + 1, p.range.end))
-                    .collect();
+                    .map(|&i| {
+                        plan.parts()
+                            .get(i)
+                            .map(|p| (p.range.start + 1, p.range.end))
+                            .ok_or_else(|| failed_proof(note))
+                    })
+                    .collect::<Result<_, _>>()?;
                 let count = ranges.len();
                 note_records.push(PartsNote {
                     file: original(note, &edit.text),
@@ -114,12 +119,12 @@ impl App {
                 });
             }
         }
-        let all = destinations.iter().map(|d| d.index).collect::<Vec<_>>();
+        let all: Vec<_> = destinations.iter().map(|d| d.edit.placed.clone()).collect();
         let preview = source_edit(plan, source, input.take, &all)?;
         if preview.is_some() {
             check_writable(source)?;
         }
-        let source_record = original(source, preview.as_deref().unwrap_or(&source.text));
+        let source_record = original(source, &source.text);
         before(Step::Start)?;
         let (run, mut record) = runs::start_parts(
             &library,
@@ -131,7 +136,7 @@ impl App {
         .map_err(|e| format!("Could not start the run: {e}"))?;
         drop(note_records);
 
-        let mut receipts = Vec::new();
+        let mut receipts: Vec<PlacedParts> = Vec::new();
         let mut failed = Vec::new();
         let mut rows = Vec::new();
         let mut written = Vec::new();
@@ -148,9 +153,7 @@ impl App {
             });
             let (status, detail) = match attempt {
                 Ok(()) => {
-                    // At this pin the toolkit uses note indices as receipts, including a
-                    // verified duplicate whose destination already had the lines.
-                    receipts.push(d.index);
+                    receipts.push(d.edit.placed.clone());
                     if input.take || !unchanged {
                         counts.0 += count;
                         counts.1 += 1;
@@ -217,7 +220,7 @@ impl App {
                     record_body(source_text, source_record.bom),
                     &failed,
                 )
-                .map_err(|e| e.to_string())
+                .map_err(|e| record_update_error(e, &failed))
         });
         let mut warnings = Vec::new();
         if !failed.is_empty() {
@@ -398,7 +401,7 @@ fn source_edit(
     plan: &Plan,
     source: &File,
     remove: bool,
-    receipts: &[usize],
+    receipts: &[PlacedParts],
 ) -> Result<Option<String>, String> {
     let next = plan
         .compose_source(remove, receipts)
@@ -408,6 +411,16 @@ fn source_edit(
             .map_err(|_| failed_proof(source))?;
     }
     Ok(next)
+}
+
+fn record_update_error(error: std::io::Error, failed: &[PathBuf]) -> String {
+    let mut why = error.to_string();
+    for path in failed {
+        if let Some(name) = path.file_name() {
+            why = why.replace(path.to_string_lossy().as_ref(), &name.to_string_lossy());
+        }
+    }
+    why
 }
 
 fn line_count(text: &str) -> usize {

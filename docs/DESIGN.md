@@ -4447,14 +4447,16 @@ would replace. Any refusal leaves the review and ticks in place, before a record
 sent counts for this answer and its retry. There is no second record and no file is deleted.
 
 Notes are proved again and written in card order through `moves::rewrite_note` (the toolkit's
-compare-before-replace helper). At pin `7cc27f6`, successful destination numbers are the
-receipts for the source composer. A destination that already held its lines counts only after
-the last disk check and only when taking those lines out of the source; its bytes are not
-rewritten. A failed destination contributes no cut. The card names just that file and says why
-in this task's words.
-The composer proves the actual source text, and `save_parts_outcome` records its digest
-and drops the failed destinations before any write to the source. If saving that outcome
-fails, the source is left whole and the first record stays `writing`. If the source was
+compare-before-replace helper). At pin `a8ee3b2`, each proved note edit has its own `PlacedParts`
+receipt. The card caches those receipts; the writer counts their ranges and keeps the receipt
+only after a checked write or byte-identical success. A destination that already held its lines
+counts only after the last disk check and only when taking those lines out of the source; its
+bytes are not rewritten. A failed destination contributes no cut. The card names just that file
+and says why in this task's words.
+The initial source digest is empty. The composer proves the actual source text, and
+`save_parts_outcome` seals its digest and drops the failed destinations before any source write.
+It refuses a stale record or a failed destination still holding the proposed replacement.
+A failed save leaves the source whole and the record untouched. If the source was
 left whole by choice, no source write is attempted; if its write fails, it loses no lines
 to the run. If marking the record `done` fails, the saved outcome is still usable for undo.
 An interruption before saving the outcome leaves some unwritten originals in the record;
@@ -4468,8 +4470,8 @@ reason per participating note and the source, and a warning for a failed record 
 prepares and performs the undo. The editor separately refuses unsaved tabs again at confirmation,
 because this kind's toolkit undo does not call the editor gate. The source must go back first
 or already be original; if it changed or is missing, no note goes back. A destination changed
-since is kept, and the result says undo left any lines filed into it. In this pin there is no
-separate `restore_already_original` field: a source that passed `prepare` but is not listed to
-restore already has its original bytes. Refused undo returns to the same report with the
-reason on it. Undo in AI runs never drops an unrelated parked review. The report shots exercise
+since is kept, and the result says undo left any lines filed into it. The question uses
+`restore_already_original` for files that already match, and names the gone or unreadable notes
+separately. Refused undo returns to the same report with the reason on it. Undo in AI runs never
+drops an unrelated parked review. The report shots exercise
 the writer and undo on local fixtures. Other run kinds keep their dialog and undo behavior.

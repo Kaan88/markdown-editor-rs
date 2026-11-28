@@ -4,7 +4,7 @@
 use crate::hunks_ui;
 pub use crate::task_ui::parts_state::{PartsInput as Files, Snapshot as File};
 use mdedit_core::hunks::Hunks;
-use mdshared_app::parts::{self, Check, HeadingFault, NoteEdit, Plan, ProofError};
+use mdshared_app::parts::{self, Check, HeadingFault, NoteEdit, PlacedParts, Plan, ProofError};
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::scrollarea::ScrollArea;
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldInput, TextField};
@@ -86,10 +86,15 @@ pub struct Rename {
     pub area: Option<FieldArea>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Summary {
     lines: usize,
     headings: usize,
+    placed: Option<PlacedParts>,
+}
+
+fn receipt(summary: &Result<Summary, ProofError>) -> Option<&PlacedParts> {
+    summary.as_ref().ok()?.placed.as_ref()
 }
 
 struct Comparison {
@@ -219,10 +224,12 @@ impl Review {
                     edit.as_ref().map_or(Summary::default(), |e| Summary {
                         lines: line_count(&e.text).saturating_sub(line_count(&old.text)),
                         headings: e.heading_lines.len(),
+                        placed: Some(e.placed.clone()),
                     })
                 })
                 .map_err(|&err| err);
-            source_dirty |= self.notes[i].is_ok() != summary.is_ok();
+            source_dirty |= self.notes[i].is_ok() != summary.is_ok()
+                || receipt(&self.notes[i]) != receipt(&summary);
             self.notes[i] = summary;
             if self.file == FileId::Note(i) {
                 let preview = edit.ok().flatten();
@@ -254,8 +261,7 @@ impl Review {
         let written: Vec<_> = self
             .notes
             .iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.is_ok().then_some(i))
+            .filter_map(|r| receipt(r).cloned())
             .collect();
         self.source = self.plan.compose_source(self.files.take, &written);
     }
@@ -852,7 +858,9 @@ fn check_text(check: &Check) -> Option<String> {
             Check::UnknownNote => "the AI named a note that was not sent",
             Check::InvalidUnder(None) => "the AI did not name a heading line",
             Check::OpenFence => "the place is inside an unclosed code block",
+            Check::OpenHtml => "the place is inside an unclosed HTML block",
             Check::OpenSourceFence => "these lines contain an unclosed code block",
+            Check::OpenSourceHtml => "these lines contain an unclosed HTML block",
             Check::NotSure => "not sure",
         }
         .into(),
