@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and its undo.
+Rewritten, not appended to. Last rewritten 2026-11-29, for the 1.7.0 release.
 
 ## Released
 
@@ -28,11 +28,8 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and i
   D-283; DESIGN 96 to 98); the AI task window fixes (D-240 to D-254); the preview on the toolkit's
   renderer crates, with its security fixes and vertical-only font hinting (D-287, accepted by the
   owner). The hosted Mac self-update test is deferred and non-blocking (D-288).
-- **mdedit 1.5.0**, 2026-11-25, tag `v1.5.0` at `51d8777`, sixteen assets. Record
-  `docs/release-log.md`, notes `docs/release-notes/1.5.0.md`. The AI picture work of
-  `docs/ai-pictures-plan.md` (F, E, L, O; C1, C2; V1 to V5 and the sent card; D-203 to D-230).
-  **Not tried in a real window; no picture has been sent to a provider.** Copies are written on
-  the UI thread (up to 200 MB).
+- **mdedit 1.5.0**, 2026-11-25, `v1.5.0` at `51d8777`: the AI picture work (D-203 to D-230).
+  No picture has been sent to a provider; copies are written on the UI thread (up to 200 MB).
 - **mdview 1.2.2**, 2026-11-28, tag `v1.2.2` at `cf22524`, on toolkit `84c0fc8`.
   **mdview 1.2.1**, 2026-11-27, tag `v1.2.1` at `e4ae1e2`, on toolkit `48eedb8`.
   **mdview 1.2.0**, 2026-11-27, tag `v1.2.0` at `b2a2f7a`: the renderer switch to the toolkit's
@@ -71,19 +68,20 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and i
 - The notes library is used in a real build and its two faults are fixed, but nothing records
   approval.
 
-## On main, not released
+## Being released: 1.7.0
 
-- **AI task names, phase R** (D-299): the four existing tasks have their new labels and narrow
-  forms. Settings, saved prompts and AI run records keep their stored keys.
-  Waiting for the owner to look at the shots.
+- **mdedit 1.7.0**, notes `docs/release-notes/1.7.0.md`, on the owner's word ("go for
+  release", 2026-11-29). In it: the AI task names (phase R, D-299), the tooltips (D-300) and
+  **File its parts** (D-292 to D-303, DESIGN 100), on toolkit `e7342ff`. The owner tried File its
+  parts in a test build on scratch copies and asked for one footer fix (D-303). One real request
+  was made on scratch copies (`measurements/2026-11-29-file-its-parts-live-run.md`).
 
 ## In hand
 
-- **File its parts** (`f/parts-run`, not on `main`, toolkit `e7342ff`, DESIGN 100): one bounded
-  request, a parkable review, notes written before the source, a report and undo from it or
-  AI runs. Setup shows the in-flight request and can change the source mode of a kept plan.
-  Windows tests passed and [measurements](measurements/2026-11-28-file-its-parts.md) are within
-  budget. Awaiting the owner's look at the shots and a real request on scratch copies.
+- File its parts' measurements on Windows are within budget
+  ([measurements](measurements/2026-11-28-file-its-parts.md)); they were taken on this PC,
+  whose CPU logs WHEA errors on one core, so they carry that caveat. Not measured: the repaint
+  narrowing of D-302 (tests show its frames match full redraws).
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next
