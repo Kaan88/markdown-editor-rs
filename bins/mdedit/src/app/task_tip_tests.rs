@@ -2,7 +2,7 @@
 
 use super::{files_tests::app, *};
 use crate::keys::{Key, KeyName};
-use crate::task_ui::{Hit as TaskHit, TaskKind, tip};
+use crate::task_ui::{DestChoice, Hit as TaskHit, TaskKind, TaskScreen, tip};
 use winit::event::MouseScrollDelta;
 
 const DELAY: Duration = Duration::from_millis(500);
@@ -11,7 +11,15 @@ fn window() -> App {
     let mut a = app();
     a.size = (520, 600);
     a.docs.prefs.animations = false;
-    assert!(a.task_demo("parts"));
+    let mut task = TaskScreen::new(
+        TaskKind::Parts,
+        Vec::new(),
+        DestChoice::Decide,
+        Vec::new(),
+        "Claude".into(),
+    );
+    task.ai_on = true;
+    a.task = Some(task);
     a.compose();
     a
 }

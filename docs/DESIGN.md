@@ -3345,7 +3345,9 @@ input snapshots to the window; until the review card is wired, the footer shows 
 counts. Stopping or receiving an answer writes no document or run record.
 Opening on one note defaults to it when File its parts is picked. The group's other
 notes are offered, not read until added. Tab and Shift+Tab include TAKE FROM and THE
-SOURCE only on this task. A narrow File them gives THE FILES a whole row. While any
+SOURCE only on this task. A narrow window stacks those controls to leave room for the
+selected name and gives the request summary the full width. A narrow File them gives
+THE FILES a whole row. While any
 request is out, the primary button and Cancel stop it and keep the setup. The
 instruction shows how many characters have come back. Switching tasks with a kept
 plan asks once before dropping it. Task fields use the toolkit's `FieldInput` for

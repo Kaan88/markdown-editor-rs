@@ -55,7 +55,9 @@ pub fn draw(
         0.0
     };
     s.files_row = s.task == TaskKind::File && switch_width(p, &narrow) + files_need > inner;
-    let mut g = task_ui::geo_with_files_row(r, s.files_row);
+    let parts_columns = (s.task == TaskKind::Parts).then(|| PartsColumns::measure(p, inner));
+    s.parts.stacked = parts_columns.as_ref().is_some_and(|c| c.stacked);
+    let mut g = task_ui::geo_with_rows(r, s.files_row, s.parts.stacked);
     // The first-time sentence of Write them up takes a band of the list's foot (pictures plan 13).
     let whole = crate::sent_card::shows_whole(s);
     if whole {
@@ -303,8 +305,8 @@ pub fn draw(
     }
 
     // ---- where it goes --------------------------------------------------------------------------
-    if s.task == TaskKind::Parts {
-        draw_parts_controls(p, pal, s, g.dest, &mut hits);
+    if let Some(cols) = parts_columns {
+        draw_parts_controls(p, pal, s, g.dest, cols, &mut hits);
     } else if let Some(field) = s.new_group.as_mut() {
         p.text(
             Face::Semibold,
@@ -843,9 +845,16 @@ pub fn draw(
     }
 
     // ---- footer --------------------------------------------------------------------------------
-    let by = footer.y + (DIALOG_FOOTER - 32.0) / 2.0;
-    let mut bx = r.right() - PAD;
     let ai_off = s.task.needs_ai() && !s.ai_on;
+    // Parts needs the full first line for the source, the count and the size, or for
+    // the refusal to start. Its buttons and provider share the second line.
+    let parts_status = s.task == TaskKind::Parts && !ai_off;
+    let by = if parts_status {
+        footer.y + 27.0
+    } else {
+        footer.y + (DIALOG_FOOTER - 32.0) / 2.0
+    };
+    let mut bx = r.right() - PAD;
     let notes = s.task == TaskKind::Notes;
     let run = s.notes_run.as_ref().filter(|_| notes);
     // Write them up: Stop while it looks or arranges; after a failed look, "Try it again", and
@@ -1030,6 +1039,8 @@ pub fn draw(
         // The disabled task has no request to count. Use the width below the buttons for
         // the explanation rather than squeezing it into the space beside them.
         (footer.bottom() - 10.0, inner)
+    } else if parts_status {
+        (by + 16.0, room)
     } else {
         (footer.cy() + 9.0, room)
     };
@@ -1040,6 +1051,8 @@ pub fn draw(
         "Nothing was written.".to_string()
     } else if let Some(why) = &s.blocked {
         why.clone()
+    } else if parts_status && !stopping && primary_blocked.is_some() {
+        String::new()
     } else if let Some(why) = primary_blocked.as_ref().filter(|_| !stopping) {
         why.clone()
     } else if fault.is_some() {
@@ -1056,7 +1069,7 @@ pub fn draw(
         "The AI is off: the notes are made here, and nothing is sent.".to_string()
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
-    } else if let Some(ready) = &s.parts.ready {
+    } else if let Some(ready) = s.parts.ready.as_ref().filter(|_| !stopping) {
         if ready.input.take {
             "Nothing written · Take the lines out"
         } else {
@@ -1074,7 +1087,24 @@ pub fn draw(
             }
         )
     };
-    if !ai_off && !(s.task == TaskKind::Parts && s.blocked.is_some()) {
+    if parts_status && s.blocked.is_none() {
+        let summary;
+        let line = if let Some(why) = primary_blocked.as_deref().filter(|_| !stopping) {
+            why
+        } else {
+            summary = s.summary();
+            &summary
+        };
+        p.text(
+            Face::Semibold,
+            12.0,
+            x,
+            footer.y + 13.0,
+            line,
+            pal.text,
+            inner,
+        );
+    } else if !ai_off && !parts_status {
         p.text(
             Face::Semibold,
             12.0,
@@ -1160,7 +1190,8 @@ pub fn draw(
     if s.options_open && s.task == TaskKind::Notes {
         draw_options(p, pal, s, &mut hits, hover);
     }
-    mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, r.inset(6.0));
+    let picker_room = Rect::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, g.footer.y - r.y - 12.0);
+    mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, picker_room);
     for input in &mut *s.field_inputs {
         input.draw_menu(p, pal, r.inset(6.0));
     }
@@ -1176,22 +1207,57 @@ pub fn draw(
 
 const SOURCE_MODES: [&str; 2] = ["Take the lines out", "Leave it whole"];
 
+struct PartsColumns {
+    take_from: f32,
+    source: f32,
+    modes: f32,
+    stacked: bool,
+}
+
+impl PartsColumns {
+    fn measure(p: &mut Painter, inner: f32) -> Self {
+        let take_from = p.measure(Face::Semibold, 11.0, "TAKE FROM") + 10.0;
+        let source = p.measure(Face::Semibold, 11.0, "THE SOURCE") + 10.0;
+        let modes = switch_width(p, &SOURCE_MODES);
+        let stacked = inner - take_from - source - modes - 12.0 < 160.0;
+        Self {
+            take_from,
+            source,
+            modes,
+            stacked,
+        }
+    }
+}
+
 fn draw_parts_controls(
     p: &mut Painter,
     pal: &Palette,
     s: &mut TaskScreen,
     row: Rect,
+    cols: PartsColumns,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
     use mdshared_ui::dropdown::{self, Look};
-    let label_w = p.measure(Face::Semibold, 11.0, "TAKE FROM") + 10.0;
-    let mode_label = p.measure(Face::Semibold, 11.0, "THE SOURCE") + 10.0;
-    let sw_w = switch_width(p, &SOURCE_MODES);
+    let label_w = if cols.stacked {
+        cols.take_from.max(cols.source)
+    } else {
+        cols.take_from
+    };
     let field_x = row.x + label_w;
-    let field_w = (row.w - label_w - mode_label - sw_w - 12.0).clamp(0.0, 240.0);
+    let rest = if cols.stacked {
+        0.0
+    } else {
+        cols.source + cols.modes + 12.0
+    };
+    let field_w = (row.w - label_w - rest).clamp(0.0, 240.0);
     let field = Rect::new(field_x, row.y + 2.0, field_w, dropdown::DROPDOWN_H);
-    let mode_x = field.right() + 12.0;
-    let modes = Rect::new(mode_x + mode_label, row.y + 2.0, sw_w, SEGMENT_H);
+    let (mode_x, mode_y) = if cols.stacked {
+        (row.x, field.y + 36.0)
+    } else {
+        (field.right() + 12.0, field.y)
+    };
+    let mode_label = if cols.stacked { label_w } else { cols.source };
+    let modes = Rect::new(mode_x + mode_label, mode_y, cols.modes, SEGMENT_H);
     p.text(
         Face::Semibold,
         11.0,
@@ -1763,7 +1829,8 @@ mod flow_tests {
                 let picker = at(&s, Hit::PartsSource).unwrap();
                 let first = at(&s, Hit::PartsTake(true)).unwrap();
                 let last = at(&s, Hit::PartsTake(false)).unwrap();
-                assert!(picker.right() < first.x && last.right() <= rect.right() + 0.01);
+                assert!(picker.bottom() < first.y && last.right() <= rect.right() + 0.01);
+                assert!(picker.w >= 160.0, "the source filename has room");
                 assert!(first.w >= switch_width(&mut p, &[SOURCE_MODES[0]]) - 0.01);
                 assert!(last.w >= switch_width(&mut p, &[SOURCE_MODES[1]]) - 0.01);
             }

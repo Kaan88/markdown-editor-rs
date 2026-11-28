@@ -1801,7 +1801,11 @@ impl App {
             return;
         }
         let Some(s) = self.task.as_mut() else { return };
-        let g = task_ui::geo_with_files_row(task_ui::card(s.win.0, s.win.1), s.files_row);
+        let g = task_ui::geo_with_rows(
+            task_ui::card(s.win.0, s.win.1),
+            s.files_row,
+            s.parts.stacked,
+        );
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
         } else {

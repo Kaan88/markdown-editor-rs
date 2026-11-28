@@ -20,6 +20,7 @@ pub struct PartsState {
     pub origin: Option<(PathBuf, Option<PathBuf>)>,
     pub peers: Option<PeerOffer>,
     pub key_focus: bool,
+    pub stacked: bool,
 }
 
 pub struct PeerOffer {
@@ -38,6 +39,7 @@ impl Default for PartsState {
             origin: None,
             peers: None,
             key_focus: false,
+            stacked: false,
         }
     }
 }
@@ -262,6 +264,9 @@ impl TaskScreen {
             return "One source, filed into the notes you tick.".into();
         };
         let ids = self.taking_part();
+        if ids.is_empty() {
+            return format!("{} · choose notes to file into", f.name);
+        }
         let notes = note_count(ids.len());
         let bytes = self.asking.as_ref().map_or_else(
             || {

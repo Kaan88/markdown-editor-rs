@@ -80,6 +80,10 @@ pub fn geo(card: Rect) -> Geo {
 }
 
 pub fn geo_with_files_row(card: Rect, files_row: bool) -> Geo {
+    geo_with_rows(card, files_row, false)
+}
+
+pub fn geo_with_rows(card: Rect, files_row: bool, source_rows: bool) -> Geo {
     let pad = mdshared_ui::overlay::DIALOG_PAD;
     let x = card.x + pad;
     let w = card.w - 2.0 * pad;
@@ -97,8 +101,20 @@ pub fn geo_with_files_row(card: Rect, files_row: bool) -> Geo {
         w,
         FIELD_H,
     );
-    let prompts = Rect::new(x, field.bottom() + 8.0, w, PROMPTS_H);
-    let dest = Rect::new(x, prompts.bottom() + 8.0, w, DEST_H);
+    // At narrow widths one saved prompt still fits, with room for TAKE FROM and
+    // THE SOURCE on separate rows rather than an unreadably narrow source picker.
+    let prompts = Rect::new(
+        x,
+        field.bottom() + 8.0,
+        w,
+        if source_rows { 64.0 } else { PROMPTS_H },
+    );
+    let dest = Rect::new(
+        x,
+        prompts.bottom() + 8.0,
+        w,
+        DEST_H + if source_rows { 36.0 } else { 0.0 },
+    );
     let list = Rect::new(
         card.x + 1.0,
         dest.bottom() + 8.0,
