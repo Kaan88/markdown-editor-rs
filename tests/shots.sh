@@ -376,7 +376,8 @@ for t in "" "-dark"; do
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
-        parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking; do
+        parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
+        parts-keep parts-stale parts-unblocked parts-sent-retry; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done

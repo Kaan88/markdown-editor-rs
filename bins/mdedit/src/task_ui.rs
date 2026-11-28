@@ -405,7 +405,9 @@ impl FileEntry {
                             format!("only {} files a run", self.limits.rewrite_files)
                         });
                     }
-                    if self.text.is_none() || self.size > self.limits.rewrite_bytes as u64 {
+                    if self.text.is_none()
+                        || (task == TaskKind::Parts && self.size > self.limits.rewrite_bytes as u64)
+                    {
                         if self.size as usize > self.limits.rewrite_bytes {
                             Some(format!(
                                 "too long for one request: {} KB of {} KB",
@@ -1486,6 +1488,9 @@ impl TaskScreen {
         }
         f.ticked = !f.ticked;
         f.limited = false;
+        if task == TaskKind::Parts {
+            self.blocked = None;
+        }
         self.recount_limit();
         self.tick += 1;
     }
@@ -1527,7 +1532,10 @@ impl TaskScreen {
                 }
                 continue;
             }
-            if f.ticked && f.can_be_rewritten() && f.size <= self.limits.rewrite_bytes as u64 {
+            if f.ticked
+                && f.can_be_rewritten()
+                && (!parts || f.size <= self.limits.rewrite_bytes as u64)
+            {
                 n += 1;
                 if n > max {
                     f.ticked = false;
@@ -1540,7 +1548,7 @@ impl TaskScreen {
                 f.over_limit = Some(i) != source
                     && !f.ticked
                     && f.can_be_rewritten()
-                    && f.size <= self.limits.rewrite_bytes as u64;
+                    && (!parts || f.size <= self.limits.rewrite_bytes as u64);
             }
         }
     }

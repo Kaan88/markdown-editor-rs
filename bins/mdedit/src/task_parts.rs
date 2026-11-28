@@ -225,7 +225,6 @@ impl TaskScreen {
     pub fn parts_ready_for_setup(&self) -> bool {
         self.parts.ready.as_ref().is_some_and(|r| {
             r.input.instruction == self.instruction.text().trim()
-                && r.input.take == self.parts.take
                 && self
                     .parts
                     .source()
@@ -240,7 +239,12 @@ impl TaskScreen {
     }
 
     pub fn parts_summary(&self) -> String {
-        if let Some(r) = self.parts.ready.as_ref().filter(|_| self.asking.is_none()) {
+        if let Some(r) = self
+            .parts
+            .ready
+            .as_ref()
+            .filter(|_| self.asking.is_none() && self.parts_ready_for_setup())
+        {
             let n = r.plan.parts().iter().filter(|p| p.note.is_some()).count();
             if n == 0 {
                 return format!(

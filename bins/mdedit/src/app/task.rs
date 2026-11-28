@@ -1086,14 +1086,6 @@ impl App {
             if self
                 .task
                 .as_ref()
-                .is_some_and(|s| s.ask.is_none() && s.parts.peers.is_some())
-            {
-                self.task_ask_leave();
-                return;
-            }
-            if self
-                .task
-                .as_ref()
                 .is_some_and(|s| s.dest_open || s.add_open || s.options_open)
             {
                 if let Some(s) = self.task.as_mut() {
@@ -1121,9 +1113,8 @@ impl App {
                 self.redraw();
                 return;
             }
-            // With no menu, dropdown or field in the way, the question a big folder add asks is
-            // answered first: Esc leaves them out and the window stays (D-250).
-            if self.task.as_ref().is_some_and(|s| s.ask.is_some()) {
+            // With no menu, dropdown or field in the way, Esc declines the offer (D-250).
+            if self.task.as_ref().is_some_and(TaskScreen::has_offer) {
                 self.task_ask_leave();
                 return;
             }
@@ -1156,6 +1147,10 @@ impl App {
         {
             s.add_open = false;
             s.tick += 1;
+            if name == KeyName::Enter {
+                self.redraw();
+                return;
+            }
         }
         if self.task.as_ref().is_some_and(|s| s.busy()) {
             return;
@@ -1204,12 +1199,6 @@ impl App {
             self.redraw();
             return;
         }
-        // Enter on the one-note offer adds those notes, rather than opening the picker or
-        // running the task. A popup, if open, got the key first.
-        if name == KeyName::Enter && self.task.as_ref().is_some_and(|s| s.parts.peers.is_some()) {
-            self.task_ask_add();
-            return;
-        }
         let focus = self.task.as_ref().map(|s| s.focus);
         if focus == Some(Focus::TakeFrom) {
             self.task_parts_picker(|picker, field| {
@@ -1234,7 +1223,12 @@ impl App {
             if focus == Some(Focus::NewGroup) {
                 // The field has the key first, as it always had (D-250).
                 self.task_new_group_commit();
-            } else if self.task.as_ref().is_some_and(|s| s.ask.is_some()) {
+            } else if self.task.as_ref().is_some_and(|s| {
+                s.ask.is_some()
+                    || (s.parts.peers.is_some()
+                        && !s.options_open
+                        && s.focused_text().is_none_or(str::is_empty))
+            }) {
                 // No menu, dropdown or field in the way: Enter answers the question (D-250).
                 self.task_ask_add();
             } else if focus == Some(Focus::None) {
@@ -1683,6 +1677,9 @@ impl App {
             Hit::Prompt(k) => {
                 let prompt = self.task.as_ref().and_then(|s| s.prompts.get(k)).cloned();
                 if let (Some(s), Some(p)) = (self.task.as_mut(), prompt) {
+                    if s.task == TaskKind::Parts && s.instruction.text() != p.instruction.trim() {
+                        s.blocked = None;
+                    }
                     s.instruction.set_text(p.instruction.trim());
                     s.prompt_sel = Some(k);
                     s.focus = Focus::Instruction;
@@ -1725,15 +1722,25 @@ impl App {
                 });
             }
             Hit::PartsTake(take) => {
+                let mut mouse = false;
                 if let Some(s) = self.task.as_mut() {
-                    s.focus = Focus::SourceMode;
+                    mouse = !s.parts.key_focus;
+                    if mouse {
+                        s.focus = Focus::Instruction;
+                    }
                     s.parts.take = take;
+                    if let Some(ready) = s.parts.ready.as_mut() {
+                        ready.input.take = take;
+                    }
                     s.tick += 1;
                 }
                 if self.docs.prefs.ai_parts_take != take {
                     let mut p = self.docs.prefs.clone();
                     p.ai_parts_take = take;
                     self.set_prefs(p);
+                }
+                if mouse {
+                    self.caret_reset();
                 }
                 self.redraw();
             }
@@ -1936,12 +1943,24 @@ impl App {
                 s.parts.peers = None;
             }
             DropOutcome::Opened => {
-                s.focus = Focus::TakeFrom;
                 self.ui.hide_tip();
             }
             DropOutcome::Redraw | DropOutcome::Closed => {}
         }
+        // A mouse press clears key_focus. An open picker takes keys itself; once closed only
+        // a picker reached by Tab should keep them.
+        let mouse = !s.parts.key_focus
+            && matches!(
+                outcome,
+                DropOutcome::Opened | DropOutcome::Changed(_) | DropOutcome::Closed
+            );
+        if mouse {
+            s.focus = Focus::Instruction;
+        }
         s.tick += 1;
+        if mouse {
+            self.caret_reset();
+        }
         self.redraw();
         true
     }
@@ -1997,6 +2016,13 @@ impl App {
                         prompt,
                         batch: Vec::new(),
                     });
+                    if let Some(card) = s.sent.as_mut().filter(|c| c.in_flight)
+                        && let Some(asking) = &s.asking
+                        && let Some(tab) = card.tabs.first_mut()
+                    {
+                        tab.prompt.clone_from(&asking.prompt);
+                        card.show(0);
+                    }
                     s.blocked = None;
                     s.tick += 1;
                 }
@@ -3289,9 +3315,17 @@ impl App {
         }
     }
 
-    /// "Show what is sent": on Write them up a card over the window, with the pictures as they go
-    /// (pictures plan 13); on the other tasks the literal request text in a read-only tab.
+    /// An in-flight Parts request stays in the task window while its exact text is shown over it.
+    /// Write them up uses the picture card; other idle tasks use a read-only tab.
     pub(super) fn task_show_sent(&mut self) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.asking.as_ref().is_some_and(|a| a.task == TaskKind::Parts))
+        {
+            self.sent_card_show();
+            return;
+        }
         if self.task.as_ref().is_some_and(|s| s.busy()) {
             self.task_say("The request is out. Its answer comes first.");
             return;
@@ -3351,6 +3385,13 @@ impl App {
     /// The exact text of every request the window would send, or why none is.
     pub(super) fn task_request_text(&self) -> Option<String> {
         let s = self.task.as_ref()?;
+        if let Some(asking) = s.asking.as_ref().filter(|a| a.task == TaskKind::Parts) {
+            return Some(format!(
+                "SYSTEM:\n{}\n\nPROMPT:\n{}",
+                parts::SYSTEM,
+                asking.prompt
+            ));
+        }
         if !s.ai_on {
             return Some(
                 "The AI connection is off. Nothing is sent.\n\nFile them and Cut into notes work \
@@ -3549,11 +3590,15 @@ impl App {
             "parts"
                 | "parts-pick"
                 | "parts-asking"
+                | "parts-sent-retry"
                 | "parts-off"
                 | "parts-too-big"
+                | "parts-unblocked"
                 | "parts-unreadable"
                 | "parts-none"
                 | "parts-ready"
+                | "parts-keep"
+                | "parts-stale"
                 | "parts-one"
                 | "parts-keys"
                 | "parts-stopped"
@@ -3621,26 +3666,34 @@ impl App {
                 s.focus = Focus::TakeFrom;
                 s.parts.key_focus = true;
             }
-            "parts-too-big" => s.blocked = Some(
+            "parts-too-big" | "parts-unblocked" => s.blocked = Some(
                 "Too much for one request: uncategorized.md and the headings of 64 notes are 212 KB of 200 KB. Untick some notes, or split the source first.".into()),
             "parts-unreadable" => s.blocked = Some("The answer could not be read: it had no \"parts\" array.".into()),
-            "parts-asking" => {
+            "parts-asking" | "parts-sent-retry" => {
                 if let Ok(input) = PartsInput::read(&s)
                     && let Ok(request) = input.request(s.instruction.text())
                 {
+                    let retried = name == "parts-sent-retry";
+                    let prompt = if retried {
+                        input.parse("{}").err().and_then(|fault| {
+                            parts::retry_prompt(&request.prompt, fault).ok()
+                        }).unwrap_or_else(|| request.prompt.clone())
+                    } else {
+                        request.prompt.clone()
+                    };
                     s.asking = Some(Asking {
                         task: TaskKind::Parts,
                         request: 0,
                         what: "Asking Claude Code · Sonnet · uncategorized.md into 3 notes…".into(),
                         chars: 1240,
                         index: 0,
-                        prompt: request.prompt.clone(),
+                        prompt,
                         batch: Vec::new(),
                     });
-                    s.parts.pending = Some(Box::new(Pending { input, request, retried: false }));
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried }));
                 }
             }
-            "parts-none" | "parts-ready" => {
+            "parts-none" | "parts-ready" | "parts-keep" | "parts-stale" => {
                 let reply = if name == "parts-none" {
                     r#"{"parts":[]}"#
                 } else {
@@ -3658,6 +3711,16 @@ impl App {
         }
         self.task = Some(s);
         self.close_for_ai_panel();
+        match name {
+            "parts-keep" => self.task_act(Hit::PartsTake(false)),
+            "parts-stale" | "parts-unblocked" => self.task_act(Hit::File(3)),
+            "parts-sent-retry" => {
+                self.task_show_sent();
+                self.compose();
+                self.sent_card_key(KeyName::End);
+            }
+            _ => {}
+        }
         if name == "parts-pick" {
             self.compose();
             self.task_act(Hit::PartsSource);

@@ -1069,8 +1069,8 @@ pub fn draw(
         "The AI is off: the notes are made here, and nothing is sent.".to_string()
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
-    } else if let Some(ready) = s.parts.ready.as_ref().filter(|_| !stopping) {
-        if ready.input.take {
+    } else if s.task == TaskKind::Parts && !stopping && s.parts_ready_for_setup() {
+        if s.parts.take {
             "Nothing written · Take the lines out"
         } else {
             "Nothing written · Leave it whole"
