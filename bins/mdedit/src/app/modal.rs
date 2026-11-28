@@ -1149,7 +1149,7 @@ impl App {
                     mp::AI_REWRITE_FILES_MIN as i32,
                     mp::AI_REWRITE_FILES_MAX as i32,
                 )
-                .help("Rewrite them sends each file whole, one request per file."),
+                .help("Edit each sends each file whole, one request per file."),
             )));
             tasks.push(why(Item::new(
                 Row::number(

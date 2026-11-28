@@ -23,6 +23,19 @@ use mdshared_ui::theme::Palette;
 
 const PAD: f32 = DIALOG_PAD;
 
+/// The disabled button gives the reason even when there is no room for the footer's note.
+const EDIT_OFF_BUTTON: &str = "Edit each needs AI";
+
+fn edit_off_note(p: &mut Painter, room: f32) -> &'static str {
+    [
+        "Edit each needs AI; Write them up, File them and Cut into notes do not.",
+        "Only Edit each needs AI.",
+    ]
+    .into_iter()
+    .find(|note| p.measure(Face::Ui, 11.0, note) <= room)
+    .unwrap_or("")
+}
+
 pub fn draw(
     p: &mut Painter,
     pal: &Palette,
@@ -80,38 +93,26 @@ pub fn draw(
     hits.push((Hit::AddFiles, add));
 
     // ---- what to do -----------------------------------------------------------------------------
-    // On File them THE FILES needs room beside it: in a narrow window the tasks lose their
-    // "them" first ("File · Split · Rewrite"), so the three ways the files go stay whole.
-    let mut labels: Vec<&str> = TaskKind::ALL.iter().map(|k| k.label()).collect();
+    // On File them reserve room for the three ways the files go before choosing task labels.
+    let full = TaskKind::ALL.map(TaskKind::label);
+    let narrow = TaskKind::ALL.map(TaskKind::narrow_label);
     let files_need = if s.task == TaskKind::File {
         switch_width(p, &["Link", "Copy", "Move"]) + 16.0
     } else {
         0.0
     };
-    if switch_width(p, &labels) + files_need > inner {
-        labels = TaskKind::ALL
-            .iter()
-            .map(|k| k.label().trim_end_matches(" them"))
-            .collect();
-    }
-    // Narrower still (520 px), "Write notes" is "Notes", so "Move" keeps its padding (review of
-    // the task fixes, 12).
-    if switch_width(p, &labels) + files_need > inner {
-        labels = TaskKind::ALL
-            .iter()
-            .map(|k| match k {
-                TaskKind::Notes => "Notes",
-                k => k.label().trim_end_matches(" them"),
-            })
-            .collect();
-    }
-    let sw_w = switch_width(p, &labels).min(inner);
+    let labels = if switch_width(p, &full) + files_need <= inner {
+        &full
+    } else {
+        &narrow
+    };
+    let sw_w = switch_width(p, labels).min(inner);
     let sw = Rect::new(x, g.task.y, sw_w, SEGMENT_H);
     let selected = TaskKind::ALL.iter().position(|k| *k == s.task);
     let hovered = TaskKind::ALL
         .iter()
         .position(|k| hover == Some(Hit::Kind(*k)));
-    let segs = draw_segments(p, pal, sw, &labels, selected, hovered);
+    let segs = draw_segments(p, pal, sw, labels, selected, hovered);
     for (k, seg) in TaskKind::ALL.iter().zip(segs) {
         hits.push((Hit::Kind(*k), seg));
     }
@@ -768,7 +769,7 @@ pub fn draw(
             && (notes_blocked.is_none() || !s.ai_on)
     };
     let label = if ai_off {
-        "The AI connection is off".to_string()
+        EDIT_OFF_BUTTON.to_string()
     } else if stopping {
         "Stop".to_string()
     } else if failed.is_some() || arrange_failed {
@@ -947,8 +948,7 @@ pub fn draw(
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
     } else if ai_off {
-        "The AI connection is off. Rewrite them needs it; File them and Split them do not."
-            .to_string()
+        edit_off_note(p, room).to_string()
     } else {
         format!(
             "{} \u{00B7} {}",
@@ -1507,6 +1507,59 @@ mod flow_tests {
 
     fn meets(a: Rect, b: Rect) -> bool {
         a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
+    #[test]
+    fn the_task_switch_shows_the_full_names_when_they_fit() {
+        let labels = ["Write them up", "File them", "Cut into notes", "Edit each"];
+        assert_eq!(TaskKind::ALL.map(TaskKind::label), labels);
+        assert_task_switch_widths(1280, labels);
+    }
+
+    #[test]
+    fn the_narrow_task_switch_leaves_all_the_file_choices_whole() {
+        assert_task_switch_widths(520, ["Write up", "File", "Cut", "Edit"]);
+    }
+
+    fn assert_task_switch_widths(w: u32, labels: [&str; 4]) {
+        use mdedit_core::prefs::FilesGo;
+
+        let mut s = screen(TaskKind::File);
+        draw_at(&mut s, w, 800);
+        let mut bm = Bitmap::new(1, 1);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+        for (kind, label) in TaskKind::ALL.into_iter().zip(labels) {
+            let segment = at(&s, Hit::Kind(kind)).expect("task segment");
+            let expected = switch_width(&mut p, &[label]);
+            assert!(
+                (segment.w - expected).abs() < 0.01,
+                "{label} at {w}: expected {expected}, got {segment:?}"
+            );
+        }
+        let first_file = at(&s, Hit::FilesGo(FilesGo::Link)).expect("first file choice");
+        let last_task = at(&s, Hit::Kind(TaskKind::Rewrite)).expect("last task");
+        assert!(first_file.x >= last_task.right() + 15.99);
+        if w == 520 {
+            for (choice, label) in FilesGo::ALL.into_iter().zip(["Link", "Copy", "Move"]) {
+                let segment = at(&s, Hit::FilesGo(choice)).expect("file choice");
+                assert!(segment.w >= switch_width(&mut p, &[label]) - 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ai_off_footer_names_the_one_task_that_needs_it() {
+        let mut bm = Bitmap::new(1, 1);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+        assert_eq!(
+            edit_off_note(&mut p, 440.0),
+            "Edit each needs AI; Write them up, File them and Cut into notes do not."
+        );
+        assert_eq!(edit_off_note(&mut p, 145.0), "Only Edit each needs AI.");
+        assert_eq!(edit_off_note(&mut p, 40.0), "");
+        assert_eq!(EDIT_OFF_BUTTON, "Edit each needs AI");
     }
 
     /// Finding 20: "Show what is sent" never overlaps a button, at any width the window allows,

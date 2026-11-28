@@ -77,7 +77,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
     );
     let n = c.tabs.len();
     let under = if c.off {
-        "The AI is off: nothing is sent. Write notes makes the notes here.".to_string()
+        "The AI is off: nothing is sent. Write them up makes the notes here.".to_string()
     } else if n == 0 {
         "No file takes part: nothing would be sent.".to_string()
     } else {

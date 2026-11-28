@@ -69,6 +69,79 @@ fn a_window_opens_with_no_files_and_no_request() {
 }
 
 #[test]
+fn a_previous_rewrite_setting_opens_edit_each() {
+    assert_previous_ai_task_setting("rewrite", TaskKind::Rewrite, "Edit each");
+}
+
+#[test]
+fn a_previous_notes_setting_opens_write_them_up() {
+    assert_previous_ai_task_setting("notes", TaskKind::Notes, "Write them up");
+}
+
+fn assert_previous_ai_task_setting(key: &str, kind: TaskKind, label: &str) {
+    let dir = scratch("task-stored-kind");
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let settings = dir.join("settings.ini");
+    let line = format!("ai_task={key}");
+    std::fs::write(&settings, format!("[preferences]\n{line}\n")).expect("settings");
+    let mut a = app();
+    a.docs.prefs = Session::read(&settings).expect("read settings").prefs;
+    a.session_path = Some(settings);
+    a.command(crate::commands::CommandId::AiTaskFiles);
+    let s = a.task.as_ref().expect("the window is open");
+    assert_eq!(s.task, kind, "{line}");
+    assert!(a.docs.prefs.serialize().lines().any(|l| l == line));
+    assert_eq!(s.task.label(), label);
+}
+
+#[test]
+fn a_previous_split_prompt_is_listed_under_cut_into_notes() {
+    assert_previous_saved_prompt(
+        TaskKind::Split,
+        "Cut into notes",
+        "Chapters",
+        "One note per chapter.",
+    );
+}
+
+#[test]
+fn a_prompt_without_a_kind_is_listed_under_edit_each() {
+    assert_previous_saved_prompt(TaskKind::Rewrite, "Edit each", "Tidy", "Keep the meaning.");
+}
+
+fn assert_previous_saved_prompt(kind: TaskKind, label: &str, name: &str, instruction: &str) {
+    let dir = scratch("task-stored-prompts");
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let prompts = "# Prompts\n\n## Chapters\n\nkind: split\n\nOne note per chapter.\n\n\
+                   ## Tidy\n\nKeep the meaning.\n";
+    std::fs::write(dir.join(mdedit_core::ai::PROMPTS_FILE), prompts).expect("saved prompts");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.ai_load_prompts();
+    a.task_open(TaskKind::File, Vec::new());
+    a.task_act(Hit::Kind(kind));
+    let s = a.task.as_ref().expect("the window is open");
+    assert_eq!(s.task, kind);
+    assert_eq!(s.prompts.len(), 1);
+    assert_eq!(s.prompts[0].name, name);
+    assert_eq!(s.prompts[0].instruction, instruction);
+    assert_eq!(s.task.label(), label);
+}
+
+#[test]
+fn edit_each_button_names_the_action_and_counts_the_files() {
+    let (mut a, dir) = open("task-edit-label", TaskKind::Rewrite, Vec::new());
+    assert_eq!(a.task.as_ref().unwrap().primary_label(), "Edit");
+    let paths = ["one.md", "two.md", "three.md"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, "# Recipe\n").expect("text file");
+        path
+    });
+    a.task_add_paths(paths.to_vec());
+    assert_eq!(a.task.as_ref().unwrap().primary_label(), "Edit 3 files");
+}
+
+#[test]
 fn a_file_added_is_probed_and_a_picture_is_never_read() {
     let dir = scratch("task-probe");
     std::fs::create_dir_all(dir.join("library")).expect("library");
@@ -321,6 +394,7 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
     };
     assert!(rv.file.is_some(), "it is a review of a file");
     assert!(!rv.hunks.is_empty(), "the changes are listed");
+    assert_eq!(rv.spec.title, "Edit pasta.md");
     a.task_review_apply();
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     assert!(a.ai.panel.is_none(), "the review is closed");
@@ -592,6 +666,10 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
     let root = dir.join("library");
     let runs = runs::list(&root);
     let path = runs[0].path.clone();
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("record on disk"))
+            .expect("record JSON");
+    assert_eq!(stored["kind"], "rewrite");
     a.open_runs();
     assert_eq!(
         a.ui.runs.list.len(),
@@ -604,8 +682,13 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
     a.run_show(&path);
     assert_eq!(
         a.docs.active_doc().and_then(|d| d.path.clone()),
-        Some(text),
+        Some(text.clone()),
         "the rewritten file is open"
+    );
+    a.run_undo(path);
+    assert_eq!(
+        std::fs::read_to_string(text).expect("restored from the listed record"),
+        "# Pasta\n\nBoil it.\n"
     );
 }
 
@@ -967,6 +1050,10 @@ fn rewrite_them_with_no_instruction_sends_nothing_and_says_why() {
     assert_eq!(
         s.blocked.as_deref(),
         Some(crate::task_ui::REWRITE_NEEDS_INSTRUCTION)
+    );
+    assert_eq!(
+        s.blocked.as_deref(),
+        Some("Edit each needs an instruction: type one, or pick a saved prompt.")
     );
     assert_eq!(a.task_sent.requests, 0);
 }
@@ -2385,7 +2472,7 @@ fn back_on_a_review_names_the_button_as_it_reads() {
     a.ai_review_action(crate::ai::Hit::Back);
     assert_eq!(
         said(&a),
-        "pasta.md was not rewritten. \u{201C}Rewrite 1 file\u{201D} asks for it again; the files \
+        "pasta.md was not rewritten. \u{201C}Edit 1 file\u{201D} asks for it again; the files \
          rewritten before it stay so."
     );
 }
@@ -2492,6 +2579,18 @@ fn what_is_sent_after_a_request_says_how_many_went() {
     a.task_sent.requests = 1;
     let text = a.task_request_text().expect("text");
     assert!(text.contains("It has made 1 request already."));
+}
+
+#[test]
+fn what_is_sent_with_the_ai_off_uses_the_new_task_names() {
+    let (a, _dir) = open("task-sent-off-label", TaskKind::Rewrite, Vec::new());
+    assert_eq!(
+        a.task_request_text().as_deref(),
+        Some(
+            "The AI connection is off. Nothing is sent.\n\nFile them and Cut into notes work \
+             without a request; Edit each needs one.\n"
+        )
+    );
 }
 
 /// Review of the task fixes, 10: "Add to the library" with no group is drawn off, and on with
