@@ -1909,6 +1909,10 @@ impl App {
         // the editor, dimming, title and shadow as painted. A rename can leave a menu outside
         // that interior, so both the old and the new frame must be outside rename mode.
         let parts_only = parts_changed
+            && self
+                .parts_review
+                .as_ref()
+                .is_some_and(|c| c.report.is_none())
             && matches!(
                 (self.parts_frame, parts_frame),
                 (Some((_, None)), Some((_, None)))
@@ -4361,6 +4365,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
         }
         Some(
             ShotDialog::Runs
+            | ShotDialog::RunsParts
+            | ShotDialog::RunUndoParts
+            | ShotDialog::RunUndoPartsKept
             | ShotDialog::RunUndo
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer

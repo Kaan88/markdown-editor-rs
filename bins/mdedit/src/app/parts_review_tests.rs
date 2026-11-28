@@ -592,10 +592,10 @@ fn part_rows_explain_placement_and_refusals() {
 }
 
 #[test]
-fn enter_with_a_plan_closes_the_review_without_leaving_it_parked() {
+fn discard_closes_the_review_without_leaving_it_parked() {
     let mut a = card(1280, 800);
     assert!(review(&a).apply_label().is_some());
-    key(&mut a, KeyName::Enter);
+    click_hit(&mut a, Hit::Discard);
     assert!(!a.parts_review_open());
     assert_eq!(a.parts_review_label(), None);
 }

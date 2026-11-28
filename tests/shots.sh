@@ -7,7 +7,7 @@
 # Needs a release build (cargo build --release -p mdedit). The large files are made under
 # target/data on the first run and never committed. Every shot uses --no-session, so the user's
 # session is neither read nor written. isolated.sh gives each shot its own scratch environment.
-# Set SHOTS_PARTS_ONLY=1 to draw just the filing review.
+# Set SHOTS_PARTS_ONLY=1 to draw just the filing review, reports and run dialogs.
 
 set -euo pipefail
 
@@ -33,7 +33,7 @@ shot() {
 }
 
 parts_review_shots() {
-    local th name
+    local th name size suffix
     for th in light dark; do
         for name in parts-review parts-review-source parts-review-nothing parts-review-heading-off \
             parts-review-rename parts-review-rename-menu parts-review-headings; do
@@ -42,6 +42,16 @@ parts_review_shots() {
         shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
         shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
         shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        for size in 1280x800 520x600; do
+            suffix=""
+            if [ "$size" = "520x600" ]; then suffix="-520"; fi
+            for name in parts-review-changed parts-report parts-report-failed; do
+                shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
+            done
+            for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
+                shot "$name$suffix-$th" "--$th" --size "$size" --dialog "$name"
+            done
+        done
     done
 }
 

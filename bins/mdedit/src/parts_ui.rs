@@ -9,6 +9,7 @@ use mdshared_ui::gfx::Rect;
 use mdshared_ui::scrollarea::ScrollArea;
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldInput, TextField};
 use std::ops::Range;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileId {
@@ -46,6 +47,28 @@ pub enum Hit {
     Back,
     Discard,
     Apply,
+    Undo,
+    CloseReport,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Written,
+    Kept,
+    Failed,
+}
+
+pub struct ReportRow {
+    pub name: String,
+    pub status: Status,
+    pub detail: String,
+}
+
+pub struct Report {
+    pub title: String,
+    pub warning: String,
+    pub rows: Vec<ReportRow>,
+    pub run: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +124,8 @@ pub struct Review {
     pub grab: Option<(Bar, f32)>,
     pub rename: Option<Rename>,
     pub notice: Option<&'static str>,
+    pub write_error: Option<String>,
+    pub report: Option<Report>,
     pub tick: u64,
     #[cfg(test)]
     composed_notes: std::cell::RefCell<Vec<usize>>,
@@ -147,6 +172,8 @@ impl Review {
             grab: None,
             rename: None,
             notice: None,
+            write_error: None,
+            report: None,
             tick: 0,
             #[cfg(test)]
             composed_notes: Default::default(),
@@ -594,6 +621,7 @@ impl Review {
         }
         self.refresh_previews(note, matches!(id, RowId::Part(_)));
         self.notice = None;
+        self.write_error = None;
         self.build_rows();
     }
 
@@ -612,6 +640,7 @@ impl Review {
         notes.sort_unstable();
         notes.dedup();
         if !notes.is_empty() {
+            self.write_error = None;
             self.refresh_previews(notes, false);
             self.build_rows();
         }
@@ -642,6 +671,7 @@ impl Review {
             Ok(still) => {
                 self.rename = None;
                 self.notice = None;
+                self.write_error = None;
                 let note = match self.file {
                     FileId::Note(i) => Some(i),
                     FileId::Source => None,

@@ -1714,11 +1714,23 @@ impl App {
                 Some(KeyName::Enter) if kind == DialogKind::RunUndo => {
                     match self.ui.runs.undo.clone() {
                         Some((path, _, true)) => {
-                            self.run_undo(path);
-                            self.open_runs();
+                            if self.run_undo(path) {
+                                self.open_runs();
+                            }
                         }
                         _ => self.close_dialog(),
                     }
+                }
+                Some(KeyName::Up | KeyName::Down | KeyName::PageUp | KeyName::PageDown)
+                    if kind == DialogKind::RunUndo && self.ui.runs.undo_parts =>
+                {
+                    let delta = match name {
+                        Some(KeyName::Up) => -32.0,
+                        Some(KeyName::Down) => 32.0,
+                        Some(KeyName::PageUp) => -d.view,
+                        _ => d.view,
+                    };
+                    self.set_scroll(Scroller::Dialog, scroll + delta);
                 }
                 Some(KeyName::Up | KeyName::Down) if kind == DialogKind::Runs => {
                     let down = name == Some(KeyName::Down);

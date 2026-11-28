@@ -1045,6 +1045,8 @@ pub struct RunsDialog {
     /// The run whose undo is being asked about: its record, the question's sentence, and whether
     /// the undo can run at all (a refusal says what to put back first).
     pub undo: Option<(PathBuf, String, bool)>,
+    /// A parts run can name up to 201 full paths in its question.
+    pub undo_parts: bool,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,

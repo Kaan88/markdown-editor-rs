@@ -2,7 +2,7 @@
 //! review's changes list, but never its ticks.
 
 use crate::hunks_ui;
-use crate::parts_ui::{FileId, Hit, Review, Row, RowId, plural};
+use crate::parts_ui::{FileId, Hit, Review, Row, RowId, Status, plural};
 use mdshared_ui::check::{TICK, Tick, draw_tick};
 use mdshared_ui::gfx::{Face, Painter, Rect, Wrap, mix};
 use mdshared_ui::link::{self, Look};
@@ -59,6 +59,10 @@ fn geometry(w: f32, h: f32, changes: bool) -> Geo {
 }
 
 pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, caret: bool) {
+    if c.report.is_some() {
+        draw_report(p, pal, c, w, h);
+        return;
+    }
     let g = geometry(w, h, c.changes && c.rename.is_none());
     let r = g.card;
     draw_backdrop(p, pal, w, h);
@@ -127,19 +131,230 @@ fn draw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, g: &Geo, footer: 
     let mut hits = Vec::new();
     let r = g.card;
     line(p, pal, r.x + 1.0, r.y + HEAD, r.w - 2.0);
+    let inset = if let Some(why) = &c.write_error {
+        let y = r.y + HEAD;
+        let width = r.w - 2.0 * PAD;
+        let h = (p.paragraph_height_wrapped(Face::Ui, 13.0, width, why, Wrap::Anywhere) + 16.0)
+            .min(80.0);
+        let banner = Rect::new(r.x + 1.0, y, r.w - 2.0, h);
+        p.fill(banner, mix(pal.popup, pal.accent, 0.09));
+        let old = p.clip(banner);
+        p.paragraph_wrapped(
+            Face::Ui,
+            13.0,
+            r.x + PAD,
+            y + 8.0,
+            width,
+            why,
+            pal.text,
+            Wrap::Anywhere,
+        );
+        p.restore(old);
+        line(p, pal, banner.x, banner.bottom(), banner.w);
+        h
+    } else {
+        0.0
+    };
+    let below = |b: Rect| Rect::new(b.x, b.y + inset, b.w, (b.h - inset).max(0.0));
     if let (Some(left), Some(_)) = (g.left, g.right) {
+        let left = below(left);
         p.fill(
             Rect::new(left.right(), left.y, p.px(), left.h),
             pal.popup_line,
         );
     }
     if let Some(left) = g.left {
-        draw_list(p, pal, c, left, &mut hits, caret);
+        draw_list(p, pal, c, below(left), &mut hits, caret);
     }
     if let Some(right) = g.right {
-        draw_changes(p, pal, c, right, &mut hits);
+        draw_changes(p, pal, c, below(right), &mut hits);
     }
     draw_footer(p, pal, c, footer, &mut hits);
+    c.hits = hits;
+}
+
+fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
+    let Some(report) = &c.report else { return };
+    use mdshared_ui::glyph;
+    let r = dialog_card(760.0, 412.0, w, h);
+    draw_backdrop(p, pal, w, h);
+    let footer = draw_dialog_card(p, pal, r);
+    let x = r.x + PAD;
+    let width = r.w - 2.0 * PAD;
+    p.text(
+        Face::Semibold,
+        17.0,
+        x,
+        r.y + 28.0,
+        &report.title,
+        pal.text,
+        width,
+    );
+    line(p, pal, r.x + 1.0, r.y + 54.0, r.w - 2.0);
+    let area = Rect::new(
+        r.x + 1.0,
+        r.y + 55.0,
+        r.w - 2.0,
+        (footer.y - r.y - 55.0).max(0.0),
+    );
+    c.list_area = area;
+    let side_by_side = r.w >= 590.0;
+    let name_x = x + 25.0;
+    let detail_x = if side_by_side {
+        x + width * 0.37
+    } else {
+        name_x
+    };
+    let text_width = (r.right() - PAD - detail_x - 10.0).max(0.0);
+    let name_width = if side_by_side {
+        detail_x - name_x - 12.0
+    } else {
+        text_width
+    };
+    let key = (area.w.to_bits(), p.px().to_bits(), c.rows_epoch);
+    if c.layout_key != Some(key) {
+        c.row_edges.clear();
+        let mut edge = if report.warning.is_empty() {
+            5.0
+        } else {
+            p.paragraph_height_wrapped(
+                Face::Ui,
+                13.0,
+                width - 10.0,
+                &report.warning,
+                Wrap::Anywhere,
+            ) + 24.0
+        };
+        c.row_edges.push(edge);
+        for row in &report.rows {
+            let name = p.paragraph_height_wrapped(
+                Face::Semibold,
+                13.0,
+                name_width,
+                &row.name,
+                Wrap::Anywhere,
+            );
+            let detail =
+                p.paragraph_height_wrapped(Face::Ui, 13.0, text_width, &row.detail, Wrap::Anywhere);
+            edge += 16.0
+                + if side_by_side {
+                    name.max(detail)
+                } else {
+                    name + detail + 3.0
+                };
+            c.row_edges.push(edge);
+        }
+        c.layout_key = Some(key);
+    }
+    c.list.set_view((f64::from(area.w), f64::from(area.h)));
+    c.list.set_content((
+        f64::from(area.w),
+        f64::from(c.row_edges.last().copied().unwrap_or_default()),
+    ));
+    let top = area.y - c.list.offset().1 as f32;
+    let old = p.clip(area);
+    if !report.warning.is_empty() {
+        p.paragraph_wrapped(
+            Face::Ui,
+            13.0,
+            x,
+            top + 11.0,
+            width - 10.0,
+            &report.warning,
+            pal.text,
+            Wrap::Anywhere,
+        );
+        line(p, pal, x, top + c.row_edges[0] - 3.0, width);
+    }
+    for ((row, &start), &end) in report
+        .rows
+        .iter()
+        .zip(&c.row_edges)
+        .zip(c.row_edges.iter().skip(1))
+    {
+        let y = top + start;
+        if top + end <= area.y || y >= area.bottom() {
+            continue;
+        }
+        let ink = match row.status {
+            Status::Written => pal.accent,
+            Status::Kept => pal.muted,
+            Status::Failed => {
+                mdshared_ui::infobar::severity_colors_in(
+                    mdshared_ui::infobar::Severity::Error,
+                    pal,
+                    false,
+                )
+                .ink
+            }
+        };
+        match row.status {
+            Status::Written => p.icon(glyph::CHECK, 14.0, x + 7.0, y + 16.0, ink),
+            Status::Failed => p.icon(glyph::CLOSE, 14.0, x + 7.0, y + 16.0, ink),
+            Status::Kept => p.fill(Rect::new(x + 3.0, y + 16.0, 8.0, p.px()), ink),
+        }
+        let name_h = p.paragraph_wrapped(
+            Face::Semibold,
+            13.0,
+            name_x,
+            y + 8.0,
+            name_width,
+            &row.name,
+            pal.text,
+            Wrap::Anywhere,
+        );
+        p.paragraph_wrapped(
+            Face::Ui,
+            13.0,
+            detail_x,
+            y + 8.0 + if side_by_side { 0.0 } else { name_h + 3.0 },
+            text_width,
+            &row.detail,
+            if row.status == Status::Failed {
+                ink
+            } else {
+                pal.muted
+            },
+            Wrap::Anywhere,
+        );
+        line(p, pal, x, top + end, width);
+    }
+    p.restore(old);
+    let mut hits = Vec::new();
+    if let Some((track, thumb)) = c.list_bar() {
+        draw_scrollbar(
+            p,
+            pal,
+            track,
+            thumb,
+            c.hover == Some(Hit::ListBar) || c.grab.is_some(),
+        );
+        hits.push((Hit::ListBar, track));
+    }
+    let compact = r.w < 590.0;
+    let y = footer.y + if compact { 34.0 } else { 21.0 };
+    let mut right = r.right() - PAD;
+    for (hit, label) in [(Hit::CloseReport, "Close"), (Hit::Undo, "Undo this run…")] {
+        let width = dialog_button_w(p, label);
+        button(
+            p,
+            pal,
+            c,
+            &mut hits,
+            Rect::new(right - width, y, width, 30.0),
+            (hit, label),
+        );
+        right -= width + 8.0;
+    }
+    p.text(
+        Face::Ui,
+        12.5,
+        x,
+        if compact { footer.y + 17.0 } else { y + 15.0 },
+        "The originals are in AI runs.",
+        pal.muted,
+        if compact { width } else { right - x },
+    );
     c.hits = hits;
 }
 
@@ -594,7 +809,7 @@ fn button(
         pal,
         r,
         label,
-        hit == Hit::Apply,
+        matches!(hit, Hit::Apply | Hit::CloseReport),
         c.hover == Some(hit),
         c.pressed == Some(hit),
     );

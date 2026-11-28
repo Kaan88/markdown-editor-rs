@@ -82,6 +82,9 @@ pub enum ShotDialog {
     /// "AI runs…", the question before undoing a run, and the question when the run's source is
     /// in the Recycle Bin, with runs that were put there for the shot.
     Runs,
+    RunsParts,
+    RunUndoParts,
+    RunUndoPartsKept,
     RunUndo,
     RunUndoRecycled,
     /// "AI runs…" with record files a later version wrote, listed with nothing to press.
@@ -301,6 +304,7 @@ pub struct Args {
     /// File its parts uses `parts`, `parts-pick`, `parts-asking`, `parts-off`, `parts-too-big`,
     /// `parts-unreadable`, `parts-none` and `parts-ready`, from `fixtures/task-parts/`.
     /// `parts-review` and its variants open the filing review from fixed, in-memory notes.
+    /// `parts-report` and `parts-report-failed` show the write outcome without writing files.
     pub task_demo: Option<String>,
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).
@@ -653,6 +657,9 @@ impl Args {
                         "settings" => Some(ShotDialog::Settings),
                         "unsaved" => Some(ShotDialog::Unsaved),
                         "runs" => Some(ShotDialog::Runs),
+                        "runs-parts" => Some(ShotDialog::RunsParts),
+                        "runs-undo-parts" => Some(ShotDialog::RunUndoParts),
+                        "runs-undo-parts-kept" => Some(ShotDialog::RunUndoPartsKept),
                         "run-undo" => Some(ShotDialog::RunUndo),
                         "run-undo-recycled" => Some(ShotDialog::RunUndoRecycled),
                         "runs-newer" => Some(ShotDialog::RunsNewer),

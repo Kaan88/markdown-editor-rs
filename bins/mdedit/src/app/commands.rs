@@ -258,8 +258,9 @@ impl App {
                     let ask = self.ui.runs.undo.clone();
                     match ask {
                         Some((path, _, true)) => {
-                            self.run_undo(path);
-                            self.open_runs();
+                            if self.run_undo(path) {
+                                self.open_runs();
+                            }
                         }
                         // Refused: the only button closes the question.
                         _ => self.close_dialog(),

@@ -8,6 +8,9 @@ use mdshared_app::parts::Plan;
 use mdshared_ui::scroll::offset_for_thumb;
 use mdshared_ui::textfield::{FieldOutcome, Preedit};
 
+#[path = "parts_write.rs"]
+mod write;
+
 impl App {
     /// Phase 4 calls this when a checked answer is ready. `files` is the exact source and
     /// destination snapshots used to parse it, in the same order.
@@ -27,7 +30,9 @@ impl App {
     }
 
     pub(super) fn parts_review_open(&self) -> bool {
-        self.ui.settings.is_none() && self.parts_review_owned().is_some_and(|c| c.shown)
+        self.ui.settings.is_none()
+            && self.ui.dialog.is_none()
+            && self.parts_review_owned().is_some_and(|c| c.shown)
     }
 
     /// A parked result takes "Review the plan" on its owning task's primary button.
@@ -82,11 +87,6 @@ impl App {
             self.set_cursor(CursorIcon::Default);
             self.redraw();
         }
-    }
-
-    /// Phase 6 replaces this with preflight + writes. This phase closes the card, writes nothing.
-    fn parts_apply(&mut self) {
-        self.parts_drop_review();
     }
 
     fn parts_bump(&mut self) {
@@ -200,6 +200,22 @@ impl App {
             return;
         }
         if self.mods.ctrl || self.mods.alt || self.mods.control {
+            return;
+        }
+        if let Some(report) = &c.report {
+            match name {
+                KeyName::Escape | KeyName::Enter => self.parts_drop_review(),
+                KeyName::Up | KeyName::Down => {
+                    c.list
+                        .scroll_by((0., if name == KeyName::Up { -38. } else { 38. }));
+                    self.parts_bump();
+                }
+                KeyName::Char('u' | 'U') => {
+                    let path = report.run.clone();
+                    self.run_undo_ask(path);
+                }
+                _ => {}
+            }
             return;
         }
         match name {
@@ -358,6 +374,13 @@ impl App {
             Some(Hit::Parts) => c.changes = false,
             Some(Hit::Back) => self.parts_back(),
             Some(Hit::Discard) => self.parts_drop_review(),
+            Some(Hit::CloseReport) => self.parts_drop_review(),
+            Some(Hit::Undo) => {
+                if let Some(report) = &c.report {
+                    let path = report.run.clone();
+                    self.run_undo_ask(path);
+                }
+            }
             Some(Hit::Apply) if c.rename.is_none() && c.apply_label().is_some() => {
                 self.parts_apply()
             }
@@ -392,6 +415,16 @@ impl App {
     }
 
     pub(super) fn parts_demo(&mut self, name: &str) -> bool {
+        if matches!(name, "parts-report" | "parts-report-failed") {
+            let Some((plan, files)) = parts_ui::demo("parts-review") else {
+                return false;
+            };
+            self.parts_open_review(plan, files);
+            if let Some(c) = self.parts_review.as_mut() {
+                c.report = Some(write::report_demo(name == "parts-report-failed"));
+            }
+            return true;
+        }
         if !matches!(
             name,
             "parts-review"
@@ -404,6 +437,7 @@ impl App {
                 | "parts-review-rename-menu"
                 | "parts-review-headings"
                 | "parts-review-nothing"
+                | "parts-review-changed"
                 | "parts-review-bench"
         ) {
             return false;
@@ -416,6 +450,12 @@ impl App {
             let heading = c.selected;
             match name {
                 "parts-review-source" => c.pick(RowId::File(FileId::Source)),
+                "parts-review-changed" => {
+                    c.write_error = Some(
+                        "pasta.md changed since it was read. Nothing was written. Ask again."
+                            .into(),
+                    );
+                }
                 "parts-review-520-changes" => c.changes = true,
                 "parts-review-heading-off" => c.toggle(heading),
                 "parts-review-rename" | "parts-review-rename-menu" => {
