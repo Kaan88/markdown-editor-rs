@@ -380,6 +380,17 @@ for t in "" "-dark"; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
+    # Hover inside each segment of the switch, including its narrow strip. The shot clock
+    # advances the real tooltip's rest delay, just as it does for the status strip.
+    tip_names=(write file cut edit parts)
+    tip_wide=(270 367 462 555 655)
+    tip_narrow=(68 131 177 224 286)
+    for i in "${!tip_names[@]}"; do
+        shot "task-tip-${tip_names[i]}$t" "$th" --size 1280x800 --task-demo parts --hover "${tip_wide[i]},134"
+        shot "task-tip-${tip_names[i]}-520$t" "$th" --size 520x600 --task-demo parts --hover "${tip_narrow[i]},102"
+    done
+    shot "task-tip-off$t" "$th" --size 1280x800 --task-demo parts-off --hover "${tip_wide[3]},134"
+    shot "task-tip-off-520$t" "$th" --size 520x600 --task-demo parts-off --hover "${tip_narrow[3]},102"
 done
 # Write notes (pictures plan, phase V3): the window with a thumbnail and what each picture is
 # sent as, its Options, while the pictures are looked at, a failed look, a model that reads no

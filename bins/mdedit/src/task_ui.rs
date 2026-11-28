@@ -251,6 +251,40 @@ impl TaskKind {
     }
 }
 
+/// What a task does, and what leaves the machine. The off wording never promises a send.
+pub fn tip(task: TaskKind, ai_on: bool) -> String {
+    let (first, second) = match task {
+        TaskKind::Notes => (
+            "Writes new notes from the pictures and text you add; your own files stay as they are.",
+            "The pictures and the text are sent whole, and nothing is written until you have looked at the plan.",
+        ),
+        TaskKind::File => (
+            "Puts the files in a group of your library, linked, copied or moved as THE FILES says; their text is not changed.",
+            "A short digest of each text file is sent, never a picture, and nothing is written before the plan.",
+        ),
+        TaskKind::Split => (
+            "Cuts each file into new notes made of its own lines, after you have seen the plan; the file stays as it is.",
+            "Nothing is sent unless you ask the AI on the plan, and then only headings and the start of each paragraph.",
+        ),
+        TaskKind::Rewrite => (
+            "Changes each file where it is, one file at a time.",
+            "The file is sent whole, and nothing is written until you have gone through its changes; its original is kept in AI runs.",
+        ),
+        TaskKind::Parts => (
+            "Moves parts of one note into your other notes, under the heading that fits.",
+            "That note is sent whole and the others as headings and paragraph starts; nothing is written until you have ticked the parts.",
+        ),
+    };
+    let second = if ai_on {
+        second
+    } else if task.needs_ai() {
+        "The AI is off, and this needs it: Settings › AI turns it on."
+    } else {
+        "The AI is off: nothing is sent, and the plan is made here."
+    };
+    format!("{first} {second}")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileKind {
     Text,
@@ -1380,11 +1414,15 @@ impl TaskScreen {
     }
 
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hit_box_at(x, y).map(|(hit, _)| hit)
+    }
+
+    pub fn hit_box_at(&self, x: f32, y: f32) -> Option<(Hit, Rect)> {
         self.hits
             .iter()
             .rev()
             .find(|(_, r)| r.contains(x, y))
-            .map(|(h, _)| *h)
+            .copied()
     }
 
     /// The task changes: what takes part changes with it, and the prompts are of its kind.

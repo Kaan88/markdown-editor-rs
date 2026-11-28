@@ -205,6 +205,8 @@ impl Region {
 /// Something the pointer can be over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Hit {
+    /// Tooltip key only: the modal task window owns the segment's actual hit.
+    TaskSegment(crate::task_ui::TaskKind),
     Tab(usize),
     TabClose(usize),
     NewTab,

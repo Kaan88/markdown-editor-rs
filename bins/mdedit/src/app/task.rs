@@ -187,6 +187,7 @@ impl App {
     }
 
     fn task_finish_open(&mut self) {
+        self.hide_tip();
         self.close_for_ai_panel();
         // The limits as the settings say now (D-203), for a window opened or brought back.
         let limits = task_ui::Limits::of(&self.docs.prefs);
@@ -1004,6 +1005,7 @@ impl App {
     /// document in front first and said so, those already in the window left out; then
     /// "Files…". The document in front is never added by itself.
     pub(super) fn task_add_menu(&mut self) {
+        self.hide_tip();
         let active = self.docs.active();
         let mut tabs: Vec<(bool, PathBuf, String)> = self
             .docs
@@ -1376,11 +1378,22 @@ impl App {
             });
             return;
         }
-        let hit = self
-            .task
-            .as_ref()
-            .and_then(|s| s.hit_at(x, y))
+        let entry = self.task.as_ref().and_then(|s| s.hit_box_at(x, y));
+        let hit = entry
+            .map(|(h, _)| h)
             .filter(|h| !matches!(h, Hit::Card | Hit::Body));
+        let tip = match entry {
+            Some((Hit::Kind(kind), r))
+                if self
+                    .task
+                    .as_ref()
+                    .is_some_and(|s| !s.add_open && !s.dest_open && !s.options_open) =>
+            {
+                Some((kind, r))
+            }
+            _ => None,
+        };
+        self.task_point_tip(tip, (x, y), Instant::now);
         let text = matches!(hit, Some(Hit::Field | Hit::Section | Hit::NewGroupField))
             && self.task.as_ref().is_some_and(|s| !s.busy());
         self.set_cursor(if text {
@@ -1397,11 +1410,77 @@ impl App {
         }
     }
 
+    /// The shared hover timer owns rest, warm neighbours and press suppression. A move on
+    /// the same shown segment needs no timer change, new text, allocation or redraw.
+    pub(super) fn task_point_tip(
+        &mut self,
+        segment: Option<(TaskKind, Rect)>,
+        at: (f32, f32),
+        now: impl FnOnce() -> Instant,
+    ) {
+        use crate::ui::Hit as TipHit;
+        let key = segment.map(|(kind, _)| TipHit::TaskSegment(kind));
+        if key.is_none()
+            && self.ui.tip_point.is_none()
+            && !self
+                .task
+                .as_ref()
+                .is_some_and(|s| matches!(s.hover, Some(Hit::Kind(_))))
+        {
+            return;
+        }
+        if self.ui.tip_point == Some((key, at))
+            || (key.is_some()
+                && self.ui.tip_point.is_some_and(|(last, _)| last == key)
+                && self.ui.tip.waiting().is_none()
+                && self.ui.tip.shown().is_none())
+            || segment.is_some_and(|(_, anchor)| {
+                self.ui
+                    .tip
+                    .shown()
+                    .is_some_and(|o| Some(o.key) == key && o.anchor == anchor)
+            })
+        {
+            return;
+        }
+        // Keep no coordinate for a point off the switch. Crossing the edge still reaches
+        // the toolkit once, to clear a pressed segment's suppression.
+        self.ui.tip_point = key.map(|_| (key, at));
+        let over = segment
+            .zip(key)
+            .map(|((kind, anchor), key)| mdshared_ui::tooltip::Over {
+                key,
+                text: task_ui::tip(kind, self.task.as_ref().is_some_and(|s| s.ai_on)),
+                anchor,
+            });
+        if self.ui.tip.hover_at(now(), over, at) {
+            self.redraw();
+        }
+    }
+
+    fn task_tip_press(&mut self, hit: Option<Hit>) {
+        use crate::ui::Hit as TipHit;
+        let key = match hit {
+            Some(Hit::Kind(kind)) => Some(TipHit::TaskSegment(kind)),
+            _ => None,
+        };
+        let was_shown = self.ui.tip.shown().is_some();
+        self.ui.tip.press(key);
+        // Keep a target for the departure even if no move follows this press until the
+        // pointer leaves the segment.
+        self.ui.tip_point = key.map(|_| (key, self.ui.mouse));
+        if was_shown {
+            self.redraw();
+        }
+    }
+
     pub(super) fn task_press(&mut self) {
         if self.sent_card_open() {
             return self.sent_card_press();
         }
         let (x, y) = self.ui.mouse;
+        let hit = self.task.as_ref().and_then(|s| s.hit_at(x, y));
+        self.task_tip_press(hit);
         if let Some(s) = self.task.as_mut()
             && s.parts.key_focus
         {
@@ -1414,7 +1493,6 @@ impl App {
         if self.task_parts_picker(|picker, field| picker.press(field, x, y)) {
             return;
         }
-        let hit = self.task.as_ref().and_then(|s| s.hit_at(x, y));
         let mut dragged = false;
         if let Some(s) = self.task.as_mut() {
             s.pressed = hit.filter(|h| !matches!(h, Hit::Card | Hit::Body | Hit::Thumb));
@@ -1591,6 +1669,7 @@ impl App {
                 self.redraw();
             }
             Hit::Options => {
+                self.hide_tip();
                 if let Some(s) = self.task.as_mut() {
                     s.options_open = !s.options_open;
                     s.tick += 1;
@@ -1626,6 +1705,7 @@ impl App {
                 self.redraw();
             }
             Hit::Dest => {
+                self.hide_tip();
                 if let Some(s) = self.task.as_mut() {
                     s.dest_open = !s.dest_open;
                     s.dest_hot = None;
@@ -1743,6 +1823,8 @@ impl App {
         if self.sent_card_open() {
             return;
         }
+        let (x, y) = self.ui.mouse;
+        self.task_tip_press(self.task.as_ref().and_then(|s| s.hit_at(x, y)));
         if self.task_field_press(true) {
             return;
         }
@@ -3399,6 +3481,7 @@ impl App {
     }
 
     pub(super) fn task_close(&mut self) {
+        self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
         // A folder being read and a question waiting go with the window, so nothing it found

@@ -3154,3 +3154,16 @@ are a pair, whole files and pieces of a note; "Cut" keeps the AI task apart from
 its review. Nothing saved breaks, because no stored word moves.
 **Overturned by.** The owner, by looking at the shots.
 **From.** The owner, 2026-11-28; `docs/ai-organize-plan.md` section 2 and phase R.
+
+## D-300 — 2026-11-28 — Every AI task uses the window's tooltip
+
+**Decision.** A task segment's tip says what happens to the files, what is sent, and when
+review happens. With the AI off it says so instead. The task window uses the same
+`Tooltip` as the title row, with the same rest delay, instant neighbour and press
+suppression. Only these longer tips use the toolkit's wrapped bubble. Keyboard
+segment tips wait for the segment focus stops in B3; A2 adds focus only to the two
+source controls. **Waiting for the owner to look at the shots.**
+**Why.** The owner asked for tips with the names. One model means one set of dismissal
+rules; a long tip can be read without cutting off its privacy and review information.
+**Overturned by.** The owner after looking at the shots.
+**From.** `docs/ai-organize-plan.md` 3.11, question 13 and phase T2.

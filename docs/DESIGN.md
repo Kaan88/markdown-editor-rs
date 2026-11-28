@@ -3351,6 +3351,12 @@ instruction shows how many characters have come back. Switching tasks with a kep
 plan asks once before dropping it. Task fields use the toolkit's `FieldInput` for
 drag, edit menus and lost press handling.
 
+**Task tips.** The five segments' hits feed the title row's `Ui::tip` with a task key and
+the segment's rectangle. The wrapped 340 px bubble draws after the task card. The
+AI-off wording comes from the same table; keys, wheel, popups and press loss dismiss
+the tip. A move inside a shown segment does not rebuild or retime it. Segment
+keyboard focus is B3, outside the two source controls' Tab order.
+
 **The WHERE IT GOES row** (`task_ui::dest_row`, 2026-11-25, the owner's report of the folder
 drawn over the section field). The label's 100 px, the group's button (240 px) and, for File
 them, the section field (180 px), each narrowed in proportion when the card has less room; then

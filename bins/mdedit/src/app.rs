@@ -160,6 +160,8 @@ mod task_fields;
 #[cfg(test)]
 mod task_tests;
 #[cfg(test)]
+mod task_tip_tests;
+#[cfg(test)]
 mod widget_pixels_tests;
 
 const AUTOSCROLL_TICK: Duration = Duration::from_millis(16);
@@ -1675,6 +1677,7 @@ impl App {
         self.motion.sync_toasts(self.docs.toast_line(), frame_at);
         // Each bubble with its presence: 1 at rest.
         let mut bubbles: Vec<(Bubble, f32)> = Vec::new();
+        let mut task_tip = None;
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
             let page = self.areas.text;
@@ -1693,10 +1696,18 @@ impl App {
             }
             // The tooltip fades in where the eye already is (`document::TIP`), and is gone at
             // once: with motion off the presence is 1 on its first frame, the pixels of before.
-            let tip = self.ui.tip.shown().map(|o| (o.text.clone(), o.anchor));
+            let tip = self.ui.tip.shown();
             let tip_t = self.motion.tip_presence(tip.is_some());
-            if let Some((text, anchor)) = tip {
-                bubbles.push((Bubble::tip(&mut p, &text, anchor, w, h), tip_t));
+            if let Some(o) = tip {
+                if matches!(o.key, Hit::TaskSegment(_)) {
+                    task_tip = Some((
+                        Bubble::tip_wrapped(&mut p, &o.text, o.anchor, w, h, 340.0),
+                        tip_t,
+                        sig((o.key, &o.text)),
+                    ));
+                } else {
+                    bubbles.push((Bubble::tip(&mut p, &o.text, o.anchor, w, h), tip_t));
+                }
             }
             if let Some(popup) = self.ui.popup.as_mut() {
                 let room = menu_room(self.areas.title, w, h);
@@ -1736,6 +1747,9 @@ impl App {
                 _ => b.bounds(),
             })
             .collect();
+        if let Some((tip, _, _)) = &task_tip {
+            bounds.push(tip.presence_bounds());
+        }
         if let Some(popup) = &self.ui.popup {
             bounds.push(popup.root().presence_bounds());
             if let Some(s) = popup.sub() {
@@ -1770,19 +1784,25 @@ impl App {
             bounds.push(p.palette.presence_bounds());
         }
         let osig = sig((
-            bubbles
-                .iter()
-                .map(|(b, t)| {
-                    (
-                        b.kind,
-                        b.text.as_str(),
-                        b.rect.x.to_bits(),
-                        b.rect.y.to_bits(),
-                        // A toast coming or going is drawn anew on each frame of it.
-                        t.to_bits(),
-                    )
-                })
-                .collect::<Vec<_>>(),
+            (
+                bubbles
+                    .iter()
+                    .map(|(b, t)| {
+                        (
+                            b.kind,
+                            b.text.as_str(),
+                            b.rect.x.to_bits(),
+                            b.rect.y.to_bits(),
+                            // A toast coming or going is drawn anew on each frame of it.
+                            t.to_bits(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                task_tip.as_ref().map(|(tip, t, id)| {
+                    let r = tip.rect();
+                    (id, r.x.to_bits(), r.y.to_bits(), t.to_bits())
+                }),
+            ),
             self.ui.popup.as_ref().map(|p| {
                 (
                     p.kind,
@@ -2401,7 +2421,14 @@ impl App {
                             crate::notes_plan_draw::draw(c.p, &pal, card, s, w, h, self.ui.caret_on)
                         }
                         None => {
-                            crate::task_draw::draw(c.p, &pal, s, w, h, self.ui.caret_on, waiting)
+                            crate::task_draw::draw(c.p, &pal, s, w, h, self.ui.caret_on, waiting);
+                            if let Some((tip, t, _)) = &task_tip {
+                                if *t >= 1.0 {
+                                    tip.draw(c.p, &pal);
+                                } else {
+                                    tip.draw_presence(c.p, &pal, *t);
+                                }
+                            }
                         }
                     }
                 }
@@ -3309,6 +3336,7 @@ impl App {
                     self.ui.hover = None;
                     // Leaving forgets what the tip was pointed at: coming back to the same spot
                     // arms it again with its whole delay, as before the tooltip had a state.
+                    self.ui.tip.press(None);
                     self.ui.hide_tip();
                     self.redraw();
                 }

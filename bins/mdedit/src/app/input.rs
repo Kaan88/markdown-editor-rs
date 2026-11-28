@@ -1048,6 +1048,7 @@ impl App {
     /// release keeps it; a note held over the notes pane goes back, as Escape puts it; a pressed
     /// button is not clicked.
     pub(super) fn end_held(&mut self) {
+        self.hide_tip();
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
         self.field_pointer.cancel();
