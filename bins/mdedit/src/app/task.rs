@@ -1223,13 +1223,8 @@ impl App {
             if focus == Some(Focus::NewGroup) {
                 // The field has the key first, as it always had (D-250).
                 self.task_new_group_commit();
-            } else if self.task.as_ref().is_some_and(|s| {
-                s.ask.is_some()
-                    || (s.parts.peers.is_some()
-                        && !s.options_open
-                        && s.focused_text().is_none_or(str::is_empty))
-            }) {
-                // No menu, dropdown or field in the way: Enter answers the question (D-250).
+            } else if self.task.as_ref().is_some_and(TaskScreen::has_offer) {
+                // The instruction doesn't take Enter; both offers answer it here (D-250).
                 self.task_ask_add();
             } else if focus == Some(Focus::None) {
                 // Out of the fields Enter runs nothing: it puts the keyboard back in the
@@ -1480,6 +1475,10 @@ impl App {
         {
             s.parts.key_focus = false;
             s.tick += 1;
+            if matches!(s.focus, Focus::TakeFrom | Focus::SourceMode) {
+                s.focus = Focus::Instruction;
+                self.caret_reset();
+            }
         }
         if self.task_field_press(false) {
             return;

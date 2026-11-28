@@ -682,6 +682,35 @@ fn review_parts_mouse_source_mode_returns_typing_to_the_instruction() {
     assert_eq!(s.instruction.text(), "p");
 }
 
+fn click_a_note_after_tabbing_to_source_control(tabs: usize, focus: Focus) {
+    let (mut a, dir) = open("parts-click-away", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    for _ in 0..tabs {
+        a.task_key(Some(KeyName::Tab), None);
+    }
+    a.compose();
+    assert_eq!(a.task.as_ref().unwrap().focus, focus);
+    let row = centre_of(&a, Hit::File(1)).unwrap();
+    review_parts_click(&mut a, row);
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.files[1].ticked && !s.parts.key_focus);
+    assert_eq!(s.parts.source(), Some(0), "p must not pick pasta");
+    assert_eq!(s.focus, Focus::Instruction);
+    assert_eq!(s.instruction.text(), "p");
+}
+
+#[test]
+fn review_parts_clicking_a_note_leaves_take_from_focus() {
+    click_a_note_after_tabbing_to_source_control(1, Focus::TakeFrom);
+}
+
+#[test]
+fn review_parts_clicking_a_note_leaves_source_mode_focus() {
+    click_a_note_after_tabbing_to_source_control(2, Focus::SourceMode);
+}
+
 fn review_parts_keep_plan(a: &mut App) {
     let s = a.task.as_mut().unwrap();
     s.ai_on = true;
@@ -797,14 +826,15 @@ fn review_parts_enter_in_add_menu_does_not_accept_the_offer() {
 }
 
 #[test]
-fn review_parts_enter_with_words_does_not_accept_the_offer() {
+fn review_parts_enter_with_words_accepts_the_offer_like_a_folder_question() {
     let mut a = review_parts_offer("parts-offer-field-enter");
     a.task_key(Some(KeyName::Char('p')), Some("p"));
     a.task_key(Some(KeyName::Enter), None);
-    assert!(a.task.as_ref().unwrap().has_offer());
-    a.task_key(Some(KeyName::Escape), None);
-    a.task_key(Some(KeyName::Enter), None);
     assert!(!a.task.as_ref().unwrap().has_offer());
+    read_folder(&mut a);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.taking_part(), [1]);
+    assert_eq!(s.instruction.text(), "p");
 }
 
 #[test]

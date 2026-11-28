@@ -3343,7 +3343,8 @@ then refuses with both sizes; editing the instruction or changing which notes ar
 ticked brings back the setup's size estimate. One unreadable answer is retried with
 the fault named if that still fits. While a request is out, "Show what is sent" uses
 the text actually sent, including the retry, in the request card without parking the
-window. `parts_plan_ready` hands the checked plan and its exact ordered input snapshots
+window. Esc closes the card first; a second Esc stops the request if it is still out.
+`parts_plan_ready` hands the checked plan and its exact ordered input snapshots
 to the window. Its counts are shown only for the same source, destinations and
 instruction. THE SOURCE changes the mode handed to review, not the request or the
 plan. Stopping or receiving an answer writes no document or run record.
