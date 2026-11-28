@@ -3135,54 +3135,6 @@ goes), or the owner's look at the shots.
 **From.** The owner, 2026-11-28: "merge the prs for both apps and make another point release",
 "wait for shared prs", and the choice "Port, then release".
 
-## D-299 — 2026-11-28 — The five AI tasks are named for what happens to your files
-
-**Decision.** The task window's switch reads Write them up, File them, Cut into notes, Edit each
-and File its parts; in a narrow window Write up, File, Cut, Edit and File parts. They were Write
-notes, File them, Split them and Rewrite them, and the fifth is new (D-292), not part of phase R.
-This replaces those three names wherever an earlier entry uses them (D-140 to D-145, D-168 to
-D-170, D-200, D-205, D-226 to D-230 and D-242 to D-246 among them), including D-246's narrow
-"Notes" and its quoted rewrite button, and the sentences of D-143, D-170 and D-245 that say
-the task names on screen. D-143's disabled button still reads "The AI connection is off".
-Nothing else in those entries changes. The stored words
-stay: the code's `TaskKind`, `ai_task` in the settings, the `kind:` line of a saved prompt, and
-the kinds of the records. The new task's stored word will be `parts`. **Waiting for the owner
-to look at the shots.**
-**Why.** The owner chose them: each says what happens to the files; File them and File its parts
-are a pair, whole files and pieces of a note; "Cut" keeps the AI task apart from the command
-"Split into notes…", which needs no AI; "Edit each" says each file is changed where it is, after
-its review. Nothing saved breaks, because no stored word moves.
-**Overturned by.** The owner, by looking at the shots.
-**From.** The owner, 2026-11-28; `docs/ai-organize-plan.md` section 2 and phase R.
-
-## D-300 — 2026-11-28 — Every AI task uses the window's tooltip
-
-**Decision.** A task segment's tip says what happens to the files, what is sent, and when
-review happens. With the AI off it says so instead. The task window uses the same
-`Tooltip` as the title row, with the same rest delay, instant neighbour and press
-suppression. Only these longer tips use the toolkit's wrapped bubble. Keyboard
-segment tips wait for the segment focus stops in B3; A2 adds focus only to the two
-source controls. **Waiting for the owner to look at the shots.**
-**Why.** The owner asked for tips with the names. One model means one set of dismissal
-rules; a long tip can be read without cutting off its privacy and review information.
-**Overturned by.** The owner after looking at the shots.
-**From.** `docs/ai-organize-plan.md` 3.11, question 13 and phase T2.
-
-## D-301 — 2026-11-28 — The parts card previews checked text and shares the rewrite change list
-
-**Decision.** Use toolkit `7cc27f6` for File its parts' contract and composers on its integration
-branch. This replaces D-291's runtime pin on that branch only; the historical updater test pin
-stays. The card is mdedit's, as in draft D-298. Its part and heading ticks are on the list,
-never the comparison. Composer line numbers, not the text diff, mark the AI's words. Below
-900 px the file comparison has its own Back to parts link; Esc still parks the whole review.
-When nothing is ticked, the footer says so and omits Apply. **Waiting for the owner's look.**
-**Why.** A part can change two files, and adjacent parts can share a hunk. A heading asks
-separately whether to add words that are not the owner's. The narrow card has room for either
-list with its full controls, not both.
-**Overturned by.** The owner looking at the shots; the final parts API changes the composer
-adapter, not the review's controls.
-**From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.
-
 ## D-292 · 2026-11-28 · File its parts is a fifth task, not a rewrite mode
 
 **Decision.** Issue #16 is answered by a fifth task, "File its parts": take from one note
@@ -3273,3 +3225,51 @@ this work (B1); B2 and B4 follow, and task segment keyboard focus (B3) is separa
 the editor's comparison and input.
 **Overturned by.** The owner.
 **From.** `docs/ai-organize-plan.md` 6 and answers 7–8; D-081 and D-301.
+
+## D-299 — 2026-11-28 — The five AI tasks are named for what happens to your files
+
+**Decision.** The task window's switch reads Write them up, File them, Cut into notes, Edit each
+and File its parts; in a narrow window Write up, File, Cut, Edit and File parts. They were Write
+notes, File them, Split them and Rewrite them, and the fifth is new (D-292), not part of phase R.
+This replaces those three names wherever an earlier entry uses them (D-140 to D-145, D-168 to
+D-170, D-200, D-205, D-226 to D-230 and D-242 to D-246 among them), including D-246's narrow
+"Notes" and its quoted rewrite button, and the sentences of D-143, D-170 and D-245 that say
+the task names on screen. D-143's disabled button still reads "The AI connection is off".
+Nothing else in those entries changes. The stored words
+stay: the code's `TaskKind`, `ai_task` in the settings, the `kind:` line of a saved prompt, and
+the kinds of the records. The new task's stored word will be `parts`. **Waiting for the owner
+to look at the shots.**
+**Why.** The owner chose them: each says what happens to the files; File them and File its parts
+are a pair, whole files and pieces of a note; "Cut" keeps the AI task apart from the command
+"Split into notes…", which needs no AI; "Edit each" says each file is changed where it is, after
+its review. Nothing saved breaks, because no stored word moves.
+**Overturned by.** The owner, by looking at the shots.
+**From.** The owner, 2026-11-28; `docs/ai-organize-plan.md` section 2 and phase R.
+
+## D-300 — 2026-11-28 — Every AI task uses the window's tooltip
+
+**Decision.** A task segment's tip says what happens to the files, what is sent, and when
+review happens. With the AI off it says so instead. The task window uses the same
+`Tooltip` as the title row, with the same rest delay, instant neighbour and press
+suppression. Only these longer tips use the toolkit's wrapped bubble. Keyboard
+segment tips wait for the segment focus stops in B3; A2 adds focus only to the two
+source controls. **Waiting for the owner to look at the shots.**
+**Why.** The owner asked for tips with the names. One model means one set of dismissal
+rules; a long tip can be read without cutting off its privacy and review information.
+**Overturned by.** The owner after looking at the shots.
+**From.** `docs/ai-organize-plan.md` 3.11, question 13 and phase T2.
+
+## D-301 — 2026-11-28 — The parts card previews checked text and shares the rewrite change list
+
+**Decision.** Use toolkit `7cc27f6` for File its parts' contract and composers on its integration
+branch. This replaces D-291's runtime pin on that branch only; the historical updater test pin
+stays. The card is mdedit's (D-298). Its part and heading ticks are on the list,
+never the comparison. Composer line numbers, not the text diff, mark the AI's words. Below
+900 px the file comparison has its own Back to parts link; Esc still parks the whole review.
+When nothing is ticked, the footer says so and omits Apply. **Waiting for the owner's look.**
+**Why.** A part can change two files, and adjacent parts can share a hunk. A heading asks
+separately whether to add words that are not the owner's. The narrow card has room for either
+list with its full controls, not both.
+**Overturned by.** The owner looking at the shots; the final parts API changes the composer
+adapter, not the review's controls.
+**From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.

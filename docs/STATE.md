@@ -137,7 +137,7 @@ cannot restore an original (D-071).
 ## Pins, branches, worktrees
 
 - Shared crates and embedded preview: `84c0fc8` (D-291), the toolkit's main with `FieldInput`.
-  `f/parts-review` uses `7cc27f6` (`integ/parts`; D-301).
+  `f/parts-run` uses `7cc27f6` (`integ/parts`; D-301).
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local

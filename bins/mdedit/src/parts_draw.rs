@@ -175,6 +175,13 @@ fn draw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, g: &Geo, footer: 
 
 fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
     let Some(report) = &c.report else { return };
+    let warning = match &report.undo_refusal {
+        Some(why) if report.warning.is_empty() => {
+            std::borrow::Cow::Owned(format!("Undo refused: {why}"))
+        }
+        Some(why) => std::borrow::Cow::Owned(format!("Undo refused: {why}\n{}", report.warning)),
+        None => std::borrow::Cow::Borrowed(report.warning.as_str()),
+    };
     use mdshared_ui::glyph;
     let r = dialog_card(760.0, 412.0, w, h);
     draw_backdrop(p, pal, w, h);
@@ -214,16 +221,11 @@ fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
     let key = (area.w.to_bits(), p.px().to_bits(), c.rows_epoch);
     if c.layout_key != Some(key) {
         c.row_edges.clear();
-        let mut edge = if report.warning.is_empty() {
+        let mut edge = if warning.is_empty() {
             5.0
         } else {
-            p.paragraph_height_wrapped(
-                Face::Ui,
-                13.0,
-                width - 10.0,
-                &report.warning,
-                Wrap::Anywhere,
-            ) + 24.0
+            p.paragraph_height_wrapped(Face::Ui, 13.0, width - 10.0, &warning, Wrap::Anywhere)
+                + 24.0
         };
         c.row_edges.push(edge);
         for row in &report.rows {
@@ -253,14 +255,14 @@ fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
     ));
     let top = area.y - c.list.offset().1 as f32;
     let old = p.clip(area);
-    if !report.warning.is_empty() {
+    if !warning.is_empty() {
         p.paragraph_wrapped(
             Face::Ui,
             13.0,
             x,
             top + 11.0,
             width - 10.0,
-            &report.warning,
+            &warning,
             pal.text,
             Wrap::Anywhere,
         );

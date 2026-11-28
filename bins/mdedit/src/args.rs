@@ -304,7 +304,7 @@ pub struct Args {
     /// File its parts uses `parts`, `parts-pick`, `parts-asking`, `parts-off`, `parts-too-big`,
     /// `parts-unreadable`, `parts-none` and `parts-ready`, from `fixtures/task-parts/`.
     /// `parts-review` and its variants open the filing review from fixed, in-memory notes.
-    /// `parts-report` and `parts-report-failed` show the write outcome without writing files.
+    /// `parts-report*`, `parts-undone` and `parts-undo-refused` run local fixtures in shot mode.
     pub task_demo: Option<String>,
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).

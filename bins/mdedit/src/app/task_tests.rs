@@ -913,9 +913,17 @@ fn review_parts_show_sent_keeps_the_request_running_and_follows_the_retry() {
     assert_ne!(retry, sent);
     assert_eq!(a.task.as_ref().unwrap().sent.as_ref().unwrap().text, retry);
     a.task_done(r#"{"parts":[]}"#);
-    a.task_key(Some(KeyName::Escape), None);
+    assert!(
+        !a.parts_review_open(),
+        "the sent card stays in front of the arriving answer"
+    );
+    a.key_pressed(crate::keys::Key::Name(KeyName::Escape), None);
     let s = a.task.as_ref().unwrap();
     assert!(s.sent.is_none() && s.parts.ready.is_some());
+    assert!(
+        a.parts_review_open(),
+        "closing the sent card reveals the answer"
+    );
 }
 
 #[test]

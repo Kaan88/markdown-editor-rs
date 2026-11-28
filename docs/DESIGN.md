@@ -4449,7 +4449,9 @@ sent counts for this answer and its retry. There is no second record and no file
 Notes are proved again and written in card order through `moves::rewrite_note` (the toolkit's
 compare-before-replace helper). At pin `7cc27f6`, successful destination numbers are the
 receipts for the source composer. A destination that already held its lines counts only after
-the disk check; its bytes are not rewritten. Failed destinations contribute no cuts.
+the last disk check and only when taking those lines out of the source; its bytes are not
+rewritten. A failed destination contributes no cut. The card names just that file and says why
+in this task's words.
 The composer proves the actual source text, and `save_parts_outcome` records its digest
 and drops the failed destinations before any write to the source. If saving that outcome
 fails, the source is left whole and the first record stays `writing`. If the source was
@@ -4468,4 +4470,6 @@ because this kind's toolkit undo does not call the editor gate. The source must 
 or already be original; if it changed or is missing, no note goes back. A destination changed
 since is kept, and the result says undo left any lines filed into it. In this pin there is no
 separate `restore_already_original` field: a source that passed `prepare` but is not listed to
-restore already has its original bytes. Other run kinds keep their dialog and undo behavior.
+restore already has its original bytes. Refused undo returns to the same report with the
+reason on it. Undo in AI runs never drops an unrelated parked review. The report shots exercise
+the writer and undo on local fixtures. Other run kinds keep their dialog and undo behavior.

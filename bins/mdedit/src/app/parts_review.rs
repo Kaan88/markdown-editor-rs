@@ -419,15 +419,16 @@ impl App {
     }
 
     pub(super) fn parts_demo(&mut self, name: &str) -> bool {
-        if matches!(name, "parts-report" | "parts-report-failed") {
-            let Some((plan, files)) = parts_ui::demo("parts-review") else {
-                return false;
-            };
-            self.parts_open_review(plan, files);
-            if let Some(c) = self.parts_review.as_mut() {
-                c.report = Some(write::report_demo(name == "parts-report-failed"));
-            }
-            return true;
+        if matches!(
+            name,
+            "parts-report"
+                | "parts-report-failed"
+                | "parts-report-none"
+                | "parts-report-record-failed"
+                | "parts-undone"
+                | "parts-undo-refused"
+        ) {
+            return self.parts_report_demo(name);
         }
         if !matches!(
             name,

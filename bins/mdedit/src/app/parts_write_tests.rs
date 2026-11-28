@@ -253,9 +253,9 @@ fn a_note_failure_keeps_its_part_and_the_report_names_each_file_and_the_reason()
         ["pasta.md", "bread.md", "uncategorized.md"]
     );
     assert!(report.rows[0].status == Status::Failed);
-    assert!(
-        report.rows[0].detail.contains("read-only")
-            && report.rows[0].detail.contains("kept in uncategorized.md")
+    assert_eq!(
+        report.rows[0].detail,
+        "Not written: pasta.md is read-only. 1 part kept in uncategorized.md."
     );
     assert!(report.rows[1].status == Status::Written && report.rows[2].status == Status::Written);
 }
@@ -439,7 +439,7 @@ fn refused_read_only_or_missing_library_never_starts_a_run() {
     fs::set_permissions(&c.pasta, perms).unwrap();
     c.a.parts_apply();
     fs::set_permissions(&c.pasta, original).unwrap();
-    c.refused("not a writable regular file");
+    c.refused("pasta.md is read-only");
     c.all_original();
     c.a.settings_override = None;
     c.a.parts_apply();
@@ -604,6 +604,17 @@ fn undo_rechecks_a_dirty_tab_after_the_question() {
             .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
     );
     c.undo_enter();
+    assert!(
+        c.a.parts_review_open(),
+        "a refused undo returns to its report"
+    );
+    assert!(
+        c.report()
+            .undo_refusal
+            .as_deref()
+            .unwrap()
+            .contains("changes that are not saved")
+    );
     assert_eq!(text(&c.src), filed_source);
     assert!(text(&c.bread).contains("A sourdough loaf."));
     assert!(
@@ -616,4 +627,89 @@ fn undo_rechecks_a_dirty_tab_after_the_question() {
             .title
             .contains("changes that are not saved")
     );
+}
+
+#[test]
+fn a_late_edit_to_a_duplicate_note_cannot_take_its_line_out_of_the_source() {
+    let mut c = Case::new("parts-run-late-duplicate");
+    c.review(true, "# Bread\n\nA sourdough loaf.\n");
+    c.a.parts_apply_with(|step| {
+        if step == Step::Note(1) {
+            assert_eq!(record(&c.library).record.state, runs::State::Writing);
+            fs::write(&c.bread, BREAD).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(text(&c.bread), BREAD);
+    assert!(text(&c.src).contains("A sourdough loaf."));
+    assert!(!text(&c.src).contains("A tomato sauce."));
+    assert_eq!(c.report().title, "1 part filed into 1 note");
+    assert_eq!(
+        c.report().rows[1].detail,
+        "Not written: bread.md changed since it was read. 1 part kept in uncategorized.md."
+    );
+    assert_eq!(record(&c.library).record.notes.len(), 1);
+}
+
+#[test]
+fn leaving_the_source_whole_does_not_count_a_duplicate_note_as_filed() {
+    let mut c = Case::new("parts-run-leave-duplicate");
+    let bread = "# Bread\n\nA sourdough loaf.\n";
+    c.review(false, bread);
+    c.a.parts_apply();
+    assert_eq!(text(&c.src), SOURCE);
+    assert_eq!(text(&c.bread), bread);
+    assert!(text(&c.pasta).contains("A tomato sauce."));
+    assert_eq!(c.report().title, "1 part filed into 1 note");
+    assert!(c.report().rows[1].status == Status::Kept);
+}
+
+#[test]
+fn undo_in_runs_never_drops_an_unrelated_parked_review() {
+    let mut c = Case::new("parts-run-unrelated-review");
+    c.review(true, BREAD);
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    let filed = text(&c.src);
+    assert!(c.a.parts_demo("parts-review"));
+    c.a.parts_back();
+    let tick = c.a.parts_review.as_ref().unwrap().tick;
+    fs::write(&c.src, "Edited later.").unwrap();
+    c.a.run_undo(run.clone());
+    assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
+    fs::write(&c.src, filed).unwrap();
+    c.a.run_undo(run);
+    c.all_original();
+    assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
+    assert!(!c.a.parts_review_open());
+}
+
+#[test]
+fn middle_press_does_not_reach_a_parts_rename_under_split_or_ai() {
+    let mut c = Case::new("parts-middle-modal");
+    fs::write(&c.src, "# One\n\ntext\n\n# Two\n\nmore\n").unwrap();
+    open_now(&mut c.a, &c.src);
+    let open = |a: &App| {
+        a.parts_review
+            .as_ref()
+            .unwrap()
+            .rename
+            .as_ref()
+            .unwrap()
+            .input
+            .menu_open()
+    };
+    assert!(c.a.parts_demo("parts-review-rename-menu"));
+    assert!(c.a.plan_open_active());
+    assert!(open(&c.a));
+    c.a.middle_press();
+    assert!(open(&c.a), "Split owns the press");
+    c.a.plan = None;
+    c.a.ai_demo("review");
+    assert!(c.a.ai_panel_open());
+    c.a.middle_press();
+    assert!(open(&c.a), "the AI panel owns the press");
+    c.a.ai.panel = None;
+    c.a.middle_press();
+    assert!(!open(&c.a), "the visible rename menu closes");
 }

@@ -1239,7 +1239,7 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
-        if self.ui.dialog.is_some() {
+        if self.ui.dialog.is_some() || self.plan_is_open() || self.ai_panel_open() {
             return;
         }
         if self.parts_review_open() {
@@ -1252,12 +1252,7 @@ impl App {
             return;
         }
         let (x, y) = self.ui.mouse;
-        if self.ui.popup.is_some()
-            || self.palette_open()
-            || self.ai_panel_open()
-            || self.plan_is_open()
-            || self.ui.settings.is_some()
-        {
+        if self.ui.popup.is_some() || self.palette_open() || self.ui.settings.is_some() {
             return;
         }
         if let Some(Hit::Tab(i) | Hit::TabClose(i)) = self.hit_at(x, y) {

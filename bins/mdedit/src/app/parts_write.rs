@@ -151,9 +151,11 @@ impl App {
                     // At this pin the toolkit uses note indices as receipts, including a
                     // verified duplicate whose destination already had the lines.
                     receipts.push(d.index);
-                    counts.0 += count;
-                    counts.1 += 1;
-                    counts.2 += headings;
+                    if input.take || !unchanged {
+                        counts.0 += count;
+                        counts.1 += 1;
+                        counts.2 += headings;
+                    }
                     if unchanged {
                         (
                             Status::Kept,
@@ -184,7 +186,8 @@ impl App {
                     (
                         Status::Failed,
                         format!(
-                            "Not written: {why}. {} kept in {}.",
+                            "Not written: {}. {} kept in {}.",
+                            why.trim_end_matches('.'),
                             crate::import_ui::count(count, "part", "parts"),
                             source.name
                         ),
@@ -219,14 +222,22 @@ impl App {
         let mut warnings = Vec::new();
         if !failed.is_empty() {
             warnings.push(format!(
-                "{} not written; those parts were kept in {}.",
+                "{} not written; {} kept in {}.",
                 crate::import_ui::count(failed.len(), "note", "notes"),
-                source.name
+                if failed.len() == 1 {
+                    "its parts were"
+                } else {
+                    "their parts were"
+                },
+                source.name,
             ));
         }
         let (status, detail) = match (&save, after) {
             (Err(why), _) => {
-                warnings.push(format!("The record could not be updated: {why}."));
+                warnings.push(format!(
+                    "The record could not be updated: {}.",
+                    why.trim_end_matches('.')
+                ));
                 (
                     Status::Kept,
                     "Not written because the record could not be updated · lines kept".into(),
@@ -272,7 +283,10 @@ impl App {
             if let Err(why) = before(Step::Close)
                 .and_then(|()| record.close(&run, &library).map_err(|e| e.to_string()))
             {
-                warnings.push(format!("The record could not be marked done: {why}."));
+                warnings.push(format!(
+                    "The record could not be marked done: {}.",
+                    why.trim_end_matches('.')
+                ));
             }
         }
         self.parts_refresh_tabs(&written);
@@ -281,6 +295,7 @@ impl App {
             warning: warnings.join(" "),
             rows,
             run,
+            undo_refusal: None,
         })
     }
 
@@ -353,17 +368,24 @@ fn verify_bytes(file: &File) -> Result<(), String> {
 
 fn check_writable(file: &File) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(&file.path)
-        .map_err(|e| format!("{} could not be checked: {e}.", file.name))?;
-    if !meta.is_file() || meta.permissions().readonly() {
+        .map_err(|_| format!("{} could not be checked.", file.name))?;
+    if !meta.is_file() {
         return Err(format!("{} is not a writable regular file.", file.name));
+    }
+    if meta.permissions().readonly() {
+        return Err(format!("{} is read-only.", file.name));
     }
     Ok(())
 }
 
 fn checked_write(file: &File, after: &str) -> Result<(), String> {
     verify_bytes(file)?;
-    if after != file.text {
-        moves::rewrite_note(&file.path, &file.text, after)?;
+    if after != file.text && moves::rewrite_note(&file.path, &file.text, after).is_err() {
+        // The checked writer re-reads before replacing. Explain its failure in this task's
+        // words without showing a path or the move command's "links were rewritten" error.
+        verify_bytes(file)?;
+        check_writable(file)?;
+        return Err(format!("{} could not be replaced.", file.name));
     }
     Ok(())
 }
@@ -412,41 +434,73 @@ fn report_title((parts, notes, heads): (usize, usize, usize)) -> String {
     title
 }
 
-pub(super) fn report_demo(failed: bool) -> Report {
-    let row = |name: &str, status, detail: &str| ReportRow {
-        name: name.into(),
-        status,
-        detail: detail.into(),
-    };
-    let mut rows = vec![
-        row(
-            "pasta.md",
-            Status::Written,
-            "+23 lines, 1 new heading · written",
-        ),
-        row("bread.md", Status::Written, "+7 lines · written"),
-    ];
-    if failed {
-        rows.push(row(
-            "soups.md",
-            Status::Failed,
-            "Not written: the file is read-only. 1 part kept in uncategorized.md.",
-        ));
-    }
-    rows.push(row(
-        "uncategorized.md",
-        Status::Written,
-        "−24 lines · written",
-    ));
-    Report {
-        title: report_title((4, 2, 1)),
-        warning: if failed {
-            "1 note not written; its part was kept in uncategorized.md.".into()
-        } else {
-            String::new()
-        },
-        rows,
-        // Demos never write a record or point to the user's records.
-        run: PathBuf::new(),
+impl App {
+    /// Shot-only fixture. Use a fresh subfolder of the explicit scratch settings, never
+    /// the configured library or a real document. Exercise the writer and undo themselves.
+    pub(super) fn parts_report_demo(&mut self, name: &str) -> bool {
+        if self.args.shot.is_none() || !self.args.no_session || self.session_path.is_some() {
+            return false;
+        }
+        let made = (|| -> Option<_> {
+            let dir = self.settings_override.as_ref()?.parent()?;
+            let dir = canonical_or_absolute(dir).join("parts-report-fixture");
+            std::fs::create_dir(&dir).ok()?;
+            let library = dir.join("library");
+            std::fs::create_dir(&library).ok()?;
+            let (plan, mut input) = crate::parts_ui::demo("parts-review")?;
+            for file in std::iter::once(&mut input.source).chain(&mut input.notes) {
+                file.path = library.join(&file.name);
+                std::fs::write(&file.path, &file.text).ok()?;
+            }
+            Some((dir, plan, input))
+        })();
+        let Some((dir, plan, input)) = made else {
+            return false;
+        };
+        let paths: Vec<_> = input.notes.iter().map(|n| n.path.clone()).collect();
+        let source = input.source.path.clone();
+        let settings = self.settings_override.replace(dir.join("settings.ini"));
+        let library_pref = std::mem::take(&mut self.docs.prefs.library_dir);
+        let records = dir.join("library").join(".runs");
+        let parked = records.with_extension("parked");
+        self.parts_open_review(plan, input);
+        self.parts_apply_with(|step| {
+            match step {
+                Step::Note(i)
+                    if name == "parts-report-none" || (name == "parts-report-failed" && i == 1) =>
+                {
+                    std::fs::write(&paths[i], "# Edited after the run started\n")
+                        .map_err(|e| e.to_string())?;
+                }
+                Step::SaveOutcome if name == "parts-report-record-failed" => {
+                    std::fs::rename(&records, &parked).map_err(|e| e.to_string())?;
+                    // An existing .runs directory has become unavailable. Keep the original
+                    // fixture record separate until the writer has hit the real I/O failure.
+                    std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        if parked.is_dir() {
+            let _ = std::fs::remove_file(&records);
+            let _ = std::fs::rename(&parked, &records);
+        }
+        if matches!(name, "parts-undone" | "parts-undo-refused")
+            && let Some(path) = self
+                .parts_review
+                .as_ref()
+                .and_then(|c| c.report.as_ref())
+                .map(|r| r.run.clone())
+        {
+            self.run_undo_ask(path.clone());
+            if name == "parts-undo-refused" {
+                let _ = std::fs::write(source, "# Edited after the undo question\n");
+            }
+            self.run_undo(path);
+        }
+        self.settings_override = settings;
+        self.docs.prefs.library_dir = library_pref;
+        true
     }
 }

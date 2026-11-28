@@ -45,7 +45,8 @@ parts_review_shots() {
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
-            for name in parts-review-changed parts-report parts-report-failed; do
+            for name in parts-review-changed parts-report parts-report-failed parts-report-none \
+                parts-report-record-failed parts-undone parts-undo-refused; do
                 shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
             done
             for name in runs-parts runs-undo-parts runs-undo-parts-kept; do

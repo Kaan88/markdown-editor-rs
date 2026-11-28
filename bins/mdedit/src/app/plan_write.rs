@@ -1150,7 +1150,19 @@ impl App {
             self.ui.runs.undo = None;
             self.ui.runs.undo_parts = false;
             self.ui.runs.bin = false;
-            self.parts_drop_review();
+            if let Some(card) = self.parts_review.as_mut()
+                && let Some(report) = card.report.as_mut()
+                && same_path(&report.run, &path)
+            {
+                if let Some(why) = &undone.refusal {
+                    report.undo_refusal = Some(why.clone());
+                    card.layout_key = None;
+                    card.list.set_offset((0., 0.));
+                    card.tick = card.tick.wrapping_add(1);
+                } else {
+                    self.parts_drop_review();
+                }
+            }
             self.parts_refresh_tabs(&undone.restored);
             self.show_outcome(Outcome::parts_undone(&undone, &library));
             self.redraw();

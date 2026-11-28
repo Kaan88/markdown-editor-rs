@@ -69,6 +69,7 @@ pub struct Report {
     pub warning: String,
     pub rows: Vec<ReportRow>,
     pub run: PathBuf,
+    pub undo_refusal: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
