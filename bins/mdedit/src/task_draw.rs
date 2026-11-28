@@ -846,14 +846,7 @@ pub fn draw(
 
     // ---- footer --------------------------------------------------------------------------------
     let ai_off = s.task.needs_ai() && !s.ai_on;
-    // Parts needs the full first line for the source, the count and the size, or for
-    // the refusal to start. Its buttons and provider share the second line.
-    let parts_status = s.task == TaskKind::Parts && !ai_off;
-    let by = if parts_status {
-        footer.y + 27.0
-    } else {
-        footer.y + (DIALOG_FOOTER - 32.0) / 2.0
-    };
+    let parts = s.task == TaskKind::Parts && !ai_off;
     let mut bx = r.right() - PAD;
     let notes = s.task == TaskKind::Notes;
     let run = s.notes_run.as_ref().filter(|_| notes);
@@ -891,6 +884,26 @@ pub fn draw(
         Hit::Primary
     };
     let pw = dialog_button_w(p, &label);
+    // File its parts' first line: the source, the count and the size, or why it cannot start.
+    let parts_line = (parts && s.blocked.is_none()).then(|| {
+        primary_blocked
+            .clone()
+            .filter(|_| !stopping)
+            .unwrap_or_else(|| s.summary())
+    });
+    // It sits beside the buttons, as every task's does, when it fits there. A longer one has the
+    // footer's whole first row, and the buttons and the provider share the second.
+    let cw = dialog_button_w(p, "Cancel");
+    let link_w = p.measure(Face::Ui, 12.5, "Show what is sent");
+    let beside = r.right() - PAD - (pw + 10.0 + cw + 16.0 + link_w) - x - 12.0;
+    let two_rows = parts_line
+        .as_deref()
+        .is_some_and(|l| p.measure(Face::Semibold, 12.0, l) > beside);
+    let by = if two_rows {
+        footer.y + 27.0
+    } else {
+        footer.y + (DIALOG_FOOTER - 32.0) / 2.0
+    };
     bx -= pw;
     let primary = Rect::new(bx, by, pw, 32.0);
     if primary_enabled {
@@ -960,7 +973,6 @@ pub fn draw(
         hits.push((Hit::OpenSettings, b));
         bx -= 10.0;
     }
-    let cw = dialog_button_w(p, "Cancel");
     bx -= cw;
     let cancel = Rect::new(bx, by, cw, 32.0);
     draw_dialog_button(
@@ -976,7 +988,6 @@ pub fn draw(
     bx -= 16.0;
     // "Show what is sent", a link at the left of the buttons; in the header, left of Add…,
     // when the buttons leave the footer too little room for it and the summary (finding 20).
-    let link_w = p.measure(Face::Ui, 12.5, "Show what is sent");
     let in_footer = bx - link_w - 12.0 >= x + 140.0;
     let link = if in_footer {
         Rect::new(bx - link_w, by, link_w + 12.0, 32.0)
@@ -1039,7 +1050,7 @@ pub fn draw(
         // The disabled task has no request to count. Use the width below the buttons for
         // the explanation rather than squeezing it into the space beside them.
         (footer.bottom() - 10.0, inner)
-    } else if parts_status {
+    } else if two_rows {
         (by + 16.0, room)
     } else {
         (footer.cy() + 9.0, room)
@@ -1051,7 +1062,7 @@ pub fn draw(
         "Nothing was written.".to_string()
     } else if let Some(why) = &s.blocked {
         why.clone()
-    } else if parts_status && !stopping && primary_blocked.is_some() {
+    } else if parts && !stopping && primary_blocked.is_some() {
         String::new()
     } else if let Some(why) = primary_blocked.as_ref().filter(|_| !stopping) {
         why.clone()
@@ -1087,14 +1098,13 @@ pub fn draw(
             }
         )
     };
-    if parts_status && s.blocked.is_none() {
-        let summary;
-        let line = if let Some(why) = primary_blocked.as_deref().filter(|_| !stopping) {
-            why
-        } else {
-            summary = s.summary();
-            &summary
-        };
+    // A line alone in its row is centred on the buttons, as a pair is.
+    let note_y = if !ai_off && !two_rows && parts && (note.is_empty() || parts_line.is_none()) {
+        footer.cy()
+    } else {
+        note_y
+    };
+    if let Some(line) = parts_line.as_deref().filter(|_| two_rows) {
         p.text(
             Face::Semibold,
             12.0,
@@ -1104,16 +1114,23 @@ pub fn draw(
             pal.text,
             inner,
         );
-    } else if !ai_off && !parts_status {
-        p.text(
-            Face::Semibold,
-            12.0,
-            x,
-            footer.cy() - 8.0,
-            &s.summary(),
-            pal.text,
-            room,
-        );
+    } else if !ai_off {
+        let alone = parts && note.is_empty();
+        if let Some(line) = parts_line.as_deref().or((!parts).then_some("")) {
+            let summary;
+            let line = if parts {
+                line
+            } else {
+                summary = s.summary();
+                &summary
+            };
+            let y = if alone {
+                footer.cy()
+            } else {
+                footer.cy() - 8.0
+            };
+            p.text(Face::Semibold, 12.0, x, y, line, pal.text, room);
+        }
     }
     p.text(
         Face::Ui,
@@ -1967,6 +1984,50 @@ mod flow_tests {
             same_pixels_in(&actual, &expected, band),
             "the footer should draw {note:?} at {w}"
         );
+    }
+
+    /// File its parts' footer line sits beside the buttons, centred on them as every task's is,
+    /// when it fits there (the owner: "bottom text and buttons are misaligned"). A line too
+    /// long for that has the first row, and the buttons the second.
+    #[test]
+    fn the_parts_footer_line_is_centred_on_the_buttons_when_it_fits_beside_them() {
+        let pal = &mdshared_ui::theme::LIGHT;
+        for (w, h, two) in [(1280, 800, false), (1153, 903, false), (520, 600, true)] {
+            let mut s = screen(TaskKind::Parts);
+            s.ai_on = true;
+            let actual = draw_at(&mut s, w, h);
+            let r = task_ui::card(w as f32, h as f32);
+            let mut expected = Bitmap::new(w, h);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
+            let footer = draw_dialog_card(&mut p, pal, r);
+            let cancel = at(&s, Hit::Cancel).unwrap();
+            let line = crate::task_ui::parts_state::CHOOSE_SOURCE;
+            let x = r.x + PAD;
+            let (y, room) = if two {
+                (footer.y + 13.0, r.w - 2.0 * PAD)
+            } else {
+                (footer.cy(), cancel.x - x)
+            };
+            if two {
+                assert!(
+                    (cancel.y - (footer.y + 27.0)).abs() < 0.01,
+                    "{w}: buttons on the second row"
+                );
+            } else {
+                assert!(
+                    (cancel.cy() - footer.cy()).abs() <= 0.5,
+                    "{w}: buttons centred in the footer"
+                );
+            }
+            p.text(Face::Semibold, 12.0, x, y, line, pal.text, room);
+            let width = p.measure(Face::Semibold, 12.0, line);
+            let band = Rect::new(x, y - 9.0, width, 18.0);
+            assert!(
+                same_pixels_in(&actual, &expected, band),
+                "{w}: {line:?} at y {y}"
+            );
+        }
     }
 
     /// Finding 20: "Show what is sent" never overlaps a button, at any width the window allows,

@@ -3546,8 +3546,11 @@ clears it. A rewrite's review has Back (`task_review_back`); a split plan closed
 the file ticked. The last task closed is the pref `ai_task`. `card` grows from 880 × 704 to 1240 ×
 1000 with the window. On the plan face `rows` puts what no request took under `ListRow::NotSent`
 (`was_sent` reads the answered batches). `primary_blocked` turns the button off with its reason
-(no file, no group). "Show what is sent" goes beside Add… when the footer has under 140 px left
-of it; the tab it opens records `sent_tab`, and closing that tab brings the window back
+(no file, no group). File its parts' footer line (the source, the count and the size, or why it
+cannot start) sits beside the buttons, centred on them alone or above its note as every task's
+is; only a line too long for that room takes the footer's first row, with the buttons and the
+provider on the second (D-303). "Show what is sent" goes beside Add… when the footer has under
+140 px left of it; the tab it opens records `sent_tab`, and closing that tab brings the window back
 (`task_sent_tab_closed`). Tests: `app/task_tests.rs` (the hand-driven run's section) and
 `task_draw.rs` `flow_tests`, each watched fail with its fix reverted.
 

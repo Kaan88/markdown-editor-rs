@@ -89,8 +89,8 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `1fe58d6` (the
-  toolkit's `parts`, `runs::Kind::Parts`, `Bubble::tip_wrapped` and `edit_menu_bounds`, D-302),
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `e7342ff` (the
+  toolkit's `parts`, `runs::Kind::Parts`, `Bubble::tip_wrapped`, `edit_menu_bounds` and the Windows same-file check, D-302),
   ahead of the released pin `84c0fc8` (D-291).
   The two `mdview-*` keys alias `mdshared-md-preview` and `mdshared-md-render`.
   `[patch.crates-io]` replaces winit and softbuffer with the owner's forks

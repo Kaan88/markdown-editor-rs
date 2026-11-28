@@ -3289,3 +3289,15 @@ including a menu that spills past the card's footer at 520×400.
 bounds it reports.
 **From.** Toolkit roadmap L21 (PR #92), asked for by this work.
 
+## D-303 — 2026-11-29 — File its parts' footer line beside its buttons; toolkit `e7342ff`
+
+**Decision.** File its parts' footer line goes beside the buttons, as every task's does,
+whenever it fits there; only a longer one keeps the two rows that line had before. Move
+`f/parts-run` to toolkit `e7342ff`, which adds the Windows same-file check (#95), replacing
+D-302's `1fe58d6`.
+**Why.** The owner, looking at the window: "bottom text and buttons are misaligned". A short
+line such as "Choose the note to take from first." sat in the first row with the buttons
+below it. With #95, `start_parts` refuses a note hard-linked to the source on Windows too.
+**Overturned by.** The owner looking at the window again.
+**From.** The owner's look at the test build, 2026-11-29; toolkit PR #95.
+
