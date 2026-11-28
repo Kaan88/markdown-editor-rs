@@ -188,6 +188,125 @@ fn a_stable_review_tick_damages_only_the_card_and_matches_a_full_redraw() {
     }
 }
 
+/// A frame of the card alone: something was sent, and nothing reaches the window's edge, as
+/// a whole frame's regions do.
+fn card_only(a: &App, damage: &[(i32, i32, i32, i32)]) -> bool {
+    !damage.is_empty()
+        && damage
+            .iter()
+            .all(|d| d.0 > 0 && d.1 > 0 && d.2 < a.size.0 as i32 && d.3 < a.size.1 as i32)
+}
+
+fn first_difference(a: &mut App) -> Option<(usize, usize)> {
+    let before = a.screen.pixels.clone();
+    a.full = true;
+    a.compose();
+    let w = a.size.0 as usize;
+    before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(a.screen.pixels.as_chunks::<4>().0)
+        .position(|(p, q)| p != q)
+        .map(|i| (i % w, i / w))
+}
+
+/// While a heading is renamed, typing, the caret and its edit menu redraw only the card's inside
+/// and the menu, unless the menu reaches past the card's body; closing the menu sends all it
+/// covered. Each frame matches a full redraw, so no menu pixel is left behind.
+#[test]
+fn a_rename_and_its_edit_menu_damage_only_the_card_until_the_menu_closes() {
+    // At 520×400 the menu reaches past the card's footer.
+    for (w, h, scale) in [
+        (1280, 800, 1.0),
+        (520, 600, 1.0),
+        (650, 750, 1.25),
+        (520, 400, 1.0),
+    ] {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let at = format!("{w}×{h} {scale}× {theme:?}");
+            let mut a = app();
+            a.size = (w, h);
+            a.scale = scale;
+            a.docs.theme = theme;
+            assert!(a.parts_demo("parts-review"));
+            a.compose();
+            key(&mut a, KeyName::F(2));
+            a.compose();
+            type_text(&mut a, "s");
+            let (damage, _) = a.compose();
+            assert!(card_only(&a, &damage), "{at} typed: {damage:?}");
+            assert_eq!(first_difference(&mut a), None, "{at} typed");
+            a.ui.caret_on = !a.ui.caret_on;
+            let (damage, _) = a.compose();
+            assert!(card_only(&a, &damage), "{at} caret: {damage:?}");
+            assert_eq!(first_difference(&mut a), None, "{at} caret");
+            let f = field(&a);
+            a.pointer_moved(f.x + 12.0, f.cy());
+            a.right_press();
+            let (damage, _) = a.compose();
+            assert!(card_only(&a, &damage), "{at} opened: {damage:?}");
+            assert_eq!(first_difference(&mut a), None, "{at} opened");
+            // A frame while it stands: Down lights its first row.
+            let row = |a: &App| {
+                review(a)
+                    .rename
+                    .as_ref()
+                    .and_then(|e| e.input.menu())
+                    .and_then(|m| m.menu(0))
+                    .and_then(|m| m.hover)
+            };
+            // Only a menu wholly inside the card's body is drawn again there; one reaching past
+            // it would lay its shadow over its own, so it takes a whole frame.
+            let placed = review(&a)
+                .rename
+                .as_ref()
+                .and_then(|e| e.input.edit_menu_bounds())
+                .expect("the placed menu");
+            let body = crate::parts_draw::inside(w as f32 / scale, h as f32 / scale, review(&a));
+            let spills = placed.x < body.x
+                || placed.y < body.y
+                || placed.right() > body.right()
+                || placed.bottom() > body.bottom();
+            assert_eq!(spills, (w, h) == (520, 400), "{at}: {placed:?} in {body:?}");
+            a.key_pressed(Key::Name(KeyName::Down), None);
+            assert!(row(&a).is_some(), "{at}: Down lights a row");
+            let (damage, _) = a.compose();
+            assert_eq!(card_only(&a, &damage), !spills, "{at} lit: {damage:?}");
+            assert_eq!(first_difference(&mut a), None, "{at} lit");
+            let menu = review(&a)
+                .rename
+                .as_ref()
+                .and_then(|e| e.input.edit_menu_bounds())
+                .expect("the placed menu");
+            let m = (
+                (menu.x * a.scale).floor() as i32,
+                (menu.y * a.scale).floor() as i32,
+                (menu.right() * a.scale).ceil() as i32,
+                (menu.bottom() * a.scale).ceil() as i32,
+            );
+            a.key_pressed(Key::Name(KeyName::Escape), None);
+            assert!(
+                review(&a).rename.is_some(),
+                "{at}: Escape closes only the menu"
+            );
+            let (damage, _) = a.compose();
+            // Every device pixel the menu covered is sent again.
+            let w_dev = a.size.0 as i32;
+            let h_dev = a.size.1 as i32;
+            let cleared = (m.1.max(0)..m.3.min(h_dev)).all(|y| {
+                (m.0.max(0)..m.2.min(w_dev)).all(|x| {
+                    damage
+                        .iter()
+                        .any(|d| d.0 <= x && x < d.2 && d.1 <= y && y < d.3)
+                })
+            });
+            assert!(cleared, "{at} closed: {damage:?} {m:?}");
+            assert_eq!(first_difference(&mut a), None, "{at} closed");
+        }
+    }
+}
+
 fn two_renames() -> App {
     let mut a = card(1280, 800);
     key(&mut a, KeyName::F(2));

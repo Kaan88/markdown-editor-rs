@@ -82,15 +82,15 @@ fn the_palettes_box_has_an_edit_menu_by_the_right_press_and_shift_f10() {
     a.pointer_moved(f.cx(), f.cy());
     a.right_press();
     assert!(palette_menu_open(&a), "the right press opens the menu");
-    // While it is open everything is under the palette: the menu can reach past the card.
+    // While it is open, what the menu covers is under the palette: it can reach past the card.
     a.compose();
-    assert!(
-        a.overlay_bounds
-            .iter()
-            .any(|b| b.w >= a.size.0 as f32 / a.scale - 1.0),
-        "{:?}",
-        a.overlay_bounds
-    );
+    let menu = a
+        .palette
+        .open
+        .as_ref()
+        .and_then(|p| p.palette.edit_menu_bounds())
+        .expect("the drawn menu has bounds");
+    assert!(a.overlay_bounds.contains(&menu), "{:?}", a.overlay_bounds);
     key(&mut a, KeyName::Escape);
     assert!(!palette_menu_open(&a), "Escape closes the menu");
     assert!(a.palette.open.is_some(), "and only the menu");
@@ -236,5 +236,94 @@ fn a_settings_category_pressed_when_the_focus_goes_is_not_opened() {
         a.ui.settings.as_ref().unwrap().page(),
         1,
         "the click itself works"
+    );
+}
+
+fn first_difference(a: &mut App) -> Option<(usize, usize)> {
+    let before = a.screen.pixels.clone();
+    a.full = true;
+    a.compose();
+    let w = a.size.0 as usize;
+    before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(a.screen.pixels.as_chunks::<4>().0)
+        .position(|(p, q)| p != q)
+        .map(|i| (i % w, i / w))
+}
+
+/// The query box's edit menu is under the palette by its own bounds, not the whole window:
+/// the frame that opens it sends the menu's pixels, a frame while it is open redraws only
+/// what the card and the menu cover, and closing it leaves nothing of it on the screen.
+#[test]
+fn the_palettes_edit_menu_damages_its_own_bounds_and_leaves_nothing_when_closed() {
+    let mut a = palette_with("alpha");
+    let f = field(&a);
+    a.pointer_moved(f.cx(), f.cy());
+    a.right_press();
+    let (damage, _) = a.compose();
+    let menu = a
+        .palette
+        .open
+        .as_ref()
+        .and_then(|p| p.palette.edit_menu_bounds())
+        .expect("the drawn menu has bounds");
+    let (w, h) = (a.size.0 as f32 / a.scale, a.size.1 as f32 / a.scale);
+    let dev = |r: Rect| {
+        (
+            (r.x * a.scale).floor() as i32,
+            (r.y * a.scale).floor() as i32,
+            (r.right() * a.scale).ceil() as i32,
+            (r.bottom() * a.scale).ceil() as i32,
+        )
+    };
+    let m = dev(menu);
+    // Every device pixel of the menu lies in one of the damage rectangles.
+    let covered = |d: &[(i32, i32, i32, i32)]| {
+        (m.1..m.3).all(|y| {
+            (m.0..m.2).all(|x| d.iter().any(|d| d.0 <= x && x < d.2 && d.1 <= y && y < d.3))
+        })
+    };
+    assert!(
+        covered(&damage),
+        "the opening frame sends the menu: {damage:?} {m:?}"
+    );
+    assert!(
+        !a.overlay_bounds
+            .iter()
+            .any(|b| b.w >= w - 1.0 && b.h >= h - 1.0),
+        "not the whole window: {:?}",
+        a.overlay_bounds
+    );
+    assert_eq!(
+        first_difference(&mut a),
+        None,
+        "open, against a full redraw"
+    );
+    // A frame while it is open: the pointer over its first row.
+    a.pointer_moved(menu.x + 20.0, menu.y + 12.0);
+    let (damage, _) = a.compose();
+    assert!(
+        !damage
+            .iter()
+            .any(|d| d.0 <= 0 && d.1 <= 0 && d.2 >= a.size.0 as i32 && d.3 >= a.size.1 as i32),
+        "not the whole window: {damage:?}"
+    );
+    assert_eq!(
+        first_difference(&mut a),
+        None,
+        "hovered, against a full redraw"
+    );
+    key(&mut a, KeyName::Escape);
+    let (damage, _) = a.compose();
+    assert!(
+        covered(&damage),
+        "the closing frame clears the menu: {damage:?} {m:?}"
+    );
+    assert_eq!(
+        first_difference(&mut a),
+        None,
+        "closed, against a full redraw"
     );
 }

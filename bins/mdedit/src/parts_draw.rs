@@ -90,22 +90,31 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, care
     };
     p.text(Face::Ui, 12.5, x, r.y + 46.0, &intro, pal.muted, line_w);
     draw_inside(p, pal, c, &g, footer, caret);
-    if let Some(edit) = &mut c.rename {
-        if edit.area.is_some() {
-            edit.input.draw_menu(p, pal, Rect::new(0.0, 0.0, w, h));
-        } else {
-            // Resize or scroll can take the row out of view while it holds a press.
-            edit.input.cancel();
-        }
-    }
+    draw_rename_menu(p, pal, c, w, h);
 }
 
-/// Update only the flat, opaque areas that can change in a card already on screen.
-/// The caller has ruled out a rename menu, another changing overlay and damage underneath.
-pub fn redraw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) -> [Rect; 2] {
-    let g = geometry(w, h, c.changes);
+/// The card's body as [`redraw_inside`] repaints it. A rename menu wholly inside it can be
+/// drawn again there; one reaching past it would be drawn over its own old pixels.
+pub fn inside(w: f32, h: f32, c: &Review) -> Rect {
+    let r = geometry(w, h, c.changes && c.rename.is_none()).card;
+    Rect::new(r.x + 1.0, r.y + HEAD, r.w - 2.0, r.h - HEAD - DIALOG_FOOTER)
+}
+
+/// Update only the flat, opaque areas that can change in a card already on screen, and a
+/// rename's edit menu over them. The caller has ruled out a menu that closed or moved, another
+/// changing overlay and damage underneath. Returns what was painted: the body, the footer's
+/// stripe and the menu, when one is open.
+pub fn redraw_inside(
+    p: &mut Painter,
+    pal: &Palette,
+    c: &mut Review,
+    w: f32,
+    h: f32,
+    caret: bool,
+) -> [Option<Rect>; 3] {
+    let g = geometry(w, h, c.changes && c.rename.is_none());
     let r = g.card;
-    let body = Rect::new(r.x + 1.0, r.y + HEAD, r.w - 2.0, r.h - HEAD - DIALOG_FOOTER);
+    let body = inside(w, h, c);
     // Footer text and buttons never reach the rounded corners. Let the toolkit paint the
     // original footer colours in that stripe, without touching the card's exterior or shadow.
     let foot = Rect::new(
@@ -118,8 +127,29 @@ pub fn redraw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: 
     let old = p.clip(foot);
     let footer = draw_dialog_card_with(p, pal, r, 10.0, Some(0.0));
     p.restore(old);
-    draw_inside(p, pal, c, &g, footer, false);
-    [body, foot]
+    draw_inside(p, pal, c, &g, footer, caret);
+    let menu = draw_rename_menu(p, pal, c, w, h);
+    [Some(body), Some(foot), menu]
+}
+
+/// The rename's edit menu over the card, last; a row out of view lets go of its press.
+/// Returns the menu's bounds as placed.
+fn draw_rename_menu(
+    p: &mut Painter,
+    pal: &Palette,
+    c: &mut Review,
+    w: f32,
+    h: f32,
+) -> Option<Rect> {
+    let edit = c.rename.as_mut()?;
+    if edit.area.is_some() {
+        edit.input.draw_menu(p, pal, Rect::new(0.0, 0.0, w, h));
+        edit.input.edit_menu_bounds()
+    } else {
+        // Resize or scroll can take the row out of view while it holds a press.
+        edit.input.cancel();
+        None
+    }
 }
 
 fn draw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, g: &Geo, footer: Rect, caret: bool) {

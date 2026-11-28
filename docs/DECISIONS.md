@@ -3273,3 +3273,19 @@ list with its full controls, not both.
 **Overturned by.** The owner looking at the shots. The final API ties each source cut to a proved
 destination receipt, without changing the review's controls.
 **From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.
+
+## D-302 — 2026-11-29 — Field edit menus repaint by their own bounds
+
+**Decision.** Move `f/parts-run` to toolkit `1fe58d6`, replacing D-301's `a8ee3b2` on that
+branch. The command palette puts its query box's edit menu in the overlay bounds by
+`Palette::edit_menu_bounds`, instead of the whole window. While a heading is renamed on the
+parts card, typing, the caret and its edit menu repaint the card's body only, unless the menu
+last drawn reached past that body; then, and on entering or leaving a rename, the frame is
+whole.
+**Why.** A whole window drawn for each caret blink or menu row costs frames for nothing the
+eye sees. Tests compare every such frame with a full redraw at three sizes and two themes,
+including a menu that spills past the card's footer at 520×400.
+**Overturned by.** A stale pixel seen under a menu, or a toolkit menu that paints outside the
+bounds it reports.
+**From.** Toolkit roadmap L21 (PR #92), asked for by this work.
+

@@ -1478,9 +1478,10 @@ commands are enabled by whether a macro can play, as in the Macro menu.
 `pointer_release`, `secondary_press`, `key_with_menu`; D-291): the query box counts its own
 clicks (a word, then all of it), extends with Shift, scrolls its text on while a selection is held
 past an end (`text_deadline` and `tick_text`, in `App::timers`), and has the edit menu by a right
-press or Shift+F10. The toolkit gives no bounds for that menu, which can reach past the card, so
-while it is open the whole window is under the palette in the overlay bounds (pushed before the
-card's own, which the draw keeps last). A press the window lost (`App::end_held`, on
+press or Shift+F10. That menu can reach past the card, so `Palette::edit_menu_bounds` (D-302) is
+in the overlay bounds, before the card's own, which the draw keeps last. A menu is placed by the
+draw, so the frame that opens it adds its bounds after drawing and sends its pixels; from then on
+what it covers is redrawn when it changes or closes, and nothing else of the window. A press the window lost (`App::end_held`, on
 `Focused(false)`) is the palette's `cancel`: the row pressed is not chosen.
 
 ## 51. Compare two files in the window (2026-11-14)
@@ -4403,7 +4404,10 @@ may merge the row or retire it in favour of an existing heading, and tells the c
 is not allowed. One `FieldInput` takes mouse and keyboard, IME, the edit menu and its deadline.
 IME follows the keyboard's modal order. Lost focus and scale changes let go of both the field
 and the list scrollbar. The edit menu
-draws last. `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
+draws last. While renaming, a frame of the card alone repaints its body and footer stripe and
+draws the menu again over them, when the menu last drawn lay wholly inside that body (or none
+was drawn); a menu that reached past it would lay its shadow on its own old pixels, so that
+frame is whole (D-302). `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
 the same geometry is used for painting and dragging. Under 900 logical px,
 the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
 the rows; **Back** or Esc returns to the task with its plan kept.

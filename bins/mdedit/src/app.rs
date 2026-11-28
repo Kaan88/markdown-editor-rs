@@ -295,6 +295,10 @@ fn bits(r: Option<Rect>) -> Option<(u32, u32, u32, u32)> {
     r.map(|r| (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()))
 }
 
+/// A review card's frame: its tick, and while renaming the caret and where the rename's edit
+/// menu was placed.
+type PartsFrame = (u64, Option<(bool, Option<Rect>)>);
+
 struct App {
     started: Instant,
     args: Args,
@@ -376,7 +380,8 @@ struct App {
     caret_line: Option<usize>,
     overlay_sig: u64,
     /// The last painted filing review: tick and rename caret (None when not renaming).
-    parts_frame: Option<(u64, Option<bool>)>,
+    /// The review card's last frame.
+    parts_frame: Option<PartsFrame>,
     overlay_bounds: Vec<Rect>,
     /// Overlays in the last composition; a closing overlay must never survive in a theme copy.
     painted_overlays: (u16, [Option<u64>; 7]),
@@ -1785,11 +1790,11 @@ impl App {
             // by (never an invented inset).
             let (window, title) = crate::palette::placement(p, field, w, h);
             p.palette.layout(window, title);
-            // The query box's edit menu can reach past the card, and the toolkit gives no
-            // bounds for it: while it is open, everything is under the palette. Before the
-            // card's own bounds, which the draw keeps last.
-            if p.palette.edit_menu_open() {
-                bounds.push(Rect::new(0.0, 0.0, w, h));
+            // The query box's edit menu can reach past the card: what it covered, as last
+            // placed, is under the palette too. A menu placed for the first time is added by
+            // the draw. Before the card's own bounds, which the draw keeps last.
+            if let Some(menu) = p.palette.edit_menu_bounds() {
+                bounds.push(menu);
             }
             bounds.push(p.palette.presence_bounds());
         }
@@ -1898,25 +1903,38 @@ impl App {
         // A menu's hovered row fading is a change inside the popup: its bounds are drawn again
         // at each of the group's deadlines, as a region is.
         let rows_due = menus.is_some() && self.motion.rows_due.due(now);
-        let parts_frame = self
-            .parts_review
-            .as_ref()
-            .filter(|_| parts_shown)
-            .map(|c| (c.tick, c.rename.as_ref().map(|_| self.ui.caret_on)));
+        let parts_frame = self.parts_review.as_ref().filter(|_| parts_shown).map(|c| {
+            (
+                c.tick,
+                c.rename
+                    .as_ref()
+                    .map(|e| (self.ui.caret_on, e.input.edit_menu_bounds())),
+            )
+        });
         let parts_changed = parts_frame != self.parts_frame;
         let other_overlay_changed = osig != self.overlay_sig || rows_due;
         // A review already on screen has an opaque interior. If nothing else changed, leave
-        // the editor, dimming, title and shadow as painted. A rename can leave a menu outside
-        // that interior, so both the old and the new frame must be outside rename mode.
+        // the editor, dimming, title and shadow as painted. A rename's edit menu drawn last
+        // time wholly inside that interior is wiped by repainting it, whether the menu now
+        // stands, moves or has closed; one opening is drawn over what is there. One that
+        // reached past it needs a whole frame: its shadow would fall on its own old pixels.
+        let within = |m: Rect| {
+            self.parts_review.as_ref().is_some_and(|c| {
+                let b = crate::parts_draw::inside(w, h, c);
+                m.x >= b.x && m.y >= b.y && m.right() <= b.right() && m.bottom() <= b.bottom()
+            })
+        };
+        let same_shape = match (self.parts_frame, parts_frame) {
+            (Some((_, None)), Some((_, None))) => true,
+            (Some((_, Some((_, was)))), Some((_, Some(_)))) => was.is_none_or(within),
+            _ => false,
+        };
         let parts_only = parts_changed
             && self
                 .parts_review
                 .as_ref()
                 .is_some_and(|c| c.report.is_none())
-            && matches!(
-                (self.parts_frame, parts_frame),
-                (Some((_, None)), Some((_, None)))
-            )
+            && same_shape
             && !other_overlay_changed
             && !self.full
             && !dirty.iter().any(|&d| d)
@@ -2372,7 +2390,11 @@ impl App {
                 }
             }
             if parts_only && let Some(card) = self.parts_review.as_mut() {
-                for rect in crate::parts_draw::redraw_inside(&mut p, &pal, card, w, h) {
+                let caret = self.ui.caret_on;
+                for rect in crate::parts_draw::redraw_inside(&mut p, &pal, card, w, h, caret)
+                    .into_iter()
+                    .flatten()
+                {
                     damage.push(p.dev_rect(rect));
                 }
             } else if draw_overlays {
@@ -2536,6 +2558,15 @@ impl App {
                             *bounds = actual;
                         }
                     }
+                    // An edit menu placed by this draw: its pixels go out now, and what it
+                    // covers is under the palette from the next frame on.
+                    if let Some(menu) = p.palette.edit_menu_bounds()
+                        && !self.overlay_bounds.contains(&menu)
+                    {
+                        damage.push(c.p.dev_rect(menu));
+                        let at = self.overlay_bounds.len().saturating_sub(1);
+                        self.overlay_bounds.insert(at, menu);
+                    }
                 }
             } else if menu_frame == crate::motion::MenuFrame::Alone
                 && let Some(popup) = self.ui.popup.as_mut()
@@ -2573,7 +2604,15 @@ impl App {
         }
         // No inventory is needed for a partially initialized frame.
         self.painted_overlays = self.overlay_mask();
-        self.parts_frame = parts_frame;
+        // Where the draw placed a rename's menu, for the next frame to compare against.
+        self.parts_frame = parts_frame.map(|(tick, rename)| {
+            let menu = self
+                .parts_review
+                .as_ref()
+                .and_then(|c| c.rename.as_ref())
+                .and_then(|e| e.input.edit_menu_bounds());
+            (tick, rename.map(|(caret, _)| (caret, menu)))
+        });
         self.drawn_theme_choice = paint_theme;
         self.frames = self.frames.saturating_add(1);
         self.motion.due = self.motion.anim.end_frame();
