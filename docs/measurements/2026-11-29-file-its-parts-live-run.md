@@ -23,10 +23,11 @@ its title. Every note and the source passed their proofs.
 window, a large group, and answers that fail the checks remain untested against a real model;
 the checks themselves are covered by the toolkit's tests and fuzzing.
 
-The answer:
+The answer, as it came: the model wrapped it in a code fence, and the reader found the object
+inside it.
 
-```json
+````text
 ```json
 {"version":1,"parts":[{"from":3,"to":3,"note":0,"under":3,"confidence":0.7,"why":"Pesto is a pasta sauce"},{"from":5,"to":5,"note":1,"under":3,"confidence":0.9,"why":"Caring for a sourdough starter"},{"from":7,"to":7,"note":2,"heading":"Cold","confidence":0.8,"why":"Gazpacho is a cold soup, and no heading for cold soups exists"},{"from":11,"to":11,"note":0,"heading":"Cooking","confidence":0.8,"why":"Tip for cooking pasta, which fits neither sauces nor shapes"},{"from":13,"to":13,"note":1,"under":7,"confidence":0.7,"why":"Proofing time for rye flour compared with wheat"},{"from":15,"to":15,"note":2,"under":3,"confidence":0.85,"why":"Lentil soup is served hot"},{"from":17,"to":17,"note":0,"heading":"Fresh dough","confidence":0.8,"why":"Ratio for fresh pasta dough"}]}
 ```
-```
+````
