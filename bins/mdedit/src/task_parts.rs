@@ -97,7 +97,6 @@ pub struct Pending {
 pub struct Ready {
     pub source: PathBuf,
     pub notes: Vec<PathBuf>,
-    pub take: bool,
     pub instruction: String,
     pub summary: String,
 }
@@ -123,7 +122,6 @@ impl Ready {
         Self {
             source: input.source.path.clone(),
             notes: input.notes.iter().map(|n| n.path.clone()).collect(),
-            take: input.take,
             instruction: input.instruction.clone(),
             summary,
         }
@@ -263,7 +261,6 @@ impl TaskScreen {
     pub fn parts_ready_for_setup(&self) -> bool {
         self.parts.ready.as_ref().is_some_and(|r| {
             r.instruction == self.instruction.text().trim()
-                && r.take == self.parts.take
                 && self
                     .parts
                     .source()
@@ -279,7 +276,12 @@ impl TaskScreen {
     }
 
     pub fn parts_summary(&self) -> String {
-        if let Some(r) = self.parts.ready.as_ref().filter(|_| self.asking.is_none()) {
+        if let Some(r) = self
+            .parts
+            .ready
+            .as_ref()
+            .filter(|_| self.asking.is_none() && self.parts_ready_for_setup())
+        {
             return r.summary.clone();
         }
         let Some(f) = self.parts.source().and_then(|i| self.files.get(i)) else {

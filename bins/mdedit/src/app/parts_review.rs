@@ -32,6 +32,7 @@ impl App {
     pub(super) fn parts_review_open(&self) -> bool {
         self.ui.settings.is_none()
             && self.ui.dialog.is_none()
+            && !self.sent_card_open()
             && self.parts_review_owned().is_some_and(|c| c.shown)
     }
 
@@ -48,6 +49,9 @@ impl App {
             return false;
         }
         if let Some(c) = self.parts_review.as_mut() {
+            if let Some(s) = self.task.as_ref().filter(|s| s.parts_ready_for_setup()) {
+                c.set_take(s.parts.take);
+            }
             c.shown = true;
             c.let_go();
         }

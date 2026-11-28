@@ -623,6 +623,384 @@ fn choose_parts_source(a: &mut App) {
     s.recount_limit();
 }
 
+fn review_parts_click(a: &mut App, at: (f32, f32)) {
+    a.pointer_moved(at.0, at.1);
+    a.task_press();
+    a.task_release();
+}
+
+#[test]
+fn review_parts_mouse_picker_returns_typing_to_the_instruction() {
+    let (mut a, dir) = open("parts-mouse-source", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    for keyboard_opened in [false, true] {
+        a.compose();
+        if keyboard_opened {
+            a.task_key(Some(KeyName::Tab), None);
+            a.task_key(Some(KeyName::Down), None);
+        } else {
+            let field = centre_of(&a, Hit::PartsSource).unwrap();
+            review_parts_click(&mut a, field);
+        }
+        a.compose();
+        // Choose the same row again on the second pass (the toolkit reports Closed, not Changed).
+        let row = a
+            .task
+            .as_ref()
+            .unwrap()
+            .parts
+            .picker
+            .menu()
+            .unwrap()
+            .row_rect(1);
+        review_parts_click(&mut a, (row.cx(), row.cy()));
+        a.task_key(Some(KeyName::Char('p')), Some("p"));
+        let s = a.task.as_ref().unwrap();
+        assert!(!s.parts.picker.is_open() && !s.parts.key_focus);
+        assert_eq!(s.focus, Focus::Instruction);
+        assert_eq!(s.parts.source(), Some(0), "p must not pick pasta");
+        assert!(!s.instruction.text().is_empty());
+    }
+}
+
+#[test]
+fn review_parts_mouse_source_mode_returns_typing_to_the_instruction() {
+    let (mut a, dir) = open("parts-mouse-mode", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    for _ in 0..2 {
+        a.task_key(Some(KeyName::Tab), None);
+    }
+    assert_eq!(a.task.as_ref().unwrap().focus, Focus::SourceMode);
+    a.compose();
+    let button = centre_of(&a, Hit::PartsTake(false)).unwrap();
+    review_parts_click(&mut a, button);
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.parts.take && !s.parts.key_focus);
+    assert_eq!(s.focus, Focus::Instruction);
+    assert_eq!(s.instruction.text(), "p");
+}
+
+fn click_a_note_after_tabbing_to_source_control(tabs: usize, focus: Focus) {
+    let (mut a, dir) = open("parts-click-away", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    for _ in 0..tabs {
+        a.task_key(Some(KeyName::Tab), None);
+    }
+    a.compose();
+    assert_eq!(a.task.as_ref().unwrap().focus, focus);
+    let row = centre_of(&a, Hit::File(1)).unwrap();
+    review_parts_click(&mut a, row);
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.files[1].ticked && !s.parts.key_focus);
+    assert_eq!(s.parts.source(), Some(0), "p must not pick pasta");
+    assert_eq!(s.focus, Focus::Instruction);
+    assert_eq!(s.instruction.text(), "p");
+}
+
+#[test]
+fn review_parts_clicking_a_note_leaves_take_from_focus() {
+    click_a_note_after_tabbing_to_source_control(1, Focus::TakeFrom);
+}
+
+#[test]
+fn review_parts_clicking_a_note_leaves_source_mode_focus() {
+    click_a_note_after_tabbing_to_source_control(2, Focus::SourceMode);
+}
+
+fn review_parts_keep_plan(a: &mut App) {
+    let s = a.task.as_mut().unwrap();
+    s.ai_on = true;
+    let input = crate::task_ui::parts_state::PartsInput::read(s).unwrap();
+    let plan = input
+        .parse(r#"{"parts":[{"from":3,"to":3,"note":0,"confidence":1}]}"#)
+        .unwrap();
+    a.parts_plan_ready(plan, input, None);
+    a.parts_back();
+    a.task.as_mut().unwrap().notice = None;
+}
+
+#[test]
+fn review_parts_stale_plan_loses_its_count_but_is_retained() {
+    let (mut a, dir) = open("parts-stale-count", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    review_parts_keep_plan(&mut a);
+    let counts = a.task.as_ref().unwrap().summary();
+    assert_eq!(counts, "1 part · 1 ticked · 0 new headings");
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.parts_ready_for_setup());
+    assert!(s.summary().contains("into 1 note · about"));
+    assert!(s.parts.ready.is_some());
+}
+
+#[test]
+fn review_parts_stale_plan_loses_its_mode_line() {
+    let (mut a, dir) = open("parts-stale-mode", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    review_parts_keep_plan(&mut a);
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    a.compose();
+    let kept = a.screen.pixels.clone();
+    let s = a.task.as_mut().unwrap();
+    s.parts.ready = None;
+    s.tick += 1;
+    a.redraw();
+    a.compose();
+    let card = crate::task_ui::card(1280.0, 800.0);
+    for y in (card.bottom() as usize - 38)..(card.bottom() as usize - 14) {
+        let left = (y * 1280 + card.x as usize + 24) * 4;
+        let right = left + 250 * 4;
+        assert!(
+            kept[left..right] == a.screen.pixels[left..right],
+            "stale mode line at row {y}"
+        );
+    }
+}
+
+#[test]
+fn review_parts_source_mode_keeps_the_plan_and_updates_its_input() {
+    let (mut a, dir) = ai_open("parts-mode-kept", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    review_parts_keep_plan(&mut a);
+    for take in [false, true] {
+        a.task_act(Hit::PartsTake(take));
+        let s = a.task.as_ref().unwrap();
+        assert!(s.parts_ready_for_setup());
+        assert_eq!(s.primary_label(), "Review the plan");
+        a.task_run();
+        assert_eq!(a.task_sent.requests, 0);
+        assert!(a.parts_review_open());
+        assert_eq!(a.parts_review.as_ref().unwrap().files.take, take);
+        a.parts_back();
+    }
+}
+
+fn review_parts_offer(tag: &str) -> App {
+    let (mut a, dir) = open(tag, TaskKind::Parts, Vec::new());
+    let (source, note) = parts_files(&mut a, &dir);
+    let s = a.task.as_mut().unwrap();
+    s.files.truncate(1);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().parts.peers = Some(crate::task_ui::parts_state::PeerOffer {
+        group: "Recipes".into(),
+        paths: vec![note],
+    });
+    open_now(&mut a, &source);
+    a
+}
+
+#[test]
+fn review_parts_escape_closes_add_then_leaves_instruction_then_declines_offer() {
+    let mut a = review_parts_offer("parts-offer-escape");
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    a.task_add_menu();
+    assert!(a.task.as_ref().unwrap().add_open);
+    a.task_key(Some(KeyName::Escape), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.add_open && s.has_offer());
+    assert_eq!(s.focus, Focus::Instruction);
+    a.task_key(Some(KeyName::Escape), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(s.has_offer());
+    assert_eq!(s.focus, Focus::None);
+    a.task_key(Some(KeyName::Escape), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.has_offer());
+    assert_eq!(s.files.len(), 1);
+    assert_eq!(s.instruction.text(), "p");
+}
+
+#[test]
+fn review_parts_enter_in_add_menu_does_not_accept_the_offer() {
+    let mut a = review_parts_offer("parts-offer-add-enter");
+    a.task_add_menu();
+    assert!(a.task.as_ref().unwrap().add_open);
+    a.task_key(Some(KeyName::Enter), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.add_open && s.has_offer());
+    a.task_key(Some(KeyName::Enter), None);
+    assert!(!a.task.as_ref().unwrap().has_offer());
+}
+
+#[test]
+fn review_parts_enter_with_words_accepts_the_offer_like_a_folder_question() {
+    let mut a = review_parts_offer("parts-offer-field-enter");
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    a.task_key(Some(KeyName::Enter), None);
+    assert!(!a.task.as_ref().unwrap().has_offer());
+    read_folder(&mut a);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.taking_part(), [1]);
+    assert_eq!(s.instruction.text(), "p");
+}
+
+#[test]
+fn review_parts_open_picker_takes_escape_and_enter_before_the_offer() {
+    let mut a = review_parts_offer("parts-offer-picker");
+    a.compose();
+    a.task_key(Some(KeyName::Tab), None);
+    a.task_key(Some(KeyName::Enter), None);
+    assert!(a.task.as_ref().unwrap().parts.picker.is_open());
+    a.task_key(Some(KeyName::Escape), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.parts.picker.is_open() && s.has_offer());
+    a.task_key(Some(KeyName::Down), None);
+    a.task_key(Some(KeyName::Enter), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.parts.picker.is_open() && s.has_offer());
+}
+
+#[test]
+fn review_parts_sent_text_uses_the_in_flight_snapshot_even_after_a_disk_edit() {
+    let (mut a, dir) = ai_open("parts-sent-live", TaskKind::Parts, Vec::new());
+    let (source, _) = parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    let sent = a.task_request_text().unwrap();
+    a.task_run();
+    assert!(a.task.as_ref().unwrap().busy());
+    std::fs::write(source, "# Changed on disk\n").unwrap();
+    assert_eq!(a.task_request_text().unwrap(), sent);
+}
+
+#[test]
+fn review_parts_sent_text_includes_the_retry_instruction() {
+    use mdshared_app::parts;
+    let (mut a, dir) = ai_open("parts-sent-retry", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    let original = a.task_request_text().unwrap();
+    a.task_run();
+    a.task_done("{}");
+    let retry = &a.task.as_ref().unwrap().asking.as_ref().unwrap().prompt;
+    let sent = format!("SYSTEM:\n{}\n\nPROMPT:\n{retry}", parts::SYSTEM);
+    assert_eq!(a.task_sent.requests, 2);
+    assert_ne!(original, sent);
+    assert_eq!(a.task_request_text().unwrap(), sent);
+}
+
+#[test]
+fn review_parts_show_sent_keeps_the_request_running_and_follows_the_retry() {
+    use crate::sent_card::CardHit;
+    let (mut a, dir) = ai_open("parts-sent-card", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    let sent = a.task_request_text().unwrap();
+    a.task_act(Hit::ShowSent);
+    a.compose();
+    let card = a
+        .task
+        .as_ref()
+        .unwrap()
+        .sent
+        .as_ref()
+        .expect("preview opens");
+    assert_eq!(card.text, sent);
+    assert!(card.hits.iter().all(|(hit, _)| *hit != CardHit::OpenTab));
+    assert!(a.task_parked.is_none());
+    a.task_done("{}");
+    let retry = a.task_request_text().unwrap();
+    assert_ne!(retry, sent);
+    assert_eq!(a.task.as_ref().unwrap().sent.as_ref().unwrap().text, retry);
+    a.task_done(r#"{"parts":[]}"#);
+    a.task_key(Some(KeyName::Escape), None);
+    let s = a.task.as_ref().unwrap();
+    assert!(s.sent.is_none() && s.parts.ready.is_some());
+}
+
+#[test]
+fn review_parts_size_guard_does_not_exclude_loaded_edit_each_text() {
+    let (mut a, dir) = open("parts-rewrite-size", TaskKind::Rewrite, Vec::new());
+    let big = dir.join("long.md");
+    std::fs::write(&big, "a".repeat(1800)).unwrap();
+    a.task_add_paths(vec![big, pasta(&dir)]);
+    let s = a.task.as_mut().unwrap();
+    s.limits.rewrite_bytes = 1000;
+    s.limits.rewrite_files = 1;
+    s.recount_limit();
+    assert_eq!(
+        s.reason_of(0),
+        None,
+        "already-loaded Edit each text is still eligible"
+    );
+    assert_eq!(
+        s.taking_part(),
+        [0],
+        "it still counts toward the file limit"
+    );
+    assert_eq!(s.reason_of(1).as_deref(), Some("only 1 files a run"));
+    s.toggle(0);
+    s.toggle(1);
+    assert_eq!(s.reason_of(0).as_deref(), Some("only 1 files a run"));
+    s.set_task(TaskKind::Parts);
+    assert!(s.reason_of(0).unwrap().contains("too long for one request"));
+}
+
+fn review_parts_refusal(tag: &str) -> App {
+    let (mut a, dir) = ai_open(tag, TaskKind::Parts, Vec::new());
+    let (source, _) = parts_files(&mut a, &dir);
+    let extra = dir.join("bread.md");
+    std::fs::write(&extra, "# Bread\n").unwrap();
+    a.task_add_paths(vec![extra]);
+    choose_parts_source(&mut a);
+    std::fs::write(source, "abc\n".repeat(46_000)).unwrap();
+    a.task_run();
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .blocked
+            .as_deref()
+            .unwrap()
+            .starts_with("Too much")
+    );
+    assert_eq!(a.task_sent.requests, 0);
+    a
+}
+
+#[test]
+fn review_parts_ticking_or_unticking_replaces_refusal_with_request_size() {
+    let mut a = review_parts_refusal("parts-refusal-tick");
+    for notes in [1, 2] {
+        a.task_act(Hit::File(2));
+        let s = a.task.as_ref().unwrap();
+        assert!(s.blocked.is_none());
+        assert!(s.summary().contains(&format!("into {notes} note")));
+        assert!(s.summary().contains("KB in 1 request"));
+        a.task_run();
+        assert!(a.task.as_ref().unwrap().blocked.is_some());
+    }
+}
+
+#[test]
+fn review_parts_editing_or_picking_instruction_replaces_refusal_with_request_size() {
+    let mut a = review_parts_refusal("parts-refusal-instruction");
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    let s = a.task.as_mut().unwrap();
+    assert!(s.blocked.is_none() && s.summary().contains("KB in 1 request"));
+    s.prompts.push(mdedit_core::ai::SavedPrompt {
+        kind: mdedit_core::ai::PromptKind::Parts,
+        name: "Recipe".into(),
+        instruction: "File recipes.".into(),
+    });
+    a.task_run();
+    assert!(a.task.as_ref().unwrap().blocked.is_some());
+    a.task_act(Hit::Prompt(0));
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.instruction.text(), "File recipes.");
+    assert!(s.blocked.is_none() && s.summary().contains("KB in 1 request"));
+}
+
 #[test]
 fn parts_requires_a_source_then_a_destination_and_never_ticks_its_source() {
     use crate::task_ui::parts_state::{CHOOSE_DESTINATIONS, CHOOSE_SOURCE};

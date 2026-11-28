@@ -3340,16 +3340,21 @@ eligible notes are numbered in list order, at most 200. THE SOURCE is remembered
 Both the preview tab and the engine run use the shared request builder over fresh,
 bounded UTF-8 disk reads. Only the instruction, source lines, and the notes' outlines
 go; names, not paths, identify the notes. The shared cap falls back to headings only,
-then refuses with both sizes. One unreadable answer is retried with the fault named
-if that still fits. `parts_plan_ready` opens the review with the checked plan and its exact
-ordered snapshots. Back keeps the review; the task keeps only its setup key and counts.
-Its primary button reopens the card for the same setup without asking again. A different
-setup can ask again, and an unreadable answer does not replace the parked card.
+then refuses with both sizes; editing the instruction or changing which notes are
+ticked brings back the setup's size estimate. One unreadable answer is retried with
+the fault named if that still fits. While a request is out, "Show what is sent" uses
+the text actually sent, including the retry, in the request card without parking the
+window. Esc closes the card first; a second Esc stops the request if it is still out.
+`parts_plan_ready` opens the review with the checked plan and its ordered snapshots.
+Back parks it; the task shows its counts only for the same source, destinations and
+instruction. THE SOURCE updates a reopened review without asking again. A different
+setup can ask again; an unreadable answer does not replace the parked card.
 Stopping or receiving an answer writes no document or run record.
 Opening on one note defaults to it when File its parts is picked. The group's other
-notes are offered, not read until added. Tab and Shift+Tab include TAKE FROM and THE
-SOURCE only on this task. A narrow window stacks those controls to leave room for the
-selected name and gives the request summary the full width. A narrow File them gives
+notes are offered, not read until added. Menus and fields take Enter and Esc before
+the offer (D-250). Tab and Shift+Tab include TAKE FROM and THE SOURCE only on this task;
+mouse choices return typing to the instruction. A narrow window stacks those controls to leave
+room for the selected name and gives the request summary the full width. A narrow File them gives
 THE FILES a whole row. While any
 request is out, the primary button and Cancel stop it and keep the setup. The
 instruction shows how many characters have come back. Switching tasks with a kept

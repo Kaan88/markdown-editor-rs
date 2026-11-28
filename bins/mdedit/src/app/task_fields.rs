@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::keys::KeyName;
-use crate::task_ui::Focus;
+use crate::task_ui::{Focus, TaskKind};
 use mdshared_ui::gfx::{Face, Gfx};
 use mdshared_ui::textfield::{FieldArea, FieldHit, FieldInput, FieldOutcome, Preedit, TextField};
 
@@ -39,6 +39,9 @@ impl App {
         }
         if out == FieldOutcome::Edited && focus == Focus::Instruction {
             s.prompt_sel = None;
+            if s.task == TaskKind::Parts {
+                s.blocked = None;
+            }
         }
         if menu {
             self.hide_tip();

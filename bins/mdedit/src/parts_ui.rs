@@ -241,6 +241,14 @@ impl Review {
         }
     }
 
+    pub fn set_take(&mut self, take: bool) {
+        if self.files.take != take {
+            self.files.take = take;
+            self.refresh_previews([], true);
+            self.build_rows();
+        }
+    }
+
     fn refresh_source(&mut self) {
         let written: Vec<_> = self
             .notes

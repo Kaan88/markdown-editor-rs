@@ -76,7 +76,9 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
         inner,
     );
     let n = c.tabs.len();
-    let under = if c.off {
+    let under = if c.in_flight {
+        format!("Sent to {}. No pictures were sent.", c.via)
+    } else if c.off {
         "The AI is off: nothing is sent. Write them up makes the notes here.".to_string()
     } else if n == 0 {
         "No file takes part: nothing would be sent.".to_string()
@@ -150,7 +152,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
         // What this request holds, at the right of the row.
         let t = &c.tabs[c.tab];
         let text_kb = format!("{} of text", size_text(c.text.len() as u64));
-        let facts = if t.arrange {
+        let facts = if t.arrange || c.in_flight {
             format!("no picture \u{00B7} {text_kb}")
         } else {
             let waiting = t
@@ -206,7 +208,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
         c.lines.clear();
         c.content = y - origin + 8.0;
     } else {
-        let tab = c.tabs[c.tab].clone();
+        let tab = &c.tabs[c.tab];
         if tab.arrange {
             p.icon(glyph::INFO, 14.0, x + 7.0, y + 12.0, pal.accent);
             p.text(
@@ -229,7 +231,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
                 pal.muted,
             );
             y += 14.0;
-        } else {
+        } else if !c.in_flight {
             caption(
                 p,
                 pal,
@@ -392,8 +394,8 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
     // ---- footer ------------------------------------------------------------------------------------
     let by = footer.y + (DIALOG_FOOTER - 32.0) / 2.0;
     let mut bx = r.right() - PAD;
-    // With no request there is no text to open in a tab.
-    let buttons: &[(CardHit, &str, bool)] = if n == 0 {
+    // An in-flight Parts request must stay in the task window; do not park it in a tab.
+    let buttons: &[(CardHit, &str, bool)] = if n == 0 || c.in_flight {
         &[(CardHit::Close, "Close", true)]
     } else {
         &[
