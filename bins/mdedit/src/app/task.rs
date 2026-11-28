@@ -1650,6 +1650,7 @@ impl App {
                     s.prompt_scroll = 0.0;
                     s.focus = Focus::Instruction;
                 }
+                self.parts_drop_review();
                 if k == TaskKind::Parts {
                     self.task_parts_origin();
                 }
@@ -1864,11 +1865,10 @@ impl App {
         let id = s.id;
         let label = s.primary_label();
         if task == TaskKind::Parts {
-            if on && s.parts_ready_for_setup() {
-                // Phase 5 opens the kept card here; the phase 4 hand-off draws its counts.
-                let counts = s.parts_summary();
-                self.task_say(&counts);
-            } else if on {
+            if on {
+                if s.parts_ready_for_setup() && self.parts_reopen_review() {
+                    return;
+                }
                 self.task_parts_start();
             } else {
                 self.ai_open_settings();
@@ -1954,6 +1954,7 @@ impl App {
                 input,
                 request,
                 retried: false,
+                sent: Sent::default(),
             })
         });
         match prep {
@@ -1965,7 +1966,7 @@ impl App {
         }
     }
 
-    fn task_parts_send(&mut self, pending: Box<Pending>, prompt: String) {
+    fn task_parts_send(&mut self, mut pending: Box<Pending>, prompt: String) {
         let prefs = &self.docs.prefs;
         let conn = prefs.ai_connection;
         let req = json!({
@@ -1986,6 +1987,10 @@ impl App {
             Ok(id) => {
                 self.task_sent.bytes += prompt.len() as u64;
                 self.task_sent.requests += 1;
+                pending.sent.connection = conn.key().into();
+                pending.sent.model = prefs.ai_model(conn).into();
+                pending.sent.bytes += prompt.len() as u64;
+                pending.sent.requests += 1;
                 if let Some(s) = self.task.as_mut() {
                     s.parts.pending = Some(pending);
                     s.asking = Some(Asking {
@@ -2014,7 +2019,7 @@ impl App {
             return;
         };
         match pending.input.parse(text) {
-            Ok(plan) => self.parts_plan_ready(plan, pending.input),
+            Ok(plan) => self.parts_plan_ready(plan, pending.input, Some(pending.sent)),
             Err(fault) => {
                 if !pending.retried
                     && let Ok(prompt) = parts::retry_prompt(&pending.request.prompt, fault)
@@ -2040,13 +2045,20 @@ impl App {
         self.redraw();
     }
 
-    /// Phase 5 takes over here. Phase 4 keeps the plan and shows its counts; it writes nothing.
-    pub(super) fn parts_plan_ready(&mut self, plan: parts::Plan, input: PartsInput) {
-        if let Some(s) = self.task.as_mut() {
-            s.parts.ready = Some(Box::new(Ready { plan, input }));
-            s.tick += 1;
+    pub(super) fn parts_plan_ready(
+        &mut self,
+        plan: parts::Plan,
+        input: PartsInput,
+        sent: Option<Sent>,
+    ) {
+        let Some(s) = self.task.as_mut() else { return };
+        s.parts.ready = Some(Box::new(Ready::new(&plan, &input)));
+        s.notice = None;
+        s.tick += 1;
+        self.parts_open_review(plan, input);
+        if let Some(card) = self.parts_review.as_mut() {
+            card.sent = sent;
         }
-        self.redraw();
     }
 
     /// "File them" with the AI off: every file under the section, composed now.
@@ -3488,6 +3500,7 @@ impl App {
         self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
+        self.parts_drop_review();
         // A folder being read and a question waiting go with the window, so nothing it found
         // reaches the next one (D-250).
         self.task_add_forget();
@@ -3608,6 +3621,7 @@ impl App {
             s.parts.select_source(0);
             s.recount_limit();
         }
+        let mut review = None;
         match name {
             "parts-one" => {
                 s.files.truncate(1);
@@ -3637,7 +3651,7 @@ impl App {
                         prompt: request.prompt.clone(),
                         batch: Vec::new(),
                     });
-                    s.parts.pending = Some(Box::new(Pending { input, request, retried: false }));
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried: false, sent: Sent::default() }));
                 }
             }
             "parts-none" | "parts-ready" => {
@@ -3649,7 +3663,7 @@ impl App {
                 if let Ok(input) = PartsInput::read(&s)
                     && let Ok(plan) = input.parse(reply)
                 {
-                    s.parts.ready = Some(Box::new(Ready { plan, input }));
+                    review = Some((plan, input));
                 }
             }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
@@ -3658,6 +3672,13 @@ impl App {
         }
         self.task = Some(s);
         self.close_for_ai_panel();
+        if let Some((plan, input)) = review {
+            self.parts_plan_ready(plan, input, None);
+            self.parts_back();
+            if let Some(s) = self.task.as_mut() {
+                s.notice = None;
+            }
+        }
         if name == "parts-pick" {
             self.compose();
             self.task_act(Hit::PartsSource);

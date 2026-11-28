@@ -300,6 +300,7 @@ pub struct Args {
     /// files for a shot, made from `fixtures/task-demo/`, with no engine and nothing sent.
     /// File its parts uses `parts`, `parts-pick`, `parts-asking`, `parts-off`, `parts-too-big`,
     /// `parts-unreadable`, `parts-none` and `parts-ready`, from `fixtures/task-parts/`.
+    /// `parts-review` and its variants open the filing review from fixed, in-memory notes.
     pub task_demo: Option<String>,
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).

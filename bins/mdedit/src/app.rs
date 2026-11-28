@@ -126,6 +126,7 @@ mod notes_write;
 mod notes_write_tests;
 mod palette_events;
 mod pane_keys;
+mod parts_review;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -374,6 +375,8 @@ struct App {
     /// The caret's line at the last text repaint.
     caret_line: Option<usize>,
     overlay_sig: u64,
+    /// The last painted filing review: tick and rename caret (None when not renaming).
+    parts_frame: Option<(u64, Option<bool>)>,
     overlay_bounds: Vec<Rect>,
     /// Overlays in the last composition; a closing overlay must never survive in a theme copy.
     painted_overlays: (u16, [Option<u64>; 7]),
@@ -468,6 +471,7 @@ struct App {
     task_sent: mdedit_core::runs::Sent,
     /// Write notes' plan card over the task window (phase V4), kept while the window is in front.
     notes_plan: Option<crate::notes_plan_ui::NotesPlan>,
+    parts_review: Option<Box<crate::parts_ui::Review>>,
     /// The Recycle Bin (5.4): the system's, or in a test a bin of the test's own, so no test can
     /// reach the system's.
     recycle: Box<dyn crate::recycle::RecycleBin>,
@@ -609,6 +613,7 @@ impl App {
             caret_sig: 0,
             caret_line: None,
             overlay_sig: 0,
+            parts_frame: None,
             overlay_bounds: Vec::new(),
             painted_overlays: Default::default(),
             full: true,
@@ -664,6 +669,7 @@ impl App {
             task_rewritten: 0,
             task_sent: Default::default(),
             notes_plan: None,
+            parts_review: None,
             #[cfg(not(test))]
             recycle: Box::new(crate::recycle::SystemBin),
             #[cfg(test)]
@@ -716,6 +722,7 @@ impl App {
                 .settings
                 .as_ref()
                 .is_some_and(|f| f.menu_bounds().is_some()),
+            self.parts_review_open(),
         ]
         .into_iter()
         .enumerate()
@@ -926,6 +933,7 @@ impl App {
             && !self.palette_open()
             && !self.ai_panel_open()
             && !self.plan_is_open()
+            && !self.parts_review_open()
             && self.docs.active_ready().is_some()
     }
 
@@ -1756,11 +1764,13 @@ impl App {
                 bounds.push(s.presence_bounds());
             }
         }
+        let parts_shown = self.parts_review_open();
         if self.ui.dialog.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
             || self.plan_is_open()
             || self.task_is_open()
+            || parts_shown
         {
             bounds.push(Rect::new(0.0, 0.0, w, h));
         }
@@ -1888,7 +1898,39 @@ impl App {
         // A menu's hovered row fading is a change inside the popup: its bounds are drawn again
         // at each of the group's deadlines, as a region is.
         let rows_due = menus.is_some() && self.motion.rows_due.due(now);
-        let overlay_changed = osig != self.overlay_sig || rows_due;
+        let parts_frame = self
+            .parts_review
+            .as_ref()
+            .filter(|_| parts_shown)
+            .map(|c| (c.tick, c.rename.as_ref().map(|_| self.ui.caret_on)));
+        let parts_changed = parts_frame != self.parts_frame;
+        let other_overlay_changed = osig != self.overlay_sig || rows_due;
+        // A review already on screen has an opaque interior. If nothing else changed, leave
+        // the editor, dimming, title and shadow as painted. A rename can leave a menu outside
+        // that interior, so both the old and the new frame must be outside rename mode.
+        let parts_only = parts_changed
+            && matches!(
+                (self.parts_frame, parts_frame),
+                (Some((_, None)), Some((_, None)))
+            )
+            && !other_overlay_changed
+            && !self.full
+            && !dirty.iter().any(|&d| d)
+            && bands.is_none()
+            && self.frost.key().is_none()
+            && self.motion.backing.is_none()
+            && w >= 520.0
+            && h >= 400.0
+            && bubbles.is_empty()
+            && self.ui.popup.is_none()
+            && self.ui.dialog.is_none()
+            && !self.ai_panel_open()
+            && self.plan.is_none()
+            && !self.palette_open()
+            && self.mover.is_none()
+            && self.importer.is_none()
+            && self.note.is_none();
+        let overlay_changed = other_overlay_changed || (parts_changed && !parts_only);
         self.overlay_sig = osig;
         let mut under: Vec<Rect> = bounds.clone();
         under.extend(self.overlay_bounds.iter().copied());
@@ -1914,6 +1956,7 @@ impl App {
             || self.ai_panel_open()
             || self.plan.is_some()
             || self.task.is_some()
+            || parts_shown
             || self.mover.is_some()
             || self.importer.is_some()
             || self.note.is_some()
@@ -2324,7 +2367,11 @@ impl App {
                     p.restore(old);
                 }
             }
-            if draw_overlays {
+            if parts_only && let Some(card) = self.parts_review.as_mut() {
+                for rect in crate::parts_draw::redraw_inside(&mut p, &pal, card, w, h) {
+                    damage.push(p.dev_rect(rect));
+                }
+            } else if draw_overlays {
                 // The language list stands above the status bar's language field, when it shows.
                 let anchor = self
                     .palette
@@ -2414,7 +2461,9 @@ impl App {
                 if let Some(plan) = self.plan.as_mut() {
                     plan.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
-                if let Some(s) = self.task.as_mut().filter(|_| task_shown) {
+                if let Some(card) = self.parts_review.as_mut().filter(|_| parts_shown) {
+                    crate::parts_draw::draw(c.p, &pal, card, w, h, self.ui.caret_on);
+                } else if let Some(s) = self.task.as_mut().filter(|_| task_shown) {
                     let waiting = self.task_answer.is_some() || self.task_probing;
                     match self.notes_plan.as_mut().filter(|card| card.shown) {
                         Some(card) => {
@@ -2520,6 +2569,7 @@ impl App {
         }
         // No inventory is needed for a partially initialized frame.
         self.painted_overlays = self.overlay_mask();
+        self.parts_frame = parts_frame;
         self.drawn_theme_choice = paint_theme;
         self.frames = self.frames.saturating_add(1);
         self.motion.due = self.motion.anim.end_frame();
@@ -2588,6 +2638,7 @@ impl App {
             || self.palette_open()
             || self.ai_panel_open()
             || self.plan_is_open()
+            || self.parts_review_open()
             || self.ui.settings.is_some();
         let margin = self.shadow.as_ref().map_or(0, |s| s.margin()) as f32 / self.scale;
         let rect = chrome::snap_button_rect(self.areas.title, margin, self.maximized, covered);
@@ -3286,6 +3337,9 @@ impl App {
                 self.redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(c) = self.parts_review.as_mut() {
+                    c.let_go();
+                }
                 self.scale = scale_factor as f32;
                 self.update_shadow(None);
                 if let Some(w) = &self.window {
@@ -3367,6 +3421,9 @@ impl App {
                     (ElementState::Released, MouseButton::Left) => self.left_release(),
                     (ElementState::Pressed, MouseButton::Right) => self.right_press(),
                     (ElementState::Pressed, MouseButton::Middle) => self.middle_press(),
+                    (ElementState::Pressed, button) if self.parts_review_open() => {
+                        self.parts_press(button)
+                    }
                     _ => {}
                 }
             }
@@ -3665,6 +3722,7 @@ impl ApplicationHandler<Wake> for App {
             if self.args.preview_pane && self.preview.is_none() {
                 self.toggle_preview_pane();
             }
+            self.parts_run_demo();
         }
         if self.type_steps.is_some() && self.settled && self.preview_ready() {
             self.type_step();
@@ -4398,7 +4456,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.move_demo.clone() {
         app.move_demo(&kind);
     }
-    if let Some(kind) = app.args.task_demo.clone() {
+    if let Some(kind) = app.args.task_demo.clone()
+        && !app.parts_demo(&kind)
+    {
         app.task_demo(&kind);
     }
     if let Some(kind) = app.args.note_demo.clone() {
@@ -4431,6 +4491,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
         || app.palette_open()
         || app.plan_is_open()
         || app.task_is_open()
+        || app.parts_review_open()
     {
         app.compose();
     }

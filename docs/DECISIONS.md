@@ -3167,3 +3167,18 @@ source controls. **Waiting for the owner to look at the shots.**
 rules; a long tip can be read without cutting off its privacy and review information.
 **Overturned by.** The owner after looking at the shots.
 **From.** `docs/ai-organize-plan.md` 3.11, question 13 and phase T2.
+
+## D-301 — 2026-11-28 — The parts card previews checked text and shares the rewrite change list
+
+**Decision.** Use toolkit `7cc27f6` for File its parts' contract and composers on its integration
+branch. This replaces D-291's runtime pin on that branch only; the historical updater test pin
+stays. The card is mdedit's, as in draft D-298. Its part and heading ticks are on the list,
+never the comparison. Composer line numbers, not the text diff, mark the AI's words. Below
+900 px the file comparison has its own Back to parts link; Esc still parks the whole review.
+When nothing is ticked, the footer says so and omits Apply. **Waiting for the owner's look.**
+**Why.** A part can change two files, and adjacent parts can share a hunk. A heading asks
+separately whether to add words that are not the owner's. The narrow card has room for either
+list with its full controls, not both.
+**Overturned by.** The owner looking at the shots; the final parts API changes the composer
+adapter, not the review's controls.
+**From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.

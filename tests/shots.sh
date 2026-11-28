@@ -7,6 +7,7 @@
 # Needs a release build (cargo build --release -p mdedit). The large files are made under
 # target/data on the first run and never committed. Every shot uses --no-session, so the user's
 # session is neither read nor written. isolated.sh gives each shot its own scratch environment.
+# Set SHOTS_PARTS_ONLY=1 to draw just the filing review.
 
 set -euo pipefail
 
@@ -22,6 +23,32 @@ mkdir -p "$out" "$data"
 
 py=python
 command -v "$py" >/dev/null 2>&1 || py=python3
+
+shot() {
+    local name="$1"
+    shift
+    # The scale is pinned, so the system's display scale cannot change the pictures; a shot
+    # that asks for its own --scale comes later on the line and wins.
+    bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
+}
+
+parts_review_shots() {
+    local th name
+    for th in light dark; do
+        for name in parts-review parts-review-source parts-review-nothing parts-review-heading-off \
+            parts-review-rename parts-review-rename-menu parts-review-headings; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
+        shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
+        shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+    done
+}
+
+if [ "${SHOTS_PARTS_ONLY:-0}" = 1 ]; then
+    parts_review_shots
+    exit
+fi
 
 # Large inputs, made once.
 if [ ! -f "$data/100mb.txt" ]; then
@@ -42,14 +69,7 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("\n".join(lines[:50
 EOF
 fi
 
-shot() {
-    local name="$1"
-    shift
-    # The scale is pinned, so the system's display scale cannot change the pictures; a shot
-    # that asks for its own --scale comes later on the line and wins.
-    bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
-}
-
+parts_review_shots
 shot rs-light --light "$fx/sample.rs"
 shot files-keyboard-focus-light --light --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
 shot files-keyboard-focus-dark --dark --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"

@@ -46,6 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
+| File its parts: review | 100 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -4379,3 +4380,60 @@ explicit absolute `MDV_ENGINE` path. There is no parent-directory or installed-v
 fallback. The shared renderer refuses network image paths before probing the filesystem,
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
+
+## 100. File its parts: review
+
+`app/parts_review.rs` opens a boxed card over the task window, or on its own in
+`--task-demo parts-review`. The task passes the checked `mdshared_app::parts::Plan` and the exact
+source and destination snapshots used to parse it (paths, text, destination order, source option).
+The toolkit does not lend the originals back out. `parts_ui.rs` is the only caller of the
+toolkit's plan API. The card reads no files and makes no request.
+
+Part and heading rows have independent, stable IDs. Unticking a heading keeps its parts and
+shows their fallback placement. F2 (or Rename) edits only the words; the toolkit cleans them,
+may merge the row or retire it in favour of an existing heading, and tells the card if a name
+is not allowed. One `FieldInput` takes mouse and keyboard, IME, the edit menu and its deadline.
+IME follows the keyboard's modal order. Lost focus and scale changes let go of both the field
+and the list scrollbar. The edit menu
+draws last. `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
+the same geometry is used for painting and dragging. Under 900 logical px,
+the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
+the rows; **Back** or Esc returns to the task with its plan kept.
+
+On a tick the card recomposes and proves the affected note and any affected source preview.
+Snapshots past `parts::MAX_NOTES` were not kept by the parser and are not composed. The card
+keeps note counts and proof status, not copies of every proposed destination. A mouse tick
+that selects another note compares only its post-tick text. Only the selected file is compared
+with `Hunks`, and if its proposed bytes are unchanged the same `Hunks` is kept. The display-only
+`hunks_ui` view has no tick hits or instructions, and marks exactly the composer's one-based
+new-heading line numbers,
+even if a text comparison paired one with an identical old line. F7 and Shift+F7 move
+through this file's changes. A failed proof or a plan that writes nothing has no Apply hit.
+
+When only a settled review changes, `App::compose` retains the painted editor, dimming, shadow
+and title, and repaints the opaque body and footer controls. The full path is used on opening
+or closing, during rename, with frosted chrome, and when the window or another overlay also
+needs repainting.
+
+**Tick cost on Windows.** Release, Rust 1.99.1, `--task-demo parts-review-bench`, 1280×800,
+behind the other windows with scratch settings. The demo times Space on a 200,000-byte
+destination from the already-painted review. Eleven interleaved runs per build:
+
+| Measurement | `0813118`, median (range) | With the review fixes, median (range) |
+|---|---:|---:|
+| Update | 1.793 ms (1.649–2.701) | 1.732 ms (1.670–2.007) |
+| Through present | 5.023 ms (4.812–13.515) | 2.789 ms (2.676–3.164) |
+
+The earlier runs of `0813118` took 2.51–2.61 ms at the median to update and 7.11–7.72 ms
+through present. Use the interleaved pair for the comparison: the host load differed between
+sessions. This tick already recomposed just one note. The frame trace reports 655 damaged rows
+instead of 800, and median compose time fell from 2.38 to 0.71 ms. All eleven fixed-build samples
+fit the 8 ms keystroke budget, without deferring the preview.
+
+The task owns a parked plan by window ID. Phase 4 uses `parts_review_label` for **Review the
+plan**, `parts_reopen_review` to show it again, and `parts_drop_review` when it discards the
+result. Phase 5's `parts_apply(&mut self)` only closes the card. For phase 6, the preview's
+optimistic note successes are not write outcomes: recheck the disk snapshots and recompute
+source removals from the parts actually filed, including verified duplicates. The original
+paths and bytes stay with the plan for that check. The expected toolkit API change belongs
+in this composer adapter, not in the drawing or the input routes.

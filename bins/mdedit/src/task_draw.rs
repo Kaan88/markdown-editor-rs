@@ -1070,7 +1070,7 @@ pub fn draw(
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
     } else if let Some(ready) = s.parts.ready.as_ref().filter(|_| !stopping) {
-        if ready.input.take {
+        if ready.take {
             "Nothing written · Take the lines out"
         } else {
             "Nothing written · Leave it whole"

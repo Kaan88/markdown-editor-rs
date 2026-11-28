@@ -809,8 +809,18 @@ fn parts_retries_once_and_holds_the_previous_plan_if_the_next_answer_fails() {
     a.task_run();
     wait(&mut a, |a| a.task.as_ref().unwrap().parts.ready.is_some());
     assert_eq!(a.task_sent.requests, 2);
+    assert!(a.parts_review_open());
+    assert_eq!(a.parts_review.as_ref().unwrap().plan.parts().len(), 1);
+    a.parts_back();
+    assert!(!a.parts_review_open());
+    a.task_run();
+    assert!(
+        a.parts_review_open(),
+        "the primary button reopens the parked plan"
+    );
+    assert_eq!(a.task_sent.requests, 2);
+    a.parts_back();
     let s = a.task.as_mut().unwrap();
-    assert_eq!(s.parts.ready.as_ref().unwrap().plan.parts().len(), 1);
     assert_eq!(s.primary_label(), "Review the plan");
     s.instruction.set_text("PARTSBAD");
     a.task_run();
@@ -953,6 +963,7 @@ fn switching_tasks_with_a_plan_warns_once_before_dropping_it() {
     choose_parts_source(&mut a);
     a.task_run();
     wait(&mut a, |a| a.task.as_ref().unwrap().parts.ready.is_some());
+    a.parts_back();
     let switch = Hit::Kind(TaskKind::File);
     a.task_act(switch);
     let s = a.task.as_ref().unwrap();
@@ -965,6 +976,7 @@ fn switching_tasks_with_a_plan_warns_once_before_dropping_it() {
     a.task_act(switch);
     assert_eq!(a.task.as_ref().unwrap().task, TaskKind::File);
     assert!(a.task.as_ref().unwrap().parts.ready.is_none());
+    assert!(a.parts_review.is_none());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts task window.
+Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts task and review.
 
 ## Released
 
@@ -79,11 +79,11 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts t
 
 ## In hand
 
-- **File its parts** (`f/parts-window`, toolkit `7cc27f6`): the fifth task gathers the source and
-  destinations, previews and sends one bounded request, and keeps the checked answer in the
-  window. The one-note offer, source controls by keyboard, Stop for File them and Edit each, and
-  wrapped tips for all five tasks are wired. Segment keyboard focus is still B3. The review card
-  and writes are separate phases, not part of this branch's hand-off.
+- **File its parts** (`f/parts-run`, toolkit `7cc27f6`): the task gathers the source and
+  destinations, previews and sends one bounded request, and opens the checked answer in review.
+  Back parks the card and its ticks; Apply only closes it until phase 6. The one-note offer,
+  keyboard source controls, Stop for File them and Edit each, and wrapped tips for all five tasks
+  are wired. Segment keyboard focus is still B3.
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next
@@ -137,6 +137,7 @@ cannot restore an original (D-071).
 ## Pins, branches, worktrees
 
 - Shared crates and embedded preview: `84c0fc8` (D-291), the toolkit's main with `FieldInput`.
+  `f/parts-review` uses `7cc27f6` (`integ/parts`; D-301).
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local

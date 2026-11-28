@@ -90,11 +90,44 @@ pub struct Pending {
     pub input: PartsInput,
     pub request: parts::Request,
     pub retried: bool,
+    pub sent: mdshared_app::runs::Sent,
 }
 
+/// A parked card's setup key and summary. Its plan and snapshots live only in the card.
 pub struct Ready {
-    pub plan: parts::Plan,
-    pub input: PartsInput,
+    pub source: PathBuf,
+    pub notes: Vec<PathBuf>,
+    pub take: bool,
+    pub instruction: String,
+    pub summary: String,
+}
+
+impl Ready {
+    pub fn new(plan: &parts::Plan, input: &PartsInput) -> Self {
+        let kept = plan.parts().len();
+        let ticked = plan.parts().iter().filter(|p| p.ticked).count();
+        let dropped = plan.counts().asked.saturating_sub(kept);
+        let parts = crate::import_ui::count(kept, "part", "parts");
+        let headings =
+            crate::import_ui::count(plan.headings().count(), "new heading", "new headings");
+        let summary = if plan.parts().iter().all(|p| p.note.is_none()) {
+            format!(
+                "Nothing to file: the AI placed no line of {}.",
+                input.source.name
+            )
+        } else if dropped == 0 {
+            format!("{parts} · {ticked} ticked · {headings}")
+        } else {
+            format!("{parts} · {ticked} ticked · {headings} · {dropped} left out")
+        };
+        Self {
+            source: input.source.path.clone(),
+            notes: input.notes.iter().map(|n| n.path.clone()).collect(),
+            take: input.take,
+            instruction: input.instruction.clone(),
+            summary,
+        }
+    }
 }
 
 /// The paths and exact bytes in request order (the model sees only names, never paths).
@@ -113,6 +146,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn new(path: PathBuf, name: String, text: String) -> Self {
+        let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let headings = crate::plan_ui::headings_of(&Buffer::from_text(body));
+        Self {
+            path,
+            name,
+            text,
+            headings,
+        }
+    }
+
     fn read(file: &FileEntry, limit: usize) -> Result<Self, String> {
         let fail = |why: &str| format!("{}: {why}. Nothing was sent.", file.name);
         let meta = std::fs::symlink_metadata(&file.path)
@@ -138,13 +182,7 @@ impl Snapshot {
                 "not a text file"
             }));
         }
-        let headings = crate::plan_ui::headings_of(&Buffer::from_text(body));
-        Ok(Self {
-            path: file.path.clone(),
-            name: file.name.clone(),
-            text,
-            headings,
-        })
+        Ok(Self::new(file.path.clone(), file.name.clone(), text))
     }
 
     fn note(&self) -> parts::Note<'_> {
@@ -224,41 +262,25 @@ impl TaskScreen {
 
     pub fn parts_ready_for_setup(&self) -> bool {
         self.parts.ready.as_ref().is_some_and(|r| {
-            r.input.instruction == self.instruction.text().trim()
-                && r.input.take == self.parts.take
+            r.instruction == self.instruction.text().trim()
+                && r.take == self.parts.take
                 && self
                     .parts
                     .source()
                     .and_then(|i| self.files.get(i))
-                    .is_some_and(|f| f.path == r.input.source.path)
-                && self.taking_part().iter().map(|&i| &self.files[i].path).eq(r
-                    .input
-                    .notes
+                    .is_some_and(|f| f.path == r.source)
+                && self
+                    .taking_part()
                     .iter()
-                    .map(|n| &n.path))
+                    .take(parts::MAX_NOTES)
+                    .map(|&i| &self.files[i].path)
+                    .eq(&r.notes)
         })
     }
 
     pub fn parts_summary(&self) -> String {
         if let Some(r) = self.parts.ready.as_ref().filter(|_| self.asking.is_none()) {
-            let n = r.plan.parts().iter().filter(|p| p.note.is_some()).count();
-            if n == 0 {
-                return format!(
-                    "Nothing to file: the AI placed no line of {}.",
-                    r.input.source.name
-                );
-            }
-            let ticked = r.plan.parts().iter().filter(|p| p.ticked).count();
-            let heads = r.plan.headings().count();
-            let kept = r.plan.parts().len();
-            let dropped = r.plan.counts().asked.saturating_sub(kept);
-            let count = crate::import_ui::count(kept, "part", "parts");
-            let headings = crate::import_ui::count(heads, "new heading", "new headings");
-            return if dropped == 0 {
-                format!("{count} · {ticked} ticked · {headings}")
-            } else {
-                format!("{count} · {ticked} ticked · {headings} · {dropped} left out")
-            };
+            return r.summary.clone();
         }
         let Some(f) = self.parts.source().and_then(|i| self.files.get(i)) else {
             return "One source, filed into the notes you tick.".into();
