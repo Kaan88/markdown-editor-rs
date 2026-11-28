@@ -1419,7 +1419,13 @@ preview_mode= MDVIEW
             ..Prefs::default()
         };
         let t = wild.serialize();
-        assert_eq!(t.lines().count(), 62);
+        assert_eq!(t.lines().count(), 63);
+        assert_eq!(
+            t.lines()
+                .filter(|line| line.starts_with("ai_parts_take="))
+                .collect::<Vec<_>>(),
+            ["ai_parts_take=on"]
+        );
         assert_eq!(Prefs::parse(&t).ai_url(), "");
         assert_eq!(
             Prefs::parse("ai_preset=nope\nai_connection=x\n").ai_preset,
