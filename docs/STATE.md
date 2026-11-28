@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts task and review.
+Rewritten, not appended to. Last rewritten 2026-11-28, with File its parts and its undo.
 
 ## Released
 
@@ -79,11 +79,11 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts t
 
 ## In hand
 
-- **File its parts** (`f/parts-run`, toolkit `7cc27f6`): the task gathers the source and
-  destinations, previews and sends one bounded request, and opens the checked answer in review.
-  Back parks the card and its ticks; Apply only closes it until phase 6. The one-note offer,
-  keyboard source controls, Stop for File them and Edit each, and wrapped tips for all five tasks
-  are wired. Segment keyboard focus is still B3.
+- **File its parts** (`f/parts-run`, not on `main`, toolkit `7cc27f6`, DESIGN 100): one bounded
+  request, a parkable review, notes written before the source, a report and undo from it or
+  AI runs. The one-note offer, keyboard source controls, Stop for File them and Edit each,
+  and wrapped tips for all five tasks are wired. Segment keyboard focus is still B3.
+  Waiting for the owner's look at the shots and a real request by the owner on scratch copies.
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next

@@ -3182,3 +3182,94 @@ list with its full controls, not both.
 **Overturned by.** The owner looking at the shots; the final parts API changes the composer
 adapter, not the review's controls.
 **From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.
+
+## D-292 · 2026-11-28 · File its parts is a fifth task, not a rewrite mode
+
+**Decision.** Issue #16 is answered by a fifth task, "File its parts": take from one note
+and file into existing ticked notes. Edit each keeps one file to a request (D-142); "Let it
+add to notes I already have" stays D-079's, for pictures. With the AI off the task is disabled
+as Edit each is (D-143); it makes no plan without a request. **Waiting for the owner's look
+at the shots.**
+**Why.** The owner said yes to the bounded task. A rewrite would let a model rewrite
+every note whole, and matching headings without a request would miss loose lines.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` 2, 3.10 and the owner's answers 1 and 2; issue #16.
+
+## D-293 · 2026-11-28 · The answer moves line ranges and may word one heading line
+
+**Decision.** An answer supplies `parts`: `from`, `to`, `note`, optional `under` and `heading`,
+`confidence` and `why`. The app alone moves whole source lines and determines a safe heading's
+level and position. The proposed words are at most 80 characters on one line, without controls,
+invisible marks or addresses, and Markdown-escaped. Matching folds case, punctuation, blanks and
+English and Turkish plurals; a matching existing heading is reused. Parts can share a proposed
+heading. Its own marked row starts ticked, takes F2 to rename, and unticking it keeps its parts
+at the fallback placement. One review link can untick all headings; there is no request switch.
+Proof limits the added bytes to source lines, those headings, and separator breaks. This extends
+D-030 as the split's title does. **Waiting for the owner's look at the shots.**
+**Why.** The owner asked for headings in the first cut. The words are visible and editable; no
+note body text is ever the model's.
+**Overturned by.** The owner, or new headings that prove wrong often enough to be noise.
+**From.** `docs/ai-organize-plan.md` 3.3–3.6 and answers 4, 9–11; D-030, D-089.
+
+## D-294 · 2026-11-28 · Whole source and destination outlines go in one request or none
+
+**Decision.** Send the instruction and numbered source lines, with the destination notes'
+numbers, names (not paths, D-141), and outlines. At the 200 KB cap fall back to headings only;
+if it still does not fit, refuse with both sizes, as the owner chose. No batching; D-080's
+request concurrency does not apply. **Waiting for the owner's look at the shots.**
+**Why.** Separate groups of destinations could claim the same lines. A two-stage design
+like D-151's waits for a real group over the cap.
+**Overturned by.** A real group that needs the two stages.
+**From.** `docs/ai-organize-plan.md` 3.2, 3.9 and answer 6; D-141, D-151.
+
+## D-295 · 2026-11-28 · A line leaves the source only after its note is filed
+
+**Decision.** Tick whole parts. Check the request's snapshots before starting; a file
+changed since it was read refuses the entire run (D-140). Write notes first, then remove
+only the parts whose note was written or already held them with verified bytes. The owner
+chose "Take the lines out" by default; "Leave it whole" never writes the source. A separate
+heading tick writes a heading only with a ticked part under it. The report names each
+participating file and puts Undo next to Close. **Waiting for the owner's look at the shots.**
+**Why.** A line may exist in one or both places, but no partial failure should leave it in neither.
+**Overturned by.** The owner preferring to leave the source whole by default.
+**From.** `docs/ai-organize-plan.md` 3.6–3.7, 4.6, A4 and answer 3.
+
+## D-296 · 2026-11-28 · Unsure and unplaced parts stay in the source
+
+**Decision.** Confidence under 0.6, missing confidence, or a reference to a line that is
+not a heading comes unticked. Lines not assigned to a sent note stay under STAYS IN.
+A duplicate cannot be added a second time: verified duplicate lines can only be taken
+out of the source. **Waiting for the owner's look at the shots.**
+**Why.** D-152: a wrong guess should cost a tick, not a wrong write.
+**Overturned by.** The owner, or evidence that the default ticks too much or too little.
+**From.** `docs/ai-organize-plan.md` 3.4; D-152.
+
+## D-297 · 2026-11-28 · One parts record; only undo the notes with the source safe
+
+**Decision.** A new shared `Kind::Parts` record holds the originals and digests in one
+4 MiB-capped file. Over cap refuses before all writes, where independent rewrites can
+continue in another record (D-167). To check that cap and make the run recoverable,
+save the source and every participating original up front. This is an exception to
+D-076: a crash before `save_parts_outcome` leaves originals of not-yet-written notes in
+the record. That is safe for undo, which recognizes original bytes and does not put them
+back. Saving the actual outcome drops failed notes and records the source's new digest
+before writing it. Undo restores the source first or verifies it still holds its own
+original; otherwise it restores no notes. A destination changed since is kept. Name the
+paths even outside the library (D-162); older builds recognize only a newer kind (D-134).
+**Waiting for the owner's look at the shots.**
+**Why.** Undoing the notes without the source could lose moved lines.
+**Overturned by.** The owner, or a record format with more room.
+**From.** `docs/ai-organize-plan.md` 3.7–3.8; D-076, D-134, D-162, D-167, D-230.
+
+## D-298 · 2026-11-28 · The filing contract is shared; its card stays in mdedit
+
+**Decision.** `mdshared_app::parts` owns the request, parsing, range checks, composer and
+proof, beside the existing split behavior. The editor wires the task, its `hunks_ui` card
+(D-081), writes, and toolkit record and undo. No dependency is added. The owner also
+approved the files switch on its own row at 520 px and Stop for the existing tasks in
+this work (B1); B2 and B4 follow, and task segment keyboard focus (B3) is separate.
+**Waiting for the owner's look at the shots.**
+**Why.** Rule 8: the contract needs the shared split's block scanner; the card needs
+the editor's comparison and input.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` 6 and answers 7–8; D-081 and D-301.

@@ -1,4 +1,3 @@
 - AI tasks: “Write notes” is now “Write them up”, “File them” stays “File them”, “Split them” is now “Cut into notes”, and “Rewrite them” is now “Edit each”. Saved settings, prompts and run history still work.
-- File its parts asks the AI where to put pieces of one note in other notes. You can see the exact request before sending it. The source is sent whole; destination notes are sent as outlines, not whole files.
+- File its parts asks where pieces of one note belong in your other notes. Preview the request (the whole source and only outlines of the other notes), tick the parts to file, and turn off or rename proposed headings. Lines leave the source only after their destination is safely written; you can also leave the source whole. The report shows what happened to each file, with undo there and in AI runs.
 - Hover over any of the five AI tasks to see what it sends and what changes. The task button reads Stop while a request is out.
-- File its parts review: see what would move and what would stay, tick each part, and turn off or rename proposed headings. The diff marks the AI’s heading lines separately from your text.

@@ -46,7 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
-| File its parts: review | 100 |
+| File its parts: review, write, report and undo | 100 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -3341,9 +3341,11 @@ Both the preview tab and the engine run use the shared request builder over fres
 bounded UTF-8 disk reads. Only the instruction, source lines, and the notes' outlines
 go; names, not paths, identify the notes. The shared cap falls back to headings only,
 then refuses with both sizes. One unreadable answer is retried with the fault named
-if that still fits. `parts_plan_ready` hands the checked plan and its exact ordered
-input snapshots to the window; until the review card is wired, the footer shows its
-counts. Stopping or receiving an answer writes no document or run record.
+if that still fits. `parts_plan_ready` opens the review with the checked plan and its exact
+ordered snapshots. Back keeps the review; the task keeps only its setup key and counts.
+Its primary button reopens the card for the same setup without asking again. A different
+setup can ask again, and an unreadable answer does not replace the parked card.
+Stopping or receiving an answer writes no document or run record.
 Opening on one note defaults to it when File its parts is picked. The group's other
 notes are offered, not read until added. Tab and Shift+Tab include TAKE FROM and THE
 SOURCE only on this task. A narrow window stacks those controls to leave room for the
@@ -4381,13 +4383,14 @@ fallback. The shared renderer refuses network image paths before probing the fil
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
 
-## 100. File its parts: review
+## 100. File its parts: review, write, report and undo
 
 `app/parts_review.rs` opens a boxed card over the task window, or on its own in
 `--task-demo parts-review`. The task passes the checked `mdshared_app::parts::Plan` and the exact
 source and destination snapshots used to parse it (paths, text, destination order, source option).
-The toolkit does not lend the originals back out. `parts_ui.rs` is the only caller of the
-toolkit's plan API. The card reads no files and makes no request.
+The toolkit does not lend the originals back out. The same `PartsInput` that made the
+request becomes the review snapshots; no second set is made for the card. The review
+reads no files and makes no request.
 
 Part and heading rows have independent, stable IDs. Unticking a heading keeps its parts and
 shows their fallback placement. F2 (or Rename) edits only the words; the toolkit cleans them,
@@ -4430,10 +4433,34 @@ sessions. This tick already recomposed just one note. The frame trace reports 65
 instead of 800, and median compose time fell from 2.38 to 0.71 ms. All eleven fixed-build samples
 fit the 8 ms keystroke budget, without deferring the preview.
 
-The task owns a parked plan by window ID. Phase 4 uses `parts_review_label` for **Review the
-plan**, `parts_reopen_review` to show it again, and `parts_drop_review` when it discards the
-result. Phase 5's `parts_apply(&mut self)` only closes the card. For phase 6, the preview's
-optimistic note successes are not write outcomes: recheck the disk snapshots and recompute
-source removals from the parts actually filed, including verified duplicates. The original
-paths and bytes stay with the plan for that check. The expected toolkit API change belongs
-in this composer adapter, not in the drawing or the input routes.
+**The write** (`app/parts_write.rs`, organize plan 3.5 and 3.7). Apply checks the library,
+the request's file digests (including BOMs), and every matching open tab for unsaved text or
+encoding choices. It proves the proposed text and checks read-only attributes on files it
+would replace. Any refusal leaves the review and ticks in place, before a record exists.
+`runs::start_parts` checks distinct regular files and the serialized 4 MiB cap, then saves one
+`writing` record with the source and all participating originals, the instruction, and the
+sent counts for this answer and its retry. There is no second record and no file is deleted.
+
+Notes are proved again and written in card order through `moves::rewrite_note` (the toolkit's
+compare-before-replace helper). At pin `7cc27f6`, successful destination numbers are the
+receipts for the source composer. A destination that already held its lines counts only after
+the disk check; its bytes are not rewritten. Failed destinations contribute no cuts.
+The composer proves the actual source text, and `save_parts_outcome` records its digest
+and drops the failed destinations before any write to the source. If saving that outcome
+fails, the source is left whole and the first record stays `writing`. If the source was
+left whole by choice, no source write is attempted; if its write fails, it loses no lines
+to the run. If marking the record `done` fails, the saved outcome is still usable for undo.
+An interruption before saving the outcome leaves some unwritten originals in the record;
+the toolkit recognizes original disk bytes and does not restore them. Clean tabs holding
+files actually replaced are reloaded explicitly, not left to the filesystem watcher.
+
+**Report and undo** (4.5 and 4.6). The card becomes a scrollable report, with a status and
+reason per participating note and the source, and a warning for a failed record update.
+**Undo this run…** opens the same question as **AI runs…**, whose row uses
+`Record::parts_sentence`. The question names the paths; long lists wrap and scroll. The toolkit
+prepares and performs the undo. The editor separately refuses unsaved tabs again at confirmation,
+because this kind's toolkit undo does not call the editor gate. The source must go back first
+or already be original; if it changed or is missing, no note goes back. A destination changed
+since is kept, and the result says undo left any lines filed into it. In this pin there is no
+separate `restore_already_original` field: a source that passed `prepare` but is not listed to
+restore already has its original bytes. Other run kinds keep their dialog and undo behavior.
