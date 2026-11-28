@@ -61,6 +61,205 @@ fn text(a: &App) -> &str {
         .result()
 }
 
+fn vertical_bar(a: &App) -> (Rect, Rect) {
+    let c = review(a);
+    c.list
+        .bars(c.list_area)
+        .0
+        .expect("fixture list overflows vertically")
+}
+
+#[test]
+fn an_overflowing_list_draws_the_vertical_thumb() {
+    for (w, h) in [(1280, 800), (800, 560), (520, 600)] {
+        let a = card(w, h);
+        let (track, thumb) = vertical_bar(&a);
+        assert_eq!(review(&a).hit((track.cx(), thumb.cy())), Some(Hit::ListBar));
+        let x = track.right() as usize - 4;
+        let y = thumb.cy() as usize;
+        let at = (y * a.screen.width as usize + x) * 4;
+        let [r, g, b] = a.pal.popup;
+        assert_ne!(
+            a.screen.pixels[at..at + 4],
+            [b, g, r, 255],
+            "thumb pixels at {w}×{h}"
+        );
+    }
+}
+
+fn grab_vertical_thumb(a: &mut App) -> (Rect, Rect) {
+    let (track, thumb) = vertical_bar(a);
+    a.pointer_moved(thumb.cx(), thumb.cy());
+    a.left_press();
+    assert!(matches!(review(a).grab, Some((Bar::List, _))));
+    (track, thumb)
+}
+
+#[test]
+fn dragging_the_vertical_thumb_scrolls_the_parts_list() {
+    let mut a = card(520, 600);
+    let (track, thumb) = grab_vertical_thumb(&mut a);
+    let before = review(&a).list.offset().1;
+    a.pointer_moved(thumb.cx(), track.bottom());
+    a.left_release();
+    a.compose();
+    assert!(review(&a).list.offset().1 > before);
+    assert_eq!(review(&a).list.offset().1, review(&a).list.max().1);
+    assert!(
+        review(&a)
+            .hits
+            .iter()
+            .any(|(hit, _)| *hit == Hit::Row(RowId::Stays))
+    );
+}
+
+#[test]
+fn losing_focus_releases_the_list_thumb_without_scrolling_again() {
+    let mut a = card(520, 600);
+    let (track, thumb) = grab_vertical_thumb(&mut a);
+    let before = review(&a).list.offset();
+    a.end_held();
+    assert!(review(&a).grab.is_none());
+    a.pointer_moved(thumb.cx(), track.bottom());
+    a.left_release();
+    assert_eq!(review(&a).list.offset(), before);
+}
+
+#[test]
+fn a_mouse_tick_in_another_note_composes_only_its_post_tick_preview() {
+    let mut a = card(1280, 800);
+    review(&a).take_composed_notes();
+    click_hit(&mut a, Hit::Tick(RowId::Part(1)));
+    assert_eq!(review(&a).file, FileId::Note(1));
+    assert_eq!(review(&a).take_composed_notes(), [1]);
+    assert!(
+        review(&a).comparison().is_none(),
+        "its one part was turned off"
+    );
+}
+
+#[test]
+fn a_tick_with_identical_note_bytes_keeps_the_hunks() {
+    let mut a = card(1280, 800);
+    let c = pane(&mut a);
+    c.pick_and_toggle(RowId::Part(4));
+    let before = c.comparison().unwrap().0.stamp();
+    // The other tick only changes the source: the soups note already holds these lines.
+    c.pick_and_toggle(RowId::Part(6));
+    let after = c.comparison().unwrap().0.stamp();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_stable_review_tick_damages_only_the_card_and_matches_a_full_redraw() {
+    for (w, h, scale) in [(1280, 800, 1.0), (520, 600, 1.0), (650, 750, 1.25)] {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut a = app();
+            a.size = (w, h);
+            a.scale = scale;
+            a.docs.theme = theme;
+            assert!(a.parts_demo("parts-review"));
+            a.compose();
+            // Start from a painted, steady card with the part selected.
+            key(&mut a, KeyName::Down);
+            a.key_pressed(Key::Name(KeyName::Space), None);
+            let (damage, _) = a.compose();
+            assert_eq!(damage.len(), 2, "{w}×{h}: {damage:?}");
+            assert!(
+                damage
+                    .iter()
+                    .all(|d| d.0 > 0 && d.1 > 0 && d.2 < w as i32 && d.3 < h as i32)
+            );
+            let after = a.screen.pixels.clone();
+            a.full = true;
+            a.compose();
+            let difference = after
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(a.screen.pixels.as_chunks::<4>().0)
+                .position(|(p, q)| p != q);
+            assert_eq!(
+                difference.map(|i| (i % w as usize, i / w as usize)),
+                None,
+                "{w}×{h} {scale}× {theme:?}: first differing pixel"
+            );
+        }
+    }
+}
+
+fn two_renames() -> App {
+    let mut a = card(1280, 800);
+    key(&mut a, KeyName::F(2));
+    assert!(a.plan_demo("split-gaps"));
+    let plan = a.plan.as_ref().unwrap();
+    let r = plan.rows().rect(plan.geo().list, 3);
+    click(&mut a, r.x + 100.0, r.cy());
+    key(&mut a, KeyName::F(2));
+    assert!(a.plan.as_ref().unwrap().edit.is_some());
+    a
+}
+
+#[test]
+fn ime_preedit_prefers_the_plan_screen_to_the_parts_card() {
+    let mut a = two_renames();
+    a.ime_preedit("中".into(), Some((0, "中".len())));
+    assert!(
+        a.plan
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .field
+            .preedit()
+            .is_some()
+    );
+    assert!(
+        review(&a)
+            .rename
+            .as_ref()
+            .unwrap()
+            .field
+            .preedit()
+            .is_none()
+    );
+}
+
+#[test]
+fn ime_commit_prefers_the_plan_screen_to_the_parts_card() {
+    let mut a = two_renames();
+    a.ime_commit("中文");
+    assert!(
+        a.plan
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .field
+            .text()
+            .contains("中文")
+    );
+    assert_eq!(
+        review(&a).rename.as_ref().unwrap().field.text(),
+        "Quick dinners"
+    );
+}
+
+#[test]
+fn a_middle_press_while_a_dialog_is_open_does_not_dismiss_the_rename_menu() {
+    let mut a = card(1280, 800);
+    key(&mut a, KeyName::F(2));
+    a.mods.shift = true;
+    key(&mut a, KeyName::F(10));
+    a.mods.shift = false;
+    assert!(review(&a).rename.as_ref().unwrap().input.menu_open());
+    a.ui.dialog = Some(crate::ui::Dialog::new(crate::ui::DialogKind::About));
+    a.middle_press();
+    assert!(review(&a).rename.as_ref().unwrap().input.menu_open());
+}
+
 #[test]
 fn a_tick_changes_the_note_and_source_in_opposite_directions() {
     let mut a = card(1280, 800);

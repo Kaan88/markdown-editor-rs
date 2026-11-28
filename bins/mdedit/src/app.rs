@@ -372,6 +372,8 @@ struct App {
     /// The caret's line at the last text repaint.
     caret_line: Option<usize>,
     overlay_sig: u64,
+    /// The last painted filing review: tick and rename caret (None when not renaming).
+    parts_frame: Option<(u64, Option<bool>)>,
     overlay_bounds: Vec<Rect>,
     /// Overlays in the last composition; a closing overlay must never survive in a theme copy.
     painted_overlays: (u16, [Option<u64>; 7]),
@@ -608,6 +610,7 @@ impl App {
             caret_sig: 0,
             caret_line: None,
             overlay_sig: 0,
+            parts_frame: None,
             overlay_bounds: Vec::new(),
             painted_overlays: Default::default(),
             full: true,
@@ -1858,20 +1861,14 @@ impl App {
             // The move card raises its tick for every change, as the plan screen does.
             self.mover.as_ref().map(|m| m.sig()),
             // The AI task window over files raises its tick for every change too.
-            (
-                self.task.as_ref().map(|s| {
-                    (
-                        (s.tick, s.hover, s.pressed, self.ui.caret_on),
-                        self.notes_plan
-                            .as_ref()
-                            .map(|c| (c.shown, c.sig(self.ui.caret_on))),
-                    )
-                }),
-                self.parts_review
-                    .as_ref()
-                    .filter(|_| parts_shown)
-                    .map(|c| (c.tick, c.rename.is_some() && self.ui.caret_on)),
-            ),
+            self.task.as_ref().map(|s| {
+                (
+                    (s.tick, s.hover, s.pressed, self.ui.caret_on),
+                    self.notes_plan
+                        .as_ref()
+                        .map(|c| (c.shown, c.sig(self.ui.caret_on))),
+                )
+            }),
             // The Markdown note card does too.
             self.note.as_ref().map(|n| n.sig()),
             // So does the import card; the caret blinks in a scheme name being typed.
@@ -1880,7 +1877,39 @@ impl App {
         // A menu's hovered row fading is a change inside the popup: its bounds are drawn again
         // at each of the group's deadlines, as a region is.
         let rows_due = menus.is_some() && self.motion.rows_due.due(now);
-        let overlay_changed = osig != self.overlay_sig || rows_due;
+        let parts_frame = self
+            .parts_review
+            .as_ref()
+            .filter(|_| parts_shown)
+            .map(|c| (c.tick, c.rename.as_ref().map(|_| self.ui.caret_on)));
+        let parts_changed = parts_frame != self.parts_frame;
+        let other_overlay_changed = osig != self.overlay_sig || rows_due;
+        // A review already on screen has an opaque interior. If nothing else changed, leave
+        // the editor, dimming, title and shadow as painted. A rename can leave a menu outside
+        // that interior, so both the old and the new frame must be outside rename mode.
+        let parts_only = parts_changed
+            && matches!(
+                (self.parts_frame, parts_frame),
+                (Some((_, None)), Some((_, None)))
+            )
+            && !other_overlay_changed
+            && !self.full
+            && !dirty.iter().any(|&d| d)
+            && bands.is_none()
+            && self.frost.key().is_none()
+            && self.motion.backing.is_none()
+            && w >= 520.0
+            && h >= 400.0
+            && bubbles.is_empty()
+            && self.ui.popup.is_none()
+            && self.ui.dialog.is_none()
+            && !self.ai_panel_open()
+            && self.plan.is_none()
+            && !self.palette_open()
+            && self.mover.is_none()
+            && self.importer.is_none()
+            && self.note.is_none();
+        let overlay_changed = other_overlay_changed || (parts_changed && !parts_only);
         self.overlay_sig = osig;
         let mut under: Vec<Rect> = bounds.clone();
         under.extend(self.overlay_bounds.iter().copied());
@@ -2317,7 +2346,11 @@ impl App {
                     p.restore(old);
                 }
             }
-            if draw_overlays {
+            if parts_only && let Some(card) = self.parts_review.as_mut() {
+                for rect in crate::parts_draw::redraw_inside(&mut p, &pal, card, w, h) {
+                    damage.push(p.dev_rect(rect));
+                }
+            } else if draw_overlays {
                 // The language list stands above the status bar's language field, when it shows.
                 let anchor = self
                     .palette
@@ -2508,6 +2541,7 @@ impl App {
         }
         // No inventory is needed for a partially initialized frame.
         self.painted_overlays = self.overlay_mask();
+        self.parts_frame = parts_frame;
         self.drawn_theme_choice = paint_theme;
         self.frames = self.frames.saturating_add(1);
         self.motion.due = self.motion.anim.end_frame();

@@ -4366,17 +4366,42 @@ Part and heading rows have independent, stable IDs. Unticking a heading keeps it
 shows their fallback placement. F2 (or Rename) edits only the words; the toolkit cleans them,
 may merge the row or retire it in favour of an existing heading, and tells the card if a name
 is not allowed. One `FieldInput` takes mouse and keyboard, IME, the edit menu and its deadline.
-Lost focus and scale changes let go of both the field and the list scrollbar. The edit menu
-draws last. `parts_draw.rs` uses a shared scroll area for the rows; under 900 logical px,
+IME follows the keyboard's modal order. Lost focus and scale changes let go of both the field
+and the list scrollbar. The edit menu
+draws last. `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
+the same geometry is used for painting and dragging. Under 900 logical px,
 the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
 the rows; **Back** or Esc returns to the task with its plan kept.
 
 On a tick the card recomposes and proves the affected note and any affected source preview.
-It keeps note counts and proof status, not copies of every proposed destination. Only the
-selected file is compared with `Hunks`. The display-only `hunks_ui` view has no tick hits or
-tick instructions, and marks exactly the composer's one-based new-heading line numbers,
+Snapshots past `parts::MAX_NOTES` were not kept by the parser and are not composed. The card
+keeps note counts and proof status, not copies of every proposed destination. A mouse tick
+that selects another note compares only its post-tick text. Only the selected file is compared
+with `Hunks`, and if its proposed bytes are unchanged the same `Hunks` is kept. The display-only
+`hunks_ui` view has no tick hits or instructions, and marks exactly the composer's one-based
+new-heading line numbers,
 even if a text comparison paired one with an identical old line. F7 and Shift+F7 move
 through this file's changes. A failed proof or a plan that writes nothing has no Apply hit.
+
+When only a settled review changes, `App::compose` retains the painted editor, dimming, shadow
+and title, and repaints the opaque body and footer controls. The full path is used on opening
+or closing, during rename, with frosted chrome, and when the window or another overlay also
+needs repainting.
+
+**Tick cost on Windows.** Release, Rust 1.99.1, `--task-demo parts-review-bench`, 1280×800,
+behind the other windows with scratch settings. The demo times Space on a 200,000-byte
+destination from the already-painted review. Eleven interleaved runs per build:
+
+| Measurement | `0813118`, median (range) | With the review fixes, median (range) |
+|---|---:|---:|
+| Update | 1.793 ms (1.649–2.701) | 1.732 ms (1.670–2.007) |
+| Through present | 5.023 ms (4.812–13.515) | 2.789 ms (2.676–3.164) |
+
+The earlier runs of `0813118` took 2.51–2.61 ms at the median to update and 7.11–7.72 ms
+through present. Use the interleaved pair for the comparison: the host load differed between
+sessions. This tick already recomposed just one note. The frame trace reports 655 damaged rows
+instead of 800, and median compose time fell from 2.38 to 0.71 ms. All eleven fixed-build samples
+fit the 8 ms keystroke budget, without deferring the preview.
 
 The task owns a parked plan by window ID. Phase 4 uses `parts_review_label` for **Review the
 plan**, `parts_reopen_review` to show it again, and `parts_drop_review` when it discards the

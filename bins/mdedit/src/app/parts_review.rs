@@ -46,6 +46,7 @@ impl App {
             c.shown = true;
             c.let_go();
         }
+        self.full = true;
         self.ui.popup = None;
         self.hide_tip();
         self.set_cursor(CursorIcon::Default);
@@ -328,8 +329,7 @@ impl App {
             }
             Some(Hit::Tick(row)) => {
                 c.cancel_rename();
-                c.pick(row);
-                c.toggle(row);
+                c.pick_and_toggle(row);
             }
             Some(Hit::Rename(i)) => {
                 c.start_rename(i);
@@ -466,7 +466,7 @@ impl App {
 
 fn bar_of(c: &Review, bar: Bar) -> Option<(Rect, Rect)> {
     match bar {
-        Bar::List => c.list.bars(c.list_area).1,
+        Bar::List => c.list_bar(),
         Bar::Diff => hunks_ui::bar(c.diff.area, &c.diff),
     }
 }

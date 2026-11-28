@@ -8,7 +8,7 @@ use mdshared_ui::gfx::{Face, Painter, Rect, Wrap, mix};
 use mdshared_ui::link::{self, Look};
 use mdshared_ui::overlay::{
     DIALOG_FOOTER, dialog_button_w, dialog_card, draw_backdrop, draw_dialog_button,
-    draw_dialog_card,
+    draw_dialog_card, draw_dialog_card_with,
 };
 use mdshared_ui::scroll::draw_scrollbar;
 use mdshared_ui::textfield::{FieldArea, FieldColors, FieldHit};
@@ -60,12 +60,6 @@ fn geometry(w: f32, h: f32, changes: bool) -> Geo {
 
 pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, caret: bool) {
     let g = geometry(w, h, c.changes && c.rename.is_none());
-    c.narrow = g.narrow;
-    c.list_area = Rect::default();
-    if let Some(edit) = &mut c.rename {
-        edit.area = None;
-    }
-    let mut hits = Vec::new();
     let r = g.card;
     draw_backdrop(p, pal, w, h);
     let footer = draw_dialog_card(p, pal, r);
@@ -91,6 +85,47 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, care
         )
     };
     p.text(Face::Ui, 12.5, x, r.y + 46.0, &intro, pal.muted, line_w);
+    draw_inside(p, pal, c, &g, footer, caret);
+    if let Some(edit) = &mut c.rename {
+        if edit.area.is_some() {
+            edit.input.draw_menu(p, pal, Rect::new(0.0, 0.0, w, h));
+        } else {
+            // Resize or scroll can take the row out of view while it holds a press.
+            edit.input.cancel();
+        }
+    }
+}
+
+/// Update only the flat, opaque areas that can change in a card already on screen.
+/// The caller has ruled out a rename menu, another changing overlay and damage underneath.
+pub fn redraw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) -> [Rect; 2] {
+    let g = geometry(w, h, c.changes);
+    let r = g.card;
+    let body = Rect::new(r.x + 1.0, r.y + HEAD, r.w - 2.0, r.h - HEAD - DIALOG_FOOTER);
+    // Footer text and buttons never reach the rounded corners. Let the toolkit paint the
+    // original footer colours in that stripe, without touching the card's exterior or shadow.
+    let foot = Rect::new(
+        r.x + PAD - 2.0,
+        body.bottom(),
+        r.w - 2.0 * (PAD - 2.0),
+        DIALOG_FOOTER - 1.0,
+    );
+    p.fill(body, pal.popup);
+    let old = p.clip(foot);
+    let footer = draw_dialog_card_with(p, pal, r, 10.0, Some(0.0));
+    p.restore(old);
+    draw_inside(p, pal, c, &g, footer, false);
+    [body, foot]
+}
+
+fn draw_inside(p: &mut Painter, pal: &Palette, c: &mut Review, g: &Geo, footer: Rect, caret: bool) {
+    c.narrow = g.narrow;
+    c.list_area = Rect::default();
+    if let Some(edit) = &mut c.rename {
+        edit.area = None;
+    }
+    let mut hits = Vec::new();
+    let r = g.card;
     line(p, pal, r.x + 1.0, r.y + HEAD, r.w - 2.0);
     if let (Some(left), Some(_)) = (g.left, g.right) {
         p.fill(
@@ -105,14 +140,6 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, care
         draw_changes(p, pal, c, right, &mut hits);
     }
     draw_footer(p, pal, c, footer, &mut hits);
-    if let Some(edit) = &mut c.rename {
-        if edit.area.is_some() {
-            edit.input.draw_menu(p, pal, Rect::new(0.0, 0.0, w, h));
-        } else {
-            // Resize or scroll can take the row out of view while it holds a press.
-            edit.input.cancel();
-        }
-    }
     c.hits = hits;
 }
 
@@ -399,8 +426,10 @@ fn draw_list(
         line(p, pal, r.x + PAD, r.bottom() - p.px(), r.w - PAD);
     }
     p.restore(old);
-    if let Some((track, thumb)) = c.list.bars(area).1 {
-        draw_scrollbar(p, pal, track, thumb, c.hover == Some(Hit::ListBar));
+    if let Some((track, thumb)) = c.list_bar() {
+        let active = c.hover == Some(Hit::ListBar)
+            || matches!(c.grab, Some((crate::parts_ui::Bar::List, _)));
+        draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::ListBar, track));
     }
 }

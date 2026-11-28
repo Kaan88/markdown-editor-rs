@@ -1233,13 +1233,15 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
+        if self.ui.dialog.is_some() {
+            return;
+        }
         if self.parts_review_open() {
             self.parts_press(MouseButton::Middle);
             return;
         }
         let (x, y) = self.ui.mouse;
-        if self.ui.dialog.is_some()
-            || self.ui.popup.is_some()
+        if self.ui.popup.is_some()
             || self.palette_open()
             || self.ai_panel_open()
             || self.plan_is_open()
@@ -1426,7 +1428,7 @@ impl App {
 
     /// Tells the input method where the caret is, so its candidate window opens beside it.
     pub(super) fn ime_area(&mut self) {
-        if self.parts_review_open() {
+        if self.parts_takes_ime() {
             if let Some(area) = self.parts_rename_area()
                 && let Some(w) = &self.window
             {
@@ -1540,16 +1542,16 @@ impl App {
         let shown = if let Some(f) = self.ui.settings.as_mut() {
             self.ui.overlay_tick += 1;
             f.set_preedit(pre)
+        } else if self.plan_is_open() {
+            self.plan_preedit(pre)
+        } else if self.ai_panel_open() {
+            self.ai_preedit(pre)
         } else if self.parts_review_open() {
             self.parts_preedit(pre)
         } else if self.notes_plan_open() {
             self.notes_plan_preedit(pre)
         } else if self.task_is_open() {
             self.task_preedit(pre)
-        } else if self.plan_is_open() {
-            self.plan_preedit(pre)
-        } else if self.ai_panel_open() {
-            self.ai_preedit(pre)
         } else if let Some(open) = self.palette.open.as_mut() {
             self.palette.tick += 1;
             open.palette.set_preedit(pre)
@@ -1569,7 +1571,7 @@ impl App {
     }
 
     pub(super) fn ime_commit(&mut self, text: &str) {
-        if self.parts_review_open() {
+        if self.parts_takes_ime() {
             self.parts_text(text);
             return;
         }
@@ -1580,6 +1582,14 @@ impl App {
         let key = keys::Key::Name(KeyName::Char(c.to_lowercase().next().unwrap_or(c)));
         self.key_pressed(key, Some(text));
         self.mods = held;
+    }
+
+    /// With a plan or AI panel above the filing review, commits use the normal key route.
+    fn parts_takes_ime(&self) -> bool {
+        self.ui.settings.is_none()
+            && !self.plan_is_open()
+            && !self.ai_panel_open()
+            && self.parts_review_open()
     }
 
     pub(super) fn key_pressed(&mut self, key: keys::Key, typed: Option<&str>) {

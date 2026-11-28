@@ -124,10 +124,14 @@ pub struct Review {
     pub rename: Option<Rename>,
     pub notice: Option<&'static str>,
     pub tick: u64,
+    #[cfg(test)]
+    composed_notes: std::cell::RefCell<Vec<usize>>,
 }
 
 impl Review {
-    pub fn new(plan: Plan, files: Files, owner: Option<u64>) -> Self {
+    pub fn new(plan: Plan, mut files: Files, owner: Option<u64>) -> Self {
+        // `parts::parse` keeps only this prefix; an unsent snapshot has no proof to run.
+        files.notes.truncate(parts::MAX_NOTES);
         let len = files.notes.len();
         let file = plan
             .parts()
@@ -165,6 +169,8 @@ impl Review {
             rename: None,
             notice: None,
             tick: 0,
+            #[cfg(test)]
+            composed_notes: Default::default(),
         };
         review.refresh_previews(0..len, true);
         review.build_rows();
@@ -182,7 +188,14 @@ impl Review {
         // Both toolkit composers prove the result internally before returning it. Do not run
         // the proofs a second time on a tick. Phase 6 will pass actual successful writes to
         // compose_source (and recheck disk identity), rather than these preview successes.
+        #[cfg(test)]
+        self.composed_notes.borrow_mut().push(i);
         self.plan.compose_note(i)
+    }
+
+    #[cfg(test)]
+    pub fn take_composed_notes(&self) -> Vec<usize> {
+        self.composed_notes.take()
     }
 
     /// Cache proof status and counts for each changed destination, not a copy of every
@@ -205,10 +218,13 @@ impl Review {
             source_dirty |= self.notes[i].is_ok() != summary.is_ok();
             self.notes[i] = summary;
             if self.file == FileId::Note(i) {
-                self.set_comparison(
-                    edit.ok().flatten().and_then(|e| note_comparison(old, e)),
-                    true,
-                );
+                let preview = edit.ok().flatten();
+                let text = preview.as_ref().map(|e| e.text.as_str());
+                let marks = preview
+                    .as_ref()
+                    .map_or(&[][..], |e| e.heading_lines.as_slice());
+                update_comparison(&mut self.comparison, old, text, marks);
+                self.clamp_change();
             }
         }
         if source_dirty {
@@ -230,35 +246,39 @@ impl Review {
     }
 
     fn refresh_comparison(&mut self, keep_place: bool) {
-        let comparison = match self.file {
-            FileId::Note(i) => self
-                .files
-                .notes
-                .get(i)
-                .and_then(|old| note_comparison(old, self.compose_note(i).ok()??)),
-            FileId::Source => self
-                .source
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .and_then(|text| {
-                    let old = &self.files.source.text;
-                    (old != text).then(|| Comparison {
-                        hunks: Hunks::new(old, text),
-                        marked: Vec::new(),
-                    })
-                }),
-        };
-        self.set_comparison(comparison, keep_place);
-    }
-
-    fn set_comparison(&mut self, comparison: Option<Comparison>, keep_place: bool) {
-        self.comparison = comparison;
-        if keep_place {
-            self.diff.current = self.diff.current.min(self.change_count().saturating_sub(1));
-        } else {
+        if !keep_place {
+            self.comparison = None;
             self.diff = hunks_ui::ListState::default();
         }
+        let old;
+        let preview;
+        let (text, marks) = match self.file {
+            FileId::Note(i) => {
+                old = self.files.notes.get(i);
+                preview = self.compose_note(i).ok().flatten();
+                (
+                    preview.as_ref().map(|e| e.text.as_str()),
+                    preview
+                        .as_ref()
+                        .map_or(&[][..], |e| e.heading_lines.as_slice()),
+                )
+            }
+            FileId::Source => {
+                old = Some(&self.files.source);
+                (
+                    self.source.as_ref().ok().and_then(Option::as_deref),
+                    &[][..],
+                )
+            }
+        };
+        if let Some(old) = old {
+            update_comparison(&mut self.comparison, old, text, marks);
+            self.clamp_change();
+        }
+    }
+
+    fn clamp_change(&mut self) {
+        self.diff.current = self.diff.current.min(self.change_count().saturating_sub(1));
     }
 
     pub fn comparison(&self) -> Option<(&Hunks, &[usize])> {
@@ -552,6 +572,15 @@ impl Review {
     }
 
     pub fn toggle(&mut self, id: RowId) {
+        self.toggle_row(id, false);
+    }
+
+    /// A mouse tick also selects its destination, but builds only the post-tick preview.
+    pub fn pick_and_toggle(&mut self, id: RowId) {
+        self.toggle_row(id, true);
+    }
+
+    fn toggle_row(&mut self, id: RowId, pick: bool) {
         let note = match id {
             RowId::Part(i) => {
                 let Some(p) = self.plan.parts().get(i) else {
@@ -575,6 +604,15 @@ impl Review {
             }
             _ => return,
         };
+        if pick && let Some(i) = note {
+            self.selected = id;
+            self.reveal = true;
+            if self.file != FileId::Note(i) {
+                self.file = FileId::Note(i);
+                self.comparison = None;
+                self.diff = hunks_ui::ListState::default();
+            }
+        }
         self.refresh_previews(note, matches!(id, RowId::Part(_)));
         self.notice = None;
         self.build_rows();
@@ -677,6 +715,10 @@ impl Review {
             .find_map(|(hit, r)| r.contains(at.0, at.1).then_some(*hit))
     }
 
+    pub fn list_bar(&self) -> Option<(Rect, Rect)> {
+        self.list.bars(self.list_area).0
+    }
+
     pub fn diff_draw(&mut self) -> Option<(&Hunks, &[usize], &mut hunks_ui::ListState)> {
         self.comparison
             .as_ref()
@@ -684,11 +726,28 @@ impl Review {
     }
 }
 
-fn note_comparison(old: &File, edit: NoteEdit) -> Option<Comparison> {
-    (old.text != edit.text).then(|| Comparison {
-        hunks: Hunks::new(&old.text, &edit.text),
-        marked: edit.heading_lines,
-    })
+/// The visible comparison has already been cleared if the selected file changed.
+fn update_comparison(
+    slot: &mut Option<Comparison>,
+    old: &File,
+    text: Option<&str>,
+    marks: &[usize],
+) {
+    if let Some(text) = text.filter(|&text| text != old.text) {
+        if let Some(c) = slot.as_mut().filter(|c| c.hunks.result() == text) {
+            if c.marked != marks {
+                c.marked.clear();
+                c.marked.extend_from_slice(marks);
+            }
+            return;
+        }
+        *slot = Some(Comparison {
+            hunks: Hunks::new(&old.text, text),
+            marked: marks.to_vec(),
+        });
+    } else {
+        *slot = None;
+    }
 }
 
 impl Row {
@@ -879,6 +938,32 @@ fn parse_demo(files: &Files, answer: &[u8]) -> Option<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_past_the_plan_limit_does_not_block_apply() {
+        let (_, mut files) = demo("parts-review").unwrap();
+        files.notes.resize_with(parts::MAX_NOTES + 1, || File {
+            path: "extra.md".into(),
+            text: "# Another note\n".into(),
+        });
+        let answer = format!(
+            r#"{{"parts":[{{"from":3,"to":4,"note":{},"confidence":0.9}},
+            {{"from":6,"to":6,"note":{},"confidence":0.9}}]}}"#,
+            parts::MAX_NOTES - 1,
+            parts::MAX_NOTES
+        );
+        let plan = parse_demo(&files, answer.as_bytes()).unwrap();
+        let review = Review::new(plan, files, None);
+        assert!(!review.proof_failed());
+        assert_eq!(review.apply_label().as_deref(), Some("File 1 part"));
+        assert!(!review.take_composed_notes().contains(&parts::MAX_NOTES));
+        assert!(
+            review
+                .rows
+                .iter()
+                .any(|row| row.detail.contains("the AI named a note that was not sent"))
+        );
+    }
 
     #[test]
     fn unticking_a_subsection_falls_back_to_the_end_of_its_parent() {
