@@ -560,6 +560,36 @@ fn a_verified_duplicate_can_leave_the_source_without_rewriting_its_note() {
 }
 
 #[test]
+fn undo_recognizes_a_leading_content_character_exposed_by_a_cut() {
+    let mut c = Case::new("parts-run-content-bom");
+    let before = "```text\nA tomato sauce.\n```\n\u{feff}Keep this.\n";
+    let after = "\u{feff}Keep this.\n";
+    let input = Files {
+        source: snapshot(&c.src, before),
+        notes: vec![snapshot(&c.pasta, PASTA)],
+        take: true,
+        instruction: String::new(),
+    };
+    c.open(
+        input,
+        r#"{"parts":[{"from":1,"to":3,"note":0,"confidence":1}]}"#,
+    );
+    c.a.parts_apply();
+    assert_eq!(text(&c.src), after);
+    let run = record(&c.library);
+    assert!(!run.record.originals[0].bom);
+    assert_eq!(
+        run.record.originals[0].written,
+        sha256_hex(after.as_bytes())
+    );
+    c.a.run_undo_ask(run.path);
+    assert!(c.a.ui.runs.undo.as_ref().unwrap().2);
+    c.undo_enter();
+    assert_eq!(text(&c.src), before);
+    assert_eq!(text(&c.pasta), PASTA);
+}
+
+#[test]
 fn undo_rechecks_a_dirty_tab_after_the_question() {
     let mut c = Case::new("parts-run-undo-unsaved");
     c.review(true, BREAD);

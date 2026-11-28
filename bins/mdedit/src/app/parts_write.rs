@@ -208,7 +208,12 @@ impl App {
             .unwrap_or(&source.text);
         let save = before(Step::SaveOutcome).and_then(|()| {
             record
-                .save_parts_outcome(&run, &library, body(source_text), &failed)
+                .save_parts_outcome(
+                    &run,
+                    &library,
+                    record_body(source_text, source_record.bom),
+                    &failed,
+                )
                 .map_err(|e| e.to_string())
         });
         let mut warnings = Vec::new();
@@ -317,12 +322,19 @@ fn body(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+fn record_body(text: &str, original_had_bom: bool) -> &str {
+    // A cut can expose an ordinary U+FEFF as the first character. Only the original
+    // byte order mark is represented by the record's `bom` flag.
+    if original_had_bom { body(text) } else { text }
+}
+
 fn original(file: &File, after: &str) -> RewriteFile {
+    let bom = file.text.starts_with('\u{feff}');
     RewriteFile {
         path: file.path.clone(),
-        before: body(&file.text).into(),
-        after: body(after).into(),
-        bom: file.text.starts_with('\u{feff}'),
+        before: record_body(&file.text, bom).into(),
+        after: record_body(after, bom).into(),
+        bom,
     }
 }
 

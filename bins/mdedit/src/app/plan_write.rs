@@ -863,6 +863,14 @@ impl App {
                     let mut rewrite = make(&now.1, now.0, State::Done, "Recipes", 0, false);
                     rewrite.record.kind = runs::Kind::Rewrite;
                     rewrite.record.source.path = PathBuf::from("D:/Notes/Recipes/pasta.md");
+                    rewrite.record.originals.push(runs::Original {
+                        path: rewrite.record.source.path.clone(),
+                        sha256: String::new(),
+                        written: String::new(),
+                        len: 0,
+                        bom: false,
+                        text: String::new(),
+                    });
                     self.ui.runs.list = vec![run, rewrite];
                     self.open_dialog(DialogKind::Runs);
                 } else {
