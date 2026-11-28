@@ -150,7 +150,7 @@ pub fn dest_row(x: f32, inner: f32, y: f32, with_section: bool) -> DestRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TaskKind {
-    /// Write notes (pictures plan): notes from pictures and text files.
+    /// Write them up (pictures plan): notes from pictures and text files.
     Notes,
     File,
     Split,
@@ -167,10 +167,19 @@ impl TaskKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            TaskKind::Notes => "Write notes",
+            TaskKind::Notes => "Write them up",
             TaskKind::File => "File them",
-            TaskKind::Split => "Split them",
-            TaskKind::Rewrite => "Rewrite them",
+            TaskKind::Split => "Cut into notes",
+            TaskKind::Rewrite => "Edit each",
+        }
+    }
+
+    pub fn narrow_label(self) -> &'static str {
+        match self {
+            TaskKind::Notes => "Write up",
+            TaskKind::File => "File",
+            TaskKind::Split => "Cut",
+            TaskKind::Rewrite => "Edit",
         }
     }
 
@@ -519,9 +528,9 @@ pub const CHOOSE_GROUP: &str = "Choose the group the files go to first.";
 pub const HEADER_UNDER: &str =
     "The files are read where they are, and sent only to the provider you chose.";
 
-/// What the footer says when Rewrite them is run with nothing in the box (audit 4, B14).
+/// What the footer says when Edit each is run with nothing in the box (audit 4, B14).
 pub const REWRITE_NEEDS_INSTRUCTION: &str =
-    "Rewrite them needs an instruction: type one, or pick a saved prompt.";
+    "Edit each needs an instruction: type one, or pick a saved prompt.";
 
 /// The window's limits, from Settings › AI tasks (D-203, D-214): the most text one rewrite takes,
 /// the most files one rewrite run takes, and the most files one "File them" request takes.
@@ -1424,8 +1433,8 @@ impl TaskScreen {
             // (finding 16). With no file, no count: the button is off and the footer says why.
             TaskKind::File | TaskKind::Split if n == 0 => "Make the plan".to_string(),
             TaskKind::File | TaskKind::Split => format!("Make the plan for {}", files(n)),
-            TaskKind::Rewrite if n == 0 => "Rewrite".to_string(),
-            TaskKind::Rewrite => format!("Rewrite {}", files(n)),
+            TaskKind::Rewrite if n == 0 => "Edit".to_string(),
+            TaskKind::Rewrite => format!("Edit {}", files(n)),
         }
     }
 

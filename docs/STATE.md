@@ -1,7 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-28, after the releases of mdedit 1.6.2 and
-mdview 1.2.2.
+Rewritten, not appended to. Last rewritten 2026-11-28, with the unreleased AI task rename.
 
 ## Released
 
@@ -71,6 +70,12 @@ mdview 1.2.2.
   `chore/dependabot` branch in each repo whose `dependabot.yml` was never merged. Not handled yet.
 - The notes library is used in a real build and its two faults are fixed, but nothing records
   approval.
+
+## On main, not released
+
+- **AI task names, phase R** (D-299): the four existing tasks have their new labels and narrow
+  forms. Settings, saved prompts and AI run records keep their stored keys. The fifth task,
+  File its parts, is not built. Waiting for the owner to look at the shots.
 
 ## In hand
 

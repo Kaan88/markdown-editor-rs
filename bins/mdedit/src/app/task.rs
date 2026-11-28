@@ -1,7 +1,7 @@
 //! The AI task window over files as the window hosts it (`docs/ai-library-plan.md` 5.6, phase
 //! W). The window's state and layout are `task_ui.rs`, its drawing `task_draw.rs`. Here are the
-//! three tasks: File them (links into a group), Split them (each file's plan card, cut at its
-//! headings or by the AI) and Rewrite them (each file's changes reviewed with 5.5's list, then
+//! three tasks: File them (links into a group), Cut into notes (each file's plan card, cut at its
+//! headings or by the AI) and Edit each (each file's changes reviewed with 5.5's list, then
 //! written in place with its original kept in the run's record, D-074 and D-076).
 //!
 //! Nothing the window is given is opened in a tab. Requests go to the engine only while the
@@ -842,7 +842,7 @@ impl App {
     }
 
     /// "AI task on this note / these N notes…" (pictures plan 4.2): the window on the notes
-    /// under pane row `i`, folded or not, on Rewrite them, saying where they came from.
+    /// under pane row `i`, folded or not, on Edit each, saying where they came from.
     pub(super) fn task_from_library(&mut self, i: usize) {
         let Some(row) = self.ui.library.rows.get(i).cloned() else {
             return;
@@ -960,7 +960,7 @@ impl App {
         let start = start.as_deref().and_then(Path::parent);
         // Windows opens the dialog here; the other systems open it on a thread, so its answer
         // comes back as `Picked::TaskFiles` (`App::dialog_done`).
-        // Write notes takes pictures: its dialog lists them with the text (finding 5).
+        // Write them up takes pictures: its dialog lists them with the text (finding 5).
         let pictures = self
             .task
             .as_ref()
@@ -2152,7 +2152,7 @@ impl App {
         }
     }
 
-    /// "Split them": each file's plan card, in turn. The window waits behind the plan; its
+    /// "Cut into notes": each file's plan card, in turn. The window waits behind the plan; its
     /// Writing closes the file's place and brings the window back.
     pub(super) fn task_split_start(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
@@ -2272,13 +2272,13 @@ impl App {
         let more = written && t.task == TaskKind::Split && !t.taking_part().is_empty();
         self.task = Some(t);
         if more {
-            // Split them is one plan per file, in order: the next opens when this one is written.
+            // Cut into notes is one plan per file: the next opens when this one is written.
             self.task_split_start();
         }
         self.redraw();
     }
 
-    /// "Rewrite them": the next file's request.
+    /// "Edit each": the next file's request.
     fn task_rewrite_next(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
         let next = s
@@ -2419,7 +2419,7 @@ impl App {
             result,
             subtitle: format!("{name} \u{00B7} whole file \u{00B7} {via}"),
             spec: Spec {
-                title: format!("Rewrite {name}"),
+                title: format!("Edit {name}"),
                 instruction: instruction.clone(),
             },
             hunks,
@@ -2803,7 +2803,7 @@ impl App {
         match asking.task {
             TaskKind::File => self.task_file_answer(text),
             TaskKind::Rewrite => self.task_rewrite_answer(text),
-            // Split them asks through each file's plan card, and Write notes through its own
+            // Cut into notes asks through each file's plan card, and Write them up through its own
             // run, never through the window's one request.
             TaskKind::Split | TaskKind::Notes => {
                 if let Some(s) = self.task.as_mut() {
@@ -2849,7 +2849,7 @@ impl App {
         }
     }
 
-    /// "Show what is sent": on Write notes a card over the window, with the pictures as they go
+    /// "Show what is sent": on Write them up a card over the window, with the pictures as they go
     /// (pictures plan 13); on the other tasks the literal request text in a read-only tab.
     pub(super) fn task_show_sent(&mut self) {
         if self.task.as_ref().is_some_and(|s| s.busy()) {
@@ -2913,8 +2913,8 @@ impl App {
         let s = self.task.as_ref()?;
         if !s.ai_on {
             return Some(
-                "The AI connection is off. Nothing is sent.\n\nFile them and Split them write \
-                 without a request; Rewrite them needs one.\n"
+                "The AI connection is off. Nothing is sent.\n\nFile them and Cut into notes work \
+                 without a request; Edit each needs one.\n"
                     .to_string(),
             );
         }
@@ -3066,7 +3066,7 @@ impl App {
 
     /// The primary button's work on the plan face: the links.
     pub(super) fn task_primary(&mut self) {
-        // While Write notes looks or arranges, the button is Stop.
+        // While Write them up looks or arranges, the button is Stop.
         if self.notes_stop() {
             return;
         }
@@ -3087,13 +3087,16 @@ impl App {
         }
     }
 
-    /// `--ai-demo files|files-other|files-off|files-plan|sent`: the window for a shot, made
+    /// `--task-demo files|files-other|files-other-off|files-off|files-plan|sent`: the window for a shot, made
     /// from the fixtures under `fixtures/task-demo/`, with no engine and nothing sent.
     pub(super) fn task_demo(&mut self, name: &str) -> bool {
         if name.starts_with("notes") {
             return self.notes_demo(name);
         }
-        let dir = Path::new("fixtures/task-demo");
+        self.task_demo_files(name, Path::new("fixtures/task-demo"))
+    }
+
+    pub(super) fn task_demo_files(&mut self, name: &str, dir: &Path) -> bool {
         if !dir.is_dir() {
             return false;
         }
@@ -3105,14 +3108,14 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" => TaskKind::Rewrite,
-            "files-off" => TaskKind::File,
+            "files-other" | "files-other-off" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
-        let via = if name == "files-off" {
-            self.ai_via()
-        } else {
+        let ai_on = !matches!(name, "files-off" | "files-other-off");
+        let via = if ai_on {
             "Claude".to_string()
+        } else {
+            self.ai_via()
         };
         self.task_seq += 1;
         let window = self.task_seq;
@@ -3126,7 +3129,7 @@ impl App {
         s.id = window;
         s.win = self.logical();
         s.scale = self.scale;
-        s.ai_on = self.ai_conn() != Connection::Off;
+        s.ai_on = ai_on;
         self.task = Some(s);
         self.close_for_ai_panel();
         let probed: Vec<_> = names.iter().map(|p| self.task_probe(p)).collect();
@@ -3135,18 +3138,6 @@ impl App {
         };
         s.files = probed;
         s.recount_limit();
-        if name == "files-other" {
-            s.task = TaskKind::Rewrite;
-        }
-        s.ai_on = name != "files-off";
-        s.via = if s.ai_on {
-            "Claude".to_string()
-        } else {
-            via.clone()
-        };
-        if name == "files-off" {
-            s.ai_on = false;
-        }
         if name == "files-long-dest" {
             // A group whose folder is deep and long, made up for the shot: the WHERE IT GOES
             // row must fit it beside the section field at every width.
@@ -3235,7 +3226,7 @@ impl App {
             }
         }
         if name == "files-from" {
-            // Opened from a section of the Notes pane (pictures plan 4.2): Rewrite them, and
+            // Opened from a section of the Notes pane (pictures plan 4.2): Edit each, and
             // the header says where the notes came from.
             s.task = TaskKind::Rewrite;
             s.instruction
@@ -3309,7 +3300,7 @@ impl App {
                 result,
                 subtitle: format!("{file_name} \u{00B7} whole file \u{00B7} {}", via),
                 spec: Spec {
-                    title: format!("Rewrite {file_name}"),
+                    title: format!("Edit {file_name}"),
                     instruction: instruction.clone(),
                 },
                 hunks,

@@ -1,5 +1,7 @@
 # The AI on the web: a plan
 
+Task names in this plan predate D-299 in `docs/DECISIONS.md`.
+
 Written 2026-11-24 for the owner. Nothing in it is decided or built. It changes D-015 (only the
 text a command runs on leaves the machine, only to the provider chosen), so it needs the owner's
 yes and a decision that names D-015 before any code.

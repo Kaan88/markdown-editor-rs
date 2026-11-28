@@ -1,0 +1,1 @@
+- AI tasks: “Write notes” is now “Write them up”, “File them” stays “File them”, “Split them” is now “Cut into notes”, and “Rewrite them” is now “Edit each”. Saved settings, prompts and run history still work.

@@ -349,6 +349,8 @@ for t in "" "-dark"; do
     shot "task-dest-long-520$t" $th --size 520x600 --task-demo files-long-dest
     shot "task-files-off$t" $th --size 1280x800 --task-demo files-off
     shot "task-other$t" $th --size 1280x800 --task-demo files-other
+    shot "task-edit-off$t" $th --size 1280x800 --task-demo files-other-off
+    shot "task-edit-off-520$t" $th --size 520x600 --task-demo files-other-off
     shot "task-review$t" $th --size 1280x800 --task-demo review
     # The hand-driven run of 2026-11-25: the card grown in a large window, the plan face with no
     # group (Add off, the reason), Esc's warning in the window, and an empty window.
