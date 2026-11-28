@@ -1003,7 +1003,10 @@ them up, File them, Cut into notes, Edit each and File its parts, with a narrow 
 (section 2; the draft D-299; phase R). Neither name first offered for the new task was taken.
 **The owner also asked for a tooltip on each task** (3.11; the draft D-300; phases T1 and T2).
 The drafts of section 8 stay Waiting until the work is built and its shots are looked at.
-Questions 12 and 13 are new, and come from the names and the tooltips. Questions 9 to 11 came
+Questions 12 and 13 came from the names and the tooltips, and are answered as recommended:
+the button and the review title follow the label ("Edit 3 files", "Edit pasta.md"), while the
+toasts, the "AI runs…" row and the Settings rows keep "rewrite" (12); B2 is kept whole, the line
+under the title and an instruction kept per task, beside the tooltips (13). Questions 9 to 11 came
 from the headings, and are answered: a new heading
 comes ticked and unticking it keeps its parts (9); Turkish `-lar`/`-ler` join the key beside the
 English plural, in phase 1 (10); no switch for headings (11).
