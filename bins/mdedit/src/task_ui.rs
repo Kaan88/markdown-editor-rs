@@ -14,6 +14,10 @@ use mdshared_ui::scroll::scrollbar;
 use mdshared_ui::textfield::TextField;
 use std::path::{Path, PathBuf};
 
+#[path = "task_parts.rs"]
+pub(crate) mod parts_state;
+use parts_state::PartsState;
+
 // ---- the numbers of the layout ----------------------------------------------------------------------
 
 pub const CARD_W: f32 = 880.0;
@@ -72,6 +76,10 @@ pub struct Geo {
 }
 
 pub fn geo(card: Rect) -> Geo {
+    geo_with_files_row(card, false)
+}
+
+pub fn geo_with_files_row(card: Rect, files_row: bool) -> Geo {
     let pad = mdshared_ui::overlay::DIALOG_PAD;
     let x = card.x + pad;
     let w = card.w - 2.0 * pad;
@@ -83,7 +91,12 @@ pub fn geo(card: Rect) -> Geo {
     );
     let header = Rect::new(card.x, card.y, card.w, HEADER_H);
     let task = Rect::new(x, header.bottom() + 8.0, w, TASK_H);
-    let field = Rect::new(x, task.bottom() + 12.0, w, FIELD_H);
+    let field = Rect::new(
+        x,
+        task.bottom() + 12.0 + if files_row { 44.0 } else { 0.0 },
+        w,
+        FIELD_H,
+    );
     let prompts = Rect::new(x, field.bottom() + 8.0, w, PROMPTS_H);
     let dest = Rect::new(x, prompts.bottom() + 8.0, w, DEST_H);
     let list = Rect::new(
@@ -155,14 +168,16 @@ pub enum TaskKind {
     File,
     Split,
     Rewrite,
+    Parts,
 }
 
 impl TaskKind {
-    pub const ALL: [TaskKind; 4] = [
+    pub const ALL: [TaskKind; 5] = [
         TaskKind::Notes,
         TaskKind::File,
         TaskKind::Split,
         TaskKind::Rewrite,
+        TaskKind::Parts,
     ];
 
     pub fn label(self) -> &'static str {
@@ -171,6 +186,7 @@ impl TaskKind {
             TaskKind::File => "File them",
             TaskKind::Split => "Cut into notes",
             TaskKind::Rewrite => "Edit each",
+            TaskKind::Parts => "File its parts",
         }
     }
 
@@ -180,6 +196,7 @@ impl TaskKind {
             TaskKind::File => "File",
             TaskKind::Split => "Cut",
             TaskKind::Rewrite => "Edit",
+            TaskKind::Parts => "File parts",
         }
     }
 
@@ -191,6 +208,7 @@ impl TaskKind {
             TaskKind::File => AiTask::File,
             TaskKind::Split => AiTask::Split,
             TaskKind::Rewrite => AiTask::Rewrite,
+            TaskKind::Parts => AiTask::Parts,
         }
     }
 
@@ -201,6 +219,7 @@ impl TaskKind {
             AiTask::File => TaskKind::File,
             AiTask::Split => TaskKind::Split,
             AiTask::Rewrite => TaskKind::Rewrite,
+            AiTask::Parts => TaskKind::Parts,
         }
     }
 
@@ -211,23 +230,12 @@ impl TaskKind {
             TaskKind::File => PromptKind::File,
             TaskKind::Split => PromptKind::Split,
             TaskKind::Rewrite => PromptKind::Rewrite,
+            TaskKind::Parts => PromptKind::Parts,
         }
     }
 
-    /// The prompts of this task's kind, from the four lists the window keeps.
-    pub fn prompts_of(
-        self,
-        notes: &[mdedit_core::ai::SavedPrompt],
-        file: &[mdedit_core::ai::SavedPrompt],
-        split: &[mdedit_core::ai::SavedPrompt],
-        rewrite: &[mdedit_core::ai::SavedPrompt],
-    ) -> Vec<mdedit_core::ai::SavedPrompt> {
-        match self.prompt_kind() {
-            PromptKind::Notes => notes.to_vec(),
-            PromptKind::Split => split.to_vec(),
-            PromptKind::File => file.to_vec(),
-            _ => rewrite.to_vec(),
-        }
+    pub fn needs_ai(self) -> bool {
+        matches!(self, Self::Rewrite | Self::Parts)
     }
 
     pub fn placeholder(self) -> &'static str {
@@ -238,6 +246,7 @@ impl TaskKind {
             TaskKind::File => "How should they be filed? For example: by dish and by occasion",
             TaskKind::Split => "How should each be cut? For example: one note per chapter",
             TaskKind::Rewrite => "What should change? For example: make the prices a table",
+            TaskKind::Parts => "What goes where? Empty files each part by what it is about.",
         }
     }
 }
@@ -258,6 +267,9 @@ impl FileKind {
             }
             (FileKind::Picture, TaskKind::Notes) => crate::notes_task::pictures_heading(true, true),
             (FileKind::Text, TaskKind::File) => "TEXT \u{00B7} READ AND SENT: A DIGEST GOES",
+            (FileKind::Text, TaskKind::Parts) => {
+                "FILED INTO · THE HEADINGS AND THE START OF EACH PARAGRAPH ARE SENT"
+            }
             (FileKind::Text, _) => "TEXT \u{00B7} READ AND SENT",
             (FileKind::Picture, TaskKind::File) => {
                 "PICTURES \u{00B7} NOT FILED: A PICTURE IS NOT A NOTE"
@@ -334,12 +346,16 @@ impl FileEntry {
                 FileKind::Picture => Some("a picture: not sent for this task".to_string()),
                 FileKind::Other => self.why.clone(),
             },
-            TaskKind::Rewrite => match self.kind {
+            TaskKind::Rewrite | TaskKind::Parts => match self.kind {
                 FileKind::Text => {
                     if self.over_limit {
-                        return Some(format!("only {} files a run", self.limits.rewrite_files));
+                        return Some(if task == TaskKind::Parts {
+                            "only 200 notes a run".into()
+                        } else {
+                            format!("only {} files a run", self.limits.rewrite_files)
+                        });
                     }
-                    if self.text.is_none() {
+                    if self.text.is_none() || self.size > self.limits.rewrite_bytes as u64 {
                         if self.size as usize > self.limits.rewrite_bytes {
                             Some(format!(
                                 "too long for one request: {} KB of {} KB",
@@ -510,6 +526,7 @@ pub fn prompts_empty(task: TaskKind) -> String {
         TaskKind::Notes => Some("notes"),
         TaskKind::File => Some("file"),
         TaskKind::Split => Some("split"),
+        TaskKind::Parts => Some("parts"),
         TaskKind::Rewrite => None,
     };
     let at = "Settings \u{203A} AI \u{203A} Saved prompts \u{203A} Edit";
@@ -680,6 +697,8 @@ pub enum Hit {
     File(usize),
     Body,
     Dest,
+    PartsSource,
+    PartsTake(bool),
     Section,
     /// The name of a new group being typed.
     NewGroupField,
@@ -761,6 +780,7 @@ pub struct TaskScreen {
     pub id: u64,
     pub task: TaskKind,
     pub files: Vec<FileEntry>,
+    pub parts: PartsState,
     /// The groups read when the window opened; a new group is added when it is made.
     pub groups: Vec<Group>,
     pub dest: DestChoice,
@@ -811,6 +831,7 @@ pub struct TaskScreen {
     pub caret_on: bool,
     pub scale: f32,
     pub win: (f32, f32),
+    pub files_row: bool,
     /// Set by the window's part from the settings: the connection is not off.
     pub ai_on: bool,
     /// A run of Split them from this window has opened its note: the later runs open none, so
@@ -879,6 +900,7 @@ impl TaskScreen {
             id: 0,
             task,
             files: Vec::new(),
+            parts: PartsState::default(),
             groups,
             dest,
             list: ListState::default(),
@@ -910,6 +932,7 @@ impl TaskScreen {
             caret_on: false,
             scale: 1.0,
             win: (1280.0, 800.0),
+            files_row: false,
             split_opened: false,
             ai_on: false,
             notes: mdedit_core::prefs::NotesOptions::default(),
@@ -1076,7 +1099,10 @@ impl TaskScreen {
         (0..self.files.len())
             .filter(|&i| {
                 let f = &self.files[i];
-                f.ticked && !f.done && self.reason_of(i).is_none()
+                f.ticked
+                    && !f.done
+                    && !(self.task == TaskKind::Parts && self.parts.source() == Some(i))
+                    && self.reason_of(i).is_none()
             })
             .collect()
     }
@@ -1168,6 +1194,9 @@ impl TaskScreen {
     /// Why the primary button cannot be pressed, beside the reasons the footer says already: no
     /// file takes part, or (the plan face) no group to add them to (findings 8 and 16).
     pub fn primary_blocked(&self) -> Option<String> {
+        if self.task == TaskKind::Parts {
+            return self.parts_blocked();
+        }
         if self.planned {
             if self.task == TaskKind::File && self.group().is_none() {
                 return Some(CHOOSE_GROUP.to_string());
@@ -1288,6 +1317,18 @@ impl TaskScreen {
             return;
         }
         self.task = task;
+        for f in &mut self.files {
+            if f.limited {
+                f.ticked = true;
+                f.limited = false;
+            }
+        }
+        self.parts.picker.close();
+        self.parts.picker.cancel();
+        self.parts.ready = None;
+        if task == TaskKind::Parts {
+            self.new_group = None;
+        }
         self.planned = false;
         self.options_open = false;
         self.dest_open = false;
@@ -1301,6 +1342,9 @@ impl TaskScreen {
     /// and the twenty a rewrite takes are counted again.
     pub fn toggle(&mut self, i: usize) {
         let task = self.task;
+        if task == TaskKind::Parts && self.parts.source() == Some(i) {
+            return;
+        }
         let Some(f) = self.files.get_mut(i) else {
             return;
         };
@@ -1318,20 +1362,39 @@ impl TaskScreen {
     /// other says so on its row. Unticking one frees its place; a file the limit unticked is
     /// ticked again when the task is another (audit 4, B13).
     pub fn recount_limit(&mut self) {
-        let rewrite = self.task == TaskKind::Rewrite;
-        let max = self.limits.rewrite_files;
+        let parts = self.task == TaskKind::Parts;
+        if parts {
+            self.parts
+                .refresh_picker(&self.files, self.limits.rewrite_bytes);
+            self.parts.source_lines = self
+                .parts
+                .source()
+                .and_then(|i| self.files.get(i))
+                .and_then(|f| f.text.as_deref())
+                .map_or(0, |t| {
+                    mdedit_core::split::line_count(&mdedit_core::split::Text::new(t))
+                });
+        }
+        let limited_task =
+            (parts && self.parts.source().is_some()) || self.task == TaskKind::Rewrite;
+        let max = if parts {
+            mdshared_app::parts::MAX_NOTES
+        } else {
+            self.limits.rewrite_files
+        };
+        let source = if parts { self.parts.source() } else { None };
         let mut n = 0;
-        for f in self.files.iter_mut() {
+        for (i, f) in self.files.iter_mut().enumerate() {
             f.limits = self.limits;
             f.over_limit = false;
-            if !rewrite {
+            if !limited_task || Some(i) == source {
                 if f.limited {
                     f.ticked = true;
                     f.limited = false;
                 }
                 continue;
             }
-            if f.ticked && f.can_be_rewritten() {
+            if f.ticked && f.can_be_rewritten() && f.size <= self.limits.rewrite_bytes as u64 {
                 n += 1;
                 if n > max {
                     f.ticked = false;
@@ -1339,15 +1402,21 @@ impl TaskScreen {
                 }
             }
         }
-        if rewrite && n >= max {
-            for f in self.files.iter_mut() {
-                f.over_limit = !f.ticked && f.can_be_rewritten();
+        if limited_task && n >= max {
+            for (i, f) in self.files.iter_mut().enumerate() {
+                f.over_limit = Some(i) != source
+                    && !f.ticked
+                    && f.can_be_rewritten()
+                    && f.size <= self.limits.rewrite_bytes as u64;
             }
         }
     }
 
     /// The footer's summary: what goes, how much and in how many requests.
     pub fn summary(&self) -> String {
+        if self.task == TaskKind::Parts {
+            return self.parts_summary();
+        }
         let n = self.count();
         if n == 0 {
             return "No file takes part.".to_string();
@@ -1392,6 +1461,7 @@ impl TaskScreen {
                     if n == 1 { "" } else { "s" }
                 )
             }
+            TaskKind::Parts => String::new(),
         }
     }
 
@@ -1435,13 +1505,16 @@ impl TaskScreen {
             TaskKind::File | TaskKind::Split => format!("Make the plan for {}", files(n)),
             TaskKind::Rewrite if n == 0 => "Edit".to_string(),
             TaskKind::Rewrite => format!("Edit {}", files(n)),
+            TaskKind::Parts if self.parts_ready_for_setup() => "Review the plan".into(),
+            TaskKind::Parts if n == 0 => "Make the plan".into(),
+            TaskKind::Parts => format!("Make the plan for {}", parts_state::note_count(n)),
         }
     }
 
     /// Whether this task sends a request now (the AI is off for a File them, which needs none).
     pub fn asks_ai(&self) -> bool {
         match self.task {
-            TaskKind::Rewrite => true,
+            TaskKind::Rewrite | TaskKind::Parts => true,
             TaskKind::File | TaskKind::Notes => self.ai_on,
             TaskKind::Split => false,
         }
@@ -1653,6 +1726,8 @@ pub enum Focus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListRow {
     Heading(FileKind),
+    PartsSource(usize),
+    PartsSourceHeading,
     /// On the plan face: the files the model placed, with what each becomes.
     Placed,
     File(usize),
@@ -1669,6 +1744,14 @@ pub enum ListRow {
 /// that, text, pictures and other files each sit under their group's heading.
 pub fn rows(s: &TaskScreen) -> Vec<ListRow> {
     let mut out: Vec<ListRow> = Vec::new();
+    let source = if s.task == TaskKind::Parts {
+        s.parts.source()
+    } else {
+        None
+    };
+    if let Some(i) = source {
+        out.extend([ListRow::PartsSourceHeading, ListRow::PartsSource(i)]);
+    }
     if s.planned {
         let placed: Vec<usize> = (0..s.files.len())
             .filter(|&i| {
@@ -1710,7 +1793,7 @@ pub fn rows(s: &TaskScreen) -> Vec<ListRow> {
     };
     for kind in order {
         let of: Vec<usize> = (0..s.files.len())
-            .filter(|&i| s.files[i].kind == kind)
+            .filter(|&i| Some(i) != source && s.files[i].kind == kind)
             .collect();
         if of.is_empty() {
             continue;
@@ -1729,8 +1812,12 @@ pub fn rows(s: &TaskScreen) -> Vec<ListRow> {
 pub fn content_h(rows: &[ListRow]) -> f32 {
     rows.iter()
         .map(|r| match r {
-            ListRow::Heading(_) | ListRow::Placed | ListRow::Unplaced | ListRow::NotSent => GROUP_H,
-            ListRow::File(_) => ROW_H,
+            ListRow::Heading(_)
+            | ListRow::Placed
+            | ListRow::Unplaced
+            | ListRow::NotSent
+            | ListRow::PartsSourceHeading => GROUP_H,
+            ListRow::File(_) | ListRow::PartsSource(_) => ROW_H,
             ListRow::Picture(_) => PICTURE_ROW_H,
         })
         .sum::<f32>()

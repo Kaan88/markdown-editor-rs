@@ -17,10 +17,26 @@ use crate::task_ui::{
 use mdedit_core::ai::{self as core_ai, Connection};
 use mdedit_core::import;
 use mdedit_core::runs::{self, Sent};
+use mdshared_app::parts;
+use mdshared_ui::dropdown::{Dropdown, Outcome as DropOutcome};
 use serde_json::json;
 use std::collections::HashSet;
+use task_ui::parts_state::{PartsInput, Pending, Ready, note_count};
 
 impl App {
+    fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
+        use core_ai::PromptKind;
+        match task.prompt_kind() {
+            PromptKind::Notes => &self.docs.ai_notes_prompts,
+            PromptKind::File => &self.docs.ai_file_prompts,
+            PromptKind::Split => &self.docs.ai_split_prompts,
+            PromptKind::Rewrite => &self.docs.ai_prompts,
+            PromptKind::Parts => &self.docs.ai_parts_prompts,
+            PromptKind::Other => return Vec::new(),
+        }
+        .clone()
+    }
+
     /// Whether the task window is open and in front. Settings opened from it ("Open AI
     /// settings") hides it until Settings closes: the window keeps its state, but neither draws
     /// nor takes a key or a click meanwhile, so Settings is never drawn under it.
@@ -45,23 +61,20 @@ impl App {
     /// limits and the saved prompts are read again, a text file kept without its text read
     /// again if the largest rewrite changed, and the pictures measured if the AI is on now.
     pub(super) fn task_settings_closed(&mut self) {
-        let Some(before) = self.task.as_ref().map(|s| s.limits.rewrite_bytes) else {
+        let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
+        else {
             return;
         };
         self.ai_load_prompts();
         let on = self.ai_conn() != Connection::Off;
         let via = self.ai_via();
         let limits = task_ui::Limits::of(&self.docs.prefs);
+        let prompts = self.task_prompts(task);
         if let Some(s) = self.task.as_mut() {
             s.ai_on = on;
             s.via = via;
             s.blocked = None;
-            s.prompts = s.task.prompts_of(
-                &self.docs.ai_notes_prompts,
-                &self.docs.ai_file_prompts,
-                &self.docs.ai_split_prompts,
-                &self.docs.ai_prompts,
-            );
+            s.prompts = prompts;
             if s.prompt_sel.is_some_and(|k| k >= s.prompts.len()) {
                 s.prompt_sel = None;
             }
@@ -118,19 +131,15 @@ impl App {
         } else {
             DestChoice::Decide
         };
-        let prompts = match kind {
-            TaskKind::Notes => self.docs.ai_notes_prompts.clone(),
-            TaskKind::File => self.docs.ai_file_prompts.clone(),
-            TaskKind::Split => self.docs.ai_split_prompts.clone(),
-            TaskKind::Rewrite => self.docs.ai_prompts.clone(),
-        };
+        let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
         s.id = self.task_seq;
         s.ai_on = self.ai_conn() != Connection::Off;
         s.win = self.logical();
         s.scale = self.scale;
-        if matches!(s.dest, DestChoice::New(ref name) if name.is_empty()) {
+        if kind != TaskKind::Parts && matches!(s.dest, DestChoice::New(ref name) if name.is_empty())
+        {
             s.new_group = Some(mdshared_ui::textfield::TextField::new());
             s.focus = Focus::NewGroup;
         }
@@ -186,6 +195,7 @@ impl App {
         if let Some(s) = self.task.as_mut() {
             s.limits = limits;
             s.files_go = files_go;
+            s.parts.take = self.docs.prefs.ai_parts_take;
             s.library = library;
             s.recount_limit();
             s.tick += 1;
@@ -985,6 +995,10 @@ impl App {
             return self.sent_card_key(name);
         }
         let mods = self.mods;
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, field| picker.key(field, &name, mods));
+            return;
+        }
         // Escape stops a request first, then closes a list, then the window.
         if name == KeyName::Escape {
             if let Some(s) = self.task.as_mut()
@@ -1254,6 +1268,16 @@ impl App {
         if self.task_drag_thumb(y) {
             return;
         }
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, _| {
+                if picker.pointer(x, y) {
+                    DropOutcome::Redraw
+                } else {
+                    DropOutcome::None
+                }
+            });
+            return;
+        }
         let hit = self
             .task
             .as_ref()
@@ -1283,6 +1307,9 @@ impl App {
             return self.sent_card_press();
         }
         let (x, y) = self.ui.mouse;
+        if self.task_parts_picker(|picker, field| picker.press(field, x, y)) {
+            return;
+        }
         let hit = self.task.as_ref().and_then(|s| s.hit_at(x, y));
         let mut dragged = false;
         if let Some(s) = self.task.as_mut() {
@@ -1336,6 +1363,9 @@ impl App {
             return self.sent_card_release();
         }
         let (x, y) = self.ui.mouse;
+        if self.task_parts_picker(|picker, field| picker.release(field, x, y)) {
+            return;
+        }
         let Some(s) = self.task.as_mut() else { return };
         s.list.grab = None;
         let Some(pressed) = s.pressed.take() else {
@@ -1376,6 +1406,8 @@ impl App {
                     | Hit::Field
                     | Hit::NewGroupField
                     | Hit::FilesGo(_)
+                    | Hit::PartsSource
+                    | Hit::PartsTake(_)
             )
         {
             return;
@@ -1411,15 +1443,10 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
-                let task = k;
+                let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
-                    s.set_task(task);
-                    s.prompts = task.prompts_of(
-                        &self.docs.ai_notes_prompts,
-                        &self.docs.ai_file_prompts,
-                        &self.docs.ai_split_prompts,
-                        &self.docs.ai_prompts,
-                    );
+                    s.set_task(k);
+                    s.prompts = prompts;
                     s.focus = Focus::Instruction;
                 }
                 self.notes_prepare(false);
@@ -1480,6 +1507,29 @@ impl App {
                 }
                 self.redraw();
             }
+            Hit::PartsSource => {
+                self.task_parts_picker(|picker, field| {
+                    if picker.close() {
+                        DropOutcome::Closed
+                    } else if picker.open_menu(field).is_some() {
+                        DropOutcome::Opened
+                    } else {
+                        DropOutcome::Unused
+                    }
+                });
+            }
+            Hit::PartsTake(take) => {
+                if let Some(s) = self.task.as_mut() {
+                    s.parts.take = take;
+                    s.tick += 1;
+                }
+                if self.docs.prefs.ai_parts_take != take {
+                    let mut p = self.docs.prefs.clone();
+                    p.ai_parts_take = take;
+                    self.set_prefs(p);
+                }
+                self.redraw();
+            }
             Hit::DestItem(k) => {
                 if let Some(s) = self.task.as_mut() {
                     s.dest_open = false;
@@ -1526,8 +1576,18 @@ impl App {
             return self.sent_card_wheel(dy);
         }
         let (x, y) = self.ui.mouse;
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, _| {
+                if picker.wheel(x, y, dy) {
+                    DropOutcome::Redraw
+                } else {
+                    DropOutcome::None
+                }
+            });
+            return;
+        }
         let Some(s) = self.task.as_mut() else { return };
-        let g = task_ui::geo(task_ui::card(s.win.0, s.win.1));
+        let g = task_ui::geo_with_files_row(task_ui::card(s.win.0, s.win.1), s.files_row);
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
         } else {
@@ -1560,6 +1620,7 @@ impl App {
         }
         if let Some(s) = self.task.as_mut() {
             s.dest_open = false;
+            s.parts.picker.close();
             s.tick += 1;
         }
         self.redraw();
@@ -1587,6 +1648,18 @@ impl App {
         let empty = s.instruction.text().trim().is_empty();
         let id = s.id;
         let label = s.primary_label();
+        if task == TaskKind::Parts {
+            if on && s.parts_ready_for_setup() {
+                // Phase 5 opens the kept card here; the phase 4 hand-off draws its counts.
+                let counts = s.parts_summary();
+                self.task_say(&counts);
+            } else if on {
+                self.task_parts_start();
+            } else {
+                self.ai_open_settings();
+            }
+            return;
+        }
         // A kept review is shown again: while the window is open, AI › Show the last result
         // cannot be reached (audit 4, B10). The run goes on once it is answered.
         if let Some(kept) = self.ai.kept.as_ref() {
@@ -1618,7 +1691,143 @@ impl App {
             TaskKind::Split => self.task_split_start(),
             TaskKind::Rewrite if !on => self.ai_open_settings(),
             TaskKind::Rewrite => self.task_rewrite_next(),
+            TaskKind::Parts => {}
         }
+    }
+
+    /// The toolkit owns the dropdown's pointer, held press, menu scrolling and key routes.
+    fn task_parts_picker(
+        &mut self,
+        event: impl FnOnce(&mut Dropdown<Option<usize>>, Rect) -> DropOutcome,
+    ) -> bool {
+        let Some(s) = self
+            .task
+            .as_mut()
+            .filter(|s| s.task == TaskKind::Parts && !s.busy())
+        else {
+            return false;
+        };
+        let Some((_, field)) = s.hits.iter().find(|(h, _)| *h == Hit::PartsSource) else {
+            return false;
+        };
+        let outcome = event(&mut s.parts.picker, *field);
+        match outcome {
+            DropOutcome::Unused => return false,
+            DropOutcome::None => return true,
+            DropOutcome::Changed(_) => {
+                s.recount_limit();
+                s.blocked = None;
+                s.list.scroll = 0.0;
+            }
+            DropOutcome::Opened => self.ui.hide_tip(),
+            DropOutcome::Redraw | DropOutcome::Closed => {}
+        }
+        s.tick += 1;
+        self.redraw();
+        true
+    }
+
+    fn task_parts_start(&mut self) {
+        let Some(s) = self.task.as_ref() else { return };
+        let prep = PartsInput::read(s).and_then(|input| {
+            let request = input.request(&input.instruction)?;
+            Ok(Pending {
+                input,
+                request,
+                retried: false,
+            })
+        });
+        match prep {
+            Ok(pending) => {
+                let text = pending.request.prompt.clone();
+                self.task_parts_send(Box::new(pending), text);
+            }
+            Err(why) => self.task_parts_error(why),
+        }
+    }
+
+    fn task_parts_send(&mut self, pending: Box<Pending>, prompt: String) {
+        let prefs = &self.docs.prefs;
+        let conn = prefs.ai_connection;
+        let req = json!({
+            "op": "run",
+            "conn": crate::ai::conn_json(conn, prefs),
+            "model": prefs.ai_model(conn),
+            "effort": prefs.ai_effort(conn),
+            "system": parts::SYSTEM,
+            "prompt": prompt,
+        });
+        let what = format!(
+            "Asking {} · {} into {}…",
+            self.ai_via(),
+            pending.input.source.name,
+            note_count(pending.input.notes.len()),
+        );
+        match self.ai.ask(&self.docs.waker(), Ask::Task, req) {
+            Ok(id) => {
+                self.task_sent.bytes += prompt.len() as u64;
+                self.task_sent.requests += 1;
+                if let Some(s) = self.task.as_mut() {
+                    s.parts.pending = Some(pending);
+                    s.asking = Some(Asking {
+                        task: TaskKind::Parts,
+                        request: id,
+                        what,
+                        chars: 0,
+                        index: 0,
+                        prompt,
+                        batch: Vec::new(),
+                    });
+                    s.blocked = None;
+                    s.tick += 1;
+                }
+                self.redraw();
+            }
+            Err(why) => self.task_parts_error(why),
+        }
+    }
+
+    fn task_parts_answer(&mut self, text: &str) {
+        let Some(pending) = self.task.as_mut().and_then(|s| {
+            s.asking = None;
+            s.parts.pending.take()
+        }) else {
+            return;
+        };
+        match pending.input.parse(text) {
+            Ok(plan) => self.parts_plan_ready(plan, pending.input),
+            Err(fault) => {
+                if !pending.retried
+                    && let Ok(prompt) = parts::retry_prompt(&pending.request.prompt, fault)
+                {
+                    let mut pending = pending;
+                    pending.retried = true;
+                    self.task_parts_send(pending, prompt);
+                } else {
+                    self.task_parts_error(format!(
+                        "The answer could not be read: {}.",
+                        fault.text()
+                    ));
+                }
+            }
+        }
+    }
+
+    fn task_parts_error(&mut self, why: String) {
+        if let Some(s) = self.task.as_mut() {
+            s.blocked = Some(why);
+            s.tick += 1;
+        }
+        self.redraw();
+    }
+
+    /// Phase 5 takes over here. Phase 4 keeps the plan and shows its counts; it writes nothing.
+    pub(super) fn parts_plan_ready(&mut self, plan: parts::Plan, input: PartsInput) {
+        if let Some(s) = self.task.as_mut() {
+            s.parts.ready = Some(Box::new(Ready { plan, input }));
+            s.tick += 1;
+        }
+        self.redraw();
     }
 
     /// "File them" with the AI off: every file under the section, composed now.
@@ -2803,6 +3012,7 @@ impl App {
         match asking.task {
             TaskKind::File => self.task_file_answer(text),
             TaskKind::Rewrite => self.task_rewrite_answer(text),
+            TaskKind::Parts => self.task_parts_answer(text),
             // Cut into notes asks through each file's plan card, and Write them up through its own
             // run, never through the window's one request.
             TaskKind::Split | TaskKind::Notes => {
@@ -2822,6 +3032,7 @@ impl App {
         let Some(s) = self.task.as_mut() else { return };
         // The request is no longer out: an error leaves its place, and the window says why.
         if let Some(asking) = s.asking.take() {
+            s.parts.pending = None;
             s.blocked = Some(match kind {
                 "auth" | "not_found" | "bad_request" => {
                     format!("{message} Check Settings \u{203A} AI.")
@@ -2841,6 +3052,7 @@ impl App {
         {
             self.ai.cancel_task(asking.request);
             if let Some(s) = self.task.as_mut() {
+                s.parts.pending = None;
                 s.blocked = None;
                 s.tick += 1;
             }
@@ -2914,11 +3126,21 @@ impl App {
         if !s.ai_on {
             return Some(
                 "The AI connection is off. Nothing is sent.\n\nFile them and Cut into notes work \
-                 without a request; Edit each needs one.\n"
+                 without a request; Edit each and File its parts need one.\n"
                     .to_string(),
             );
         }
         let instruction = s.instruction.text().trim().to_string();
+        if s.task == TaskKind::Parts {
+            return Some(
+                match PartsInput::read(s).and_then(|input| input.request(&instruction)) {
+                    Ok(request) => {
+                        format!("SYSTEM:\n{}\n\nPROMPT:\n{}", parts::SYSTEM, request.prompt)
+                    }
+                    Err(why) => why,
+                },
+            );
+        }
         let ids = s.taking_part();
         let mut out = String::new();
         // Said as it is: before any request, what would go; after one, what goes for the files
@@ -3015,6 +3237,7 @@ impl App {
                     return Some("No file can be sent: each plan is cut at its headings.".into());
                 }
             }
+            TaskKind::Parts => {}
         }
         Some(out)
     }
@@ -3070,6 +3293,14 @@ impl App {
         if self.notes_stop() {
             return;
         }
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.task == TaskKind::Parts && s.asking.is_some())
+        {
+            self.task_cancel_request();
+            return;
+        }
         // A question waiting on its answer is not run past: the plan would leave the held files
         // out silently (D-250). Nor does it run while answered files wait or are being probed
         // (D-252).
@@ -3093,7 +3324,102 @@ impl App {
         if name.starts_with("notes") {
             return self.notes_demo(name);
         }
+        if matches!(
+            name,
+            "parts"
+                | "parts-pick"
+                | "parts-asking"
+                | "parts-off"
+                | "parts-too-big"
+                | "parts-unreadable"
+                | "parts-none"
+                | "parts-ready"
+        ) {
+            return self.task_demo_parts(name);
+        }
         self.task_demo_files(name, Path::new("fixtures/task-demo"))
+    }
+
+    fn task_demo_parts(&mut self, name: &str) -> bool {
+        let dir = Path::new("fixtures/task-parts");
+        let paths = [
+            "uncategorized.md",
+            "pasta.md",
+            "bread.md",
+            "soups.md",
+            "menu-2025.md",
+        ]
+        .map(|file| dir.join(file));
+        let mut files: Vec<_> = paths.iter().map(|p| self.task_probe(p)).collect();
+        files.push(self.task_probe(Path::new("fixtures/task-demo/lasagne.jpg")));
+        if files.first().is_none_or(|f| f.text.is_none()) {
+            return false;
+        }
+        files[4].ticked = false;
+        let mut s = TaskScreen::new(
+            TaskKind::Parts,
+            Vec::new(),
+            DestChoice::Decide,
+            vec![core_ai::SavedPrompt {
+                name: "By dish".into(),
+                instruction:
+                    "Each recipe to the note of its dish; shopping lists stay where they are."
+                        .into(),
+                kind: core_ai::PromptKind::Parts,
+            }],
+            "Claude Code · Sonnet".into(),
+        );
+        self.task_seq += 1;
+        s.id = self.task_seq;
+        s.win = self.logical();
+        s.scale = self.scale;
+        s.files = files;
+        s.from = Some("The notes of Recipes, from the Notes pane.".into());
+        s.ai_on = name != "parts-off";
+        s.instruction
+            .set_text("Each recipe to the note of its dish.");
+        s.recount_limit();
+        if name != "parts-pick" {
+            s.parts.select_source(0);
+            s.recount_limit();
+        }
+        match name {
+            "parts-too-big" => s.blocked = Some(
+                "Too much for one request: uncategorized.md and the headings of 64 notes are 212 KB of 200 KB. Untick some notes, or split the source first.".into()),
+            "parts-unreadable" => s.blocked = Some("The answer could not be read: it had no \"parts\" array.".into()),
+            "parts-asking" => {
+                if let Ok(input) = PartsInput::read(&s)
+                    && let Ok(request) = input.request(s.instruction.text())
+                {
+                    s.asking = Some(Asking {
+                        task: TaskKind::Parts,
+                        request: 0,
+                        what: "Asking Claude Code · Sonnet · uncategorized.md into 3 notes…".into(),
+                        chars: 1240,
+                        index: 0,
+                        prompt: request.prompt.clone(),
+                        batch: Vec::new(),
+                    });
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried: false }));
+                }
+            }
+            "parts-none" | "parts-ready" => {
+                let reply = if name == "parts-none" {
+                    r#"{"parts":[]}"#
+                } else {
+                    r#"{"parts":[{"from":3,"to":3,"note":0,"under":3,"confidence":0.9},{"from":5,"to":5,"note":1,"heading":"Quick bread","confidence":0.8}]}"#
+                };
+                if let Ok(input) = PartsInput::read(&s)
+                    && let Ok(plan) = input.parse(reply)
+                {
+                    s.parts.ready = Some(Box::new(Ready { plan, input }));
+                }
+            }
+            _ => {}
+        }
+        self.task = Some(s);
+        self.close_for_ai_panel();
+        true
     }
 
     pub(super) fn task_demo_files(&mut self, name: &str, dir: &Path) -> bool {
@@ -3163,6 +3489,7 @@ impl App {
             TaskKind::File => "Sort these into my recipes and bread notes.",
             TaskKind::Split => "One note per recipe.",
             TaskKind::Rewrite => "Make the method clearer, not longer.",
+            TaskKind::Parts => "Each recipe to the note of its dish.",
         });
         if name == "files-plan" {
             demo_plan(s);

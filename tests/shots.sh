@@ -375,6 +375,10 @@ for t in "" "-dark"; do
     shot "task-files-unreadable$t" $th --size 1280x800 --task-demo files-unreadable
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
+    for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready; do
+        shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
+        shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
+    done
 done
 # Write notes (pictures plan, phase V3): the window with a thumbnail and what each picture is
 # sent as, its Options, while the pictures are looked at, a failed look, a model that reads no

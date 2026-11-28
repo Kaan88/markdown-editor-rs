@@ -24,7 +24,7 @@ use mdshared_ui::theme::Palette;
 const PAD: f32 = DIALOG_PAD;
 
 fn edit_off_note(p: &mut Painter, room: f32) -> &'static str {
-    let full = "The AI connection is off. Edit each needs it; Write them up, File them and Cut into notes do not.";
+    let full = "The AI connection is off. Edit each and File its parts need it; Write them up, File them and Cut into notes do not.";
     if p.measure(Face::Ui, 11.0, full) <= room {
         full
     } else {
@@ -45,7 +45,17 @@ pub fn draw(
     // Add menu's lines): the window may have been resized since it opened.
     s.win = (w, h);
     let r = task_ui::card(w, h);
-    let mut g = task_ui::geo(r);
+    let inner = r.w - 2.0 * PAD;
+    let full = TaskKind::ALL.map(TaskKind::label);
+    let narrow = TaskKind::ALL.map(TaskKind::narrow_label);
+    let files_min = ["Link", "Copy", "Move"];
+    let files_need = if s.task == TaskKind::File {
+        switch_width(p, &files_min) + 16.0
+    } else {
+        0.0
+    };
+    s.files_row = s.task == TaskKind::File && switch_width(p, &narrow) + files_need > inner;
+    let mut g = task_ui::geo_with_files_row(r, s.files_row);
     // The first-time sentence of Write them up takes a band of the list's foot (pictures plan 13).
     let whole = crate::sent_card::shows_whole(s);
     if whole {
@@ -57,7 +67,6 @@ pub fn draw(
     let footer = draw_dialog_card(p, pal, r);
     let (hover, pressed) = (s.hover, s.pressed);
     let x = r.x + PAD;
-    let inner = r.w - 2.0 * PAD;
 
     // ---- header ---------------------------------------------------------------------------------
     p.text(
@@ -90,13 +99,6 @@ pub fn draw(
 
     // ---- what to do -----------------------------------------------------------------------------
     // On File them reserve room for the three ways the files go before choosing task labels.
-    let full = TaskKind::ALL.map(TaskKind::label);
-    let narrow = TaskKind::ALL.map(TaskKind::narrow_label);
-    let files_need = if s.task == TaskKind::File {
-        switch_width(p, &["Link", "Copy", "Move"]) + 16.0
-    } else {
-        0.0
-    };
     let labels = if switch_width(p, &full) + files_need <= inner {
         &full
     } else {
@@ -117,27 +119,40 @@ pub fn draw(
         // task switch leaves; short words when the full ones do not fit, no caption without
         // room for it.
         use mdedit_core::prefs::FilesGo;
-        let room = inner - sw_w - 16.0;
+        let room = if s.files_row {
+            inner
+        } else {
+            inner - sw_w - 16.0
+        };
         let full = ["Link them", "Copy them in", "Move them in"];
         let short = ["Link", "Copy in", "Move in"];
-        let shortest = ["Link", "Copy", "Move"];
         let labels: &[&str] = if switch_width(p, &full) <= room {
             &full
         } else if switch_width(p, &short) <= room {
             &short
         } else {
-            &shortest
+            &files_min
         };
         let fw = switch_width(p, labels).min(room.max(0.0));
         let caption = "THE FILES";
         let cw = p.measure(Face::Semibold, 11.0, caption) + 10.0;
-        let fr = Rect::new(x + inner - fw, g.task.y, fw, SEGMENT_H);
+        let y = if s.files_row {
+            g.task.y + 44.0
+        } else {
+            g.task.y
+        };
+        let left = if s.files_row && fw + cw <= room {
+            x + cw
+        } else {
+            x + inner - fw
+        };
+        let fr = Rect::new(left, y, fw, SEGMENT_H);
         if fw + cw <= room {
             p.text_right(
                 Face::Semibold,
                 11.0,
                 fr.x - 10.0,
-                g.task.cy(),
+                fr.cy(),
                 caption,
                 pal.muted,
             );
@@ -270,7 +285,9 @@ pub fn draw(
     }
 
     // ---- where it goes --------------------------------------------------------------------------
-    if let Some(field) = s.new_group.as_mut() {
+    if s.task == TaskKind::Parts {
+        draw_parts_controls(p, pal, s, g.dest, &mut hits);
+    } else if let Some(field) = s.new_group.as_mut() {
         p.text(
             Face::Semibold,
             11.0,
@@ -434,6 +451,52 @@ pub fn draw(
     let mut y = g.list.y + 4.0 - s.list.scroll;
     for row in &rows {
         match row {
+            ListRow::PartsSourceHeading => {
+                p.text(
+                    Face::Semibold,
+                    10.5,
+                    g.list.x + PAD,
+                    y + GROUP_H / 2.0,
+                    if s.ai_on {
+                        "TAKEN FROM · SENT WHOLE"
+                    } else {
+                        "TAKEN FROM · NOT SENT"
+                    },
+                    pal.muted,
+                    g.list.w - 2.0 * PAD,
+                );
+                y += GROUP_H;
+            }
+            ListRow::PartsSource(i) => {
+                if let Some(f) = s.files.get(*i) {
+                    let x = g.list.x + PAD;
+                    p.text(Face::Ui, 13.0, x, y + 12.0, "●", pal.accent, 18.0);
+                    p.text(
+                        Face::Ui,
+                        13.0,
+                        x + 24.0,
+                        y + 12.0,
+                        &f.name,
+                        pal.text,
+                        inner - 24.0,
+                    );
+                    let size = format!(
+                        "{} · {}",
+                        task_ui::size_text(f.size),
+                        crate::import_ui::count(s.parts.source_lines, "line", "lines")
+                    );
+                    p.text(
+                        Face::Ui,
+                        11.5,
+                        x + 24.0,
+                        y + 26.0,
+                        &size,
+                        pal.muted,
+                        inner - 24.0,
+                    );
+                }
+                y += ROW_H;
+            }
             ListRow::Heading(kind) => {
                 if y + GROUP_H > g.list.y && y < g.list.bottom() {
                     p.text(
@@ -445,6 +508,15 @@ pub fn draw(
                             notes_task::pictures_heading(s.notes.strip, s.ai_on)
                         } else if *kind == FileKind::Text && s.task == TaskKind::Notes && !s.ai_on {
                             "TEXT \u{00B7} NOT USED WITH THE AI OFF"
+                        } else if *kind == FileKind::Text && s.task == TaskKind::Parts && !s.ai_on {
+                            "FILED INTO · NOT SENT"
+                        } else if *kind == FileKind::Text
+                            && s.parts
+                                .pending
+                                .as_ref()
+                                .is_some_and(|r| r.request.headings_only)
+                        {
+                            "FILED INTO · ONLY THE HEADINGS ARE SENT"
                         } else {
                             kind.heading(s.task)
                         },
@@ -549,6 +621,8 @@ pub fn draw(
                     );
                     let sub = if let Some(why) = &reason {
                         why.clone()
+                    } else if s.task == TaskKind::Parts {
+                        task_ui::size_text(f.size)
                     } else if let Some(with) = f.with {
                         let target = s
                             .files
@@ -742,12 +816,13 @@ pub fn draw(
     // ---- footer --------------------------------------------------------------------------------
     let by = footer.y + (DIALOG_FOOTER - 32.0) / 2.0;
     let mut bx = r.right() - PAD;
-    let ai_off = s.task == TaskKind::Rewrite && !s.ai_on;
+    let ai_off = s.task.needs_ai() && !s.ai_on;
     let notes = s.task == TaskKind::Notes;
     let run = s.notes_run.as_ref().filter(|_| notes);
     // Write them up: Stop while it looks or arranges; after a failed look, "Try it again", and
     // "Go on with N" beside it; when the model reads no pictures, the settings.
-    let stopping = run.is_some_and(|r| r.looking() || r.arrange.is_some());
+    let stopping = run.is_some_and(|r| r.looking() || r.arrange.is_some())
+        || (s.task == TaskKind::Parts && s.asking.is_some());
     let failed = run.filter(|r| !stopping && !r.failed.is_empty());
     let arrange_failed = run.is_some_and(|r| !stopping && r.arrange_failed.is_some());
     let fault = run.and_then(|r| r.fault.clone()).filter(|_| !stopping);
@@ -794,7 +869,7 @@ pub fn draw(
         hits.push((primary_hit, primary));
     } else {
         draw_dialog_button_disabled(p, pal, primary, &label, true);
-        if !ai_off && s.blocked.is_none() {
+        if !ai_off && s.task != TaskKind::Parts && s.blocked.is_none() {
             // Off, it still takes a click: on the plan face the click says in the window what is
             // missing (a group, a placed file); with no file it does nothing. The footer says
             // why either way.
@@ -933,6 +1008,8 @@ pub fn draw(
     let moving = s.task == TaskKind::File && s.files_go == mdedit_core::prefs::FilesGo::Move;
     let note = if ai_off {
         edit_off_note(p, note_room).to_string()
+    } else if s.task == TaskKind::Parts && s.blocked.is_some() {
+        "Nothing was written.".to_string()
     } else if let Some(why) = &s.blocked {
         why.clone()
     } else if let Some(why) = primary_blocked.as_ref().filter(|_| !stopping) {
@@ -951,6 +1028,13 @@ pub fn draw(
         "The AI is off: the notes are made here, and nothing is sent.".to_string()
     } else if moving {
         task_ui::MOVE_WARNING.to_string()
+    } else if let Some(ready) = &s.parts.ready {
+        if ready.input.take {
+            "Nothing written · Take the lines out"
+        } else {
+            "Nothing written · Leave it whole"
+        }
+        .to_string()
     } else {
         format!(
             "{} \u{00B7} {}",
@@ -962,7 +1046,7 @@ pub fn draw(
             }
         )
     };
-    if !ai_off {
+    if !ai_off && !(s.task == TaskKind::Parts && s.blocked.is_some()) {
         p.text(
             Face::Semibold,
             12.0,
@@ -994,6 +1078,29 @@ pub fn draw(
         },
         note_room,
     );
+    if s.task == TaskKind::Parts
+        && let Some(why) = s.blocked.as_deref()
+    {
+        let width = g.list.w - 2.0 * PAD;
+        let lines = crate::hunks_ui::wrap(why, width, &mut |t| p.measure(Face::Ui, 12.0, t));
+        let band_h = (lines.len().min(3) as f32 * 16.0 + 12.0).min(g.list.h);
+        let bar = Rect::new(g.list.x, g.list.bottom() - band_h, g.list.w, band_h);
+        p.fill(bar, pal.popup);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
+        let old = p.clip(bar);
+        for (i, range) in lines.into_iter().take(3).enumerate() {
+            p.text(
+                Face::Ui,
+                12.0,
+                x,
+                bar.y + 14.0 + i as f32 * 16.0,
+                why.get(range).unwrap_or_default().trim(),
+                pal.text,
+                width,
+            );
+        }
+        p.restore(old);
+    }
 
     // ---- once ever: a picture is sent whole, above the button --------------------------------
     if whole {
@@ -1025,6 +1132,7 @@ pub fn draw(
     if s.options_open && s.task == TaskKind::Notes {
         draw_options(p, pal, s, &mut hits, hover);
     }
+    mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, r.inset(6.0));
 
     s.hits = hits;
     s.caret_on = caret_on;
@@ -1033,6 +1141,70 @@ pub fn draw(
     if let Some(card) = s.sent.as_mut() {
         crate::sent_card_draw::draw(p, pal, card, &s.files, w, h);
     }
+}
+
+const SOURCE_MODES: [&str; 2] = ["Take the lines out", "Leave it whole"];
+
+fn draw_parts_controls(
+    p: &mut Painter,
+    pal: &Palette,
+    s: &mut TaskScreen,
+    row: Rect,
+    hits: &mut Vec<(Hit, Rect)>,
+) {
+    use mdshared_ui::dropdown::{self, Look};
+    let label_w = p.measure(Face::Semibold, 11.0, "TAKE FROM") + 10.0;
+    let mode_label = p.measure(Face::Semibold, 11.0, "THE SOURCE") + 10.0;
+    let sw_w = switch_width(p, &SOURCE_MODES);
+    let field_x = row.x + label_w;
+    let field_w = (row.w - label_w - mode_label - sw_w - 12.0).clamp(0.0, 240.0);
+    let field = Rect::new(field_x, row.y + 2.0, field_w, dropdown::DROPDOWN_H);
+    let mode_x = field.right() + 12.0;
+    let modes = Rect::new(mode_x + mode_label, row.y + 2.0, sw_w, SEGMENT_H);
+    p.text(
+        Face::Semibold,
+        11.0,
+        row.x,
+        field.cy(),
+        "TAKE FROM",
+        pal.muted,
+        label_w,
+    );
+    p.text(
+        Face::Semibold,
+        11.0,
+        mode_x,
+        modes.cy(),
+        "THE SOURCE",
+        pal.muted,
+        mode_label,
+    );
+    s.parts.picker.set_field(field);
+    dropdown::draw_dropdown(
+        p,
+        pal,
+        field,
+        &s.parts.picker,
+        Look {
+            hovered: s.hover == Some(Hit::PartsSource),
+            disabled: s.busy(),
+            ..Look::default()
+        },
+    );
+    hits.push((Hit::PartsSource, field));
+    let hover = match s.hover {
+        Some(Hit::PartsTake(true)) => Some(0),
+        Some(Hit::PartsTake(false)) => Some(1),
+        _ => None,
+    };
+    let selected = Some(usize::from(!s.parts.take));
+    let rects = draw_segments(p, pal, modes, &SOURCE_MODES, selected, hover);
+    hits.extend(
+        [true, false]
+            .into_iter()
+            .zip(rects)
+            .map(|(take, r)| (Hit::PartsTake(take), r)),
+    );
 }
 
 /// A picture's row on Write them up: its tick, its thumbnail as the engine made it, its name, what
@@ -1326,7 +1498,7 @@ fn draw_dest_menu(
     items.push(("Decide on the plan".to_string(), s.task == TaskKind::Split));
     let row_h = 30.0;
     let h = row_h * items.len() as f32 + 8.0;
-    let g = task_ui::geo(task_ui::card(s.win.0, s.win.1));
+    let g = task_ui::geo_with_files_row(task_ui::card(s.win.0, s.win.1), s.files_row);
     let width = 300.0;
     let below = g.dest.bottom() + 2.0;
     let above = g.dest.y - h - 2.0;
@@ -1523,17 +1695,23 @@ mod flow_tests {
 
     #[test]
     fn the_task_switch_shows_the_full_names_when_they_fit() {
-        let labels = ["Write them up", "File them", "Cut into notes", "Edit each"];
+        let labels = [
+            "Write them up",
+            "File them",
+            "Cut into notes",
+            "Edit each",
+            "File its parts",
+        ];
         assert_eq!(TaskKind::ALL.map(TaskKind::label), labels);
         assert_task_switch_widths(1280, labels);
     }
 
     #[test]
     fn the_narrow_task_switch_leaves_all_the_file_choices_whole() {
-        assert_task_switch_widths(520, ["Write up", "File", "Cut", "Edit"]);
+        assert_task_switch_widths(520, ["Write up", "File", "Cut", "Edit", "File parts"]);
     }
 
-    fn assert_task_switch_widths(w: u32, labels: [&str; 4]) {
+    fn assert_task_switch_widths(w: u32, labels: [&str; 5]) {
         use mdedit_core::prefs::FilesGo;
 
         let mut s = screen(TaskKind::File);
@@ -1550,13 +1728,19 @@ mod flow_tests {
             );
         }
         let first_file = at(&s, Hit::FilesGo(FilesGo::Link)).expect("first file choice");
-        let last_task = at(&s, Hit::Kind(TaskKind::Rewrite)).expect("last task");
-        assert!(first_file.x >= last_task.right() + 15.99);
+        let last_task = at(&s, Hit::Kind(TaskKind::Parts)).expect("last task");
         if w == 520 {
-            for (choice, label) in FilesGo::ALL.into_iter().zip(["Link", "Copy", "Move"]) {
+            assert!(first_file.y >= last_task.bottom() + 7.99);
+            for (choice, label) in
+                FilesGo::ALL
+                    .into_iter()
+                    .zip(["Link them", "Copy them in", "Move them in"])
+            {
                 let segment = at(&s, Hit::FilesGo(choice)).expect("file choice");
                 assert!(segment.w >= switch_width(&mut p, &[label]) - 0.01);
             }
+        } else {
+            assert!(first_file.x >= last_task.right() + 15.99);
         }
     }
 
@@ -1586,7 +1770,7 @@ mod flow_tests {
     }
 
     #[test]
-    fn the_ai_off_footer_names_the_one_task_that_needs_it() {
+    fn the_ai_off_footer_names_the_two_tasks_that_need_it() {
         assert_ai_off_footer(1280, 800);
     }
 
@@ -1604,7 +1788,7 @@ mod flow_tests {
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
         let footer = draw_dialog_card(&mut p, pal, r);
-        let full = "The AI connection is off. Edit each needs it; Write them up, File them and Cut into notes do not.";
+        let full = "The AI connection is off. Edit each and File its parts need it; Write them up, File them and Cut into notes do not.";
         let inner = r.w - 2.0 * PAD;
         let note = if w == 520 && p.measure(Face::Ui, 11.0, full) > inner {
             "The AI connection is off."

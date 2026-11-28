@@ -1,0 +1,270 @@
+//! File its parts: the source choice and the exact disk snapshots handed to the shared contract.
+//! No writes. The UI retains the checked plan and the numbered input behind it for the review.
+
+use super::{FileEntry, FileKind, TaskScreen};
+use mdedit_core::{buffer::Buffer, split::Heading};
+use mdshared_app::{files, parts};
+use mdshared_ui::dropdown::Dropdown;
+use std::path::PathBuf;
+
+pub const CHOOSE_SOURCE: &str = "Choose the note to take from first.";
+pub const CHOOSE_DESTINATIONS: &str = "Tick a note to file into, or add one with Add…";
+
+pub struct PartsState {
+    pub picker: Dropdown<Option<usize>>,
+    pub take: bool,
+    pub pending: Option<Box<Pending>>,
+    pub ready: Option<Box<Ready>>,
+    pub source_lines: usize,
+}
+
+impl Default for PartsState {
+    fn default() -> Self {
+        Self {
+            picker: Dropdown::new([(None, "Choose a note…")], 0),
+            take: true,
+            pending: None,
+            ready: None,
+            source_lines: 0,
+        }
+    }
+}
+
+impl PartsState {
+    pub fn source(&self) -> Option<usize> {
+        self.picker.selected_value().copied().flatten()
+    }
+
+    pub fn select_source(&mut self, file: usize) {
+        if let Some(i) = self
+            .picker
+            .options()
+            .iter()
+            .position(|(v, _)| *v == Some(file))
+        {
+            self.picker.select(i);
+        }
+    }
+
+    pub fn refresh_picker(&mut self, files: &[FileEntry], limit: usize) {
+        let eligible = files.iter().enumerate().filter(|(_, file)| {
+            !file.done
+                && file.kind == FileKind::Text
+                && file.text.is_some()
+                && file.size <= limit as u64
+        });
+        let options = eligible.map(|(i, f)| (Some(i), f.name.as_str()));
+        let options = std::iter::once((None, "Choose a note…")).chain(options);
+        if self
+            .picker
+            .options()
+            .iter()
+            .map(|(i, s)| (*i, s.as_str()))
+            .eq(options.clone())
+        {
+            return;
+        }
+        let old = self.source();
+        self.picker = Dropdown::new(options, 0);
+        if let Some(i) = old {
+            self.select_source(i);
+        }
+    }
+}
+
+pub struct Pending {
+    pub input: PartsInput,
+    pub request: parts::Request,
+    pub retried: bool,
+}
+
+pub struct Ready {
+    pub plan: parts::Plan,
+    pub input: PartsInput,
+}
+
+/// The paths and exact bytes in request order (the model sees only names, never paths).
+pub struct PartsInput {
+    pub source: Snapshot,
+    pub notes: Vec<Snapshot>,
+    pub take: bool,
+    pub instruction: String,
+}
+
+pub struct Snapshot {
+    pub path: PathBuf,
+    pub name: String,
+    pub text: String,
+    headings: Vec<Heading>,
+}
+
+impl Snapshot {
+    fn read(file: &FileEntry, limit: usize) -> Result<Self, String> {
+        let fail = |why: &str| format!("{}: {why}. Nothing was sent.", file.name);
+        let meta = std::fs::symlink_metadata(&file.path)
+            .map_err(|e| fail(&format!("could not be read: {e}")))?;
+        if !meta.is_file() {
+            return Err(fail("not a file"));
+        }
+        let loaded = files::read_stable(&file.path, limit).map_err(|e| match e {
+            files::LoadError::TooLarge => fail(&format!(
+                "too long for one request: {} KB of {} KB",
+                meta.len().div_ceil(1000),
+                limit / 1000
+            )),
+            _ => fail(&e.to_string()),
+        })?;
+        let text = String::from_utf8(loaded.bytes)
+            .map_err(|_| fail("not UTF-8: save it as UTF-8 first"))?;
+        let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if body.is_empty() || body.contains('\0') {
+            return Err(fail(if body.is_empty() {
+                "empty"
+            } else {
+                "not a text file"
+            }));
+        }
+        let headings = crate::plan_ui::headings_of(&Buffer::from_text(body));
+        Ok(Self {
+            path: file.path.clone(),
+            name: file.name.clone(),
+            text,
+            headings,
+        })
+    }
+
+    fn note(&self) -> parts::Note<'_> {
+        parts::Note {
+            name: &self.name,
+            text: &self.text,
+            headings: &self.headings,
+        }
+    }
+}
+
+impl PartsInput {
+    pub fn read(s: &TaskScreen) -> Result<Self, String> {
+        let source = s
+            .parts
+            .source()
+            .and_then(|i| s.files.get(i))
+            .ok_or(CHOOSE_SOURCE)?;
+        let ids = s.taking_part();
+        if ids.is_empty() {
+            return Err(CHOOSE_DESTINATIONS.into());
+        }
+        let limit = s.limits.rewrite_bytes;
+        let source = Snapshot::read(source, limit)?;
+        let notes: Vec<_> = ids
+            .into_iter()
+            .take(parts::MAX_NOTES)
+            .filter_map(|i| s.files.get(i))
+            .map(|f| Snapshot::read(f, limit))
+            .collect::<Result<_, _>>()?;
+        // A second spelling of the source must never be numbered as a destination.
+        let source_path = mdshared_app::paths::canonical_or_absolute(&source.path);
+        if notes.iter().any(|n| {
+            mdshared_app::paths::same_path(
+                &source_path,
+                &mdshared_app::paths::canonical_or_absolute(&n.path),
+            )
+        }) {
+            return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
+        }
+        Ok(Self {
+            source,
+            notes,
+            take: s.parts.take,
+            instruction: s.instruction.text().trim().into(),
+        })
+    }
+
+    pub fn request(&self, instruction: &str) -> Result<parts::Request, String> {
+        let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
+        parts::request(instruction, self.source.note(), &notes).map_err(|e| format!(
+            "Too much for one request: {} and the headings of {} are {} KB of {} KB. Untick some notes, or split the source first.",
+            self.source.name, note_count(notes.len()), e.needed.div_ceil(1000), e.limit / 1000,
+        ))
+    }
+
+    pub fn parse(&self, answer: &str) -> Result<parts::Plan, parts::Fault> {
+        let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
+        parts::parse(answer.as_bytes(), self.source.note(), &notes)
+    }
+}
+
+pub fn note_count(n: usize) -> String {
+    crate::import_ui::count(n, "note", "notes")
+}
+
+impl TaskScreen {
+    pub fn parts_blocked(&self) -> Option<String> {
+        if self.parts_ready_for_setup() {
+            return None;
+        }
+        if self.parts.source().is_none() {
+            return Some(CHOOSE_SOURCE.into());
+        }
+        (self.count() == 0).then(|| CHOOSE_DESTINATIONS.into())
+    }
+
+    pub fn parts_ready_for_setup(&self) -> bool {
+        self.parts.ready.as_ref().is_some_and(|r| {
+            r.input.instruction == self.instruction.text().trim()
+                && r.input.take == self.parts.take
+                && self
+                    .parts
+                    .source()
+                    .and_then(|i| self.files.get(i))
+                    .is_some_and(|f| f.path == r.input.source.path)
+                && self.taking_part().iter().map(|&i| &self.files[i].path).eq(r
+                    .input
+                    .notes
+                    .iter()
+                    .map(|n| &n.path))
+        })
+    }
+
+    pub fn parts_summary(&self) -> String {
+        if let Some(r) = &self.parts.ready {
+            let n = r.plan.parts().iter().filter(|p| p.note.is_some()).count();
+            if n == 0 {
+                return format!(
+                    "Nothing to file: the AI placed no line of {}.",
+                    r.input.source.name
+                );
+            }
+            let ticked = r.plan.parts().iter().filter(|p| p.ticked).count();
+            let heads = r.plan.headings().count();
+            let kept = r.plan.parts().len();
+            let dropped = r.plan.counts().asked.saturating_sub(kept);
+            let count = crate::import_ui::count(kept, "part", "parts");
+            let headings = crate::import_ui::count(heads, "new heading", "new headings");
+            return if dropped == 0 {
+                format!("{count} · {ticked} ticked · {headings}")
+            } else {
+                format!("{count} · {ticked} ticked · {headings} · {dropped} left out")
+            };
+        }
+        let Some(f) = self.parts.source().and_then(|i| self.files.get(i)) else {
+            return "One source, filed into the notes you tick.".into();
+        };
+        let ids = self.taking_part();
+        let notes = note_count(ids.len());
+        let bytes = self.asking.as_ref().map_or_else(
+            || {
+                f.size as usize
+                    + ids
+                        .iter()
+                        .map(|&i| self.files[i].sample.len())
+                        .sum::<usize>()
+            },
+            |a| a.prompt.len(),
+        );
+        format!(
+            "{} into {notes} · about {} KB in 1 request",
+            f.name,
+            bytes.div_ceil(1000).max(1)
+        )
+    }
+}

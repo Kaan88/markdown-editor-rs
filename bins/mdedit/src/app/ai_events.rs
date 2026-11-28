@@ -58,6 +58,7 @@ impl App {
         self.docs.ai_split_prompts = of(PromptKind::Split);
         self.docs.ai_file_prompts = of(PromptKind::File);
         self.docs.ai_notes_prompts = of(PromptKind::Notes);
+        self.docs.ai_parts_prompts = of(PromptKind::Parts);
     }
 
     /// Whether the instruction panel is the split's (5.2).

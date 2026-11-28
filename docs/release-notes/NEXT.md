@@ -1,1 +1,2 @@
 - AI tasks: “Write notes” is now “Write them up”, “File them” stays “File them”, “Split them” is now “Cut into notes”, and “Rewrite them” is now “Edit each”. Saved settings, prompts and run history still work.
+- File its parts asks the AI where to put pieces of one note in other notes. You can see the exact request before sending it. The source is sent whole; destination notes are sent as outlines, not whole files.

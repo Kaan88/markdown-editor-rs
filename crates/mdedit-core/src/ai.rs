@@ -374,6 +374,7 @@ pub enum PromptKind {
     File,
     /// A Write notes prompt (pictures plan section 12): `kind: notes`.
     Notes,
+    Parts,
     Other,
 }
 
@@ -385,6 +386,7 @@ impl PromptKind {
             PromptKind::Split => "split",
             PromptKind::File => "file",
             PromptKind::Notes => "notes",
+            PromptKind::Parts => "parts",
             PromptKind::Other => "other",
         }
     }
@@ -405,6 +407,7 @@ fn kind_line(line: &str) -> Option<PromptKind> {
         "split" => PromptKind::Split,
         "file" => PromptKind::File,
         "notes" => PromptKind::Notes,
+        "parts" => PromptKind::Parts,
         _ => PromptKind::Other,
     })
 }

@@ -1085,6 +1085,10 @@ impl App {
         }
         if let Some(s) = self.task.as_mut() {
             s.list.grab = None;
+            s.pressed = None;
+            if s.parts.picker.cancel() {
+                s.tick += 1;
+            }
             if let Some(c) = s.sent.as_mut() {
                 c.grab = None;
                 c.selecting = false;

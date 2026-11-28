@@ -3325,12 +3325,24 @@ that can file, split or **rewrite files in place** (D-074, D-076). The drawing i
 
 **The window** (`task_ui.rs` state and numbers, `task_draw.rs` drawing, `app/task.rs` the task
 window). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write them up |
-File them | Cut into notes | Edit each`, D-299), the 36 px instruction field, the saved prompts
+File them | Cut into notes | Edit each | File its parts`, D-299), the 36 px instruction field, the saved prompts
 of the chosen kind (96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
 headings, and a footer with "Show what is sent" and the primary button. A review of a file
 (R2's list) is drawn over it as the front panel; keys, pointer, wheel and right click reach the
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
 and in the full-window bounds, so every change paints.
+
+**File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
+dropdown, and the source gets its own marked row instead of a tick. The other ticked,
+eligible notes are numbered in list order, at most 200. THE SOURCE is remembered as
+`ai_parts_take`, on by default. The task and saved prompts use the key `parts`.
+Both the preview tab and the engine run use the shared request builder over fresh,
+bounded UTF-8 disk reads. Only the instruction, source lines, and the notes' outlines
+go; names, not paths, identify the notes. The shared cap falls back to headings only,
+then refuses with both sizes. One unreadable answer is retried with the fault named
+if that still fits. `parts_plan_ready` hands the checked plan and its exact ordered
+input snapshots to the window; until the review card is wired, the footer shows its
+counts. Stopping or receiving an answer writes no document or run record.
 
 **The WHERE IT GOES row** (`task_ui::dest_row`, 2026-11-25, the owner's report of the folder
 drawn over the section field). The label's 100 px, the group's button (240 px) and, for File
