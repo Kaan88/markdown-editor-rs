@@ -2657,6 +2657,14 @@ impl App {
                 at(d);
             }
         }
+        if let Some(due) = self.task_field_deadline() {
+            if now >= due {
+                self.task_field_tick(now);
+            }
+            if let Some(d) = self.task_field_deadline() {
+                at(d);
+            }
+        }
         // The selection of the bar's box held past one of its ends: its text scrolls on.
         if let Some(due) = self.field_pointer.deadline() {
             if now >= due {

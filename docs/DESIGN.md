@@ -3343,6 +3343,13 @@ then refuses with both sizes. One unreadable answer is retried with the fault na
 if that still fits. `parts_plan_ready` hands the checked plan and its exact ordered
 input snapshots to the window; until the review card is wired, the footer shows its
 counts. Stopping or receiving an answer writes no document or run record.
+Opening on one note defaults to it when File its parts is picked. The group's other
+notes are offered, not read until added. Tab and Shift+Tab include TAKE FROM and THE
+SOURCE only on this task. A narrow File them gives THE FILES a whole row. While any
+request is out, the primary button and Cancel stop it and keep the setup. The
+instruction shows how many characters have come back. Switching tasks with a kept
+plan asks once before dropping it. Task fields use the toolkit's `FieldInput` for
+drag, edit menus and lost press handling.
 
 **The WHERE IT GOES row** (`task_ui::dest_row`, 2026-11-25, the owner's report of the folder
 drawn over the section field). The label's 100 px, the group's button (240 px) and, for File

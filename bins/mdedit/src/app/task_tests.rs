@@ -825,6 +825,186 @@ fn parts_retries_once_and_holds_the_previous_plan_if_the_next_answer_fails() {
 }
 
 #[test]
+fn parts_tab_order_picker_keys_and_source_mode_are_live() {
+    let (mut a, dir) = open("parts-keys", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    a.compose();
+    a.task_key(Some(KeyName::Tab), None);
+    assert_eq!(a.task.as_ref().unwrap().focus, Focus::TakeFrom);
+    a.task_key(Some(KeyName::Down), None);
+    assert!(a.task.as_ref().unwrap().parts.picker.is_open());
+    a.compose();
+    a.task_key(Some(KeyName::Char('p')), Some("p"));
+    a.task_key(Some(KeyName::Enter), None);
+    assert_eq!(
+        a.task.as_ref().unwrap().parts.source(),
+        Some(1),
+        "type-ahead picks pasta"
+    );
+    a.task_key(Some(KeyName::Space), None);
+    a.task_key(Some(KeyName::Escape), None);
+    assert!(!a.task.as_ref().unwrap().parts.picker.is_open());
+    assert_eq!(a.task.as_ref().unwrap().parts.source(), Some(1));
+    a.task_key(Some(KeyName::Tab), None);
+    assert_eq!(a.task.as_ref().unwrap().focus, Focus::SourceMode);
+    a.task_key(Some(KeyName::Right), None);
+    assert!(!a.task.as_ref().unwrap().parts.take);
+    assert!(!a.docs.prefs.ai_parts_take);
+    a.task_key(Some(KeyName::Left), None);
+    assert!(a.task.as_ref().unwrap().parts.take);
+    a.mods.shift = true;
+    a.task_key(Some(KeyName::Tab), None);
+    assert_eq!(a.task.as_ref().unwrap().focus, Focus::TakeFrom);
+    a.task_key(Some(KeyName::Tab), None);
+    assert_eq!(a.task.as_ref().unwrap().focus, Focus::Instruction);
+}
+
+#[test]
+fn parts_focus_stops_do_not_change_the_other_tasks_tab_order() {
+    let (mut a, _) = open("parts-keeps-tab-order", TaskKind::File, Vec::new());
+    for task in [
+        TaskKind::Notes,
+        TaskKind::Rewrite,
+        TaskKind::Split,
+        TaskKind::File,
+    ] {
+        a.task_act(Hit::Kind(task));
+        if let Some(s) = a.task.as_mut() {
+            s.new_group = None;
+            s.focus = Focus::Instruction;
+        }
+        a.task_key(Some(KeyName::Tab), None);
+        let expected = if task == TaskKind::File {
+            Focus::Section
+        } else {
+            Focus::Instruction
+        };
+        assert_eq!(a.task.as_ref().unwrap().focus, expected, "{task:?}");
+        a.task_key(Some(KeyName::Tab), None);
+        assert_eq!(
+            a.task.as_ref().unwrap().focus,
+            Focus::Instruction,
+            "{task:?}"
+        );
+    }
+}
+
+#[test]
+fn parts_stop_keeps_the_setup_and_reports_streamed_characters() {
+    let (mut a, dir) = ai_open("parts-stop", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    wait(&mut a, |a| {
+        a.task
+            .as_ref()
+            .unwrap()
+            .asking
+            .as_ref()
+            .is_some_and(|r| r.chars == 1240)
+    });
+    assert_eq!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .asking
+            .as_ref()
+            .unwrap()
+            .chars_back()
+            .as_deref(),
+        Some("1,240 characters back")
+    );
+    a.task_act(Hit::Primary);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.busy());
+    assert_eq!(s.notice.as_deref(), Some("Stopped."));
+    assert_eq!(s.instruction.text(), "PARTSSLOW");
+    assert_eq!(s.taking_part(), [1]);
+}
+
+#[test]
+fn stop_and_cancel_stop_file_them_and_edit_each_without_closing() {
+    for kind in [TaskKind::File, TaskKind::Rewrite] {
+        for button in [Hit::Primary, Hit::Cancel] {
+            let (mut a, dir) = ai_open("parts-stop-other-task", kind, Vec::new());
+            a.task_add_paths(vec![pasta(&dir)]);
+            a.task
+                .as_mut()
+                .unwrap()
+                .instruction
+                .set_text("Keep the instruction.");
+            a.task_run();
+            assert!(a.task.as_ref().unwrap().busy());
+            a.task_act(button);
+            let s = a.task.as_ref().unwrap();
+            assert!(!s.busy(), "{kind:?} {button:?}");
+            assert_eq!(s.notice.as_deref(), Some("Stopped."));
+            assert_eq!(s.instruction.text(), "Keep the instruction.");
+            assert_eq!(s.files.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn switching_tasks_with_a_plan_warns_once_before_dropping_it() {
+    let (mut a, dir) = ai_open("parts-switch-kept", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task_run();
+    wait(&mut a, |a| a.task.as_ref().unwrap().parts.ready.is_some());
+    let switch = Hit::Kind(TaskKind::File);
+    a.task_act(switch);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.task, TaskKind::Parts);
+    assert!(s.parts.ready.is_some());
+    assert_eq!(
+        s.notice.as_deref(),
+        Some("A plan is kept. Switch again to drop it.")
+    );
+    a.task_act(switch);
+    assert_eq!(a.task.as_ref().unwrap().task, TaskKind::File);
+    assert!(a.task.as_ref().unwrap().parts.ready.is_none());
+}
+
+#[test]
+fn the_task_instruction_takes_drag_and_edit_menu_and_lets_go_on_focus_loss() {
+    let (mut a, _) = open("parts-field-input", TaskKind::Parts, Vec::new());
+    a.task
+        .as_mut()
+        .unwrap()
+        .instruction
+        .set_text("Keep all of this.");
+    a.compose();
+    let area = a
+        .task
+        .as_ref()
+        .unwrap()
+        .field_area(Focus::Instruction)
+        .unwrap();
+    let r = area.frame();
+    a.pointer_moved(r.x + 2.0, r.cy());
+    a.task_press();
+    a.pointer_moved(r.right() - 2.0, r.cy());
+    let s = a.task.as_ref().unwrap();
+    assert!(s.field_inputs[0].is_dragging());
+    assert_eq!(
+        s.instruction.selection_for_export(),
+        Some("Keep all of this.")
+    );
+    a.end_held();
+    assert!(!a.task.as_ref().unwrap().field_inputs[0].is_dragging());
+    a.task_right_press();
+    assert!(a.task_edit_menu_open());
+    a.task_key(Some(KeyName::Escape), None);
+    assert!(!a.task_edit_menu_open());
+    assert_eq!(
+        a.task.as_ref().unwrap().instruction.selection_for_export(),
+        Some("Keep all of this.")
+    );
+}
+
+#[test]
 fn escape_stops_the_request_then_closes_the_window() {
     let dir = scratch("task-stop");
     std::fs::create_dir_all(dir.join("library")).expect("library");

@@ -199,19 +199,37 @@ pub fn draw(
         );
     } else {
         // What the request is doing, over the field: the window says it where the instruction was.
-        let what = match (&s.asking, &s.notes_run) {
-            (Some(a), _) => a.what.clone(),
-            (None, Some(run)) => notes_task::progress(run, &s.via),
-            (None, None) => String::new(),
+        let notes_progress;
+        let what = if let Some(a) = &s.asking {
+            a.what.as_str()
+        } else if let Some(run) = &s.notes_run {
+            notes_progress = notes_task::progress(run, &s.via);
+            &notes_progress
+        } else {
+            ""
         };
+        let chars = s.asking.as_ref().and_then(task_ui::Asking::chars_back);
+        let chars_w = chars
+            .as_ref()
+            .map_or(0.0, |t| p.measure(Face::Ui, 12.5, t) + 16.0);
+        if let Some(chars) = chars {
+            p.text_right(
+                Face::Ui,
+                12.5,
+                field.right() - 12.0,
+                field.cy(),
+                &chars,
+                pal.muted,
+            );
+        }
         p.text(
             Face::Ui,
             12.5,
             field.x + 12.0,
             field.cy(),
-            &what,
+            what,
             pal.muted,
-            field.w - 24.0,
+            (field.w - 24.0 - chars_w).max(0.0),
         );
     }
 
@@ -744,11 +762,13 @@ pub fn draw(
     if let Some(ask) = s.ask_line() {
         // A folder add of more than ASK_FILES files asks first, where the window says things
         // (D-249): the question, then its two buttons. Nothing is in the window yet.
+        let stacked = s.ask.is_none() && s.parts.peers.is_some() && inner < 580.0;
+        let height: f32 = if stacked { 58.0 } else { 32.0 };
         let bar = Rect::new(
             g.list.x,
-            (g.list.bottom() - 32.0).max(g.list.y),
+            (g.list.bottom() - height).max(g.list.y),
             g.list.w,
-            32.0_f32.min(g.list.h.max(0.0)),
+            height.min(g.list.h.max(0.0)),
         );
         p.fill(bar, pal.popup);
         p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
@@ -758,12 +778,21 @@ pub fn draw(
             let aw = dialog_button_w(p, add_label);
             let lw = dialog_button_w(p, leave_label);
             let bh = 24.0_f32.min(bar.h - 6.0);
-            let by = bar.cy() - bh / 2.0;
+            let by = if stacked {
+                bar.bottom() - bh - 5.0
+            } else {
+                bar.cy() - bh / 2.0
+            };
             let add = Rect::new(bar.right() - 8.0 - aw, by, aw, bh);
             let leave = Rect::new(add.x - 8.0 - lw, by, lw, bh);
-            p.icon(glyph::WARN, 13.0, x + 7.0, bar.cy(), pal.muted);
-            let room = (leave.x - 12.0 - (x + 22.0)).max(0.0);
-            p.text(Face::Ui, 12.0, x + 22.0, bar.cy(), &ask, pal.text, room);
+            let ty = if stacked { bar.y + 16.0 } else { bar.cy() };
+            p.icon(glyph::WARN, 13.0, x + 7.0, ty, pal.muted);
+            let room = if stacked {
+                inner - 22.0
+            } else {
+                (leave.x - 12.0 - (x + 22.0)).max(0.0)
+            };
+            p.text(Face::Ui, 12.0, x + 22.0, ty, &ask, pal.text, room);
             draw_dialog_button(
                 p,
                 pal,
@@ -821,8 +850,7 @@ pub fn draw(
     let run = s.notes_run.as_ref().filter(|_| notes);
     // Write them up: Stop while it looks or arranges; after a failed look, "Try it again", and
     // "Go on with N" beside it; when the model reads no pictures, the settings.
-    let stopping = run.is_some_and(|r| r.looking() || r.arrange.is_some())
-        || (s.task == TaskKind::Parts && s.asking.is_some());
+    let stopping = busy;
     let failed = run.filter(|r| !stopping && !r.failed.is_empty());
     let arrange_failed = run.is_some_and(|r| !stopping && r.arrange_failed.is_some());
     let fault = run.and_then(|r| r.fault.clone()).filter(|_| !stopping);
@@ -835,7 +863,7 @@ pub fn draw(
         !ai_off
             && primary_blocked.is_none()
             && !busy
-            && s.ask.is_none()
+            && !s.has_offer()
             && !waiting
             && (notes_blocked.is_none() || !s.ai_on)
     };
@@ -1133,6 +1161,9 @@ pub fn draw(
         draw_options(p, pal, s, &mut hits, hover);
     }
     mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, r.inset(6.0));
+    for input in &mut *s.field_inputs {
+        input.draw_menu(p, pal, r.inset(6.0));
+    }
 
     s.hits = hits;
     s.caret_on = caret_on;
@@ -1187,8 +1218,8 @@ fn draw_parts_controls(
         &s.parts.picker,
         Look {
             hovered: s.hover == Some(Hit::PartsSource),
+            focused: s.parts.key_focus && s.focus == task_ui::Focus::TakeFrom,
             disabled: s.busy(),
-            ..Look::default()
         },
     );
     hits.push((Hit::PartsSource, field));
@@ -1198,6 +1229,9 @@ fn draw_parts_controls(
         _ => None,
     };
     let selected = Some(usize::from(!s.parts.take));
+    if s.parts.key_focus && s.focus == task_ui::Focus::SourceMode && !s.busy() {
+        mdshared_ui::focus::draw_ring(p, pal, modes, 6.0);
+    }
     let rects = draw_segments(p, pal, modes, &SOURCE_MODES, selected, hover);
     hits.extend(
         [true, false]
@@ -1709,6 +1743,68 @@ mod flow_tests {
     #[test]
     fn the_narrow_task_switch_leaves_all_the_file_choices_whole() {
         assert_task_switch_widths(520, ["Write up", "File", "Cut", "Edit", "File parts"]);
+    }
+
+    #[test]
+    fn all_task_segments_and_parts_source_modes_fit_at_520_px() {
+        let mut bm = Bitmap::new(1, 1);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+        for task in TaskKind::ALL {
+            let mut s = screen(task);
+            draw_at(&mut s, 520, 600);
+            let rect = task_ui::card(520.0, 600.0).inset(PAD);
+            for kind in TaskKind::ALL {
+                let r = at(&s, Hit::Kind(kind)).unwrap();
+                assert!(r.x >= rect.x && r.right() <= rect.right());
+                assert!(r.w >= switch_width(&mut p, &[kind.narrow_label()]) - 0.01);
+            }
+            if task == TaskKind::Parts {
+                let picker = at(&s, Hit::PartsSource).unwrap();
+                let first = at(&s, Hit::PartsTake(true)).unwrap();
+                let last = at(&s, Hit::PartsTake(false)).unwrap();
+                assert!(picker.right() < first.x && last.right() <= rect.right() + 0.01);
+                assert!(first.w >= switch_width(&mut p, &[SOURCE_MODES[0]]) - 0.01);
+                assert!(last.w >= switch_width(&mut p, &[SOURCE_MODES[1]]) - 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn asking_draws_an_enabled_stop_and_changes_progress_pixels() {
+        let pal = &mdshared_ui::theme::LIGHT;
+        for task in [TaskKind::File, TaskKind::Rewrite, TaskKind::Parts] {
+            let mut s = screen(task);
+            s.ai_on = true;
+            s.asking = Some(task_ui::Asking {
+                task,
+                request: 1,
+                what: "Asking the model…".into(),
+                chars: 0,
+                index: 0,
+                prompt: String::new(),
+                batch: Vec::new(),
+            });
+            let before = draw_at(&mut s, 520, 600);
+            let button = at(&s, Hit::Primary).unwrap();
+            let field = at(&s, Hit::Field).unwrap();
+            s.asking.as_mut().unwrap().chars = 1240;
+            let after = draw_at(&mut s, 520, 600);
+            let mut expected = Bitmap::new(520, 600);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut expected, &mut gfx, 1.0);
+            draw_dialog_card(&mut p, pal, task_ui::card(520.0, 600.0));
+            assert_eq!(button.w, dialog_button_w(&mut p, "Stop"));
+            draw_dialog_button(&mut p, pal, button, "Stop", true, false, false);
+            assert!(
+                same_pixels_in(&after, &expected, button),
+                "{task:?} shows Stop"
+            );
+            assert!(
+                !same_pixels_in(&before, &after, field),
+                "{task:?} shows streamed progress"
+            );
+        }
     }
 
     fn assert_task_switch_widths(w: u32, labels: [&str; 5]) {

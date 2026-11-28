@@ -81,7 +81,8 @@ Rewritten, not appended to. Last rewritten 2026-11-28, with the File its parts t
 
 - **File its parts** (`f/parts-window`, toolkit `7cc27f6`): the fifth task gathers the source and
   destinations, previews and sends one bounded request, and keeps the checked answer in the
-  window. The review card and writes are separate phases, not part of this branch's hand-off.
+  window. The one-note offer, source controls by keyboard, and Stop for File them and Edit each
+  are wired. The review card and writes are separate phases, not part of this branch's hand-off.
 - **M1, M2 and D** (D-100): the owner said yes; not started. D waits for R2.
 
 ## Next

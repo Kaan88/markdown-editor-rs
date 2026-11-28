@@ -9,9 +9,9 @@
 
 use mdedit_core::ai::PromptKind;
 use mdedit_core::split::answer;
-use mdshared_ui::gfx::Rect;
+use mdshared_ui::gfx::{Face, Rect};
 use mdshared_ui::scroll::scrollbar;
-use mdshared_ui::textfield::TextField;
+use mdshared_ui::textfield::{EditLabels, FieldArea, FieldHit, FieldInput, TextField};
 use std::path::{Path, PathBuf};
 
 #[path = "task_parts.rs"]
@@ -786,6 +786,7 @@ pub struct TaskScreen {
     pub dest: DestChoice,
     pub list: ListState,
     pub instruction: TextField,
+    pub field_inputs: Box<[FieldInput; 3]>,
     /// The name of a new group being typed.
     pub new_group: Option<TextField>,
     /// The field the keyboard is in.
@@ -857,6 +858,8 @@ pub struct TaskScreen {
     /// Esc has said once that closing drops what the window holds; the next Esc closes. Any
     /// other key or click takes the warning back.
     pub esc_warned: bool,
+    /// A second click on the same task drops the plan, the first only warns.
+    pub switch_warned: Option<TaskKind>,
     /// The read-only tab "Show what is sent" opened, while the window waits behind it: closing
     /// that tab brings the window back.
     pub sent_tab: Option<u64>,
@@ -905,6 +908,9 @@ impl TaskScreen {
             dest,
             list: ListState::default(),
             instruction: TextField::new(),
+            field_inputs: Box::new(std::array::from_fn(|_| {
+                FieldInput::new().labels(EditLabels::ENGLISH)
+            })),
             new_group: None,
             focus: Focus::Instruction,
             section: TextField::new(),
@@ -944,6 +950,7 @@ impl TaskScreen {
             whole_note: false,
             close_warned: false,
             esc_warned: false,
+            switch_warned: None,
             sent_tab: None,
             notice: None,
             reading: None,
@@ -962,11 +969,35 @@ impl TaskScreen {
     /// The bar's line for the question: the question, and a read that goes on beside it while
     /// the question still stands (D-250).
     pub fn ask_line(&self) -> Option<String> {
-        let ask = self.ask.as_ref()?;
+        let ask = self.ask.clone().or_else(|| {
+            self.parts.peers.as_ref().map(|offer| {
+                format!(
+                    "Add the other {} of {} to file into?",
+                    parts_state::note_count(offer.paths.len()),
+                    offer.group,
+                )
+            })
+        })?;
         Some(match self.reading_line() {
             Some(reading) => format!("{ask} {reading}"),
-            None => ask.clone(),
+            None => ask,
         })
+    }
+
+    pub fn has_offer(&self) -> bool {
+        self.ask.is_some() || self.parts.peers.is_some()
+    }
+
+    pub fn has_plan(&self) -> bool {
+        match self.task {
+            TaskKind::File => self.planned,
+            TaskKind::Notes => self
+                .notes_run
+                .as_ref()
+                .is_some_and(|r| r.arranged.is_some()),
+            TaskKind::Parts => self.parts.ready.is_some(),
+            _ => false,
+        }
     }
 
     /// An earlier "Stopped…" is taken away by a later add that stopped nowhere (D-248).
@@ -1028,10 +1059,15 @@ impl TaskScreen {
     /// Takes back what the window said, Esc's warning and the kept plan's with it: the next
     /// Esc or Cancel warns again before it closes.
     pub fn take_back_notice(&mut self) {
-        if self.notice.is_some() || self.esc_warned || self.close_warned {
+        if self.notice.is_some()
+            || self.esc_warned
+            || self.close_warned
+            || self.switch_warned.is_some()
+        {
             self.notice = None;
             self.esc_warned = false;
             self.close_warned = false;
+            self.switch_warned = None;
             self.tick += 1;
         }
     }
@@ -1042,7 +1078,47 @@ impl TaskScreen {
             Focus::Instruction => Some(self.instruction.text()),
             Focus::Section => Some(self.section.text()),
             Focus::NewGroup => self.new_group.as_ref().map(|f| f.text()),
-            Focus::None => None,
+            Focus::None | Focus::TakeFrom | Focus::SourceMode => None,
+        }
+    }
+
+    pub fn field_area(&self, focus: Focus) -> Option<FieldArea> {
+        let (hit, pad, size) = match focus {
+            Focus::Instruction => (Hit::Field, 12.0, 13.5),
+            Focus::Section => (Hit::Section, 10.0, 12.5),
+            Focus::NewGroup => (Hit::NewGroupField, 10.0, 13.0),
+            _ => return None,
+        };
+        let (_, r) = self.hits.iter().find(|(h, _)| *h == hit)?;
+        Some(FieldArea::new(
+            *r,
+            FieldHit {
+                area: Rect::new(r.x + pad, r.y, (r.w - 2.0 * pad).max(0.0), r.h),
+                face: Face::Ui,
+                size,
+                scale: self.scale,
+            },
+        ))
+    }
+
+    pub fn field_mut(&mut self, focus: Focus) -> Option<(&mut FieldInput, &mut TextField)> {
+        let (i, field) = match focus {
+            Focus::Instruction => (0, &mut self.instruction),
+            Focus::Section => (1, &mut self.section),
+            Focus::NewGroup => (2, self.new_group.as_mut()?),
+            _ => return None,
+        };
+        Some((&mut self.field_inputs[i], field))
+    }
+
+    pub fn cancel_fields(&mut self) {
+        let mut changed = false;
+        for input in &mut *self.field_inputs {
+            changed |= input.is_dragging();
+            changed |= input.cancel();
+        }
+        if changed {
+            self.tick += 1;
         }
     }
 
@@ -1317,6 +1393,7 @@ impl TaskScreen {
             return;
         }
         self.task = task;
+        self.cancel_fields();
         for f in &mut self.files {
             if f.limited {
                 f.ticked = true;
@@ -1326,8 +1403,10 @@ impl TaskScreen {
         self.parts.picker.close();
         self.parts.picker.cancel();
         self.parts.ready = None;
-        if task == TaskKind::Parts {
-            self.new_group = None;
+        self.parts.peers = None;
+        self.parts.key_focus = false;
+        if let Some(run) = self.notes_run.as_mut() {
+            run.arranged = None;
         }
         self.planned = false;
         self.options_open = false;
@@ -1718,8 +1797,30 @@ pub enum Focus {
     Instruction,
     Section,
     NewGroup,
+    TakeFrom,
+    SourceMode,
     /// No field: Esc has left the one the keyboard was in.
     None,
+}
+
+impl Focus {
+    pub const TEXT: [Self; 3] = [Self::Instruction, Self::Section, Self::NewGroup];
+}
+
+impl Asking {
+    pub fn chars_back(&self) -> Option<String> {
+        (self.chars > 0).then(|| {
+            format!(
+                "{} {} back",
+                mdedit_core::import::group_digits(self.chars),
+                if self.chars == 1 {
+                    "character"
+                } else {
+                    "characters"
+                },
+            )
+        })
+    }
 }
 
 /// A line of the list: a group's heading or a file.

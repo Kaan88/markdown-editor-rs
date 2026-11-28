@@ -1086,6 +1086,7 @@ impl App {
         if let Some(s) = self.task.as_mut() {
             s.list.grab = None;
             s.pressed = None;
+            s.cancel_fields();
             if s.parts.picker.cancel() {
                 s.tick += 1;
             }
@@ -1218,6 +1219,11 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
+        if self.task_is_open() {
+            self.hide_tip();
+            self.task_field_other_press();
+            return;
+        }
         let (x, y) = self.ui.mouse;
         if self.ui.dialog.is_some()
             || self.ui.popup.is_some()

@@ -156,6 +156,7 @@ mod split_ai;
 #[cfg(test)]
 mod split_ai_tests;
 mod task;
+mod task_fields;
 #[cfg(test)]
 mod task_tests;
 #[cfg(test)]

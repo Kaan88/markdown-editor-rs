@@ -16,6 +16,15 @@ pub struct PartsState {
     pub pending: Option<Box<Pending>>,
     pub ready: Option<Box<Ready>>,
     pub source_lines: usize,
+    /// Where a one-file window was opened, until File its parts is first picked.
+    pub origin: Option<(PathBuf, Option<PathBuf>)>,
+    pub peers: Option<PeerOffer>,
+    pub key_focus: bool,
+}
+
+pub struct PeerOffer {
+    pub group: String,
+    pub paths: Vec<PathBuf>,
 }
 
 impl Default for PartsState {
@@ -26,6 +35,9 @@ impl Default for PartsState {
             pending: None,
             ready: None,
             source_lines: 0,
+            origin: None,
+            peers: None,
+            key_focus: false,
         }
     }
 }
@@ -226,7 +238,7 @@ impl TaskScreen {
     }
 
     pub fn parts_summary(&self) -> String {
-        if let Some(r) = &self.parts.ready {
+        if let Some(r) = self.parts.ready.as_ref().filter(|_| self.asking.is_none()) {
             let n = r.plan.parts().iter().filter(|p| p.note.is_some()).count();
             if n == 0 {
                 return format!(
