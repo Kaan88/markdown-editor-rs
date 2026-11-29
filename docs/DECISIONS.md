@@ -3154,3 +3154,150 @@ are a pair, whole files and pieces of a note; "Cut" keeps the AI task apart from
 its review. Nothing saved breaks, because no stored word moves.
 **Overturned by.** The owner, by looking at the shots.
 **From.** The owner, 2026-11-28; `docs/ai-organize-plan.md` section 2 and phase R.
+
+## D-292 · 2026-11-28 · File its parts is a fifth task, not a rewrite mode
+
+**Decision.** Issue #16 is answered by a fifth task, "File its parts": take from one note
+and file into existing ticked notes. Edit each keeps one file to a request (D-142); "Let it
+add to notes I already have" stays D-079's, for pictures. With the AI off the task is disabled
+as Edit each is (D-143); it makes no plan without a request. **Waiting for the owner's look
+at the shots.**
+**Why.** The owner said yes to the bounded task. A rewrite would let a model rewrite
+every note whole, and matching headings without a request would miss loose lines.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` 2, 3.10 and the owner's answers 1 and 2; issue #16.
+
+## D-293 · 2026-11-28 · The answer moves line ranges and may word one heading line
+
+**Decision.** An answer supplies `parts`: `from`, `to`, `note`, optional `under` and `heading`,
+`confidence` and `why`. The app alone moves whole source lines and determines a safe heading's
+level and position. The proposed words are at most 80 characters on one line, without controls,
+invisible marks or addresses, and Markdown-escaped. Matching folds case, punctuation, blanks and
+English and Turkish plurals; a matching existing heading is reused. Parts can share a proposed
+heading. Its own marked row starts ticked, takes F2 to rename, and unticking it keeps its parts
+at the fallback placement. One review link can untick all headings; there is no request switch.
+Proof limits the added bytes to source lines, those headings, and separator breaks. This extends
+D-030 as the split's title does. **Waiting for the owner's look at the shots.**
+**Why.** The owner asked for headings in the first cut. The words are visible and editable; no
+note body text is ever the model's.
+**Overturned by.** The owner, or new headings that prove wrong often enough to be noise.
+**From.** `docs/ai-organize-plan.md` 3.3–3.6 and answers 4, 9–11; D-030, D-089.
+
+## D-294 · 2026-11-28 · Whole source and destination outlines go in one request or none
+
+**Decision.** Send the instruction and numbered source lines, with the destination notes'
+numbers, names (not paths, D-141), and outlines. At the 200 KB cap fall back to headings only;
+if it still does not fit, refuse with both sizes, as the owner chose. No batching; D-080's
+request concurrency does not apply. **Waiting for the owner's look at the shots.**
+**Why.** Separate groups of destinations could claim the same lines. A two-stage design
+like D-151's waits for a real group over the cap.
+**Overturned by.** A real group that needs the two stages.
+**From.** `docs/ai-organize-plan.md` 3.2, 3.9 and answer 6; D-141, D-151.
+
+## D-295 · 2026-11-28 · A line leaves the source only after its note is filed
+
+**Decision.** Tick whole parts. Check the request's snapshots before starting; a file
+changed since it was read refuses the entire run (D-140). Write notes first, then remove
+only the parts whose note was written or already held them with verified bytes. The owner
+chose "Take the lines out" by default; "Leave it whole" never writes the source. A separate
+heading tick writes a heading only with a ticked part under it. The report names each
+participating file and puts Undo next to Close. **Waiting for the owner's look at the shots.**
+**Why.** A line may exist in one or both places, but no partial failure should leave it in neither.
+**Overturned by.** The owner preferring to leave the source whole by default.
+**From.** `docs/ai-organize-plan.md` 3.6–3.7, 4.6, A4 and answer 3.
+
+## D-296 · 2026-11-28 · Unsure and unplaced parts stay in the source
+
+**Decision.** Confidence under 0.6, missing confidence, or a reference to a line that is
+not a heading comes unticked. Lines not assigned to a sent note stay under STAYS IN.
+A duplicate cannot be added a second time: verified duplicate lines can only be taken
+out of the source. **Waiting for the owner's look at the shots.**
+**Why.** D-152: a wrong guess should cost a tick, not a wrong write.
+**Overturned by.** The owner, or evidence that the default ticks too much or too little.
+**From.** `docs/ai-organize-plan.md` 3.4; D-152.
+
+## D-297 · 2026-11-28 · One parts record; only undo the notes with the source safe
+
+**Decision.** A new shared `Kind::Parts` record holds the originals and digests in one
+4 MiB-capped file. Over cap refuses before all writes, where independent rewrites can
+continue in another record (D-167). To check that cap and make the run recoverable,
+save the source and every participating original up front. This is an exception to
+D-076: a crash before `save_parts_outcome` leaves originals of not-yet-written notes in
+the record. That is safe for undo, which recognizes original bytes and does not put them
+back. Saving the actual outcome drops failed notes and records the source's new digest
+before writing it. Undo restores the source first or verifies it still holds its own
+original; otherwise it restores no notes. A destination changed since is kept. Name the
+paths even outside the library (D-162); older builds recognize only a newer kind (D-134).
+**Waiting for the owner's look at the shots.**
+**Why.** Undoing the notes without the source could lose moved lines.
+**Overturned by.** The owner, or a record format with more room.
+**From.** `docs/ai-organize-plan.md` 3.7–3.8; D-076, D-134, D-162, D-167, D-230.
+
+## D-298 · 2026-11-28 · The filing contract is shared; its card stays in mdedit
+
+**Decision.** `mdshared_app::parts` owns the request, parsing, range checks, composer and
+proof, beside the existing split behavior. The editor wires the task, its `hunks_ui` card
+(D-081), writes, and toolkit record and undo. No dependency is added. The owner also
+approved the files switch on its own row at 520 px and Stop for the existing tasks in
+this work (B1); B2 and B4 follow, and task segment keyboard focus (B3) is separate.
+**Waiting for the owner's look at the shots.**
+**Why.** Rule 8: the contract needs the shared split's block scanner; the card needs
+the editor's comparison and input.
+**Overturned by.** The owner.
+**From.** `docs/ai-organize-plan.md` 6 and answers 7–8; D-081 and D-301.
+
+## D-300 — 2026-11-28 — Every AI task uses the window's tooltip
+
+**Decision.** A task segment's tip says what happens to the files, what is sent, and when
+review happens. With the AI off it says so instead. The task window uses the same
+`Tooltip` as the title row, with the same rest delay, instant neighbour and press
+suppression. Only these longer tips use the toolkit's wrapped bubble. Keyboard
+segment tips wait for the segment focus stops in B3; A2 adds focus only to the two
+source controls. **Waiting for the owner to look at the shots.**
+**Why.** The owner asked for tips with the names. One model means one set of dismissal
+rules; a long tip can be read without cutting off its privacy and review information.
+**Overturned by.** The owner after looking at the shots.
+**From.** `docs/ai-organize-plan.md` 3.11, question 13 and phase T2.
+
+## D-301 — 2026-11-28 — The parts card previews checked text and shares the rewrite change list
+
+**Decision.** Use toolkit `a8ee3b2` (PR #89) for File its parts' final contract on its integration
+branch. This replaces D-291's runtime pin on that branch only; the historical updater test pin
+stays. The card is mdedit's (D-298). Its part and heading ticks are on the list,
+never the comparison. Composer line numbers, not the text diff, mark the AI's words. Below
+900 px the file comparison has its own Back to parts link; Esc still parks the whole review.
+When nothing is ticked, the footer says so and omits Apply. **Waiting for the owner's look.**
+**Why.** A part can change two files, and adjacent parts can share a hunk. A heading asks
+separately whether to add words that are not the owner's. The narrow card has room for either
+list with its full controls, not both.
+**Overturned by.** The owner looking at the shots. The final API ties each source cut to a proved
+destination receipt, without changing the review's controls.
+**From.** `docs/ai-organize-plan.md` 3.6, 4.3, 6, 7 and 10 A6; the owner's phase-5 brief.
+
+## D-302 — 2026-11-29 — Field edit menus repaint by their own bounds
+
+**Decision.** Move `f/parts-run` to toolkit `1fe58d6`, replacing D-301's `a8ee3b2` on that
+branch. The command palette puts its query box's edit menu in the overlay bounds by
+`Palette::edit_menu_bounds`, instead of the whole window. While a heading is renamed on the
+parts card, typing, the caret and its edit menu repaint the card's body only, unless the menu
+last drawn reached past that body; then, and on entering or leaving a rename, the frame is
+whole.
+**Why.** A whole window drawn for each caret blink or menu row costs frames for nothing the
+eye sees. Tests compare every such frame with a full redraw at three sizes and two themes,
+including a menu that spills past the card's footer at 520×400.
+**Overturned by.** A stale pixel seen under a menu, or a toolkit menu that paints outside the
+bounds it reports.
+**From.** Toolkit roadmap L21 (PR #92), asked for by this work.
+
+## D-303 — 2026-11-29 — File its parts' footer line beside its buttons; toolkit `e7342ff`
+
+**Decision.** File its parts' footer line goes beside the buttons, as every task's does,
+whenever it fits there; only a longer one keeps the two rows that line had before. Move
+`f/parts-run` to toolkit `e7342ff`, which adds the Windows same-file check (#95), replacing
+D-302's `1fe58d6`.
+**Why.** The owner, looking at the window: "bottom text and buttons are misaligned". A short
+line such as "Choose the note to take from first." sat in the first row with the buttons
+below it. With #95, `start_parts` refuses a note hard-linked to the source on Windows too.
+**Overturned by.** The owner looking at the window again.
+**From.** The owner's look at the test build, 2026-11-29; toolkit PR #95.
+

@@ -35,6 +35,42 @@ fn files(a: &App) -> Vec<PathBuf> {
     s.files.iter().map(|f| f.path.clone()).collect()
 }
 
+#[test]
+fn parts_on_one_note_offers_its_group_without_adding_the_other_notes() {
+    use crate::keys::KeyName;
+    use crate::task_ui::Hit;
+
+    let (mut a, l) = lib("libai-parts-one");
+    let taxes = row(&a, "Taxes 2026");
+    pick(&mut a, LibAct::AiTask, taxes);
+    assert_eq!(a.task.as_ref().unwrap().task, TaskKind::Rewrite);
+    a.task_act(Hit::Kind(TaskKind::Parts));
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.parts.source(), Some(0));
+    assert_eq!(files(&a), std::slice::from_ref(&l.taxes));
+    let offer = s.parts.peers.as_ref().unwrap();
+    assert_eq!(offer.group, "Personal");
+    assert_eq!(offer.paths, std::slice::from_ref(&l.last));
+    a.task_key(Some(KeyName::Escape), None);
+    assert!(!a.task.as_ref().unwrap().has_offer());
+    assert_eq!(files(&a), std::slice::from_ref(&l.taxes));
+    a.task_close();
+
+    // The tab's context command defaults the source as well, and Enter answers the offer.
+    a.task_open_on_file(l.taxes.clone());
+    a.task_act(Hit::Kind(TaskKind::Parts));
+    assert!(a.task.as_ref().unwrap().has_offer());
+    a.task_key(Some(KeyName::Enter), None);
+    let until = Instant::now() + Duration::from_secs(5);
+    while files(&a).len() < 2 && Instant::now() < until {
+        a.task_add_take();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(files(&a), [l.taxes.clone(), l.last.clone()]);
+    assert_eq!(a.task.as_ref().unwrap().taking_part(), [1]);
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
 /// Each row's menu says how many notes it would take: a group and a section all the notes
 /// under them, subsections too, and still when folded; a section with none has it greyed.
 #[test]

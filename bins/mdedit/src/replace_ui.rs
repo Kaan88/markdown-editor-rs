@@ -474,6 +474,28 @@ impl Outcome {
     }
 
     /// The report of an undo of a plan's run.
+    pub fn parts_undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
+        let mut outcome = Self::undone(done, library);
+        if done.refusal.is_none() && done.failures.is_empty() {
+            outcome.title = if let Some(why) = &done.mark_error {
+                format!("The record could not be marked undone: {why}")
+            } else {
+                format!(
+                    "Undid the filing · {} put back",
+                    plural(done.restored.len(), "file", "files")
+                )
+            };
+        }
+        for row in &mut outcome.rows {
+            if let OutRow::Skipped { why, .. } = row
+                && why == "changed since, or its place is taken"
+            {
+                *why = "changed since; undo left any lines filed into this note in place".into();
+            }
+        }
+        outcome
+    }
+
     pub fn undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let root = library;
         let mut rows = Vec::new();

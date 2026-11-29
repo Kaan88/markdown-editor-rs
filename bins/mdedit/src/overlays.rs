@@ -1542,6 +1542,9 @@ pub fn draw_dialog(
                 let tx = row.x + 40.0;
                 let tw = (row.w - 52.0).max(0.0);
                 let first = match run.record.kind {
+                    mdedit_core::runs::Kind::Parts => {
+                        run.record.parts_sentence().unwrap_or_default()
+                    }
                     // "Move · the notes of Work into their folder · 5 files".
                     mdedit_core::runs::Kind::Move => mdedit_core::moves::headline(&run.record),
                     // A file rewritten in place (phase W): the files it wrote, and how many.
@@ -1696,15 +1699,19 @@ pub fn draw_dialog(
                 .as_ref()
                 .map(|(_, sentence, can)| (sentence.clone(), *can))
                 .unwrap_or_default();
-            c.p.paragraph(
-                Face::Ui,
-                13.5,
-                r.x + PAD,
-                r.y + PAD + 40.0,
-                r.w - 2.0 * PAD,
-                &body,
-                pal.text,
-            );
+            if runs.undo_parts {
+                draw_parts_undo_body(c, d, r, footer, &body);
+            } else {
+                c.p.paragraph(
+                    BODY_FACE,
+                    BODY_SIZE,
+                    r.x + PAD,
+                    r.y + BODY_TOP,
+                    r.w - 2.0 * PAD,
+                    &body,
+                    pal.text,
+                );
+            }
             let mut x = r.right() - PAD;
             let labels = run_undo_buttons(can);
             let count = if can { 2 } else { 1 };
@@ -1734,6 +1741,35 @@ pub fn draw_dialog(
             }
         }
     }
+}
+
+fn draw_parts_undo_body(c: &mut Ctx, d: &mut Dialog, card: Rect, footer: Rect, text: &str) {
+    use mdshared_ui::gfx::Wrap;
+    let y = card.y + BODY_TOP;
+    let area = Rect::new(
+        card.x + PAD,
+        y,
+        card.w - 2.0 * PAD,
+        (footer.y - y - 4.0).max(0.0),
+    );
+    d.list = Rect::new(area.x, area.y, card.right() - 8.0 - area.x, area.h);
+    d.view = area.h;
+    d.content =
+        c.p.paragraph_height_wrapped(BODY_FACE, BODY_SIZE, area.w, text, Wrap::Anywhere);
+    d.scroll = d.scroll.clamp(0.0, (d.content - d.view).max(0.0));
+    let old = c.p.clip(area);
+    c.p.paragraph_wrapped(
+        BODY_FACE,
+        BODY_SIZE,
+        area.x,
+        area.y - d.scroll,
+        area.w,
+        text,
+        c.pal.text,
+        Wrap::Anywhere,
+    );
+    c.p.restore(old);
+    dialog_scrollbar(c, d);
 }
 
 fn dialog_scrollbar(c: &mut Ctx, d: &Dialog) {

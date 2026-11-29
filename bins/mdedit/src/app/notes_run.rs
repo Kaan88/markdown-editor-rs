@@ -724,12 +724,11 @@ impl App {
         }
     }
 
-    /// Cancel or Esc on the window. A window that keeps a plan of Write notes says first that
+    /// Cancel or Esc on the window. A window that keeps a new-notes or parts plan says first that
     /// closing throws the plan away (the plan does not outlive its window); the second closes.
     pub(super) fn task_close_asked(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        let kept =
-            s.task == TaskKind::Notes && s.notes_run.as_ref().is_some_and(|r| r.arranged.is_some());
+        let kept = s.task != TaskKind::File && s.has_plan();
         if kept && !s.close_warned {
             s.close_warned = true;
             s.tick += 1;

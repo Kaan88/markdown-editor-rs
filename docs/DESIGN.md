@@ -46,6 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
+| File its parts: review, write, report and undo | 100 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -1477,9 +1478,10 @@ commands are enabled by whether a macro can play, as in the Macro menu.
 `pointer_release`, `secondary_press`, `key_with_menu`; D-291): the query box counts its own
 clicks (a word, then all of it), extends with Shift, scrolls its text on while a selection is held
 past an end (`text_deadline` and `tick_text`, in `App::timers`), and has the edit menu by a right
-press or Shift+F10. The toolkit gives no bounds for that menu, which can reach past the card, so
-while it is open the whole window is under the palette in the overlay bounds (pushed before the
-card's own, which the draw keeps last). A press the window lost (`App::end_held`, on
+press or Shift+F10. That menu can reach past the card, so `Palette::edit_menu_bounds` (D-302) is
+in the overlay bounds, before the card's own, which the draw keeps last. A menu is placed by the
+draw, so the frame that opens it adds its bounds after drawing and sends its pixels; from then on
+what it covers is redrawn when it changes or closes, and nothing else of the window. A press the window lost (`App::end_held`, on
 `Focused(false)`) is the palette's `cancel`: the row pressed is not chosen.
 
 ## 51. Compare two files in the window (2026-11-14)
@@ -3325,12 +3327,46 @@ that can file, split or **rewrite files in place** (D-074, D-076). The drawing i
 
 **The window** (`task_ui.rs` state and numbers, `task_draw.rs` drawing, `app/task.rs` the task
 window). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write them up |
-File them | Cut into notes | Edit each`, D-299), the 36 px instruction field, the saved prompts
+File them | Cut into notes | Edit each | File its parts`, D-299), the 36 px instruction field, the saved prompts
 of the chosen kind (96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
 headings, and a footer with "Show what is sent" and the primary button. A review of a file
 (R2's list) is drawn over it as the front panel; keys, pointer, wheel and right click reach the
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
 and in the full-window bounds, so every change paints.
+
+**File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
+dropdown, and the source gets its own marked row instead of a tick. The other ticked,
+eligible notes are numbered in list order, at most 200. THE SOURCE is remembered as
+`ai_parts_take`, on by default. The task and saved prompts use the key `parts`.
+Both the preview tab and the engine run use the shared request builder over fresh,
+bounded UTF-8 disk reads. Only the instruction, source lines, and the notes' outlines
+go; names, not paths, identify the notes. The shared cap falls back to headings only,
+then refuses with both sizes; editing the instruction or changing which notes are
+ticked brings back the setup's size estimate. One unreadable answer is retried with
+the fault named if that still fits. While a request is out, "Show what is sent" uses
+the text actually sent, including the retry, in the request card without parking the
+window. Esc closes the card first; a second Esc stops the request if it is still out.
+`parts_plan_ready` opens the review with the checked plan and its ordered snapshots.
+Back parks it; the task shows its counts only for the same source, destinations and
+instruction. THE SOURCE updates a reopened review without asking again. A different
+setup can ask again; an unreadable answer does not replace the parked card.
+Stopping or receiving an answer writes no document or run record.
+Opening on one note defaults to it when File its parts is picked. The group's other
+notes are offered, not read until added. Menus and fields take Enter and Esc before
+the offer (D-250). Tab and Shift+Tab include TAKE FROM and THE SOURCE only on this task;
+mouse choices return typing to the instruction. A narrow window stacks those controls to leave
+room for the selected name and gives the request summary the full width. A narrow File them gives
+THE FILES a whole row. While any
+request is out, the primary button and Cancel stop it and keep the setup. The
+instruction shows how many characters have come back. Switching tasks with a kept
+plan asks once before dropping it. Task fields use the toolkit's `FieldInput` for
+drag, edit menus and lost press handling.
+
+**Task tips.** The five segments' hits feed the title row's `Ui::tip` with a task key and
+the segment's rectangle. The wrapped 340 px bubble draws after the task card. The
+AI-off wording comes from the same table; keys, wheel, popups and press loss dismiss
+the tip. A move inside a shown segment does not rebuild or retime it. Segment
+keyboard focus is B3, outside the two source controls' Tab order.
 
 **The WHERE IT GOES row** (`task_ui::dest_row`, 2026-11-25, the owner's report of the folder
 drawn over the section field). The label's 100 px, the group's button (240 px) and, for File
@@ -3510,8 +3546,11 @@ clears it. A rewrite's review has Back (`task_review_back`); a split plan closed
 the file ticked. The last task closed is the pref `ai_task`. `card` grows from 880 × 704 to 1240 ×
 1000 with the window. On the plan face `rows` puts what no request took under `ListRow::NotSent`
 (`was_sent` reads the answered batches). `primary_blocked` turns the button off with its reason
-(no file, no group). "Show what is sent" goes beside Add… when the footer has under 140 px left
-of it; the tab it opens records `sent_tab`, and closing that tab brings the window back
+(no file, no group). File its parts' footer line (the source, the count and the size, or why it
+cannot start) sits beside the buttons, centred on them alone or above its note as every task's
+is; only a line too long for that room takes the footer's first row, with the buttons and the
+provider on the second (D-303). "Show what is sent" goes beside Add… when the footer has under
+140 px left of it; the tab it opens records `sent_tab`, and closing that tab brings the window back
 (`task_sent_tab_closed`). Tests: `app/task_tests.rs` (the hand-driven run's section) and
 `task_draw.rs` `flow_tests`, each watched fail with its fix reverted.
 
@@ -4352,3 +4391,95 @@ explicit absolute `MDV_ENGINE` path. There is no parent-directory or installed-v
 fallback. The shared renderer refuses network image paths before probing the filesystem,
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
+
+## 100. File its parts: review, write, report and undo
+
+`app/parts_review.rs` opens a boxed card over the task window, or on its own in
+`--task-demo parts-review`. The task passes the checked `mdshared_app::parts::Plan` and the exact
+source and destination snapshots used to parse it (paths, text, destination order, source option).
+The toolkit does not lend the originals back out. The same `PartsInput` that made the
+request becomes the review snapshots; no second set is made for the card. The review
+reads no files and makes no request.
+
+Part and heading rows have independent, stable IDs. Unticking a heading keeps its parts and
+shows their fallback placement. F2 (or Rename) edits only the words; the toolkit cleans them,
+may merge the row or retire it in favour of an existing heading, and tells the card if a name
+is not allowed. One `FieldInput` takes mouse and keyboard, IME, the edit menu and its deadline.
+IME follows the keyboard's modal order. Lost focus and scale changes let go of both the field
+and the list scrollbar. The edit menu
+draws last. While renaming, a frame of the card alone repaints its body and footer stripe and
+draws the menu again over them, when the menu last drawn lay wholly inside that body (or none
+was drawn); a menu that reached past it would lay its shadow on its own old pixels, so that
+frame is whole (D-302). `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
+the same geometry is used for painting and dragging. Under 900 logical px,
+the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
+the rows; **Back** or Esc returns to the task with its plan kept.
+
+On a tick the card recomposes and proves the affected note and any affected source preview.
+Snapshots past `parts::MAX_NOTES` were not kept by the parser and are not composed. The card
+keeps note counts and proof status, not copies of every proposed destination. A mouse tick
+that selects another note compares only its post-tick text. Only the selected file is compared
+with `Hunks`, and if its proposed bytes are unchanged the same `Hunks` is kept. The display-only
+`hunks_ui` view has no tick hits or instructions, and marks exactly the composer's one-based
+new-heading line numbers,
+even if a text comparison paired one with an identical old line. F7 and Shift+F7 move
+through this file's changes. A failed proof or a plan that writes nothing has no Apply hit.
+
+When only a settled review changes, `App::compose` retains the painted editor, dimming, shadow
+and title, and repaints the opaque body and footer controls. The full path is used on opening
+or closing, during rename, with frosted chrome, and when the window or another overlay also
+needs repainting.
+
+**Tick cost on Windows.** Release, Rust 1.99.1, `--task-demo parts-review-bench`, 1280×800,
+behind the other windows with scratch settings. The demo times Space on a 200,000-byte
+destination from the already-painted review. Eleven interleaved runs per build:
+
+| Measurement | `0813118`, median (range) | With the review fixes, median (range) |
+|---|---:|---:|
+| Update | 1.793 ms (1.649–2.701) | 1.732 ms (1.670–2.007) |
+| Through present | 5.023 ms (4.812–13.515) | 2.789 ms (2.676–3.164) |
+
+The earlier runs of `0813118` took 2.51–2.61 ms at the median to update and 7.11–7.72 ms
+through present. Use the interleaved pair for the comparison: the host load differed between
+sessions. This tick already recomposed just one note. The frame trace reports 655 damaged rows
+instead of 800, and median compose time fell from 2.38 to 0.71 ms. All eleven fixed-build samples
+fit the 8 ms keystroke budget, without deferring the preview.
+
+**The write** (`app/parts_write.rs`, organize plan 3.5 and 3.7). Apply checks the library,
+the request's file digests (including BOMs), and every matching open tab for unsaved text or
+encoding choices. It proves the proposed text and checks read-only attributes on files it
+would replace. Any refusal leaves the review and ticks in place, before a record exists.
+`runs::start_parts` checks distinct regular files and the serialized 4 MiB cap, then saves one
+`writing` record with the source and all participating originals, the instruction, and the
+sent counts for this answer and its retry. There is no second record and no file is deleted.
+
+Notes are proved again and written in card order through `moves::rewrite_note` (the toolkit's
+compare-before-replace helper). At pin `a8ee3b2`, each proved note edit has its own `PlacedParts`
+receipt. The card caches those receipts; the writer counts their ranges and keeps the receipt
+only after a checked write or byte-identical success. A destination that already held its lines
+counts only after the last disk check and only in **Take the lines out** mode; its bytes are not
+rewritten. A failed destination contributes no cut. The card names just that file and says why
+in this task's words. The composer trims blank lines at a newly exposed end of the source;
+the comparison and the write both use that text.
+The initial source digest is empty. The composer proves the actual source text, and
+`save_parts_outcome` seals its digest and drops the failed destinations before any source write.
+It refuses a stale record or a failed destination still holding the proposed replacement.
+A failed save leaves the source whole and the record untouched. If the source was
+left whole by choice, no source write is attempted; if its write fails, it loses no lines
+to the run. If marking the record `done` fails, the saved outcome is still usable for undo.
+An interruption before saving the outcome leaves some unwritten originals in the record;
+the toolkit recognizes original disk bytes and does not restore them. Clean tabs holding
+files actually replaced are reloaded explicitly, not left to the filesystem watcher.
+
+**Report and undo** (4.5 and 4.6). The card becomes a scrollable report, with a status and
+reason per participating note and the source, and a warning for a failed record update.
+**Undo this run…** opens the same question as **AI runs…**, whose row uses
+`Record::parts_sentence`. The question names the paths; long lists wrap and scroll. The toolkit
+prepares and performs the undo. The editor separately refuses unsaved tabs again at confirmation,
+because this kind's toolkit undo does not call the editor gate. The source must go back first
+or already be original; if it changed or is missing, no note goes back. A destination changed
+since is kept, and the result says undo left any lines filed into it. The question uses
+`restore_already_original` for files that already match, and names the gone or unreadable notes
+separately. Refused undo returns to the same report with the reason on it. Undo in AI runs never
+drops an unrelated parked review. The report shots exercise the writer and undo on local
+fixtures. Other run kinds keep their dialog and undo behavior.

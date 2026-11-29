@@ -7,6 +7,7 @@
 # Needs a release build (cargo build --release -p mdedit). The large files are made under
 # target/data on the first run and never committed. Every shot uses --no-session, so the user's
 # session is neither read nor written. isolated.sh gives each shot its own scratch environment.
+# Set SHOTS_PARTS_ONLY=1 to draw just the filing review, reports and run dialogs.
 
 set -euo pipefail
 
@@ -22,6 +23,43 @@ mkdir -p "$out" "$data"
 
 py=python
 command -v "$py" >/dev/null 2>&1 || py=python3
+
+shot() {
+    local name="$1"
+    shift
+    # The scale is pinned, so the system's display scale cannot change the pictures; a shot
+    # that asks for its own --scale comes later on the line and wins.
+    bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
+}
+
+parts_review_shots() {
+    local th name size suffix
+    for th in light dark; do
+        for name in parts-review parts-review-source parts-review-nothing parts-review-heading-off \
+            parts-review-rename parts-review-rename-menu parts-review-headings; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
+        shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
+        shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        for size in 1280x800 520x600; do
+            suffix=""
+            if [ "$size" = "520x600" ]; then suffix="-520"; fi
+            for name in parts-review-changed parts-report parts-report-failed parts-report-none \
+                parts-report-record-failed parts-undone parts-undo-refused; do
+                shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
+            done
+            for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
+                shot "$name$suffix-$th" "--$th" --size "$size" --dialog "$name"
+            done
+        done
+    done
+}
+
+if [ "${SHOTS_PARTS_ONLY:-0}" = 1 ]; then
+    parts_review_shots
+    exit
+fi
 
 # Large inputs, made once.
 if [ ! -f "$data/100mb.txt" ]; then
@@ -42,14 +80,7 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("\n".join(lines[:50
 EOF
 fi
 
-shot() {
-    local name="$1"
-    shift
-    # The scale is pinned, so the system's display scale cannot change the pictures; a shot
-    # that asks for its own --scale comes later on the line and wins.
-    bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
-}
-
+parts_review_shots
 shot rs-light --light "$fx/sample.rs"
 shot files-keyboard-focus-light --light --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
 shot files-keyboard-focus-dark --dark --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
@@ -375,6 +406,23 @@ for t in "" "-dark"; do
     shot "task-files-unreadable$t" $th --size 1280x800 --task-demo files-unreadable
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
+    for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
+        parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
+        parts-keep parts-stale parts-unblocked parts-sent-retry; do
+        shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
+        shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
+    done
+    # Hover inside each segment of the switch, including its narrow strip. The shot clock
+    # advances the real tooltip's rest delay, just as it does for the status strip.
+    tip_names=(write file cut edit parts)
+    tip_wide=(270 367 462 555 655)
+    tip_narrow=(68 131 177 224 286)
+    for i in "${!tip_names[@]}"; do
+        shot "task-tip-${tip_names[i]}$t" "$th" --size 1280x800 --task-demo parts --hover "${tip_wide[i]},134"
+        shot "task-tip-${tip_names[i]}-520$t" "$th" --size 520x600 --task-demo parts --hover "${tip_narrow[i]},102"
+    done
+    shot "task-tip-off$t" "$th" --size 1280x800 --task-demo parts-off --hover "${tip_wide[3]},134"
+    shot "task-tip-off-520$t" "$th" --size 520x600 --task-demo parts-off --hover "${tip_narrow[3]},102"
 done
 # Write notes (pictures plan, phase V3): the window with a thumbnail and what each picture is
 # sent as, its Options, while the pictures are looked at, a failed look, a model that reads no

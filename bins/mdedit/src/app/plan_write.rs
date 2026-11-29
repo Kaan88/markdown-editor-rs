@@ -679,6 +679,7 @@ impl App {
         (self.ui.runs.list, self.ui.runs.unread) = (list, unread);
         self.ui.runs.sel = 0;
         self.ui.runs.undo = None;
+        self.ui.runs.undo_parts = false;
         self.open_dialog(DialogKind::Runs);
         self.redraw();
     }
@@ -845,7 +846,56 @@ impl App {
         self.ui.runs.list.insert(1, links);
         self.ui.runs.sel = 0;
         self.ui.runs.unread = Vec::new();
+        self.ui.runs.undo_parts = false;
         match which {
+            Some(
+                ShotDialog::RunsParts | ShotDialog::RunUndoParts | ShotDialog::RunUndoPartsKept,
+            ) => {
+                let src = PathBuf::from("D:/Notes/Recipes/uncategorized.md");
+                let mut run = make(&now.1, now.0, State::Done, "Recipes", 2, false);
+                run.record.kind = runs::Kind::Parts;
+                run.record.source.path = src.clone();
+                for (note, name) in run.record.notes.iter_mut().zip(["pasta.md", "bread.md"]) {
+                    note.path = PathBuf::from(format!("D:/Notes/Recipes/{name}"));
+                    note.ranges.push((40, 42));
+                }
+                if which == Some(ShotDialog::RunsParts) {
+                    let mut rewrite = make(&now.1, now.0, State::Done, "Recipes", 0, false);
+                    rewrite.record.kind = runs::Kind::Rewrite;
+                    rewrite.record.source.path = PathBuf::from("D:/Notes/Recipes/pasta.md");
+                    rewrite.record.originals.push(runs::Original {
+                        path: rewrite.record.source.path.clone(),
+                        sha256: String::new(),
+                        written: String::new(),
+                        len: 0,
+                        bom: false,
+                        text: String::new(),
+                    });
+                    self.ui.runs.list = vec![run, rewrite];
+                    self.open_dialog(DialogKind::Runs);
+                } else {
+                    let plan = if which == Some(ShotDialog::RunUndoPartsKept) {
+                        runs::UndoPlan {
+                            refusal: Some("uncategorized.md was changed since this run, so nothing is put back: the notes would lose the lines it gave them.".into()),
+                            ..Default::default()
+                        }
+                    } else {
+                        runs::UndoPlan {
+                            restore: std::iter::once(src)
+                                .chain(run.record.notes.iter().map(|n| n.path.clone()))
+                                .collect(),
+                            ..Default::default()
+                        }
+                    };
+                    self.ui.runs.undo = Some((
+                        run.path,
+                        parts_undo_sentence(&run.record, &plan),
+                        plan.acts(),
+                    ));
+                    self.ui.runs.undo_parts = true;
+                    self.open_dialog(DialogKind::RunUndo);
+                }
+            }
             Some(ShotDialog::RunsNewer) => {
                 // One run of this version, so that the files after it are in the window.
                 self.ui.runs.list.truncate(1);
@@ -1012,21 +1062,37 @@ impl App {
             return;
         };
         self.ui.runs.bin = false;
+        self.ui.runs.undo_parts = record.kind == runs::Kind::Parts;
         // A move is undone by its own machine (`moves::undo`), under the same gate.
         if record.kind == runs::Kind::Move {
             return self.move_undo_ask(path, &record, &library);
         }
-        let plan = runs::prepare(&record, &library);
-        if let Some(why) = &plan.refusal {
+        let parts = record.kind == runs::Kind::Parts;
+        let plan = if parts {
+            self.parts_undo_plan(&record, &library)
+        } else {
+            runs::prepare(&record, &library)
+        };
+        if !parts && let Some(why) = &plan.refusal {
             self.docs.set_toast(why);
         }
-        let sentence = self.undo_sentence(&plan, &record.group_name());
-        self.ui.runs.undo = Some((path, sentence, plan.refusal.is_none()));
+        let sentence = if parts {
+            parts_undo_sentence(&record, &plan)
+        } else {
+            self.undo_sentence(&plan, &record.group_name())
+        };
+        let can = if parts {
+            plan.acts()
+        } else {
+            plan.refusal.is_none()
+        };
+        self.ui.runs.undo = Some((path, sentence, can));
         // A run that put its original in the Recycle Bin waits for it to be back: the question
         // offers to open the bin, where the system can (5.4).
         self.ui.runs.bin =
             record.source.recycled && plan.refusal.is_some() && self.recycle.can_open();
         self.open_dialog(DialogKind::RunUndo);
+        self.redraw();
     }
 
     /// The undo question's sentence: what goes and what stays, and where the files go when the
@@ -1053,15 +1119,54 @@ impl App {
     }
 
     /// The question's answer: undo the run whose record it holds.
-    pub(super) fn run_undo(&mut self, path: PathBuf) {
+    /// Returns whether the caller should reopen the runs list. Parts have their own visible
+    /// undo result instead of putting a modal list on top of it.
+    pub(super) fn run_undo(&mut self, path: PathBuf) -> bool {
         let Some(library) = self.library_dir() else {
-            return;
+            return true;
         };
         let Some(record) = runs::load(&path, &library) else {
-            return;
+            return true;
         };
         if record.kind == runs::Kind::Move {
-            return self.move_undo(path, &record, &library);
+            self.move_undo(path, &record, &library);
+            return true;
+        }
+        if record.kind == runs::Kind::Parts {
+            let plan = self.parts_undo_plan(&record, &library);
+            let undone = if let Some(why) = plan.refusal {
+                runs::UndoReport {
+                    refusal: Some(why),
+                    ..Default::default()
+                }
+            } else {
+                let mut gate = PlanGate {
+                    app: self,
+                    library: library.clone(),
+                };
+                runs::undo(&path, &record, &library, &mut gate)
+            };
+            self.ui.dialog = None;
+            self.ui.runs.undo = None;
+            self.ui.runs.undo_parts = false;
+            self.ui.runs.bin = false;
+            if let Some(card) = self.parts_review.as_mut()
+                && let Some(report) = card.report.as_mut()
+                && same_path(&report.run, &path)
+            {
+                if let Some(why) = &undone.refusal {
+                    report.undo_refusal = Some(why.clone());
+                    card.layout_key = None;
+                    card.list.set_offset((0., 0.));
+                    card.tick = card.tick.wrapping_add(1);
+                } else {
+                    self.parts_drop_review();
+                }
+            }
+            self.parts_refresh_tabs(&undone.restored);
+            self.show_outcome(Outcome::parts_undone(&undone, &library));
+            self.redraw();
+            return false;
         }
         // Undo's removals go to the Recycle Bin where the drive has one (4.5, rule 3; D-071). The
         // bin is taken out of the window for the length of the undo, since the gate holds it.
@@ -1102,6 +1207,22 @@ impl App {
         // out says so there, with the reason, and stays undone-able.
         self.show_outcome(Outcome::undone(&report, &library));
         self.redraw();
+        true
+    }
+
+    fn parts_undo_plan(&self, record: &runs::Record, library: &Path) -> runs::UndoPlan {
+        let mut plan = runs::prepare(record, library);
+        // At this pin the toolkit's parts undo does not call the gate for replacements.
+        // Refuse before asking and again before executing; do not let a later tab save undo.
+        if plan.refusal.is_none()
+            && let Some(why) = record
+                .originals
+                .iter()
+                .find_map(|original| self.parts_file_free(&original.path).err())
+        {
+            plan.refusal = Some(format!("{why} Nothing was put back."));
+        }
+        plan
     }
 
     /// "Show the notes" in "AI runs…": the first note of the run, in a tab, and the pane on it.
@@ -1115,14 +1236,25 @@ impl App {
         if record.kind == runs::Kind::Move {
             return self.move_show(&record);
         }
-        if record.kind == runs::Kind::Rewrite {
+        if matches!(record.kind, runs::Kind::Rewrite | runs::Kind::Parts) {
             // A rewrite has no notes: its record names the files it wrote, and the first that is
-            // still there opens in a tab.
-            let Some(first) = record.originals.iter().find(|o| o.path.is_file()) else {
+            // still there opens in a tab. For parts prefer one of the recipient notes.
+            let first = if record.kind == runs::Kind::Parts {
+                record.notes.iter().map(|n| &n.path).find(|p| p.is_file())
+            } else {
+                None
+            };
+            let Some(first) = first.or_else(|| {
+                record
+                    .originals
+                    .iter()
+                    .map(|o| &o.path)
+                    .find(|p| p.is_file())
+            }) else {
                 self.docs.set_toast("None of that run's files is there.");
                 return;
             };
-            let path = first.path.clone();
+            let path = first.clone();
             self.ui.dialog = None;
             self.open(&path);
             self.redraw();
@@ -1148,4 +1280,94 @@ impl App {
             .follow(RowId::Note(key_of(&file, &sections), path));
         self.redraw();
     }
+}
+
+fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
+    if let Some(why) = &plan.refusal {
+        return why.clone();
+    }
+    let paths = |files: &[PathBuf]| {
+        files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut words = Vec::new();
+    if !plan.restore.is_empty() {
+        words.push(format!(
+            "Puts back the originals of: {}.",
+            paths(&plan.restore)
+        ));
+    } else {
+        words.push("Nothing needs putting back.".into());
+    }
+    let source_original = plan.restore_already_original > 0
+        && !plan
+            .restore
+            .iter()
+            .any(|path| same_path(path, &record.source.path));
+    if source_original {
+        words.push(format!(
+            "{} still holds its original text.",
+            record.source.path.display()
+        ));
+    }
+    match plan
+        .restore_already_original
+        .saturating_sub(usize::from(source_original))
+    {
+        0 => {}
+        1 => words.push("1 other file already holds its original text.".into()),
+        n => words.push(format!("{n} other files already hold their original text.")),
+    }
+    if plan.restore_gone > 0 {
+        // The toolkit counts unreadable originals without returning paths. Among
+        // destinations it did not classify by path, only originals and gone files remain.
+        let gone: Vec<_> = record
+            .originals
+            .iter()
+            .skip(1)
+            .filter(|o| {
+                !plan
+                    .restore
+                    .iter()
+                    .chain(&plan.restore_kept)
+                    .chain(&plan.notes_kept)
+                    .any(|path| same_path(path, &o.path))
+            })
+            .filter(|o| {
+                !std::fs::symlink_metadata(&o.path).is_ok_and(|m| m.is_file())
+                    || !usize::try_from(o.len)
+                        .ok()
+                        .and_then(|len| mdshared_app::files::read_stable(&o.path, len).ok())
+                        .is_some_and(|loaded| {
+                            mdshared_app::update::sha256_hex(&loaded.bytes)
+                                .eq_ignore_ascii_case(&o.sha256)
+                        })
+            })
+            .map(|o| o.path.clone())
+            .collect();
+        if gone.len() == plan.restore_gone {
+            words.push(format!("Gone or unreadable: {}.", paths(&gone)));
+        } else {
+            words.push(format!(
+                "{} gone or unreadable; check the files again.",
+                crate::import_ui::count(plan.restore_gone, "file is", "files are")
+            ));
+        }
+    }
+    if !plan.restore_kept.is_empty() {
+        words.push(format!(
+            "Changed since, kept with any lines filed into them: {}.",
+            paths(&plan.restore_kept)
+        ));
+    }
+    if !plan.notes_kept.is_empty() {
+        words.push(format!(
+            "Kept because the saved originals could not be read: {}.",
+            paths(&plan.notes_kept)
+        ));
+    }
+    words.join("\n")
 }

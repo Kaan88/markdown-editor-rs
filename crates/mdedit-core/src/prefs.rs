@@ -138,6 +138,8 @@ pub struct Prefs {
     pub ai_pictures_told: bool,
     /// The task the AI task window was on when it last closed ([`AiTask`]).
     pub ai_task: AiTask,
+    /// File its parts: remove the lines that reached their notes.
+    pub ai_parts_take: bool,
     /// The task window's limits (D-203), in their ranges by [`Prefs::clamp`].
     pub ai_task_batch: usize,
     pub ai_rewrite_files: usize,
@@ -313,10 +315,17 @@ pub enum AiTask {
     File,
     Split,
     Rewrite,
+    Parts,
 }
 
 impl AiTask {
-    pub const ALL: [AiTask; 4] = [AiTask::Notes, AiTask::File, AiTask::Split, AiTask::Rewrite];
+    pub const ALL: [AiTask; 5] = [
+        AiTask::Notes,
+        AiTask::File,
+        AiTask::Split,
+        AiTask::Rewrite,
+        AiTask::Parts,
+    ];
 
     /// The value in the settings file.
     pub fn key(self) -> &'static str {
@@ -325,6 +334,7 @@ impl AiTask {
             AiTask::File => "file",
             AiTask::Split => "split",
             AiTask::Rewrite => "rewrite",
+            AiTask::Parts => "parts",
         }
     }
 
@@ -478,6 +488,7 @@ impl Default for Prefs {
             ai_notes: NotesOptions::default(),
             ai_pictures_told: false,
             ai_task: AiTask::File,
+            ai_parts_take: true,
             ai_task_batch: AI_TASK_BATCH_DEFAULT,
             ai_rewrite_files: AI_REWRITE_FILES_DEFAULT,
             ai_rewrite_kb: AI_REWRITE_KB_DEFAULT,
@@ -679,6 +690,7 @@ impl Prefs {
                         p.ai_pictures_told = flag(value).unwrap_or(d.ai_pictures_told)
                     }
                     "ai_task" => p.ai_task = AiTask::parse(value).unwrap_or(d.ai_task),
+                    "ai_parts_take" => p.ai_parts_take = flag(value).unwrap_or(d.ai_parts_take),
                     "ai_task_batch" => {
                         p.ai_task_batch = number(value, AI_TASK_BATCH_MIN, AI_TASK_BATCH_MAX)
                             .unwrap_or(d.ai_task_batch)
@@ -808,6 +820,7 @@ impl Prefs {
         w.line("ai_notes", &p.ai_notes.key());
         w.line("ai_pictures_told", b(p.ai_pictures_told));
         w.line("ai_task", p.ai_task.key());
+        w.line("ai_parts_take", if p.ai_parts_take { "on" } else { "off" });
         w.line("ai_task_batch", &p.ai_task_batch.to_string());
         w.line("ai_rewrite_files", &p.ai_rewrite_files.to_string());
         w.line("ai_rewrite_kb", &p.ai_rewrite_kb.to_string());
@@ -1354,6 +1367,7 @@ preview_mode= MDVIEW
             },
             ai_pictures_told: true,
             ai_task: AiTask::Split,
+            ai_parts_take: false,
             ai_task_batch: 12,
             ai_rewrite_files: 7,
             ai_rewrite_kb: 640,
@@ -1405,7 +1419,13 @@ preview_mode= MDVIEW
             ..Prefs::default()
         };
         let t = wild.serialize();
-        assert_eq!(t.lines().count(), 62);
+        assert_eq!(t.lines().count(), 63);
+        assert_eq!(
+            t.lines()
+                .filter(|line| line.starts_with("ai_parts_take="))
+                .collect::<Vec<_>>(),
+            ["ai_parts_take=on"]
+        );
         assert_eq!(Prefs::parse(&t).ai_url(), "");
         assert_eq!(
             Prefs::parse("ai_preset=nope\nai_connection=x\n").ai_preset,

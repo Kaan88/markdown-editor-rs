@@ -44,6 +44,16 @@ while IFS= read -r line; do
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"I would rather not."}';;
     *'"op":"run"'*SPLITSLOW*)
       ;;
+    *'"op":"run"'*PARTSSLOW*'File parts of the source'*)
+      printf '%s%s%s\n' '{"ev":"delta","id":' "$id" ',"chars":1240}';;
+    *'"op":"run"'*PARTSBAD*'File parts of the source'*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1}"}';;
+    *'"op":"run"'*PARTSRETRY*'Your last answer could not be read'*'File parts of the source'*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"parts\":[{\"from\":3,\"to\":3,\"note\":0,\"confidence\":0.9}]}"}';;
+    *'"op":"run"'*PARTSRETRY*'File parts of the source'*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1}"}';;
+    *'"op":"run"'*'File parts of the source'*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"parts\":[{\"from\":3,\"to\":3,\"note\":0,\"confidence\":0.9}]}"}';;
     *'"op":"run"'*'Sort these files into sections'*IMPORTJUNKSCHEME*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"I would rather not."}';;
     *'"op":"run"'*'Sort these files into sections'*FAILPLEASE*)

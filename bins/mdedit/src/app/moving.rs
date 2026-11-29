@@ -277,6 +277,7 @@ impl App {
             self.docs.set_toast(why);
         }
         self.ui.runs.undo = Some((path, plan.sentence(), plan.acts()));
+        self.ui.runs.undo_parts = false;
         self.open_dialog(DialogKind::RunUndo);
     }
 

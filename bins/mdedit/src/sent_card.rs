@@ -8,7 +8,7 @@
 //! it, `app/sent_card.rs` takes its events. A picture's figures are read from the window's
 //! files each time the card is drawn, so one measured while the card is open shows at once.
 
-use crate::task_ui::{FileEntry, TaskScreen};
+use crate::task_ui::{FileEntry, TaskKind, TaskScreen};
 use mdedit_core::notes_ai;
 use mdshared_ui::gfx::Rect;
 use std::collections::HashMap;
@@ -73,6 +73,8 @@ pub struct SentCard {
     pub tab: usize,
     /// The AI is off: nothing is sent, and the card says so.
     pub off: bool,
+    /// A Parts request opened in place, without parking the task window while it runs.
+    pub in_flight: bool,
     /// The connection and the model, as the window's footer names them.
     pub via: String,
     /// The window's footer line: what goes in how many requests.
@@ -103,8 +105,7 @@ pub struct SentCard {
 }
 
 impl SentCard {
-    /// The card for the window as it is now: Write notes' requests, as "Open the text in a tab"
-    /// writes them (`notes_task::request_text`).
+    /// Write notes' requests as "Open the text in a tab" writes them, or the Parts request out now.
     /// `headings` are the group's sections, as the arrange request sends them.
     pub fn of(s: &TaskScreen, headings: &[String]) -> SentCard {
         let mut card = SentCard {
@@ -113,7 +114,17 @@ impl SentCard {
             summary: s.summary(),
             ..SentCard::default()
         };
-        if s.ai_on {
+        if let Some(asking) = s.asking.as_ref().filter(|a| a.task == TaskKind::Parts) {
+            card.in_flight = true;
+            card.off = false;
+            card.tabs.push(SentTab {
+                label: "Sent request".into(),
+                pictures: Vec::new(),
+                system: mdshared_app::parts::SYSTEM,
+                prompt: asking.prompt.clone(),
+                arrange: false,
+            });
+        } else if s.ai_on {
             card.tabs = tabs(s, s.instruction.text().trim(), headings);
         }
         card.show(0);

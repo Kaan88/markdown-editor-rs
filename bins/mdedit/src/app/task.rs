@@ -17,10 +17,26 @@ use crate::task_ui::{
 use mdedit_core::ai::{self as core_ai, Connection};
 use mdedit_core::import;
 use mdedit_core::runs::{self, Sent};
+use mdshared_app::parts;
+use mdshared_ui::dropdown::{Dropdown, Outcome as DropOutcome};
 use serde_json::json;
 use std::collections::HashSet;
+use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
 
 impl App {
+    fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
+        use core_ai::PromptKind;
+        match task.prompt_kind() {
+            PromptKind::Notes => &self.docs.ai_notes_prompts,
+            PromptKind::File => &self.docs.ai_file_prompts,
+            PromptKind::Split => &self.docs.ai_split_prompts,
+            PromptKind::Rewrite => &self.docs.ai_prompts,
+            PromptKind::Parts => &self.docs.ai_parts_prompts,
+            PromptKind::Other => return Vec::new(),
+        }
+        .clone()
+    }
+
     /// Whether the task window is open and in front. Settings opened from it ("Open AI
     /// settings") hides it until Settings closes: the window keeps its state, but neither draws
     /// nor takes a key or a click meanwhile, so Settings is never drawn under it.
@@ -45,23 +61,20 @@ impl App {
     /// limits and the saved prompts are read again, a text file kept without its text read
     /// again if the largest rewrite changed, and the pictures measured if the AI is on now.
     pub(super) fn task_settings_closed(&mut self) {
-        let Some(before) = self.task.as_ref().map(|s| s.limits.rewrite_bytes) else {
+        let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
+        else {
             return;
         };
         self.ai_load_prompts();
         let on = self.ai_conn() != Connection::Off;
         let via = self.ai_via();
         let limits = task_ui::Limits::of(&self.docs.prefs);
+        let prompts = self.task_prompts(task);
         if let Some(s) = self.task.as_mut() {
             s.ai_on = on;
             s.via = via;
             s.blocked = None;
-            s.prompts = s.task.prompts_of(
-                &self.docs.ai_notes_prompts,
-                &self.docs.ai_file_prompts,
-                &self.docs.ai_split_prompts,
-                &self.docs.ai_prompts,
-            );
+            s.prompts = prompts;
             if s.prompt_sel.is_some_and(|k| k >= s.prompts.len()) {
                 s.prompt_sel = None;
             }
@@ -118,19 +131,15 @@ impl App {
         } else {
             DestChoice::Decide
         };
-        let prompts = match kind {
-            TaskKind::Notes => self.docs.ai_notes_prompts.clone(),
-            TaskKind::File => self.docs.ai_file_prompts.clone(),
-            TaskKind::Split => self.docs.ai_split_prompts.clone(),
-            TaskKind::Rewrite => self.docs.ai_prompts.clone(),
-        };
+        let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
         s.id = self.task_seq;
         s.ai_on = self.ai_conn() != Connection::Off;
         s.win = self.logical();
         s.scale = self.scale;
-        if matches!(s.dest, DestChoice::New(ref name) if name.is_empty()) {
+        if kind != TaskKind::Parts && matches!(s.dest, DestChoice::New(ref name) if name.is_empty())
+        {
             s.new_group = Some(mdshared_ui::textfield::TextField::new());
             s.focus = Focus::NewGroup;
         }
@@ -178,6 +187,7 @@ impl App {
     }
 
     fn task_finish_open(&mut self) {
+        self.hide_tip();
         self.close_for_ai_panel();
         // The limits as the settings say now (D-203), for a window opened or brought back.
         let limits = task_ui::Limits::of(&self.docs.prefs);
@@ -186,6 +196,7 @@ impl App {
         if let Some(s) = self.task.as_mut() {
             s.limits = limits;
             s.files_go = files_go;
+            s.parts.take = self.docs.prefs.ai_parts_take;
             s.library = library;
             s.recount_limit();
             s.tick += 1;
@@ -588,7 +599,12 @@ impl App {
     /// and added, every one ticked (D-250). A read still running is not overwritten: the answer
     /// waits for it to end (D-251).
     pub(super) fn task_ask_add(&mut self) {
-        let Some(held) = self.task_held.take() else {
+        let held = if self.task.as_ref().is_some_and(|s| s.ask.is_none()) {
+            self.task_peers_add().or_else(|| self.task_held.take())
+        } else {
+            self.task_held.take()
+        };
+        let Some(held) = held else {
             if let Some(s) = self.task.as_mut() {
                 s.ask = None;
                 s.tick += 1;
@@ -633,6 +649,14 @@ impl App {
     /// was read (D-250). A read that was folded into the question goes with it, and the bar's line
     /// stays while that read runs (D-251).
     fn task_ask_leave(&mut self) {
+        if let Some(s) = self.task.as_mut()
+            && s.ask.is_none()
+            && s.parts.peers.take().is_some()
+        {
+            s.tick += 1;
+            self.redraw();
+            return;
+        }
         self.task_held = None;
         // A set already answered is not the question being left out: it stays, and goes in when
         // the read that runs ends (D-254).
@@ -866,6 +890,7 @@ impl App {
             return;
         }
         let from = self.ui.library.came_from(i, notes.len());
+        let origin = (notes.len() == 1).then(|| (notes[0].clone(), self.ui.library.group_file(i)));
         self.task_open(TaskKind::Rewrite, notes);
         if self.task.as_ref().is_none_or(|s| s.busy()) {
             return;
@@ -873,6 +898,7 @@ impl App {
         self.task_act(Hit::Kind(TaskKind::Rewrite));
         if let Some(s) = self.task.as_mut() {
             s.from = Some(from);
+            s.parts.origin = origin;
             s.tick += 1;
         }
         self.redraw();
@@ -893,10 +919,66 @@ impl App {
         } else {
             TaskKind::File
         };
-        self.task_open(kind, vec![path]);
+        self.task_open(kind, vec![path.clone()]);
         if listed && !parked && self.task.as_ref().is_some_and(|s| !s.busy()) {
             self.task_act(Hit::Kind(TaskKind::Rewrite));
         }
+        if !parked && let Some(s) = self.task.as_mut() {
+            s.parts.origin = Some((path, None));
+        }
+    }
+
+    /// A one-note window keeps its original task until File its parts is chosen.
+    fn task_parts_origin(&mut self) {
+        let Some(s) = self.task.as_mut() else { return };
+        let Some((source, group)) = s.parts.origin.take() else {
+            return;
+        };
+        let same = |p: &Path| crate::library_pane::same_note(&source, p);
+        let Some(i) = s.files.iter().position(|f| same(&f.path)) else {
+            return;
+        };
+        s.parts.select_source(i);
+        s.recount_limit();
+        if s.parts.source() != Some(i) {
+            return;
+        }
+        let Some(group) = self.docs.library.groups.iter().find(|g| {
+            group
+                .as_ref()
+                .is_none_or(|p| mdshared_app::paths::same_path(p, &g.file))
+                && g.entries.iter().any(|e| same(&e.path))
+        }) else {
+            return;
+        };
+        let mut seen: HashSet<_> = s.files.iter().map(|f| path_key(&f.path)).collect();
+        let paths = group
+            .entries
+            .iter()
+            .filter(|e| !e.missing && !same(&e.path) && seen.insert(path_key(&e.path)))
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            s.parts.peers = Some(PeerOffer {
+                group: group.name.clone(),
+                paths,
+            });
+        }
+    }
+
+    fn task_peers_add(&mut self) -> Option<TaskHeld> {
+        let s = self.task.as_mut()?;
+        let offer = s.parts.peers.take()?;
+        let known: HashSet<_> = s.files.iter().map(|f| path_key(&f.path)).collect();
+        let paths = offer
+            .paths
+            .into_iter()
+            .filter(|p| !known.contains(&path_key(p)))
+            .collect();
+        Some(TaskHeld {
+            paths,
+            ..TaskHeld::default()
+        })
     }
 
     /// The row of the Notes pane the keyboard is on, when the pane has the keyboard: "AI
@@ -923,6 +1005,7 @@ impl App {
     /// document in front first and said so, those already in the window left out; then
     /// "Files…". The document in front is never added by itself.
     pub(super) fn task_add_menu(&mut self) {
+        self.hide_tip();
         let active = self.docs.active();
         let mut tabs: Vec<(bool, PathBuf, String)> = self
             .docs
@@ -984,16 +1067,20 @@ impl App {
         if self.sent_card_open() {
             return self.sent_card_key(name);
         }
+        if self.task_edit_menu_open() {
+            self.task_field_key(&name, typed);
+            return;
+        }
         let mods = self.mods;
-        // Escape stops a request first, then closes a list, then the window.
-        if name == KeyName::Escape {
-            if let Some(s) = self.task.as_mut()
-                && s.asking.is_some()
-            {
-                self.task_cancel_request();
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, field| picker.key(field, &name, mods));
+            if name != KeyName::Tab {
                 return;
             }
-            if self.notes_stop() {
+        }
+        // Escape stops a request first, then closes a list, then the window.
+        if name == KeyName::Escape {
+            if self.task_stop_request() {
                 return;
             }
             if self
@@ -1026,9 +1113,8 @@ impl App {
                 self.redraw();
                 return;
             }
-            // With no menu, dropdown or field in the way, the question a big folder add asks is
-            // answered first: Esc leaves them out and the window stays (D-250).
-            if self.task.as_ref().is_some_and(|s| s.ask.is_some()) {
+            // With no menu, dropdown or field in the way, Esc declines the offer (D-250).
+            if self.task.as_ref().is_some_and(TaskScreen::has_offer) {
                 self.task_ask_leave();
                 return;
             }
@@ -1039,8 +1125,7 @@ impl App {
             // A window holding files or words says once, in the window, what closing drops; the
             // next Esc closes it. A kept plan says its own (D-228), in `task_close_asked`.
             if let Some(s) = self.task.as_mut() {
-                let plan_kept = s.task == TaskKind::Notes
-                    && s.notes_run.as_ref().is_some_and(|r| r.arranged.is_some());
+                let plan_kept = s.task != TaskKind::File && s.has_plan();
                 if !plan_kept && s.holds_setup() && !s.esc_warned {
                     s.esc_warned = true;
                     s.notice = Some(s.esc_warning());
@@ -1062,6 +1147,10 @@ impl App {
         {
             s.add_open = false;
             s.tick += 1;
+            if name == KeyName::Enter {
+                self.redraw();
+                return;
+            }
         }
         if self.task.as_ref().is_some_and(|s| s.busy()) {
             return;
@@ -1090,24 +1179,52 @@ impl App {
         }
         if name == KeyName::Tab {
             if let Some(s) = self.task.as_mut() {
-                s.focus = match s.focus {
-                    Focus::Instruction if s.new_group.is_some() => Focus::NewGroup,
-                    Focus::Instruction if s.task == TaskKind::File => Focus::Section,
-                    Focus::Section | Focus::NewGroup => Focus::Instruction,
-                    _ => Focus::Instruction,
+                s.focus = if s.task == TaskKind::Parts {
+                    s.parts.key_focus = true;
+                    match (s.focus, mods.shift) {
+                        (Focus::Instruction, false) | (Focus::SourceMode, true) => Focus::TakeFrom,
+                        (Focus::TakeFrom, false) | (Focus::Instruction, true) => Focus::SourceMode,
+                        _ => Focus::Instruction,
+                    }
+                } else {
+                    match s.focus {
+                        Focus::Instruction if s.new_group.is_some() => Focus::NewGroup,
+                        Focus::Instruction if s.task == TaskKind::File => Focus::Section,
+                        Focus::Section | Focus::NewGroup => Focus::Instruction,
+                        _ => Focus::Instruction,
+                    }
                 };
                 s.tick += 1;
             }
             self.redraw();
             return;
         }
+        let focus = self.task.as_ref().map(|s| s.focus);
+        if focus == Some(Focus::TakeFrom) {
+            self.task_parts_picker(|picker, field| {
+                let key = if name == KeyName::Down && !mods.alt && !mods.ctrl && !mods.shift {
+                    KeyName::Space
+                } else {
+                    name
+                };
+                picker.key(field, &key, mods)
+            });
+            return;
+        }
+        if focus == Some(Focus::SourceMode)
+            && !mods.ctrl
+            && !mods.alt
+            && matches!(name, KeyName::Left | KeyName::Right)
+        {
+            self.task_act(Hit::PartsTake(name == KeyName::Left));
+            return;
+        }
         if name == KeyName::Enter {
-            let focus = self.task.as_ref().map(|s| s.focus);
             if focus == Some(Focus::NewGroup) {
                 // The field has the key first, as it always had (D-250).
                 self.task_new_group_commit();
-            } else if self.task.as_ref().is_some_and(|s| s.ask.is_some()) {
-                // No menu, dropdown or field in the way: Enter answers the question (D-250).
+            } else if self.task.as_ref().is_some_and(TaskScreen::has_offer) {
+                // The instruction doesn't take Enter; both offers answer it here (D-250).
                 self.task_ask_add();
             } else if focus == Some(Focus::None) {
                 // Out of the fields Enter runs nothing: it puts the keyboard back in the
@@ -1123,35 +1240,18 @@ impl App {
             }
             return;
         }
-        let Some(s) = self.task.as_mut() else { return };
-        s.tick += 1;
-        match s.focus {
-            Focus::Instruction => {
-                if s.instruction.handle_key(&name, mods, typed, true) == Some(true) {
-                    s.prompt_sel = None;
-                }
-            }
-            Focus::Section => {
-                s.section.handle_key(&name, mods, typed, true);
-            }
-            Focus::NewGroup => {
-                if let Some(f) = s.new_group.as_mut() {
-                    f.handle_key(&name, mods, typed, true);
-                }
-            }
-            // Esc left the fields: a click or Tab puts the keyboard in one again, and so does a
-            // character typed, which goes into the instruction (review of the task fixes, 16).
-            Focus::None => {
-                let printable =
-                    typed.is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
-                if printable && !mods.ctrl && !mods.alt {
-                    s.focus = Focus::Instruction;
-                    if s.instruction.handle_key(&name, mods, typed, true) == Some(true) {
-                        s.prompt_sel = None;
-                    }
-                }
-            }
+        // Esc left the fields: a printable character puts the keyboard back in the
+        // instruction (review of the task fixes, 16).
+        let printable = typed.is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
+        if let Some(s) = self.task.as_mut()
+            && s.focus == Focus::None
+            && printable
+            && !mods.ctrl
+            && !mods.alt
+        {
+            s.focus = Focus::Instruction;
         }
+        self.task_field_key(&name, typed);
         self.caret_reset();
         self.redraw();
     }
@@ -1254,16 +1354,37 @@ impl App {
         if self.task_drag_thumb(y) {
             return;
         }
-        let hit = self
-            .task
-            .as_ref()
-            .and_then(|s| s.hit_at(x, y))
+        if self.task_field_pointer((x, y)) {
+            return;
+        }
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, _| {
+                if picker.pointer(x, y) {
+                    DropOutcome::Redraw
+                } else {
+                    DropOutcome::None
+                }
+            });
+            return;
+        }
+        let entry = self.task.as_ref().and_then(|s| s.hit_box_at(x, y));
+        let hit = entry
+            .map(|(h, _)| h)
             .filter(|h| !matches!(h, Hit::Card | Hit::Body));
-        let text = self
-            .task
-            .as_ref()
-            .and_then(|s| s.hit_at(x, y))
-            .is_some_and(|h| matches!(h, Hit::Field | Hit::Section | Hit::NewGroupField));
+        let tip = match entry {
+            Some((Hit::Kind(kind), r))
+                if self
+                    .task
+                    .as_ref()
+                    .is_some_and(|s| !s.add_open && !s.dest_open && !s.options_open) =>
+            {
+                Some((kind, r))
+            }
+            _ => None,
+        };
+        self.task_point_tip(tip, (x, y), Instant::now);
+        let text = matches!(hit, Some(Hit::Field | Hit::Section | Hit::NewGroupField))
+            && self.task.as_ref().is_some_and(|s| !s.busy());
         self.set_cursor(if text {
             CursorIcon::Text
         } else {
@@ -1278,12 +1399,93 @@ impl App {
         }
     }
 
+    /// The shared hover timer owns rest, warm neighbours and press suppression. A move on
+    /// the same shown segment needs no timer change, new text, allocation or redraw.
+    pub(super) fn task_point_tip(
+        &mut self,
+        segment: Option<(TaskKind, Rect)>,
+        at: (f32, f32),
+        now: impl FnOnce() -> Instant,
+    ) {
+        use crate::ui::Hit as TipHit;
+        let key = segment.map(|(kind, _)| TipHit::TaskSegment(kind));
+        if key.is_none()
+            && self.ui.tip_point.is_none()
+            && !self
+                .task
+                .as_ref()
+                .is_some_and(|s| matches!(s.hover, Some(Hit::Kind(_))))
+        {
+            return;
+        }
+        if self.ui.tip_point == Some((key, at))
+            || (key.is_some()
+                && self.ui.tip_point.is_some_and(|(last, _)| last == key)
+                && self.ui.tip.waiting().is_none()
+                && self.ui.tip.shown().is_none())
+            || segment.is_some_and(|(_, anchor)| {
+                self.ui
+                    .tip
+                    .shown()
+                    .is_some_and(|o| Some(o.key) == key && o.anchor == anchor)
+            })
+        {
+            return;
+        }
+        // Keep no coordinate for a point off the switch. Crossing the edge still reaches
+        // the toolkit once, to clear a pressed segment's suppression.
+        self.ui.tip_point = key.map(|_| (key, at));
+        let over = segment
+            .zip(key)
+            .map(|((kind, anchor), key)| mdshared_ui::tooltip::Over {
+                key,
+                text: task_ui::tip(kind, self.task.as_ref().is_some_and(|s| s.ai_on)),
+                anchor,
+            });
+        if self.ui.tip.hover_at(now(), over, at) {
+            self.redraw();
+        }
+    }
+
+    fn task_tip_press(&mut self, hit: Option<Hit>) {
+        use crate::ui::Hit as TipHit;
+        let key = match hit {
+            Some(Hit::Kind(kind)) => Some(TipHit::TaskSegment(kind)),
+            _ => None,
+        };
+        let was_shown = self.ui.tip.shown().is_some();
+        self.ui.tip.press(key);
+        // Keep a target for the departure even if no move follows this press until the
+        // pointer leaves the segment.
+        self.ui.tip_point = key.map(|_| (key, self.ui.mouse));
+        if was_shown {
+            self.redraw();
+        }
+    }
+
     pub(super) fn task_press(&mut self) {
         if self.sent_card_open() {
             return self.sent_card_press();
         }
         let (x, y) = self.ui.mouse;
         let hit = self.task.as_ref().and_then(|s| s.hit_at(x, y));
+        self.task_tip_press(hit);
+        if let Some(s) = self.task.as_mut()
+            && s.parts.key_focus
+        {
+            s.parts.key_focus = false;
+            s.tick += 1;
+            if matches!(s.focus, Focus::TakeFrom | Focus::SourceMode) {
+                s.focus = Focus::Instruction;
+                self.caret_reset();
+            }
+        }
+        if self.task_field_press(false) {
+            return;
+        }
+        if self.task_parts_picker(|picker, field| picker.press(field, x, y)) {
+            return;
+        }
         let mut dragged = false;
         if let Some(s) = self.task.as_mut() {
             s.pressed = hit.filter(|h| !matches!(h, Hit::Card | Hit::Body | Hit::Thumb));
@@ -1335,12 +1537,21 @@ impl App {
         if self.sent_card_open() {
             return self.sent_card_release();
         }
+        if self.task_field_release() {
+            return;
+        }
         let (x, y) = self.ui.mouse;
+        if self.task_parts_picker(|picker, field| picker.release(field, x, y)) {
+            return;
+        }
         let Some(s) = self.task.as_mut() else { return };
         s.list.grab = None;
         let Some(pressed) = s.pressed.take() else {
             return;
         };
+        s.tick += 1;
+        self.redraw();
+        let Some(s) = self.task.as_ref() else { return };
         if s.hit_at(x, y) != Some(pressed) {
             return;
         }
@@ -1355,8 +1566,10 @@ impl App {
         // anything but Cancel takes back Cancel's warning too, so the next Cancel warns again.
         if let Some(s) = self.task.as_mut() {
             let close_warned = s.close_warned && hit == Hit::Cancel;
+            let switch_warned = s.switch_warned.filter(|&k| hit == Hit::Kind(k));
             s.take_back_notice();
             s.close_warned = close_warned;
+            s.switch_warned = switch_warned;
         }
         let asking = self.task.as_ref().is_some_and(|s| s.busy());
         if asking
@@ -1376,6 +1589,8 @@ impl App {
                     | Hit::Field
                     | Hit::NewGroupField
                     | Hit::FilesGo(_)
+                    | Hit::PartsSource
+                    | Hit::PartsTake(_)
             )
         {
             return;
@@ -1411,16 +1626,26 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
-                let task = k;
+                let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
-                    s.set_task(task);
-                    s.prompts = task.prompts_of(
-                        &self.docs.ai_notes_prompts,
-                        &self.docs.ai_file_prompts,
-                        &self.docs.ai_split_prompts,
-                        &self.docs.ai_prompts,
-                    );
+                    if k == s.task {
+                        return;
+                    }
+                    if s.has_plan() && s.switch_warned != Some(k) {
+                        s.switch_warned = Some(k);
+                        self.task_say("A plan is kept. Switch again to drop it.");
+                        return;
+                    }
+                    s.switch_warned = None;
+                    s.set_task(k);
+                    s.prompts = prompts;
+                    s.prompt_sel = None;
+                    s.prompt_scroll = 0.0;
                     s.focus = Focus::Instruction;
+                }
+                self.parts_drop_review();
+                if k == TaskKind::Parts {
+                    self.task_parts_origin();
                 }
                 self.notes_prepare(false);
                 self.sent_whole_once();
@@ -1438,6 +1663,7 @@ impl App {
                 self.redraw();
             }
             Hit::Options => {
+                self.hide_tip();
                 if let Some(s) = self.task.as_mut() {
                     s.options_open = !s.options_open;
                     s.tick += 1;
@@ -1451,6 +1677,9 @@ impl App {
             Hit::Prompt(k) => {
                 let prompt = self.task.as_ref().and_then(|s| s.prompts.get(k)).cloned();
                 if let (Some(s), Some(p)) = (self.task.as_mut(), prompt) {
+                    if s.task == TaskKind::Parts && s.instruction.text() != p.instruction.trim() {
+                        s.blocked = None;
+                    }
                     s.instruction.set_text(p.instruction.trim());
                     s.prompt_sel = Some(k);
                     s.focus = Focus::Instruction;
@@ -1473,10 +1702,42 @@ impl App {
                 self.redraw();
             }
             Hit::Dest => {
+                self.hide_tip();
                 if let Some(s) = self.task.as_mut() {
                     s.dest_open = !s.dest_open;
                     s.dest_hot = None;
                     s.tick += 1;
+                }
+                self.redraw();
+            }
+            Hit::PartsSource => {
+                self.task_parts_picker(|picker, field| {
+                    if picker.close() {
+                        DropOutcome::Closed
+                    } else if picker.open_menu(field).is_some() {
+                        DropOutcome::Opened
+                    } else {
+                        DropOutcome::Unused
+                    }
+                });
+            }
+            Hit::PartsTake(take) => {
+                let mut mouse = false;
+                if let Some(s) = self.task.as_mut() {
+                    mouse = !s.parts.key_focus;
+                    if mouse {
+                        s.focus = Focus::Instruction;
+                    }
+                    s.parts.take = take;
+                    s.tick += 1;
+                }
+                if self.docs.prefs.ai_parts_take != take {
+                    let mut p = self.docs.prefs.clone();
+                    p.ai_parts_take = take;
+                    self.set_prefs(p);
+                }
+                if mouse {
+                    self.caret_reset();
                 }
                 self.redraw();
             }
@@ -1512,7 +1773,11 @@ impl App {
             }
             Hit::ShowSent => self.task_show_sent(),
             Hit::Primary => self.task_primary(),
-            Hit::Cancel => self.task_close_asked(),
+            Hit::Cancel => {
+                if !self.task_stop_request() {
+                    self.task_close_asked();
+                }
+            }
             Hit::AskAdd => self.task_ask_add(),
             Hit::AskLeave => self.task_ask_leave(),
             Hit::OpenSettings => self.ai_open_settings(),
@@ -1525,9 +1790,26 @@ impl App {
         if self.sent_card_open() {
             return self.sent_card_wheel(dy);
         }
+        if self.task_field_wheel(dy) {
+            return;
+        }
         let (x, y) = self.ui.mouse;
+        if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
+            self.task_parts_picker(|picker, _| {
+                if picker.wheel(x, y, dy) {
+                    DropOutcome::Redraw
+                } else {
+                    DropOutcome::None
+                }
+            });
+            return;
+        }
         let Some(s) = self.task.as_mut() else { return };
-        let g = task_ui::geo(task_ui::card(s.win.0, s.win.1));
+        let g = task_ui::geo_with_rows(
+            task_ui::card(s.win.0, s.win.1),
+            s.files_row,
+            s.parts.stacked,
+        );
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
         } else {
@@ -1539,27 +1821,24 @@ impl App {
 
     /// What an input method composes goes to the field the keyboard is in.
     pub(super) fn task_preedit(&mut self, pre: Option<mdshared_ui::textfield::Preedit>) -> bool {
-        if self.sent_card_open() {
+        if self.sent_card_open() || self.task_edit_menu_open() {
             return false;
         }
-        let Some(s) = self.task.as_mut() else {
-            return false;
-        };
-        s.tick += 1;
-        match s.focus {
-            Focus::Instruction => s.instruction.set_preedit(pre),
-            Focus::Section => s.section.set_preedit(pre),
-            Focus::NewGroup => s.new_group.as_mut().is_some_and(|f| f.set_preedit(pre)),
-            Focus::None => false,
-        }
+        self.task_field_preedit(pre)
     }
 
     pub(super) fn task_right_press(&mut self) {
         if self.sent_card_open() {
             return;
         }
+        let (x, y) = self.ui.mouse;
+        self.task_tip_press(self.task.as_ref().and_then(|s| s.hit_at(x, y)));
+        if self.task_field_press(true) {
+            return;
+        }
         if let Some(s) = self.task.as_mut() {
             s.dest_open = false;
+            s.parts.picker.close();
             s.tick += 1;
         }
         self.redraw();
@@ -1575,10 +1854,11 @@ impl App {
         }
         // A question waiting on its answer is not run past (D-250), nor files waiting to be
         // probed or being probed (D-252).
-        if s.ask.is_some() || self.task_answer.is_some() || self.task_probing {
+        if s.has_offer() || self.task_answer.is_some() || self.task_probing {
             return;
         }
         s.ai_on = on;
+        s.cancel_fields();
         s.blocked = None;
         // A new run opens its first note again, however many runs this window made before.
         s.split_opened = false;
@@ -1587,6 +1867,17 @@ impl App {
         let empty = s.instruction.text().trim().is_empty();
         let id = s.id;
         let label = s.primary_label();
+        if task == TaskKind::Parts {
+            if on {
+                if s.parts_ready_for_setup() && self.parts_reopen_review() {
+                    return;
+                }
+                self.task_parts_start();
+            } else {
+                self.ai_open_settings();
+            }
+            return;
+        }
         // A kept review is shown again: while the window is open, AI › Show the last result
         // cannot be reached (audit 4, B10). The run goes on once it is answered.
         if let Some(kept) = self.ai.kept.as_ref() {
@@ -1618,6 +1909,177 @@ impl App {
             TaskKind::Split => self.task_split_start(),
             TaskKind::Rewrite if !on => self.ai_open_settings(),
             TaskKind::Rewrite => self.task_rewrite_next(),
+            TaskKind::Parts => {}
+        }
+    }
+
+    /// The toolkit owns the dropdown's pointer, held press, menu scrolling and key routes.
+    fn task_parts_picker(
+        &mut self,
+        event: impl FnOnce(&mut Dropdown<Option<usize>>, Rect) -> DropOutcome,
+    ) -> bool {
+        let Some(s) = self
+            .task
+            .as_mut()
+            .filter(|s| s.task == TaskKind::Parts && !s.busy())
+        else {
+            return false;
+        };
+        let Some((_, field)) = s.hits.iter().find(|(h, _)| *h == Hit::PartsSource) else {
+            return false;
+        };
+        let outcome = event(&mut s.parts.picker, *field);
+        match outcome {
+            DropOutcome::Unused => return false,
+            DropOutcome::None => return true,
+            DropOutcome::Changed(_) => {
+                s.recount_limit();
+                s.blocked = None;
+                s.list.scroll = 0.0;
+                s.parts.peers = None;
+            }
+            DropOutcome::Opened => {
+                self.ui.hide_tip();
+            }
+            DropOutcome::Redraw | DropOutcome::Closed => {}
+        }
+        // A mouse press clears key_focus. An open picker takes keys itself; once closed only
+        // a picker reached by Tab should keep them.
+        let mouse = !s.parts.key_focus
+            && matches!(
+                outcome,
+                DropOutcome::Opened | DropOutcome::Changed(_) | DropOutcome::Closed
+            );
+        if mouse {
+            s.focus = Focus::Instruction;
+        }
+        s.tick += 1;
+        if mouse {
+            self.caret_reset();
+        }
+        self.redraw();
+        true
+    }
+
+    fn task_parts_start(&mut self) {
+        let Some(s) = self.task.as_ref() else { return };
+        let prep = PartsInput::read(s).and_then(|input| {
+            let request = input.request(&input.instruction)?;
+            Ok(Pending {
+                input,
+                request,
+                retried: false,
+                sent: Sent::default(),
+            })
+        });
+        match prep {
+            Ok(pending) => {
+                let text = pending.request.prompt.clone();
+                self.task_parts_send(Box::new(pending), text);
+            }
+            Err(why) => self.task_parts_error(why),
+        }
+    }
+
+    fn task_parts_send(&mut self, mut pending: Box<Pending>, prompt: String) {
+        let prefs = &self.docs.prefs;
+        let conn = prefs.ai_connection;
+        let req = json!({
+            "op": "run",
+            "conn": crate::ai::conn_json(conn, prefs),
+            "model": prefs.ai_model(conn),
+            "effort": prefs.ai_effort(conn),
+            "system": parts::SYSTEM,
+            "prompt": prompt,
+        });
+        let what = format!(
+            "Asking {} · {} into {}…",
+            self.ai_via(),
+            pending.input.source.name,
+            note_count(pending.input.notes.len()),
+        );
+        match self.ai.ask(&self.docs.waker(), Ask::Task, req) {
+            Ok(id) => {
+                self.task_sent.bytes += prompt.len() as u64;
+                self.task_sent.requests += 1;
+                pending.sent.connection = conn.key().into();
+                pending.sent.model = prefs.ai_model(conn).into();
+                pending.sent.bytes += prompt.len() as u64;
+                pending.sent.requests += 1;
+                if let Some(s) = self.task.as_mut() {
+                    s.parts.pending = Some(pending);
+                    s.asking = Some(Asking {
+                        task: TaskKind::Parts,
+                        request: id,
+                        what,
+                        chars: 0,
+                        index: 0,
+                        prompt,
+                        batch: Vec::new(),
+                    });
+                    if let Some(card) = s.sent.as_mut().filter(|c| c.in_flight)
+                        && let Some(asking) = &s.asking
+                        && let Some(tab) = card.tabs.first_mut()
+                    {
+                        tab.prompt.clone_from(&asking.prompt);
+                        card.show(0);
+                    }
+                    s.blocked = None;
+                    s.tick += 1;
+                }
+                self.redraw();
+            }
+            Err(why) => self.task_parts_error(why),
+        }
+    }
+
+    fn task_parts_answer(&mut self, text: &str) {
+        let Some(pending) = self.task.as_mut().and_then(|s| {
+            s.asking = None;
+            s.parts.pending.take()
+        }) else {
+            return;
+        };
+        match pending.input.parse(text) {
+            Ok(plan) => self.parts_plan_ready(plan, pending.input, Some(pending.sent)),
+            Err(fault) => {
+                if !pending.retried
+                    && let Ok(prompt) = parts::retry_prompt(&pending.request.prompt, fault)
+                {
+                    let mut pending = pending;
+                    pending.retried = true;
+                    self.task_parts_send(pending, prompt);
+                } else {
+                    self.task_parts_error(format!(
+                        "The answer could not be read: {}.",
+                        fault.text()
+                    ));
+                }
+            }
+        }
+    }
+
+    fn task_parts_error(&mut self, why: String) {
+        if let Some(s) = self.task.as_mut() {
+            s.blocked = Some(why);
+            s.tick += 1;
+        }
+        self.redraw();
+    }
+
+    pub(super) fn parts_plan_ready(
+        &mut self,
+        plan: parts::Plan,
+        input: PartsInput,
+        sent: Option<Sent>,
+    ) {
+        let Some(s) = self.task.as_mut() else { return };
+        s.parts.ready = Some(Box::new(Ready::new(&plan, &input)));
+        s.notice = None;
+        s.tick += 1;
+        self.parts_open_review(plan, input);
+        if let Some(card) = self.parts_review.as_mut() {
+            card.sent = sent;
         }
     }
 
@@ -2803,6 +3265,7 @@ impl App {
         match asking.task {
             TaskKind::File => self.task_file_answer(text),
             TaskKind::Rewrite => self.task_rewrite_answer(text),
+            TaskKind::Parts => self.task_parts_answer(text),
             // Cut into notes asks through each file's plan card, and Write them up through its own
             // run, never through the window's one request.
             TaskKind::Split | TaskKind::Notes => {
@@ -2822,6 +3285,7 @@ impl App {
         let Some(s) = self.task.as_mut() else { return };
         // The request is no longer out: an error leaves its place, and the window says why.
         if let Some(asking) = s.asking.take() {
+            s.parts.pending = None;
             s.blocked = Some(match kind {
                 "auth" | "not_found" | "bad_request" => {
                     format!("{message} Check Settings \u{203A} AI.")
@@ -2841,6 +3305,7 @@ impl App {
         {
             self.ai.cancel_task(asking.request);
             if let Some(s) = self.task.as_mut() {
+                s.parts.pending = None;
                 s.blocked = None;
                 s.tick += 1;
             }
@@ -2849,9 +3314,26 @@ impl App {
         }
     }
 
-    /// "Show what is sent": on Write them up a card over the window, with the pictures as they go
-    /// (pictures plan 13); on the other tasks the literal request text in a read-only tab.
+    fn task_stop_request(&mut self) -> bool {
+        if self.task.as_ref().is_some_and(|s| s.asking.is_some()) {
+            self.task_cancel_request();
+            true
+        } else {
+            self.notes_stop()
+        }
+    }
+
+    /// An in-flight Parts request stays in the task window while its exact text is shown over it.
+    /// Write them up uses the picture card; other idle tasks use a read-only tab.
     pub(super) fn task_show_sent(&mut self) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.asking.as_ref().is_some_and(|a| a.task == TaskKind::Parts))
+        {
+            self.sent_card_show();
+            return;
+        }
         if self.task.as_ref().is_some_and(|s| s.busy()) {
             self.task_say("The request is out. Its answer comes first.");
             return;
@@ -2911,14 +3393,31 @@ impl App {
     /// The exact text of every request the window would send, or why none is.
     pub(super) fn task_request_text(&self) -> Option<String> {
         let s = self.task.as_ref()?;
+        if let Some(asking) = s.asking.as_ref().filter(|a| a.task == TaskKind::Parts) {
+            return Some(format!(
+                "SYSTEM:\n{}\n\nPROMPT:\n{}",
+                parts::SYSTEM,
+                asking.prompt
+            ));
+        }
         if !s.ai_on {
             return Some(
                 "The AI connection is off. Nothing is sent.\n\nFile them and Cut into notes work \
-                 without a request; Edit each needs one.\n"
+                 without a request; Edit each and File its parts need one.\n"
                     .to_string(),
             );
         }
         let instruction = s.instruction.text().trim().to_string();
+        if s.task == TaskKind::Parts {
+            return Some(
+                match PartsInput::read(s).and_then(|input| input.request(&instruction)) {
+                    Ok(request) => {
+                        format!("SYSTEM:\n{}\n\nPROMPT:\n{}", parts::SYSTEM, request.prompt)
+                    }
+                    Err(why) => why,
+                },
+            );
+        }
         let ids = s.taking_part();
         let mut out = String::new();
         // Said as it is: before any request, what would go; after one, what goes for the files
@@ -3015,6 +3514,7 @@ impl App {
                     return Some("No file can be sent: each plan is cut at its headings.".into());
                 }
             }
+            TaskKind::Parts => {}
         }
         Some(out)
     }
@@ -3034,8 +3534,10 @@ impl App {
     }
 
     pub(super) fn task_close(&mut self) {
+        self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
+        self.parts_drop_review();
         // A folder being read and a question waiting go with the window, so nothing it found
         // reaches the next one (D-250).
         self.task_add_forget();
@@ -3066,14 +3568,13 @@ impl App {
 
     /// The primary button's work on the plan face: the links.
     pub(super) fn task_primary(&mut self) {
-        // While Write them up looks or arranges, the button is Stop.
-        if self.notes_stop() {
+        if self.task_stop_request() {
             return;
         }
         // A question waiting on its answer is not run past: the plan would leave the held files
         // out silently (D-250). Nor does it run while answered files wait or are being probed
         // (D-252).
-        if self.task.as_ref().is_some_and(|s| s.ask.is_some())
+        if self.task.as_ref().is_some_and(TaskScreen::has_offer)
             || self.task_answer.is_some()
             || self.task_probing
         {
@@ -3093,7 +3594,165 @@ impl App {
         if name.starts_with("notes") {
             return self.notes_demo(name);
         }
+        if matches!(
+            name,
+            "parts"
+                | "parts-pick"
+                | "parts-asking"
+                | "parts-sent-retry"
+                | "parts-off"
+                | "parts-too-big"
+                | "parts-unblocked"
+                | "parts-unreadable"
+                | "parts-none"
+                | "parts-ready"
+                | "parts-keep"
+                | "parts-stale"
+                | "parts-one"
+                | "parts-keys"
+                | "parts-stopped"
+                | "parts-switch"
+                | "parts-field-menu"
+        ) {
+            return self.task_demo_parts(name);
+        }
         self.task_demo_files(name, Path::new("fixtures/task-demo"))
+    }
+
+    fn task_demo_parts(&mut self, name: &str) -> bool {
+        let dir = Path::new("fixtures/task-parts");
+        let paths = [
+            "uncategorized.md",
+            "pasta.md",
+            "bread.md",
+            "soups.md",
+            "menu-2025.md",
+        ]
+        .map(|file| dir.join(file));
+        let mut files: Vec<_> = paths.iter().map(|p| self.task_probe(p)).collect();
+        files.push(self.task_probe(Path::new("fixtures/task-demo/lasagne.jpg")));
+        if files.first().is_none_or(|f| f.text.is_none()) {
+            return false;
+        }
+        files[4].ticked = false;
+        let mut s = TaskScreen::new(
+            TaskKind::Parts,
+            Vec::new(),
+            DestChoice::Decide,
+            vec![core_ai::SavedPrompt {
+                name: "By dish".into(),
+                instruction:
+                    "Each recipe to the note of its dish; shopping lists stay where they are."
+                        .into(),
+                kind: core_ai::PromptKind::Parts,
+            }],
+            "Claude Code · Sonnet".into(),
+        );
+        self.task_seq += 1;
+        s.id = self.task_seq;
+        s.win = self.logical();
+        s.scale = self.scale;
+        s.files = files;
+        s.from = Some("The notes of Recipes, from the Notes pane.".into());
+        s.ai_on = name != "parts-off";
+        s.instruction
+            .set_text("Each recipe to the note of its dish.");
+        s.recount_limit();
+        if name != "parts-pick" {
+            s.parts.select_source(0);
+            s.recount_limit();
+        }
+        let mut review = None;
+        match name {
+            "parts-one" => {
+                s.files.truncate(1);
+                s.recount_limit();
+                s.parts.peers = Some(PeerOffer {
+                    group: "Recipes".into(),
+                    paths: paths.into_iter().skip(1).collect(),
+                });
+            }
+            "parts-keys" => {
+                s.focus = Focus::TakeFrom;
+                s.parts.key_focus = true;
+            }
+            "parts-too-big" | "parts-unblocked" => s.blocked = Some(
+                "Too much for one request: uncategorized.md and the headings of 64 notes are 212 KB of 200 KB. Untick some notes, or split the source first.".into()),
+            "parts-unreadable" => s.blocked = Some("The answer could not be read: it had no \"parts\" array.".into()),
+            "parts-asking" | "parts-sent-retry" => {
+                if let Ok(input) = PartsInput::read(&s)
+                    && let Ok(request) = input.request(s.instruction.text())
+                {
+                    let retried = name == "parts-sent-retry";
+                    let prompt = if retried {
+                        input.parse("{}").err().and_then(|fault| {
+                            parts::retry_prompt(&request.prompt, fault).ok()
+                        }).unwrap_or_else(|| request.prompt.clone())
+                    } else {
+                        request.prompt.clone()
+                    };
+                    s.asking = Some(Asking {
+                        task: TaskKind::Parts,
+                        request: 0,
+                        what: "Asking Claude Code · Sonnet · uncategorized.md into 3 notes…".into(),
+                        chars: 1240,
+                        index: 0,
+                        prompt,
+                        batch: Vec::new(),
+                    });
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried, sent: Sent::default() }));
+                }
+            }
+            "parts-none" | "parts-ready" | "parts-keep" | "parts-stale" => {
+                let reply = if name == "parts-none" {
+                    r#"{"parts":[]}"#
+                } else {
+                    r#"{"parts":[{"from":3,"to":3,"note":0,"under":3,"confidence":0.9},{"from":5,"to":5,"note":1,"heading":"Quick bread","confidence":0.8}]}"#
+                };
+                if let Ok(input) = PartsInput::read(&s)
+                    && let Ok(plan) = input.parse(reply)
+                {
+                    review = Some((plan, input));
+                }
+            }
+            "parts-stopped" => s.notice = Some("Stopped.".into()),
+            "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),
+            _ => {}
+        }
+        self.task = Some(s);
+        self.close_for_ai_panel();
+        if let Some((plan, input)) = review {
+            self.parts_plan_ready(plan, input, None);
+            self.parts_back();
+            if let Some(s) = self.task.as_mut() {
+                s.notice = None;
+            }
+        }
+        match name {
+            "parts-keep" => self.task_act(Hit::PartsTake(false)),
+            "parts-stale" | "parts-unblocked" => self.task_act(Hit::File(3)),
+            "parts-sent-retry" => {
+                self.task_show_sent();
+                self.compose();
+                self.sent_card_key(KeyName::End);
+            }
+            _ => {}
+        }
+        if name == "parts-pick" {
+            self.compose();
+            self.task_act(Hit::PartsSource);
+        } else if name == "parts-field-menu" {
+            self.compose();
+            if let Some(a) = self
+                .task
+                .as_ref()
+                .and_then(|s| s.field_area(Focus::Instruction))
+            {
+                self.ui.mouse = (a.frame().x + 48.0, a.frame().cy());
+                self.task_right_press();
+            }
+        }
+        true
     }
 
     pub(super) fn task_demo_files(&mut self, name: &str, dir: &Path) -> bool {
@@ -3108,7 +3767,7 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" | "files-other-off" => TaskKind::Rewrite,
+            "files-other" | "files-other-off" | "edit-asking" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -3163,6 +3822,7 @@ impl App {
             TaskKind::File => "Sort these into my recipes and bread notes.",
             TaskKind::Split => "One note per recipe.",
             TaskKind::Rewrite => "Make the method clearer, not longer.",
+            TaskKind::Parts => "Each recipe to the note of its dish.",
         });
         if name == "files-plan" {
             demo_plan(s);
@@ -3263,6 +3923,21 @@ impl App {
                 "Add {} files from Photos?",
                 import::group_digits(1_240)
             ));
+        }
+        if matches!(name, "files-asking" | "edit-asking") {
+            s.asking = Some(Asking {
+                request: 0,
+                task: s.task,
+                what: if name == "files-asking" {
+                    "Asking Claude · 4 files…".into()
+                } else {
+                    "Asking Claude · pasta.md…".into()
+                },
+                chars: 1240,
+                index: 0,
+                prompt: String::new(),
+                batch: Vec::new(),
+            });
         }
         let review = if name == "review" {
             // The rewrite's review over the first text file, with a made-up result and no

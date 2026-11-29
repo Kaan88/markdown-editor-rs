@@ -205,6 +205,8 @@ impl Region {
 /// Something the pointer can be over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Hit {
+    /// Tooltip key only: the modal task window owns the segment's actual hit.
+    TaskSegment(crate::task_ui::TaskKind),
     Tab(usize),
     TabClose(usize),
     NewTab,
@@ -1043,6 +1045,8 @@ pub struct RunsDialog {
     /// The run whose undo is being asked about: its record, the question's sentence, and whether
     /// the undo can run at all (a refusal says what to put back first).
     pub undo: Option<(PathBuf, String, bool)>,
+    /// A parts run can name up to 201 full paths in its question.
+    pub undo_parts: bool,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
