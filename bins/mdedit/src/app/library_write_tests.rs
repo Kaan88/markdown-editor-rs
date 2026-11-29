@@ -235,6 +235,27 @@ fn renaming_a_note_changes_the_text_of_its_link_and_not_its_file() {
     let _ = std::fs::remove_dir_all(&l.dir);
 }
 
+/// A library file the window wrote is read again even when its stamp did not move: the same
+/// length, and the same time within the clock's tick.
+#[test]
+fn a_write_that_leaves_the_files_stamp_as_it_was_is_still_read_again() {
+    let (mut a, l) = lib("libw-same-stamp");
+    assert_eq!(labels(&a)[2], "Taxes 2026");
+    let when = std::fs::metadata(&l.file).unwrap().modified().unwrap();
+    let text = l.text().replacen("[Taxes 2026]", "[Tax return]", 1);
+    assert_eq!(text.len(), l.text().len());
+    std::fs::write(&l.file, &text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&l.file)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    a.library_changed();
+    assert_eq!(labels(&a)[2], "Tax return");
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
 #[test]
 fn a_new_section_is_written_under_its_parent_after_the_box_names_it() {
     let (mut a, l) = lib("libw-new-section");

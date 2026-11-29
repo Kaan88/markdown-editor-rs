@@ -142,9 +142,14 @@ impl App {
                 .is_some_and(|r| crate::library_pane::list(r).contains(x, y))
     }
 
-    /// The library read again, and the pane's rows made from it.
-    fn library_changed(&mut self) {
-        self.library_load();
+    /// The library read again, and the pane's rows made from it. Read whatever the stamps say:
+    /// a write of the same length within the clock's tick leaves a file's stamp as it was, and
+    /// the pane kept the old name (seen on Windows CI).
+    pub(super) fn library_changed(&mut self) {
+        match self.library_dir() {
+            Some(dir) => self.docs.hold_library(library::read(&dir)),
+            None => self.docs.forget_library(),
+        }
         self.library_rows();
         self.redraw();
     }
