@@ -20,13 +20,8 @@ Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
   (`--field-menu`), whose Paste row follows the clipboard of the PC that takes them. `Cargo.lock`
   gained no package. The toolkit gives no bounds for a field's edit menu, so while the palette's
   is open its overlay bound is the whole window (toolkit ROADMAP L21).
-- **mdedit 1.6.1**, 2026-11-27, tag `v1.6.1` at `472c53b`, release notes
-  `docs/release-notes/1.6.1.md`, released with mdview 1.2.1 as a pair. Toolkit `48eedb8` (D-289): its
-  crash, hang and hand-over fixes. `Cargo.lock` gained no package. A viewer from before the
-  authenticated hand-over (mdview 1.2.0) is sent nothing, so the older-viewer toast says to update
-  mdview, not to save; a saved file's link to such a viewer stays, as for any older viewer. On a PC
-  whose app-data folder other accounts can write to, the toolkit does not trust an old viewer's
-  port file, so mdview 1.2.0 reads as not running.
+- **mdedit 1.6.1**, 2026-11-27, `v1.6.1` at `472c53b`, with mdview 1.2.1: toolkit `48eedb8`'s
+  crash, hang and hand-over fixes (D-289). mdview 1.2.0 is sent nothing at a hand-over.
 - **mdedit 1.6.0**, 2026-11-27, tag `v1.6.0` at `130f5de`, release notes
   `docs/release-notes/1.6.0.md`. `ci` was green on all four jobs on main and the release workflow
   passed. In it: window motion (D-232 to D-235, D-255 to
