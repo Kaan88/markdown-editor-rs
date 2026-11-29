@@ -89,6 +89,8 @@ Nothing.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
+4. Later, on the owner's word (2026-11-29): mdview 1.2.3 on toolkit `e7342ff` or newer, for the
+   AppImage updater, export and task-toggle fixes since its `84c0fc8`. Nothing mdedit needs.
 
 ## Known to be wrong on `main`
 
