@@ -1,9 +1,14 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-29, for the 1.7.0 release.
+Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
 
 ## Released
 
+- **mdedit 1.7.0**, 2026-11-29, tag `v1.7.0` at `f405725`, release notes
+  `docs/release-notes/1.7.0.md`, record `docs/release-log.md`. File its parts (D-292 to D-303,
+  DESIGN 100), the AI task names (D-299) and tooltips (D-300), edit menus repainting by their own
+  bounds (D-302), the Notes pane's re-read after its own writes. Toolkit `e7342ff`. mdview was not
+  released with it: nothing it uses changed (D-014).
 - **mdedit 1.6.2**, 2026-11-28, tag `v1.6.2` at `b02ff89`, release notes
   `docs/release-notes/1.6.2.md`, released with mdview 1.2.2 as a pair on the owner's word ("make a
   release"). `ci` was green on main, the release workflow passed, and it is the latest release on
@@ -67,14 +72,6 @@ Rewritten, not appended to. Last rewritten 2026-11-29, for the 1.7.0 release.
   `chore/dependabot` branch in each repo whose `dependabot.yml` was never merged. Not handled yet.
 - The notes library is used in a real build and its two faults are fixed, but nothing records
   approval.
-
-## Being released: 1.7.0
-
-- **mdedit 1.7.0**, notes `docs/release-notes/1.7.0.md`, on the owner's word ("go for
-  release", 2026-11-29). In it: the AI task names (phase R, D-299), the tooltips (D-300) and
-  **File its parts** (D-292 to D-303, DESIGN 100), on toolkit `e7342ff`. The owner tried File its
-  parts in a test build on scratch copies and asked for one footer fix (D-303). One real request
-  was made on scratch copies (`measurements/2026-11-29-file-its-parts-live-run.md`).
 
 ## In hand
 

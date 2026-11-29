@@ -7,6 +7,38 @@ edit an old one. How a release is cut is in `docs/RELEASE.md`.
 The sections for 0.1.0 to 1.2.1 were moved here unchanged from `docs/RELEASE.md` on 2026-11-21,
 and only put in order. There is no section for 0.5.1: the old file had none.
 
+## v1.7.0 (published 2026-11-29 by the release workflow, from the tag at commit f405725)
+
+Release run 46232420838, every job green; `ci` run 46207574511 on `main` at `f405725` passed
+(Linux, Windows, both Macs). The first `ci` run on PR #18 failed on Windows only:
+`renaming_a_note_changes_the_text_of_its_link_and_not_its_file` found the Notes pane showing the
+old name after a rename of the same length, whose file stamp had not moved; the pane now reads
+the library again after every write of its own (`bcabdae`). Released on the owner's word ("go
+for release"). Release notes: `docs/release-notes/1.7.0.md`.
+
+What's in it: File its parts (D-292 to D-303, DESIGN 100), the AI tasks' new names (D-299) and
+their tooltips (D-300); field edit menus that repaint by their own bounds (D-302). Toolkit
+`e7342ff` (PRs #86, #87, #89, #92, #95, #97, #98).
+
+Before the tag: Opus reviewed every phase until it passed, except the last changes (the edit-menu
+repaint, the footer fix, the library re-read), which the owner asked to ship without a review;
+the whole workspace suite on Windows (mdedit 1,341 tests); the owner tried File its parts in a
+test build on scratch copies and asked for the footer fix; one real request on scratch copies
+(`docs/measurements/2026-11-29-file-its-parts-live-run.md`). Budgets: File its parts measured
+within budget on Windows (`docs/measurements/2026-11-28-file-its-parts.md`), on a PC whose CPU
+logs WHEA errors on one core; the edit-menu repaint not measured.
+
+Verified against the live release:
+- 17 assets, not a draft or pre-release, marked latest;
+- `mdedit-update.txt`, `mdedit-update-2.txt`, `mdedit-update-macos.txt` and `hub.txt` name 1.7.0,
+  and `hub.txt`'s `notes.file` is `release-notes-1.7.0.md`, an asset of the release;
+- the six files the manifests name download with the SHA-256 they give;
+- the published exe's `--check-update` says "nothing newer"; 1.6.2's says "mdedit 1.7.0 is
+  available".
+
+Not verified: the installer run, an installed copy updating itself, the Mac and Linux files on a
+desktop.
+
 ## v1.5.0 (published 2026-11-25 by the release workflow, from the tag at commit 51d8777)
 
 Release run 45588669330, every job green; `ci` run 45583876045 on the commit passed (Linux, Windows,
