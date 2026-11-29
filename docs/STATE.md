@@ -73,6 +73,10 @@ Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
 - The notes library is used in a real build and its two faults are fixed, but nothing records
   approval.
 
+## On main, not released
+
+Nothing.
+
 ## In hand
 
 - File its parts' measurements on Windows are within budget
@@ -131,9 +135,8 @@ cannot restore an original (D-071).
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `84c0fc8` (D-291), the toolkit's main with `FieldInput`.
-  `f/parts-run` uses `e7342ff` (toolkit `main` with #89, #92, #95, #97, #98; D-302); the 1.0.6
-  updater test pin stays.
+- Shared crates and embedded preview: `e7342ff` (D-303), the toolkit's main with `parts`,
+  `edit_menu_bounds` and the Windows same-file check; the 1.0.6 updater test pin stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local
@@ -141,6 +144,8 @@ cannot restore an original (D-071).
   `mock/*` drawings; `archive/doc-reorg-draft`, `spike/v-resizer`; GitHub's `spike/frosted-window`
   and `chore/dependabot`. Kept as found, unpushed: shared `archive/settings-draft-uncommitted`,
   Hub's `wip/install-uncommitted`.
-- Worktrees: `main`; `md-wt\renderer` (`f/1.6.2`, merged);
+- Branches merged by #17 and #18, kept on origin: `f/task-names`, `f/parts-run`; local only:
+  `f/parts-review`, `f/parts-window`.
+- Worktrees: `main`;
   `hub-wt\app-prs2\mdedit` (hub/notes-file); fifteen detached worker worktrees under
   `%TEMP%\opencode\`, left from earlier sessions and not removed.
