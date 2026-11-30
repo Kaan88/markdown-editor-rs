@@ -89,9 +89,9 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `e7342ff` (the
-  toolkit's `parts`, `runs::Kind::Parts`, `Bubble::tip_wrapped`, `edit_menu_bounds` and the Windows same-file check, D-302),
-  ahead of the released pin `84c0fc8` (D-291).
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `7613c96`
+  (D-304: DirectWrite glyphs on Windows, the opt-ins for `MDV_ENGINE`, the update manifest
+  variable and private image addresses), ahead of the 1.7.0 release's pin `e7342ff` (D-303).
   The two `mdview-*` keys alias `mdshared-md-preview` and `mdshared-md-render`.
   `[patch.crates-io]` replaces winit and softbuffer with the owner's forks
   (`Kaan88/winit` `62fa727`, `Kaan88/softbuffer` `dd18fec`).
@@ -167,7 +167,8 @@ macros, `ai-prompts.md` and the `library` folder sit beside that file.
 - `MDEDIT_SETTINGS=<scratch>\settings.ini`: a settings file of your own, with everything else
   beside it. Use a fresh folder per run when measuring.
 - `MDEDIT_AI_ENGINE` names another engine binary; `MDEDIT_UPDATE_MANIFEST` another update
-  manifest.
+  manifest (a release build reads it, and `MDV_ENGINE`, because `main` calls
+  `allow_manifest_env()` and `allow_engine_env()`, D-304).
 
 ## Shots
 
