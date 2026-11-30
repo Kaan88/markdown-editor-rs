@@ -71,7 +71,16 @@ mod updater;
 mod view;
 
 fn main() {
-    // First: a crash from here on leaves a report for the next start.
+    // A release build reads `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` only after the program says so
+    // (toolkit addac76), and this is before anything can start a preview pane or look for an update.
+    // The embedded pane's renderer reads `MDV_ENGINE` in this process; the build without it starts
+    // `mdview --preview-server` with the variable set, and mdview allows it in its own process.
+    // `MDEDIT_UPDATE_MANIFEST` stays honoured in release (docs/CODE.md, tests/mac-update.sh;
+    // docs/DECISIONS.md, 2026-11-30).
+    #[cfg(feature = "embedded-preview")]
+    mdview_render::allow_engine_env();
+    mdshared_app::updater::allow_manifest_env();
+    // First of what follows: a crash from here on leaves a report for the next start.
     if let Some(dir) = app::crash_dir_of_this_launch() {
         mdshared_app::crash::install("mdedit", env!("CARGO_PKG_VERSION"), dir);
     }

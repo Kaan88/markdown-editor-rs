@@ -132,8 +132,8 @@ cannot restore an original (D-071).
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `e7342ff` (D-303), the toolkit's main with `parts`,
-  `edit_menu_bounds` and the Windows same-file check; the 1.0.6 updater test pin stays.
+- Shared crates and embedded preview: `7613c96` (D-304; 1.7.0 shipped on `e7342ff`), the toolkit's
+  main with DirectWrite glyphs on Windows and the env opt-ins; the 1.0.6 updater test pin stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local
