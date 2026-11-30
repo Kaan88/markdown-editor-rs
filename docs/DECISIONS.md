@@ -3308,3 +3308,30 @@ below it. With #95, `start_parts` refuses a note hard-linked to the source on Wi
 **Why.** The embedded pane's renderer reads `MDV_ENGINE` in this process (`preview_pane.rs`), and the build without it starts `mdview --preview-server` with the variable set (mdview allows it in its own process). Without the calls a release build would ignore the variable and the pane would show placeholders for formulas and diagrams; the Mac update trial would ignore its manifest. The toolkit's reason for the rule, a variable left in the environment choosing what is downloaded or run, still applies to a stray variable set for a program that did not opt in.
 **Overturned by.** The owner asking for the variables to be debug-only, in which case `tests/mac-update.sh` and the preview tests need another way to name them.
 **From.** Toolkit commit `addac76` (ROADMAP R3); the apps session's brief for this pin.
+
+## D-305 — 2026-12-01 — The AI task window keeps a history of the instructions run
+
+**Decision.** The instruction box of the AI task window gets a ▾ at its right end that opens the
+task's last instructions run, as approved in the owner's mock-up: RECENT and the task's name, at
+most ten lines newest first with "today", "yesterday" or "28 Nov" beside each (no dates at 520 px
+wide), then "Save this one…" and "Clear this list". A line is added when a run sends a request,
+never while typing; a repeat moves to the top. A click or Enter fills the box and runs nothing;
+Alt+Down opens it from the box, Up and Down move, Esc closes, Delete takes the highlighted line
+out. Each task kind has its own list, kept in `prompt-history.txt` beside `ai-prompts.md` in the
+settings folder (one line each: kind, seconds, the escaped text), read only when the list opens
+and before each change, written whole with `settings::write_atomic`; a damaged file reads what it
+can, a file over 64 KB reads as empty. Settings › AI › AI tasks has "Keep a history of
+instructions", on by default; off, nothing is recorded and the box has no ▾. "Save this one…"
+appends the line to `ai-prompts.md` with its task's `kind:` line, through the same code as the
+instruction panel's Save prompt, and the window says the name it was saved under; it does not
+open Settings or the prompts file. A lost window focus closes the list and lets go of a press.
+The list is drawn by the window, as its Add and destination menus are: the toolkit's
+`menu::Menu` has no heading row and no two-link foot. Dates use the local clock's offset from
+UTC: `GetTimeZoneInformation` on Windows (the `Win32_System_Time` feature of the `windows-sys`
+already used; `Cargo.lock` gains no package), `localtime_r` on macOS, `date +%z` on Linux, asked
+only when the list opens.
+**Why.** The owner, looking at the mock-up, 2026-12-01: "exactly how I imagined". The same
+instruction is typed again run after run; saved prompts are for the ones worth naming.
+**Overturned by.** The owner asking for the history to be kept elsewhere, for longer, or shared
+across tasks.
+**From.** The owner's approved mock-up, 2026-12-01.

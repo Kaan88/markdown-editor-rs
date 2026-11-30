@@ -412,6 +412,12 @@ for t in "" "-dark"; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
+    # The prompt history (D-305): the box's button with the list closed, the list open (wide
+    # and at 520 px, where its dates go), and the setting off (no button).
+    shot "task-history-closed$t" "$th" --size 1280x800 --task-demo parts
+    shot "task-history-open$t" "$th" --size 1280x800 --task-demo parts-history-open
+    shot "task-history-open-520$t" "$th" --size 520x600 --task-demo parts-history-open
+    shot "task-history-off$t" "$th" --size 1280x800 --pref ai_history=off --task-demo parts
     # Hover inside each segment of the switch, including its narrow strip. The shot clock
     # advances the real tooltip's rest delay, just as it does for the status strip.
     tip_names=(write file cut edit parts)

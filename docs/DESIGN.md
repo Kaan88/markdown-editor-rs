@@ -47,6 +47,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
 | File its parts: review, write, report and undo | 100 |
+| The AI task window's prompt history | 101 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -4483,3 +4484,50 @@ since is kept, and the result says undo left any lines filed into it. The questi
 separately. Refused undo returns to the same report with the reason on it. Undo in AI runs never
 drops an unrelated parked review. The report shots exercise the writer and undo on local
 fixtures. Other run kinds keep their dialog and undo behavior.
+
+## 101. The AI task window's prompt history (2026-12-01)
+
+D-305, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
+`History` of five lists (one per task kind, the kinds of saved prompts), each at most `MAX` (10)
+newest first. `record` trims the text, takes an equal line out and puts the new one on top;
+`remove`, `clear` and `list` work on one kind. The file `prompt-history.txt` is a comment line
+and one line per instruction, `kind<TAB>seconds<TAB>text`, the text with `\`, tab and line break
+escaped; `parse` skips any line that does not read (no kind, a kind it has no list for, a bad
+number, an empty text, a repeat, an eleventh) and cannot panic. `when` gives "today",
+"yesterday" or "28 Nov" from the moment, now, and the local offset, through the toolkit's
+`fmt::Civil`.
+
+The window's part is `app/task_history.rs`. The file sits beside the settings file
+(`snippets_path`'s folder), so a build with `MDEDIT_SETTINGS` keeps it in that scratch folder
+and a `--no-session` build without one keeps none (no ▾). It is read when the list opens and
+again before each change (a run, Delete, Clear), never at launch, and written whole with
+`settings::write_atomic`; over `MAX_BYTES` (64 KB) it reads as empty. `task_run` records the
+instruction after dispatching a task only when the window is then busy, that is when a request
+went out; a run refused, or one that sent nothing, keeps nothing. `TaskScreen` carries
+`history_on` (the setting and a settings folder, set by `task_history_sync` when the window
+opens and when Settings closes), `history_open`, the open list's lines, the highlighted line
+and the moment and offset its dates are told from.
+
+`task_draw.rs` takes `HISTORY_BUTTON_W` off the right end of the box for the ▾ (▴ while open),
+so the field's hit, its caret and its `FieldInput` frame end at the button. `draw_history`
+draws the list last with the window's other menus, under the box and as wide as it, above it
+when the window has no room; its hits are pushed last so they win. Over 600 px wide each line
+says when it ran; at and under 600 it does not, and lines are cut at the list's width.
+
+Input: while the list is open it has the keys first (`task_history_key`): Up and Down move
+(Up from nothing is the last line), Enter fills the box with the highlighted line and closes,
+Esc and Alt+Up close, Delete removes the line from the list and the file; any other key closes
+it and goes on, so typing goes to the box. Alt+Down in the box opens it. The fields take no
+pointer event while it is open; a press anywhere else closes it and goes no further, as a
+menu's does, and only history hits light up under the pointer, a line's hover also being its
+highlight. The wheel does nothing while it is open. `end_held` (a lost focus) closes it with
+every other held press. "Save this one…" goes through `ai_save_prompt_of`, the instruction
+panel's Save prompt made to take a kind: the line is appended to `ai-prompts.md` under a name
+of its first words with the task's `kind:` line, only when the file reads it back, and the
+window says the name.
+
+The toolkit's `menu::Menu` was looked at first: it has rows, hints and separators but no
+heading row and no foot of two links side by side, so the list is drawn as the window's Add and
+destination menus are. Tests: `prompt_history`'s own and `app/task_history_tests.rs`; shots
+`task-history-closed`, `task-history-open`, `task-history-open-520` and `task-history-off`.
+

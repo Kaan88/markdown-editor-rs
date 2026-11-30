@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
 
 impl App {
-    fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
+    pub(super) fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
         use core_ai::PromptKind;
         match task.prompt_kind() {
             PromptKind::Notes => &self.docs.ai_notes_prompts,
@@ -81,6 +81,7 @@ impl App {
             s.prompt_scroll = 0.0;
             s.limits = limits;
         }
+        self.task_history_sync();
         self.task_read_again(before);
         self.task_finish_open();
     }
@@ -146,6 +147,7 @@ impl App {
         s.limits = task_ui::Limits::of(&self.docs.prefs);
         s.notes = self.docs.prefs.ai_notes;
         self.task = Some(s);
+        self.task_history_sync();
         self.task_add_paths(add);
         self.task_finish_open();
     }
@@ -1072,6 +1074,12 @@ impl App {
             return;
         }
         let mods = self.mods;
+        // The open prompt history has the keys first (D-305); a key it does not take closes it
+        // and goes on.
+        if self.task.as_ref().is_some_and(|s| s.history_open) && self.task_history_key(&name, mods)
+        {
+            return;
+        }
         if self.task.as_ref().is_some_and(|s| s.parts.picker.is_open()) {
             self.task_parts_picker(|picker, field| picker.key(field, &name, mods));
             if name != KeyName::Tab {
@@ -1217,6 +1225,16 @@ impl App {
             && matches!(name, KeyName::Left | KeyName::Right)
         {
             self.task_act(Hit::PartsTake(name == KeyName::Left));
+            return;
+        }
+        // Alt+Down in the box opens the prompt history, as it opens a drop-down list.
+        if name == KeyName::Down
+            && mods.alt
+            && !mods.ctrl
+            && focus == Some(Focus::Instruction)
+            && self.task.as_ref().is_some_and(|s| s.history_on)
+        {
+            self.task_history_open();
             return;
         }
         if name == KeyName::Enter {
@@ -1368,9 +1386,20 @@ impl App {
             return;
         }
         let entry = self.task.as_ref().and_then(|s| s.hit_box_at(x, y));
+        let history_open = self.task.as_ref().is_some_and(|s| s.history_open);
+        // While the prompt history is open nothing under it lights up.
         let hit = entry
             .map(|(h, _)| h)
-            .filter(|h| !matches!(h, Hit::Card | Hit::Body));
+            .filter(|h| !matches!(h, Hit::Card | Hit::Body))
+            .filter(|h| !history_open || h.is_history());
+        if let (true, Some(Hit::HistoryRow(k))) = (history_open, hit)
+            && let Some(s) = self.task.as_mut()
+            && s.history_sel != Some(k)
+        {
+            s.history_sel = Some(k);
+            s.tick += 1;
+            self.redraw();
+        }
         let tip = match entry {
             Some((Hit::Kind(kind), r))
                 if self
@@ -1470,6 +1499,9 @@ impl App {
         let (x, y) = self.ui.mouse;
         let hit = self.task.as_ref().and_then(|s| s.hit_at(x, y));
         self.task_tip_press(hit);
+        if self.task_history_press(hit) {
+            return;
+        }
         if let Some(s) = self.task.as_mut()
             && s.parts.key_focus
         {
@@ -1591,6 +1623,10 @@ impl App {
                     | Hit::FilesGo(_)
                     | Hit::PartsSource
                     | Hit::PartsTake(_)
+                    | Hit::HistoryButton
+                    | Hit::HistoryRow(_)
+                    | Hit::HistorySave
+                    | Hit::HistoryClear
             )
         {
             return;
@@ -1781,7 +1817,17 @@ impl App {
             Hit::AskAdd => self.task_ask_add(),
             Hit::AskLeave => self.task_ask_leave(),
             Hit::OpenSettings => self.ai_open_settings(),
-            Hit::Card | Hit::Body | Hit::Track | Hit::Thumb | Hit::Popover => {}
+            Hit::HistoryButton => {
+                if self.task.as_ref().is_some_and(|s| s.history_open) {
+                    self.task_history_close();
+                } else {
+                    self.task_history_open();
+                }
+            }
+            Hit::HistoryRow(k) => self.task_history_pick(k),
+            Hit::HistorySave => self.task_history_save(),
+            Hit::HistoryClear => self.task_history_clear(),
+            Hit::Card | Hit::Body | Hit::Track | Hit::Thumb | Hit::Popover | Hit::HistoryList => {}
         }
     }
 
@@ -1789,6 +1835,10 @@ impl App {
     pub(super) fn task_wheel(&mut self, dy: f32) {
         if self.sent_card_open() {
             return self.sent_card_wheel(dy);
+        }
+        // The open prompt history holds ten lines and does not scroll; nothing under it does.
+        if self.task.as_ref().is_some_and(|s| s.history_open) {
+            return;
         }
         if self.task_field_wheel(dy) {
             return;
@@ -1839,6 +1889,7 @@ impl App {
         if let Some(s) = self.task.as_mut() {
             s.dest_open = false;
             s.parts.picker.close();
+            s.close_history();
             s.tick += 1;
         }
         self.redraw();
@@ -1865,14 +1916,17 @@ impl App {
         let task = s.task;
         let count = s.count();
         let empty = s.instruction.text().trim().is_empty();
+        let instruction = s.instruction.text().to_string();
         let id = s.id;
         let label = s.primary_label();
+        s.close_history();
         if task == TaskKind::Parts {
             if on {
                 if s.parts_ready_for_setup() && self.parts_reopen_review() {
                     return;
                 }
                 self.task_parts_start();
+                self.task_history_after_run(task, &instruction);
             } else {
                 self.ai_open_settings();
             }
@@ -1910,6 +1964,15 @@ impl App {
             TaskKind::Rewrite if !on => self.ai_open_settings(),
             TaskKind::Rewrite => self.task_rewrite_next(),
             TaskKind::Parts => {}
+        }
+        self.task_history_after_run(task, &instruction);
+    }
+
+    /// A run that sent a request keeps its instruction in the prompt history (D-305); one that
+    /// was refused, or sent nothing, does not.
+    fn task_history_after_run(&mut self, task: TaskKind, instruction: &str) {
+        if self.task.as_ref().is_some_and(TaskScreen::busy) {
+            self.task_history_record(task, instruction);
         }
     }
 
@@ -3613,6 +3676,7 @@ impl App {
                 | "parts-stopped"
                 | "parts-switch"
                 | "parts-field-menu"
+                | "parts-history-open"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3715,11 +3779,30 @@ impl App {
                     review = Some((plan, input));
                 }
             }
+            "parts-history-open" => {
+                // The owner's approved picture (D-305): 2026-12-01 at noon, UTC, so the dates
+                // are the same on every run.
+                let now = 1_796_126_400;
+                let day = 86_400;
+                s.history = [
+                    ("Bullets that match no existing file go into a new file named after them", now - 600),
+                    ("Move each bullet to the note it is about", now - 7200),
+                    ("Only move what is clearly about one note", now - day),
+                    ("File the to-do items under the project they belong to", now - 3 * day),
+                ]
+                .map(|(text, at)| mdedit_core::prompt_history::Entry { text: text.into(), at })
+                .to_vec();
+                s.instruction.set_text(&s.history[0].text.clone());
+                s.history_open = true;
+                s.history_sel = Some(0);
+                s.history_now = (now, 0);
+            }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
             "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),
             _ => {}
         }
         self.task = Some(s);
+        self.task_history_sync();
         self.close_for_ai_panel();
         if let Some((plan, input)) = review {
             self.parts_plan_ready(plan, input, None);
@@ -3790,6 +3873,7 @@ impl App {
         s.scale = self.scale;
         s.ai_on = ai_on;
         self.task = Some(s);
+        self.task_history_sync();
         self.close_for_ai_panel();
         let probed: Vec<_> = names.iter().map(|p| self.task_probe(p)).collect();
         let Some(s) = self.task.as_mut() else {

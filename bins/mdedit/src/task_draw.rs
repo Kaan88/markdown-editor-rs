@@ -178,7 +178,40 @@ pub fn draw(
         pal.field,
         if busy { pal.line } else { pal.accent },
     );
-    hits.push((Hit::Field, field));
+    // The prompt history's button at the box's right end (D-305): the field is the rest.
+    let history_button = (s.history_on && !busy).then(|| {
+        Rect::new(
+            field.right() - task_ui::HISTORY_BUTTON_W,
+            field.y,
+            task_ui::HISTORY_BUTTON_W,
+            field.h,
+        )
+    });
+    let text_box = match history_button {
+        Some(b) => Rect::new(field.x, field.y, b.x - field.x, field.h),
+        None => field,
+    };
+    hits.push((Hit::Field, text_box));
+    if let Some(b) = history_button {
+        let lit = s.history_open || hover == Some(Hit::HistoryButton);
+        if lit {
+            p.rbox(b.inset(3.0), 4.0, pal.hover);
+        }
+        p.fill(Rect::new(b.x, b.y + 6.0, 1.0, b.h - 12.0), pal.line);
+        let icon = if s.history_open {
+            glyph::UP
+        } else {
+            glyph::DOWN
+        };
+        p.icon(
+            icon,
+            14.0,
+            b.cx(),
+            b.cy(),
+            if lit { pal.text } else { pal.muted },
+        );
+        hits.push((Hit::HistoryButton, b));
+    }
     let colors = FieldColors {
         text: pal.text,
         placeholder: pal.faint,
@@ -191,7 +224,7 @@ pub fn draw(
     if enabled {
         s.instruction.draw(
             p,
-            Rect::new(field.x + 12.0, field.y, field.w - 24.0, field.h),
+            Rect::new(field.x + 12.0, field.y, text_box.w - 24.0, field.h),
             Face::Ui,
             13.5,
             &colors,
@@ -1207,6 +1240,9 @@ pub fn draw(
     if s.options_open && s.task == TaskKind::Notes {
         draw_options(p, pal, s, &mut hits, hover);
     }
+    if s.history_open && history_button.is_some() {
+        draw_history(p, pal, s, field, &mut hits, hover);
+    }
     let picker_room = Rect::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, g.footer.y - r.y - 12.0);
     mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, picker_room);
     for input in &mut *s.field_inputs {
@@ -1644,6 +1680,108 @@ fn draw_dest_menu(
         if *enabled {
             hits.push((Hit::DestItem(k), row));
         }
+    }
+}
+
+/// The prompt history (D-305), open under the instruction box and as wide as it: RECENT and the
+/// task's name, its last instructions newest first with when each ran (no dates in a narrow
+/// window), then "Save this one…" and "Clear this list". Above the box when there is no room
+/// under it. Its hits are pushed last, over everything under it.
+fn draw_history(
+    p: &mut Painter,
+    pal: &Palette,
+    s: &TaskScreen,
+    field: Rect,
+    hits: &mut Vec<(Hit, Rect)>,
+    hover: Option<Hit>,
+) {
+    let r = task_ui::history_rect(field, s.history.len(), s.win.1);
+    p.frame(r, 7.0, pal.popup, pal.popup_line);
+    hits.push((Hit::HistoryList, r));
+    let inner = r.inset(4.0);
+    let head = format!("RECENT \u{00B7} {}", s.task.label().to_uppercase());
+    p.text(
+        Face::Semibold,
+        11.0,
+        inner.x + 10.0,
+        inner.y + task_ui::HISTORY_HEAD_H / 2.0,
+        &head,
+        pal.muted,
+        inner.w - 20.0,
+    );
+    let top = inner.y + task_ui::HISTORY_HEAD_H;
+    if s.history.is_empty() {
+        p.text(
+            Face::Ui,
+            12.5,
+            inner.x + 10.0,
+            top + task_ui::HISTORY_ROW_H / 2.0,
+            "Nothing yet: an instruction is kept here when it runs.",
+            pal.faint,
+            inner.w - 20.0,
+        );
+        return;
+    }
+    let dates = s.win.0 > task_ui::HISTORY_NO_DATES_W;
+    let (now, offset) = s.history_now;
+    for (k, e) in s.history.iter().enumerate() {
+        let row = Rect::new(
+            inner.x,
+            top + k as f32 * task_ui::HISTORY_ROW_H,
+            inner.w,
+            task_ui::HISTORY_ROW_H,
+        );
+        let on = s.history_sel == Some(k);
+        if on || hover == Some(Hit::HistoryRow(k)) {
+            p.rbox(row, 5.0, pal.hover);
+        }
+        if on {
+            p.icon(glyph::RIGHT, 10.0, row.x + 11.0, row.cy(), pal.text);
+        }
+        let mut right = row.right() - 10.0;
+        if dates {
+            let when = mdedit_core::prompt_history::when(e.at, now, offset);
+            p.text_right(Face::Ui, 12.0, right, row.cy(), &when, pal.muted);
+            right -= p.measure(Face::Ui, 12.0, "yesterday") + 12.0;
+        }
+        let line = e.text.lines().next().unwrap_or("");
+        p.text(
+            Face::Ui,
+            13.0,
+            row.x + 22.0,
+            row.cy(),
+            line,
+            pal.text,
+            (right - row.x - 22.0).max(0.0),
+        );
+        hits.push((Hit::HistoryRow(k), row));
+    }
+    let sep_y = top + s.history.len() as f32 * task_ui::HISTORY_ROW_H + 4.0;
+    p.fill(
+        Rect::new(inner.x + 8.0, sep_y, inner.w - 16.0, 1.0),
+        pal.line,
+    );
+    let foot = Rect::new(inner.x, sep_y + 5.0, inner.w, task_ui::HISTORY_FOOT_H);
+    let save = "Save this one\u{2026}";
+    let clear = "Clear this list";
+    let save_w = p.measure(Face::Ui, 12.5, save) + 20.0;
+    let clear_w = p.measure(Face::Ui, 12.5, clear) + 20.0;
+    let save_r = Rect::new(foot.x + 12.0, foot.y + 2.0, save_w, foot.h - 4.0);
+    let clear_r = Rect::new(
+        foot.right() - 12.0 - clear_w,
+        foot.y + 2.0,
+        clear_w,
+        foot.h - 4.0,
+    );
+    for (hit, rect, label) in [
+        (Hit::HistorySave, save_r, save),
+        (Hit::HistoryClear, clear_r, clear),
+    ] {
+        if hover == Some(hit) {
+            p.rbox(rect, 5.0, pal.hover);
+        }
+        p.text_center(Face::Ui, 12.5, rect, label, pal.accent);
+        hits.push((hit, rect));
     }
 }
 
