@@ -87,10 +87,49 @@ impl App {
         else {
             return;
         };
+        let kind = if self.ai_panel_splits() {
+            PromptKind::Split
+        } else {
+            PromptKind::Rewrite
+        };
+        match self.ai_save_prompt_of(&text, kind) {
+            Ok(name) => {
+                let k = self.ai_panel_prompts().iter().position(|p| p.name == name);
+                if let Some(i) = self.ai.instruction() {
+                    i.selected = k;
+                }
+                self.docs.confirm_toast(&format!(
+                    "Saved as \u{201c}{name}\u{201d}. Edit saved prompts to rename it."
+                ));
+            }
+            Err(why) => self.docs.set_toast(&why),
+        }
+    }
+
+    /// The saved prompts of `kind`, as last read.
+    fn ai_prompts_of(&self, kind: PromptKind) -> &[SavedPrompt] {
+        match kind {
+            PromptKind::Rewrite => &self.docs.ai_prompts,
+            PromptKind::Split => &self.docs.ai_split_prompts,
+            PromptKind::File => &self.docs.ai_file_prompts,
+            PromptKind::Notes => &self.docs.ai_notes_prompts,
+            PromptKind::Parts => &self.docs.ai_parts_prompts,
+            PromptKind::Other => &[],
+        }
+    }
+
+    /// `text` at the end of the saved prompts file as a prompt of `kind`, under a name made of
+    /// its first words: the name, or what to say when it was not saved. The file is made from
+    /// its template first when there is none, and written only when it reads back. The task
+    /// window's "Save this one…" (D-305) and the instruction panel's Save prompt both come here.
+    pub(super) fn ai_save_prompt_of(
+        &mut self,
+        text: &str,
+        kind: PromptKind,
+    ) -> Result<String, String> {
+        let text = text.trim();
         let Some(path) = self.ai_prompts_path() else {
-            self.docs
-                .set_toast("There is no folder for the saved prompts file.");
-            return;
+            return Err("There is no folder for the saved prompts file.".to_string());
         };
         // Open in a tab with changes not saved: writing the file under them would be lost to
         // the tab's next save (audit 1 round 5).
@@ -100,53 +139,39 @@ impl App {
                     .as_deref()
                     .is_some_and(|p| mdshared_app::paths::same_path(p, &path))
         }) {
-            self.docs.set_toast(&format!(
+            return Err(format!(
                 "Save or close {} first: it has changes that are not saved.",
                 core_ai::PROMPTS_FILE
             ));
-            return;
         }
         // The file is made from its template first, so a prompt the template has is found.
         if let Err(e) = crate::ai::ensure_prompts_file(&path) {
-            self.docs
-                .set_toast(&format!("Could not save the prompt: {e}"));
-            return;
+            return Err(format!("Could not save the prompt: {e}"));
         }
-        let kind = if self.ai_panel_splits() {
-            PromptKind::Split
-        } else {
-            PromptKind::Rewrite
-        };
         self.ai_load_prompts();
         if let Some(p) = self
-            .ai_panel_prompts()
+            .ai_prompts_of(kind)
             .iter()
             .find(|p| p.instruction.trim() == text)
         {
-            self.docs
-                .set_toast(&format!("Already saved as \u{201c}{}\u{201d}.", p.name));
-            return;
+            return Err(format!("Already saved as \u{201c}{}\u{201d}.", p.name));
         }
-        let file = match std::fs::read_to_string(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                self.docs
-                    .set_toast(&format!("Could not save the prompt: {e}"));
-                return;
-            }
-        };
+        let file = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Could not save the prompt: {e}"))?;
         let mut every = self.docs.ai_prompts.clone();
         every.extend(self.docs.ai_split_prompts.iter().cloned());
-        let name = core_ai::prompt_name(&text, &every);
-        let new = core_ai::append_prompt_of(&file, &name, &text, kind);
+        if !matches!(kind, PromptKind::Rewrite | PromptKind::Split) {
+            every.extend(self.ai_prompts_of(kind).iter().cloned());
+        }
+        let name = core_ai::prompt_name(text, &every);
+        let new = core_ai::append_prompt_of(&file, &name, text, kind);
         // Written only when the list reads it back: every prompt there was, and this one.
         if new.len() as u64 > PROMPTS_BYTES {
-            self.docs.set_toast(&format!(
+            return Err(format!(
                 "The prompt was not saved: {} would be over {} KB. Remove some prompts first.",
                 core_ai::PROMPTS_FILE,
                 PROMPTS_BYTES / 1024
             ));
-            return;
         }
         let back = core_ai::parse_prompts(&new);
         let before = core_ai::parse_prompts(&file);
@@ -156,28 +181,15 @@ impl App {
                 .last()
                 .is_some_and(|p| p.name == name && p.instruction == text && p.kind == kind);
         if !reads_back {
-            self.docs.set_toast(&format!(
+            return Err(format!(
                 "The prompt was not saved: the end of {} would not read as a prompt (a code block left open?). Edit saved prompts to fix it.",
                 core_ai::PROMPTS_FILE
             ));
-            return;
         }
-        let written = mdshared_app::settings::write_atomic(&path, &new);
-        match written {
-            Ok(()) => {
-                self.ai_load_prompts();
-                let k = self.ai_panel_prompts().iter().position(|p| p.name == name);
-                if let Some(i) = self.ai.instruction() {
-                    i.selected = k;
-                }
-                self.docs.confirm_toast(&format!(
-                    "Saved as \u{201c}{name}\u{201d}. Edit saved prompts to rename it."
-                ));
-            }
-            Err(e) => self
-                .docs
-                .set_toast(&format!("Could not save the prompt: {e}")),
-        }
+        mdshared_app::settings::write_atomic(&path, &new)
+            .map_err(|e| format!("Could not save the prompt: {e}"))?;
+        self.ai_load_prompts();
+        Ok(name)
     }
 
     pub(super) fn ai_edit_prompts(&mut self) {

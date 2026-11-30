@@ -560,3 +560,81 @@ mod tests {
         assert_eq!(first_line(&[0xD800, u16::from(b'x')], 10), "\u{FFFD}x");
     }
 }
+
+/// How many minutes the local clock is ahead of UTC at `unix_secs`: what the AI task window's
+/// prompt history tells "today" and "yesterday" by (D-305). Asked only when that list opens.
+/// 0 when the system does not say.
+#[cfg(windows)]
+pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // SAFETY: a zeroed TIME_ZONE_INFORMATION is valid, and the call writes one into it.
+    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    // TIME_ZONE_ID_DAYLIGHT is 2; TIME_ZONE_ID_INVALID is u32::MAX.
+    let bias = match id {
+        u32::MAX => return 0,
+        2 => tz.Bias.saturating_add(tz.DaylightBias),
+        _ => tz.Bias.saturating_add(tz.StandardBias),
+    };
+    // Bias is UTC minus local time; no real zone is more than a day away.
+    (-bias).clamp(-24 * 60, 24 * 60)
+}
+
+#[cfg(target_os = "macos")]
+pub fn utc_offset_minutes(unix_secs: i64) -> i32 {
+    let t = unix_secs as libc::time_t;
+    // SAFETY: a zeroed tm is valid; localtime_r writes one into it from a valid time_t.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if !ok {
+        return 0;
+    }
+    ((tm.tm_gmtoff / 60) as i32).clamp(-24 * 60, 24 * 60)
+}
+
+/// Linux: `date +%z` (`+0300`), so no crate is added for one number; 0 when it does not answer.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
+    std::process::Command::new("date")
+        .arg("+%z")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|t| parse_utc_offset(t.trim()))
+        .unwrap_or(0)
+}
+
+/// `+0300` or `-0130` as minutes; `None` for anything else.
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
+fn parse_utc_offset(t: &str) -> Option<i32> {
+    let (sign, digits) = match t.as_bytes().first()? {
+        b'+' => (1, t.get(1..)?),
+        b'-' => (-1, t.get(1..)?),
+        _ => return None,
+    };
+    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let h: i32 = digits.get(..2)?.parse().ok()?;
+    let m: i32 = digits.get(2..)?.parse().ok()?;
+    (h <= 24 && m < 60).then_some(sign * (h * 60 + m))
+}
+
+#[cfg(test)]
+mod utc_offset_tests {
+    use super::*;
+
+    #[test]
+    fn offsets_read_or_are_refused() {
+        assert_eq!(parse_utc_offset("+0300"), Some(180));
+        assert_eq!(parse_utc_offset("-0130"), Some(-90));
+        assert_eq!(parse_utc_offset("+0000"), Some(0));
+        for bad in ["", "+", "0300", "+03", "+03:00", "+9999", "+é300", "-12345"] {
+            assert_eq!(parse_utc_offset(bad), None, "{bad}");
+        }
+        let now = 1_796_126_400;
+        assert!(utc_offset_minutes(now).abs() <= 24 * 60);
+    }
+}

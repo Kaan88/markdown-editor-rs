@@ -1100,6 +1100,8 @@ impl App {
             s.list.grab = None;
             s.pressed = None;
             s.cancel_fields();
+            // The prompt history closes, as a menu does when the window loses the focus.
+            s.close_history();
             if s.parts.picker.cancel() {
                 s.tick += 1;
             }

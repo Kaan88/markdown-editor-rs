@@ -85,8 +85,10 @@ pub const AI_AFTER_RUN: u32 = 106;
 pub const AI_TASK_BATCH: u32 = 107;
 pub const AI_REWRITE_FILES: u32 = 108;
 pub const AI_REWRITE_KB: u32 = 109;
+/// "Keep a history of instructions" (D-305).
+pub const AI_HISTORY: u32 = 110;
 /// The last of the AI rows' ids.
-pub const AI_LAST: u32 = AI_REWRITE_KB;
+pub const AI_LAST: u32 = AI_HISTORY;
 
 const THEMES: [&str; 3] = ["System", "Light", "Dark"];
 
@@ -1161,6 +1163,11 @@ impl App {
                 )
                 .help("The most text one rewrite sends. A larger file is left out, its size on its row."),
             )));
+            tasks.push(why(Item::new(
+                Row::toggle(AI_HISTORY, "Keep a history of instructions", p.ai_history).help(
+                    "The last ten run, per task, under the instruction box. Kept on this computer.",
+                ),
+            )));
         }
         vec![
             Page::new(AI_SERVICE, service).help_under(),
@@ -1336,6 +1343,7 @@ impl App {
             (AI_TASK_BATCH, Value::Number(n)) => p.ai_task_batch = n.max(0) as usize,
             (AI_REWRITE_FILES, Value::Number(n)) => p.ai_rewrite_files = n.max(0) as usize,
             (AI_REWRITE_KB, Value::Number(n)) => p.ai_rewrite_kb = n.max(0) as usize,
+            (AI_HISTORY, Value::Bool(on)) => p.ai_history = on,
             _ => return,
         }
         p.clamp();

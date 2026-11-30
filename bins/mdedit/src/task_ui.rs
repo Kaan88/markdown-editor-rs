@@ -776,6 +776,58 @@ pub enum Hit {
     GoOn,
     /// The Options popover's own ground: a click there does nothing, and keeps it open.
     Popover,
+    /// The prompt history's button at the right end of the instruction box (D-305).
+    HistoryButton,
+    /// A line of the open history list.
+    HistoryRow(usize),
+    /// "Save this one…" and "Clear this list", under the list.
+    HistorySave,
+    HistoryClear,
+    /// The open list's own ground.
+    HistoryList,
+}
+
+impl Hit {
+    /// Part of the open prompt history: its button, its lines, its links or its ground.
+    pub fn is_history(self) -> bool {
+        matches!(
+            self,
+            Hit::HistoryButton
+                | Hit::HistoryRow(_)
+                | Hit::HistorySave
+                | Hit::HistoryClear
+                | Hit::HistoryList
+        )
+    }
+}
+
+// ---- the prompt history (D-305) ----------------------------------------------------------------
+
+/// The history's button at the right end of the instruction box.
+pub const HISTORY_BUTTON_W: f32 = 32.0;
+/// The open list's heading, each line, and its foot ("Save this one…", "Clear this list").
+pub const HISTORY_HEAD_H: f32 = 26.0;
+pub const HISTORY_ROW_H: f32 = 28.0;
+pub const HISTORY_FOOT_H: f32 = 30.0;
+/// At this window width and under it the list says no dates.
+pub const HISTORY_NO_DATES_W: f32 = 600.0;
+
+/// Where the open list goes: under the box and as wide as it, or above it when the window has
+/// no room under it. `lines` is how many instructions it lists.
+pub fn history_rect(field: Rect, lines: usize, win_h: f32) -> Rect {
+    let foot = if lines == 0 {
+        0.0
+    } else {
+        9.0 + HISTORY_FOOT_H
+    };
+    let h = 8.0 + HISTORY_HEAD_H + lines.max(1) as f32 * HISTORY_ROW_H + foot;
+    let below = field.bottom() + 4.0;
+    let y = if below + h <= win_h - 8.0 {
+        below
+    } else {
+        (field.y - 4.0 - h).max(8.0)
+    };
+    Rect::new(field.x, y, field.w, h)
 }
 
 /// The list's scroll and the places the last draw put its rows.
@@ -926,6 +978,19 @@ pub struct TaskScreen {
     /// over the foot of the list, with "Add them" and "Leave them out" (D-249). The files are
     /// held by the window and nothing has gone in yet.
     pub ask: Option<String>,
+    /// The prompt history (D-305): kept for this window (the setting is on and there is a
+    /// settings folder), so the box has its button.
+    pub history_on: bool,
+    /// The history list is open under the box.
+    pub history_open: bool,
+    /// The open list's lines: the task's last instructions run, newest first, read from the file
+    /// when the list opened.
+    pub history: Vec<mdedit_core::prompt_history::Entry>,
+    /// The line the keys or the pointer are on.
+    pub history_sel: Option<usize>,
+    /// The moment the list opened and the local clock's offset from UTC in minutes: its dates
+    /// are told from them.
+    pub history_now: (i64, i32),
 }
 
 /// A request in flight from the window.
@@ -1007,6 +1072,11 @@ impl TaskScreen {
             notice: None,
             reading: None,
             ask: None,
+            history_on: false,
+            history_open: false,
+            history: Vec::new(),
+            history_sel: None,
+            history_now: (0, 0),
         }
     }
 
@@ -1431,6 +1501,17 @@ impl TaskScreen {
         })
     }
 
+    /// Closes the history list; true when it was open.
+    pub fn close_history(&mut self) -> bool {
+        let was = self.history_open;
+        self.history_open = false;
+        self.history_sel = None;
+        if was {
+            self.tick += 1;
+        }
+        was
+    }
+
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hit_box_at(x, y).map(|(hit, _)| hit)
     }
@@ -1468,6 +1549,7 @@ impl TaskScreen {
         self.options_open = false;
         self.dest_open = false;
         self.add_open = false;
+        self.close_history();
         self.focus = Focus::Instruction;
         self.recount_limit();
         self.tick += 1;

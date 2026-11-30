@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
+Rewritten, not appended to. Last rewritten 2026-12-01, for the prompt history.
 
 ## Released
 
@@ -76,7 +76,14 @@ Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
 
 ## On main, not released
 
-Nothing.
+- **The AI task window's prompt history** (D-305, DESIGN 101; branch `f/prompt-history`, on
+  `main` once its pull request merges): the ▾ in the instruction box, the last ten instructions
+  run per task in `prompt-history.txt`, "Keep a history of instructions" in Settings › AI › AI
+  tasks. Shots `task-history-*`; the owner approved the mock-up, not yet the shots. Not tried
+  by hand in a real window, nor on Linux or macOS (whose dates take the offset from `date +%z`
+  and `localtime_r`). Measured against `main` (7 interleaved runs, `sample.rs`, Windows):
+  first frame 76.3 → 77.2 ms (ranges overlap), idle private 27.6 MiB both, keystroke p50
+  0.50 → 0.49 ms, scroll p50 0.41 ms both.
 
 ## In hand
 

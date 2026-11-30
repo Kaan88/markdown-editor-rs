@@ -61,7 +61,12 @@ impl App {
         mut event: impl FnMut(&mut FieldInput, &mut TextField, &mut Gfx, FieldArea) -> FieldOutcome,
     ) -> bool {
         let Some(s) = self.task.as_ref().filter(|s| {
-            !s.busy() && !s.add_open && !s.dest_open && !s.options_open && !s.parts.picker.is_open()
+            !s.busy()
+                && !s.add_open
+                && !s.dest_open
+                && !s.options_open
+                && !s.history_open
+                && !s.parts.picker.is_open()
         }) else {
             return false;
         };
