@@ -95,8 +95,24 @@ Nothing.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
-4. mdview 1.3.0, released with 1.7.1: toolkit `7613c96` and the "Load local network images"
-   setting (mdview #12, #13, #14).
+4. mdview 1.3.0 was released with 1.7.1 (mdview #12, #13, #14).
+5. **To do, from `docs/ai-tasks-next-plan.md`** (the owner, 2026-12-01: "ok to most", added as
+   to-dos, not started). In the plan's order, with its day estimates:
+   - Prompt history (being built on `f/prompt-history`, to the mockup the owner approved: 10 a
+     task, a setting to turn it off), 3.
+   - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
+     go; see the open questions.
+   - Opening Settings during a review discards the result: find the cause and fix it, about 1.
+   - Example prompts where a task has no saved prompt, 0.75.
+   - "Put in…" on a part, 1.5.
+   - A link from a task's report to the next task, 0.75.
+   - "Keep it in the source too", per part, 1.
+   - Edit each asks for the next file while one is reviewed, 2.
+   - File them names a copy from its title, 2.
+   - File them marks files with the same bytes, 1.
+   - The list-item fix for File its parts (toolkit #142), then a pin bump and a release.
+   Open, the owner not sure (2026-12-01): when a new note is unticked, do its lines stay in the
+   source or go to an "unsorted" note; and the plan's other questions (section 10).
 
 ## Known to be wrong on `main`
 
