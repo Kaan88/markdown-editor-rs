@@ -70,7 +70,9 @@ Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
 
 ## On main, not released
 
-Nothing.
+- Toolkit `7613c96` (#20, D-304): DirectWrite text on Windows (the owner approved the shots,
+  2026-11-30); a release build reads `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` because `main`
+  allows them. No release planned yet.
 
 ## In hand
 
@@ -89,8 +91,8 @@ Nothing.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
-4. Later, on the owner's word (2026-11-29): mdview 1.2.3 on toolkit `e7342ff` or newer, for the
-   AppImage updater, export and task-toggle fixes since its `84c0fc8`. Nothing mdedit needs.
+4. Later, on the owner's word: an mdview release. Its `main` is on toolkit `7613c96` with the
+   "Load local network images" setting (mdview #12, #13, #14). Nothing mdedit needs.
 
 ## Known to be wrong on `main`
 
@@ -113,6 +115,9 @@ Nothing.
   itself is unchanged.
 - **The move**: a crash between the library rewrites and the digest update gives a half-undo;
   folders emptied in a home outside the library stay.
+- `the_preview_page_is_made_again_150_ms_after_a_tick` (the `--no-default-features` step of
+  `preview-test.yml`, run by hand) failed on this PC at `7613c96` and, the toolkit session
+  reports, at the pin before it. Not looked into; this PC's CPU faults make timing tests suspect.
 - `runs*` shots draw the clock; `dialog-recent` includes the checkout path.
 
 ## Not checked by hand
