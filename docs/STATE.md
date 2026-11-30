@@ -1,9 +1,15 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
+Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
 
 ## Released
 
+- **mdedit 1.7.1**, 2026-11-30, on the owner's word ("make a new release with directwrite and
+  everything else"), tag `v1.7.1`, release notes `docs/release-notes/1.7.1.md`. Toolkit
+  `7613c96` (#20, D-304): DirectWrite text on Windows (the owner approved the shots), the
+  toolkit's R3 fixes, `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` allowed on purpose. Measured
+  against 1.7.0: [measurements](measurements/2026-11-30-1.7.1-against-1.7.0.md). Released with
+  mdview 1.3.0.
 - **mdedit 1.7.0**, 2026-11-29, tag `v1.7.0` at `f405725`, release notes
   `docs/release-notes/1.7.0.md`, record `docs/release-log.md`. File its parts (D-292 to D-303,
   DESIGN 100), the AI task names (D-299) and tooltips (D-300), edit menus repainting by their own
@@ -70,9 +76,7 @@ Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
 
 ## On main, not released
 
-- Toolkit `7613c96` (#20, D-304): DirectWrite text on Windows (the owner approved the shots,
-  2026-11-30); a release build reads `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` because `main`
-  allows them. No release planned yet.
+Nothing.
 
 ## In hand
 
@@ -91,8 +95,8 @@ Rewritten, not appended to. Last rewritten 2026-11-29, after the 1.7.0 release.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
-4. Later, on the owner's word: an mdview release. Its `main` is on toolkit `7613c96` with the
-   "Load local network images" setting (mdview #12, #13, #14). Nothing mdedit needs.
+4. mdview 1.3.0, released with 1.7.1: toolkit `7613c96` and the "Load local network images"
+   setting (mdview #12, #13, #14).
 
 ## Known to be wrong on `main`
 
