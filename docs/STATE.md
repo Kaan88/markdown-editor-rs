@@ -95,12 +95,34 @@ Nothing.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
-4. mdview 1.3.0, released with 1.7.1: toolkit `7613c96` and the "Load local network images"
-   setting (mdview #12, #13, #14).
-5. **To do** (the owner, 2026-12-07; not started): the preview caps a picture inside a list item
+4. mdview 1.3.0 was released with 1.7.1 (mdview #12, #13, #14).
+5. **To do, from `docs/ai-tasks-next-plan.md`** (the owner, 2026-12-01: "ok to most", added as
+   to-dos, not started). In the plan's order, with its day estimates:
+   - Prompt history: built, PR #24 (CI green), to the mockup the owner approved (10 a task, a
+     setting to turn it off). Waits for an Opus review and the owner's look, 3.
+   - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
+     go; see the open questions.
+   - Opening Settings during a review discards the result: find the cause and fix it, about 1.
+   - Example prompts where a task has no saved prompt, 0.75.
+   - "Put in…" on a part, 1.5.
+   - A link from a task's report to the next task, 0.75.
+   - "Keep it in the source too", per part, 1.
+   - Edit each asks for the next file while one is reviewed, 2.
+   - File them names a copy from its title, 2.
+   - File them marks files with the same bytes, 1.
+   - The list-item fix for File its parts is in the toolkit (#142, `dc643a3`). On the owner's
+     go, 1.7.2: move the pin to the toolkit's newest `main`, checks, shots and measurements
+     against 1.7.1, File its parts on a copy of the owner's wiki, then merge and tag.
+   Open, the owner not sure (2026-12-01): when a new note is unticked, do its lines stay in the
+   source or go to an "unsorted" note; and the plan's other questions (section 10).
+6. **To do** (the owner, 2026-12-07; not started): the preview caps a picture inside a list item
    (a checkbox list most of all) at a sensible width, and shows it whole on a click, so a big
    picture no longer breaks the list. The files are not changed. In the shared toolkit, so
    mdview has it too.
+7. **Asked for, waiting for the owner's go** (2026-12-07):
+   - Sort options for the library, in both apps (shared first).
+   - The library list repeats each item's group name beside it: remove it, or show something
+     useful there (the owner's choice; proposed: how long ago the file changed).
 
 ## Known to be wrong on `main`
 
@@ -117,6 +139,10 @@ Nothing.
 - **The 512-file limit.** Past 512 `.md` files in the library folder, those that sort last drop
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
 - Opening Settings during an AI review discards the result.
+- **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
+- **A long line loses its colours**: past a point on a very long line, wrapped or not, the
+  rest of it is drawn in the plain text colour (seen after an image link; the owner,
+  2026-12-07).
 - **Deleting a library file orphans its notes.** It removes the list, never a note, so the folder
   keeps every note unlisted, and splitting that document again writes nothing (every note reads
   "already there" and comes unticked). The question now says the notes are kept on disk; deleting
