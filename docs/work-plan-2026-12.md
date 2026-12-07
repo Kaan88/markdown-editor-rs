@@ -3,14 +3,15 @@
 The owner (2026-12-07): "make a plan to do everything". Everything means each to-do and known
 fault in `docs/STATE.md` on that day. The design of the AI items is in
 `docs/ai-tasks-next-plan.md`; this file only orders the work and says what ships when. A release
-is still cut only on the owner's word, each time.
+is cut only on the owner's word. The owner (2026-12-07): no release between phases; all five
+phases ship together as one complete 1.8.0. Not started until the owner says.
 
 How every phase is done: in its own branch and worktree, built by Claude (this session or Opus
 subagents), reviewed by an Opus reviewer, with a test per behaviour that fails with its fix
 undone, shots in both themes for every new visible state, and budgets measured before and after.
 Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open behind.
 
-## Phase 1: 1.7.2, fixes (about 3 days)
+## Phase 1: fixes (about 3 days)
 
 1. Move the toolkit pin to its newest `main` (the list-item fix #142, the security and tray
    fixes); act on every deprecation since `7613c96`.
@@ -22,7 +23,7 @@ Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open beh
 5. Prompt history (#24): Opus review, the owner's look at its shots, then merge.
 6. File its parts on a copy of the owner's wiki (`selfhosted-wiki`): the catalog is filed item
    by item.
-7. Shots, measurements against 1.7.1, release notes. Tag `v1.7.2` on the owner's word.
+7. Shots, measurements against 1.7.1, release notes for 1.8.0. No tag.
 
 ## Phase 2: small AI-task gains (about 3 days)
 
@@ -41,7 +42,7 @@ Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open beh
    changed.
 
 Each toolkit change is additive (the apps opt in), with both apps' shots before and after, then
-the pin moved in each app. mdview takes a release of its own on the owner's word.
+the pin moved in each app. mdview's release with it is the owner's call, with 1.8.0.
 
 ## Phase 4: File its parts makes new notes (about 10.5 days, needs the owner's go)
 
@@ -61,7 +62,8 @@ Open before it starts:
 3. File them names a copy from its title.
 4. File them marks files with the same bytes.
 
-Then 1.8.0, on the owner's word, with phases 2 to 5.
+Then 1.8.0, all five phases in one release: the full check, shots, measurements against 1.7.1,
+and the tag on the owner's word.
 
 ## Not in this plan
 

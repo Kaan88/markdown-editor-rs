@@ -110,9 +110,10 @@ Nothing.
    - Edit each asks for the next file while one is reviewed, 2.
    - File them names a copy from its title, 2.
    - File them marks files with the same bytes, 1.
-   - The list-item fix for File its parts is in the toolkit (#142, `dc643a3`). On the owner's
-     go, 1.7.2: move the pin to the toolkit's newest `main`, checks, shots and measurements
-     against 1.7.1, File its parts on a copy of the owner's wiki, then merge and tag.
+   - The list-item fix for File its parts is in the toolkit (#142, `dc643a3`); the pin moves to
+     the toolkit's newest `main` in phase 1 of `docs/work-plan-2026-12.md`.
+   The owner (2026-12-07): no 1.7.2 and no release between phases; everything in
+   `docs/work-plan-2026-12.md` ships as one complete 1.8.0. Not started until the owner says.
    Open, the owner not sure (2026-12-01): when a new note is unticked, do its lines stay in the
    source or go to an "unsorted" note; and the plan's other questions (section 10).
 6. **To do** (the owner, 2026-12-07; not started): the preview caps a picture inside a list item
