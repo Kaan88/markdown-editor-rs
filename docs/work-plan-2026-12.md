@@ -6,8 +6,11 @@ fault in `docs/STATE.md` on that day. The design of the AI items is in
 is cut only on the owner's word. The owner (2026-12-07): no release between phases; all five
 phases ship together as one complete 1.8.0. Not started until the owner says.
 
-How every phase is done: in its own branch and worktree, built by Claude (this session or Opus
-subagents), reviewed by an Opus reviewer, with a test per behaviour that fails with its fix
+How every change is done (the owner, 2026-12-07): one Claude builder on its own branch and
+worktree (Sonnet for a clear change, Opus only for tricky logic); Fable reviews the diff
+read-only; the same builder fixes what it finds, with a second review only after a
+high-severity finding; then it is merged. No workflows, GPT or other workers unless the owner
+asks. Every change has a test per behaviour that fails with its fix
 undone, shots in both themes for every new visible state, and budgets measured before and after.
 Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open behind.
 
