@@ -11,19 +11,34 @@ subagents), reviewed by an Opus reviewer, with a test per behaviour that fails w
 undone, shots in both themes for every new visible state, and budgets measured before and after.
 Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open behind.
 
-## Phase 1: fixes (about 3 days)
+## Phase 1: the toolkit, and fixes (about 7 days)
 
-1. Move the toolkit pin to its newest `main` (the list-item fix #142, the security and tray
-   fixes); act on every deprecation since `7613c96`.
-2. **The scroll bar covers the last line** with word wrap off: the last line scrolls clear of the
+1. Move the toolkit pin to its newest `main`: 765 commits past `7613c96` on 2026-12-07 (main
+   `1d01634`), with the list-item fix #142, security, tray and updater fixes. Read every commit
+   for deprecations and act on each; drop the second pin `49de4ec` (`mdshared-app-106`,
+   `bins/mdedit/Cargo.toml:78`) if nothing still needs it. Both apps' shots before and after.
+   Then the dependabot bump of `sha2` (#19), after the pin, on its own.
+2. **Adopt the toolkit pieces** listed in `docs/toolkit-suggestions-2026-12.md` (PR #25, docs,
+   open), one commit each, each with its test or shot:
+   - small: the menu heading row ("The Preview button opens") and danger rows (the three
+     delete items); undo in the find, replace, go-to and instruction boxes; the API key's
+     wiping, with an own wipe of `key_draft` and its clones.
+   - medium: the AI bar as an `InfoBar`; the toolkit's toast stack; the menu key and
+     Shift+F10 open the text and tab menus; shortcut tooltips (`tip_shortcut`); `BarPointer`
+     for the main window's bars and the six card lists; the updater's `Guarded` (Windows).
+   - asked of the owner first: the macOS `exchange-required` update policy (an update fails
+     rather than leave no app between two renames).
+   - the prompt history's list may move to the toolkit menu now that it has heading rows; the
+     two-link foot is still missing there (a toolkit roadmap row).
+3. **The scroll bar covers the last line** with word wrap off: the last line scrolls clear of the
    bar.
-3. **A long line loses its colours**: find where highlighting stops (a span cap, or a cut in
+4. **A long line loses its colours**: find where highlighting stops (a span cap, or a cut in
    wrapped rows) and colour the whole line within the keystroke budget.
-4. **Settings during an AI review discards the result**: find the cause, keep the review.
-5. Prompt history (#24): Opus review, the owner's look at its shots, then merge.
-6. File its parts on a copy of the owner's wiki (`selfhosted-wiki`): the catalog is filed item
+5. **Settings during an AI review discards the result**: find the cause, keep the review.
+6. Prompt history (#24): Opus review, the owner's look at its shots, then merge.
+7. File its parts on a copy of the owner's wiki (`selfhosted-wiki`): the catalog is filed item
    by item.
-7. Shots, measurements against 1.7.1, release notes for 1.8.0. No tag.
+8. Shots, measurements against 1.7.1, release notes for 1.8.0. No tag.
 
 ## Phase 2: small AI-task gains (about 3 days)
 
