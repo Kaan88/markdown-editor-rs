@@ -97,6 +97,10 @@ Nothing.
 3. The closed mdview, still to be tried (D-101).
 4. mdview 1.3.0, released with 1.7.1: toolkit `7613c96` and the "Load local network images"
    setting (mdview #12, #13, #14).
+5. **To do** (the owner, 2026-12-07; not started): the preview caps a picture inside a list item
+   (a checkbox list most of all) at a sensible width, and shows it whole on a click, so a big
+   picture no longer breaks the list. The files are not changed. In the shared toolkit, so
+   mdview has it too.
 
 ## Known to be wrong on `main`
 
