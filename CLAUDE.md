@@ -24,6 +24,7 @@ shared crates; `..\markdown-shared-rs`).
    - `docs/DESIGN.md`: how each part is built, one section per part. Read its first screen.
    - `docs/CI.md` and `docs/RELEASE.md`: the workflows, and how a release is cut.
    - `docs/ai-library-plan.md`: the plan the library and AI work is built from.
+   - `docs/work-plan-2026-12.md`: the order of the work now planned, phase by phase.
    - `docs/ecosystem-ideas.md`: the apps that may join these three; the plans written for some of
      them are in `docs/ideas/` (its `README.md` is the index).
 
