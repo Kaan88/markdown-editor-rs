@@ -26,8 +26,9 @@ Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open beh
    - medium: the AI bar as an `InfoBar`; the toolkit's toast stack; the menu key and
      Shift+F10 open the text and tab menus; shortcut tooltips (`tip_shortcut`); `BarPointer`
      for the main window's bars and the six card lists; the updater's `Guarded` (Windows).
-   - asked of the owner first: the macOS `exchange-required` update policy (an update fails
-     rather than leave no app between two renames).
+   - the macOS `exchange-required` update policy: the owner (2026-12-07) said yes, an update
+     that cannot swap the app in one step fails rather than leave no app between two renames.
+     A decision entry records it.
    - the prompt history's list may move to the toolkit menu now that it has heading rows; the
      two-link foot is still missing there (a toolkit roadmap row).
 3. **The scroll bar covers the last line** with word wrap off: the last line scrolls clear of the
