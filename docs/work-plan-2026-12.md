@@ -21,8 +21,8 @@ Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open beh
    for deprecations and act on each; drop the second pin `49de4ec` (`mdshared-app-106`,
    `bins/mdedit/Cargo.toml:78`) if nothing still needs it. Both apps' shots before and after.
    Then the dependabot bump of `sha2` (#19), after the pin, on its own.
-2. **Adopt the toolkit pieces** listed in `docs/toolkit-suggestions-2026-12.md` (PR #25, docs,
-   open), one commit each, each with its test or shot:
+2. **Adopt the toolkit pieces** listed in `docs/toolkit-suggestions-2026-12.md` (PR #25, merged),
+   one commit each, each with its test or shot:
    - small: the menu heading row ("The Preview button opens") and danger rows (the three
      delete items); undo in the find, replace, go-to and instruction boxes; the API key's
      wiping, with an own wipe of `key_draft` and its clones.
@@ -39,7 +39,7 @@ Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open beh
 4. **A long line loses its colours**: find where highlighting stops (a span cap, or a cut in
    wrapped rows) and colour the whole line within the keystroke budget.
 5. **Settings during an AI review discards the result**: find the cause, keep the review.
-6. Prompt history (#24): Opus review, the owner's look at its shots, then merge.
+6. Prompt history (#24): Fable review, the owner's look at its shots, then merge.
 7. File its parts on a copy of the owner's wiki (`selfhosted-wiki`): the catalog is filed item
    by item.
 8. Shots, measurements against 1.7.1, release notes for 1.8.0. No tag.
