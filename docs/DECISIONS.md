@@ -3308,3 +3308,14 @@ below it. With #95, `start_parts` refuses a note hard-linked to the source on Wi
 **Why.** The embedded pane's renderer reads `MDV_ENGINE` in this process (`preview_pane.rs`), and the build without it starts `mdview --preview-server` with the variable set (mdview allows it in its own process). Without the calls a release build would ignore the variable and the pane would show placeholders for formulas and diagrams; the Mac update trial would ignore its manifest. The toolkit's reason for the rule, a variable left in the environment choosing what is downloaded or run, still applies to a stray variable set for a program that did not opt in.
 **Overturned by.** The owner asking for the variables to be debug-only, in which case `tests/mac-update.sh` and the preview tests need another way to name them.
 **From.** Toolkit commit `addac76` (ROADMAP R3); the apps session's brief for this pin.
+
+## D-305 — 2026-12-11 — No signing of updates or binaries
+
+**Decision.** The update manifest is not signed, and the binaries get no code signing on any
+platform. The updater keeps checking each download against the SHA-256 in the manifest, fetched
+over HTTPS.
+**Why.** The owner (2026-12-11), on z.ai's audit, findings S-01 and R-01: "signing will never be
+done." The audit's case: the hash comes from the same place as the file, so a compromised release
+account or an intercepted TLS connection could serve a matching, hostile update.
+**Overturned by.** The owner only.
+**From.** `mdedit-mdview-code-audit-2026-12-11.md` (z.ai), sections S-01 and R-01.

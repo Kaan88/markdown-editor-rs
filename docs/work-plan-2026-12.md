@@ -4,7 +4,7 @@ The owner (2026-12-07): "make a plan to do everything". Everything means each to
 fault in `docs/STATE.md` on that day. The design of the AI items is in
 `docs/ai-tasks-next-plan.md`; this file only orders the work and says what ships when. A release
 is cut only on the owner's word. The owner (2026-12-07): no release between phases; all five
-phases ship together as one complete 1.8.0. Not started until the owner says.
+phases (0 to 5) ship together as one complete 1.8.0. Not started until the owner says.
 
 How every change is done (the owner, 2026-12-07): one Claude builder on its own branch and
 worktree (Sonnet for a clear change, Opus only for tricky logic); Fable reviews the diff
@@ -13,6 +13,44 @@ high-severity finding; then it is merged. No workflows, GPT or other workers unl
 asks. Every change has a test per behaviour that fails with its fix
 undone, shots in both themes for every new visible state, and budgets measured before and after.
 Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open behind.
+
+## Phase 0: the outside audit's patches (about 1.5 days)
+
+From z.ai's audit of 2026-12-11 (the report and its three patches were given by the owner; they
+were checked against `main` that day). The owner: defer the big findings unless a patch is ready;
+signing will never be done (D-305). The patches apply cleanly but were never compiled; each is
+taken as a starting point, finished, tested and reviewed like any other change.
+
+1. **The AI base URL (S-06)**, `fixes-editor.patch`, `bins/mdedit-ai/src/api.rs`: `https://`
+   always, `http://` only to this computer. Its `check_base` refuses `http://localhost:11434`
+   (it compares the host with its port to `localhost`): fix that, and test localhost with and
+   without a port, `127.0.0.1`, `[::1]:port`, an `http://` host elsewhere, `localhost.` lookalikes
+   and a `user@host` address.
+2. **Pasted screenshots out of `/tmp` (S-02)**, same patch, `notes_task.rs` and
+   `app/notes_run.rs`: the folder moves beside `MDEDIT_SETTINGS` or into the data folder, made
+   for the user alone (0700 on Unix). Only Linux had the hole (the temporary folder is the
+   user's own on Windows and macOS). Test the place and, on Unix, the mode.
+3. **The same for mdview's print copies**, `fixes-viewer.patch`, `export.rs`, on mdview's
+   current `main` (the patch is against `d3be860`).
+4. **A dependency advisory check in CI (S-03)**, in all three repositories: the patches' `audit`
+   job, with `cargo-audit` pinned to a version, plus a weekly schedule. The toolkit's goes to it
+   as a pull request.
+5. **Actions pinned to commits (S-04)**: every `uses:` at a full commit SHA, Dependabot to move
+   them, `rust-toolchain@master` replaced. No patch; small.
+6. **The docs (C-01, R-02)**: the README's version, the 64 MiB limit on crash copies and the
+   input methods; `CODE.md`'s version and mdview's pin; mdview's README version. The comment
+   above `panic = "abort"` in `Cargo.toml` says nothing catches a panic: the shared picture
+   decoder does, but not under `abort`; say so.
+7. **A notice when a document is too big for a crash copy (C-01)**: a line in the status bar
+   (or the document's bar) while it is changed and over 64 MiB. New visible state: shots in both
+   themes.
+
+Deferred, no patch: fuzz targets; mdview's load off the interface thread (P-01); `panic =
+"abort"` against `unwind` (C-02: the owner does not know; the advice is to keep `abort` until a
+preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a keystroke and
+3 MB); shared HMAC and SHA-256 crates (S-05); moving `chrome.rs` and `panes.rs` to the toolkit
+(A-01); coverage and a performance gate in CI. Never: signing the manifest or the binaries
+(S-01, R-01; D-305).
 
 ## Phase 1: the toolkit, and fixes (about 7 days)
 
