@@ -120,10 +120,8 @@ Nothing.
    (a checkbox list most of all) at a sensible width, and shows it whole on a click, so a big
    picture no longer breaks the list. The files are not changed. In the shared toolkit, so
    mdview has it too.
-7. **Asked for, waiting for the owner's go** (2026-12-07):
-   - Sort options for the library, in both apps (shared first).
-   - The library list repeats each item's group name beside it: remove it, or show something
-     useful there (the owner's choice; proposed: how long ago the file changed).
+7. Library sort options, and a file's age in place of its group name (D-307): the owner's go,
+   2026-12-11; phase 3 of `docs/work-plan-2026-12.md`.
 8. **To do** (the owner, 2026-12-09; not started): manual sort in the library, and basic library
    sync over WebDAV. Sync is new network use and needs a decision and a design first
    (`docs/work-plan-2026-12.md`, phase 3).

@@ -3319,3 +3319,35 @@ done." The audit's case: the hash comes from the same place as the file, so a co
 account or an intercepted TLS connection could serve a matching, hostile update.
 **Overturned by.** The owner only.
 **From.** `mdedit-mdview-code-audit-2026-12-11.md` (z.ai), sections S-01 and R-01.
+
+## D-306 — 2026-12-11 — Library sync over WebDAV is a third allowed network use
+
+**Decision.** Besides its own updates and the AI, mdedit (and mdview, on the shared library) may
+talk to one WebDAV server the owner names, to sync the library folder. It is off by default; the
+request is made off the launch path; the password is kept in the system's credential store. The
+design is Fable's, and the owner looks at it before it is built.
+**Why.** The owner (2026-12-09): "basic library sync. I'm thinking of webdav, nothing too
+complicated"; (2026-12-11) "Allow, show design".
+**Overturned by.** The owner; or a design that cannot keep it off the launch path or keep a
+conflict from losing a file.
+**From.** `docs/work-plan-2026-12.md`, phase 3.
+
+## D-307 — 2026-12-11 — Inside a library group, a file's age replaces its group name
+
+**Decision.** A library item inside a group no longer repeats the group's name beside it; it
+shows how long ago the file changed ("2 h", "3 d"). Search results, which mix groups, keep the
+group name. Both apps; built in the toolkit.
+**Why.** The owner's note: "remove these redundant library names next to item. replace it with
+something useful, or remove entirely"; on 2026-12-11 the owner chose the file's age.
+**Overturned by.** The owner's look at the shots.
+**From.** The owner's issue note `apps/mdedit.md`; `docs/work-plan-2026-12.md`, phase 3.
+
+## D-308 — 2026-12-11 — An unticked new note leaves its lines in the source
+
+**Decision.** When File its parts proposes a new note and the owner unticks it in the review,
+the lines that would have gone there stay in the source note, unchanged. No "unsorted" note.
+**Why.** Fable's advice in `docs/ai-tasks-next-plan.md` (question 2); the owner chose it on
+2026-12-11. Nothing moves that the owner did not tick.
+**Overturned by.** The owner.
+**From.** `docs/ai-tasks-next-plan.md`, section 10.
+

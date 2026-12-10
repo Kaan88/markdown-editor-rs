@@ -14,6 +14,20 @@ asks. Every change has a test per behaviour that fails with its fix
 undone, shots in both themes for every new visible state, and budgets measured before and after.
 Builds run with `--no-session` and a scratch `MDEDIT_SETTINGS`; windows open behind.
 
+The owner's answers of 2026-12-11, so the phases run without stopping:
+- **Looks**: the owner looks at every new visible state once, at the end, before 1.8.0. Each
+  shot (both themes) is collected as it is made, in the list at the foot of this file; what is
+  turned down then is fixed then. (Rule 6 still holds: nothing is approved by a shot alone.)
+- **Crates**: a new crate adding at most about 5 packages to `Cargo.lock` and 200 KB to the
+  exe, with nothing on the launch path, goes in and is listed at the phase's end; a bigger one
+  is asked about while other work goes on.
+- **Other repositories**: toolkit and mdview pull requests are reviewed by Fable, merged by
+  this session on green CI (additive toolkit changes, never a force-push), and the pins moved.
+- **The real AI run** (phase 1, item 7) uses a copy of `selfhosted-wiki` in a scratch folder,
+  a scratch settings file and the owner's key from the credential store; one or two runs.
+- **Budgets**: a change that breaks one is not merged; the phase goes on with the rest and the
+  owner is told.
+
 ## Phase 0: the outside audit's patches (about 1.5 days)
 
 From z.ai's audit of 2026-12-11 (the report and its three patches were given by the owner; they
@@ -92,19 +106,19 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 
 1. **Pictures in lists**: the preview caps a picture inside a list item at the text width (or
    400 px) and shows it whole on a click. Files unchanged. Both apps.
-2. **Library sort options** (needs the owner's go): name, last changed, last opened, created;
-   kept per library. Both apps.
-3. **The group name beside each library item** (needs the owner's go): removed inside a group;
-   in search results, where groups mix, it stays. Proposed in its place: how long ago the file
-   changed.
+2. **Library sort options** (the owner's go, 2026-12-11): name, last changed, last opened,
+   created, and manual (item 4); kept per library. Both apps.
+3. **The group name beside each library item** (the owner's go, 2026-12-11; D-307): inside a
+   group it gives way to how long ago the file changed ("2 h", "3 d"); search results, where
+   groups mix, keep the group name.
 
 4. **Manual sort** (the owner, 2026-12-09): a "Manual" choice among the
    sort options; items and groups are dragged into place and the order is kept in the library
    list itself, so it travels with the folder. Both apps.
-5. **Basic library sync over WebDAV** (the owner, 2026-12-09: "nothing too complicated"). Needs
-   a decision before it is built, since the app makes no network use but its updates and the
-   AI (CLAUDE.md, PLAN.md): it would be a third allowed use, off by default, to one server the
-   owner names. A design pass first (Fable, with mockups and risks), then the owner's go:
+5. **Basic library sync over WebDAV** (the owner, 2026-12-09: "nothing too complicated"). The
+   third allowed network use, off by default, to one server the owner names (D-306). A design
+   pass first (Fable, with mockups and risks); **the one stop in the plan**: the owner looks at
+   that design before sync is built. Other work goes on meanwhile. The design starts from:
    - what: the library folder only (notes, pictures, the library list), two ways, by hand
      ("Sync now") and when the app opens and closes, never on a timer by default;
    - how: compare by ETag and modified time with a small record of the last sync beside the
@@ -121,16 +135,14 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 Each toolkit change is additive (the apps opt in), with both apps' shots before and after, then
 the pin moved in each app. mdview's release with it is the owner's call, with 1.8.0.
 
-## Phase 4: File its parts makes new notes (about 10.5 days, needs the owner's go)
+## Phase 4: File its parts makes new notes (about 10.5 days; the owner's go, 2026-12-11)
 
 As `docs/ai-tasks-next-plan.md` lays it out: a part may name a new note (a title only, shown,
 renamable, untickable); it runs with no note ticked; parts with one title share a note; a taken
 name is refused on its row; undo deletes what it made. A decision entry extends D-293.
 
-Open before it starts:
-- When a new note is unticked, do its lines stay in the source (Fable's advice) or go to an
-  "unsorted" note? The plan assumes they stay, unless the owner says otherwise.
-- Keep the 200-part cap (assumed yes).
+Settled: an unticked new note's lines stay in the source (D-308). Kept: the 200-part cap, and a
+taken name refused on its row (Fable's advice, the plan's questions 3 and 4).
 
 ## Phase 5: the rest of the plan (about 6 days)
 
@@ -146,3 +158,10 @@ and the tag on the owner's word.
 
 Whether the editor's "Rewrite with instruction…" shares Edit each's history (later, per the
 plan's question 8). STATE is past 150 lines: its history is trimmed when phase 1 lands.
+
+## Shots for the owner's look before 1.8.0
+
+Each new visible state, its shot names (light and dark) and the phase, added as it is made.
+
+| Phase | What | Shots |
+|---|---|---|
