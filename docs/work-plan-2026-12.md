@@ -110,7 +110,7 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 2. "Put in…" on a part: send it to another note than the AI chose.
 3. A link from a task's report to the next task.
 
-## Phase 3: pictures and the library, in the toolkit first (about 12 days)
+## Phase 3: pictures and the library, in the toolkit first (about 16 days)
 
 1. **Pictures in lists**: the preview caps a picture inside a list item at the text width (or
    400 px) and shows it whole on a click. Files unchanged. Both apps.
@@ -123,22 +123,12 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 4. **Manual sort** (the owner, 2026-12-09): a "Manual" choice among the
    sort options; items and groups are dragged into place and the order is kept in the library
    list itself, so it travels with the folder. Both apps.
-5. **Basic library sync over WebDAV** (the owner, 2026-12-09: "nothing too complicated"). The
-   third allowed network use, off by default, to one server the owner names (D-306). A design
-   pass first (Fable, with mockups and risks); **the one stop in the plan**: the owner looks at
-   that design before sync is built. Other work goes on meanwhile. The design starts from:
-   - what: the library folder only (notes, pictures, the library list), two ways, by hand
-     ("Sync now") and when the app opens and closes, never on a timer by default;
-   - how: compare by ETag and modified time with a small record of the last sync beside the
-     library; a file changed on both sides keeps both copies (`name (conflict 2026-12-09).md`)
-     and says so, never merges, never deletes on one side's word alone (a delete waits for the
-     next sync to confirm);
-   - where: the network request in a separate process or thread off the launch path, like
-     `mdedit-ai`; the password kept in the system's credential store, never in settings.ini;
-   - what it costs: an HTTP client is already in the updater and the engine; a WebDAV layer is
-     a few hundred lines (PROPFIND, GET, PUT, DELETE, MKCOL), priced under rule 7 if it needs a
-     crate. Shared first: mdview reads the same library.
-   About 6 to 8 days, by the design pass.
+5. **Library sync over WebDAV** (the owner, 2026-12-09; D-306): built to `docs/sync-plan.md`,
+   which the owner looked at and approved with answers on 2026-12-11 (its section 9): WebDAV
+   by `mdedit-ai sync`; Stalwart over `https://` and a home NAS over `http://` (D-309); on open,
+   close and return after 15 minutes; both lists kept on a clash; mdview's button after.
+   Its section 8's decisions are recorded when the build starts.
+   About 10.5 days, mdview's button included.
 
 Each toolkit change is additive (the apps opt in), with both apps' shots before and after, then
 the pin moved in each app. mdview's release with it is the owner's call, with 1.8.0.
