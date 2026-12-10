@@ -4,7 +4,8 @@ The owner (2026-12-07): "make a plan to do everything". Everything means each to
 fault in `docs/STATE.md` on that day. The design of the AI items is in
 `docs/ai-tasks-next-plan.md`; this file only orders the work and says what ships when. A release
 is cut only on the owner's word. The owner (2026-12-07): no release between phases; all five
-phases (0 to 5) ship together as one complete 1.8.0. Not started until the owner says.
+phases (0 to 5) ship together as one complete 1.8.0, and mdview ships beside it as 1.4.0
+(the owner, 2026-12-11), both on the owner's word. Not started until the owner says.
 
 How every change is done (the owner, 2026-12-07): one Claude builder on its own branch and
 worktree (Sonnet for a clear change, Opus only for tricky logic); Fable (the worker `cc-fable`) reviews the diff
@@ -66,7 +67,7 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 (A-01); coverage and a performance gate in CI. Never: signing the manifest or the binaries
 (S-01, R-01; D-305).
 
-## Phase 1: the toolkit, and fixes (about 7 days)
+## Phase 1: the toolkit, and fixes (about 10 days, mdview's half included)
 
 1. Move the toolkit pin to its newest `main`: 765 commits past `7613c96` on 2026-12-07 (main
    `1d01634`), with the list-item fix #142, security, tray and updater fixes. Read every commit
@@ -104,13 +105,22 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
    by item.
 8. Shots, measurements against 1.7.1, release notes for 1.8.0. No tag.
 
+9. **mdview's half of phase 1** (the owner, 2026-12-11: "All, ship as 1.4.0"; about 3 days):
+   move mdview (`..\mv`, `Kaan88/markdown-viewer-rs`) to the same toolkit `main`, reading the
+   commits for deprecations as above; adopt the same pieces where mdview has the place for
+   them: frosted menus and the joined menu bar (once #349 lands), `BarPointer` for its scroll
+   bars, the toast stack, the updater's `Guarded` (Windows) and the macOS
+   `exchange-required` policy. The toolkit-suggestions survey covered mdedit only, so a short
+   survey of mdview's code comes first. mdview's `tests/shots.sh` before and after; its
+   budgets measured against 1.3.0. Its own STATE/HANDOFF and release notes for 1.4.0.
+
 ## Phase 2: small AI-task gains (about 3 days)
 
 1. Example prompts where a task has no saved prompt (the drafted five per task, shown first).
 2. "Put in…" on a part: send it to another note than the AI chose.
 3. A link from a task's report to the next task.
 
-## Phase 3: pictures and the library, in the toolkit first (about 16 days)
+## Phase 3: pictures and the library, in the toolkit first (about 18.5 days)
 
 1. **Pictures in lists**: the preview caps a picture inside a list item at the text width (or
    400 px) and shows it whole on a click. Files unchanged. Both apps.
@@ -130,8 +140,13 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
    Its section 8's decisions are recorded when the build starts.
    About 10.5 days, mdview's button included.
 
+6. **mdview loads a document off its interface thread** (audit P-01; the owner, 2026-12-11;
+   about 2.5 days): `Workspace::load` (`bins/mdv-app/src/workspace.rs`) reads and parses on a
+   worker, as mdedit's `run_load` does; the tab shows at once and the document arrives; the
+   file-changed reload too. A test that a slow read leaves the window answering.
+
 Each toolkit change is additive (the apps opt in), with both apps' shots before and after, then
-the pin moved in each app. mdview's release with it is the owner's call, with 1.8.0.
+the pin moved in each app. mdview 1.4.0 ships beside mdedit 1.8.0.
 
 ## Phase 4: File its parts makes new notes (about 10.5 days; the owner's go, 2026-12-11)
 
@@ -149,8 +164,8 @@ taken name refused on its row (Fable's advice, the plan's questions 3 and 4).
 3. File them names a copy from its title.
 4. File them marks files with the same bytes.
 
-Then 1.8.0, all five phases in one release: the full check, shots, measurements against 1.7.1,
-and the tag on the owner's word.
+Then 1.8.0, all phases in one release, and mdview 1.4.0 beside it: the full check, shots and
+measurements of each against its last release (1.7.1, 1.3.0), and both tags on the owner's word.
 
 ## Not in this plan
 
