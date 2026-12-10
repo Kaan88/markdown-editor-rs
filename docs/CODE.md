@@ -28,7 +28,7 @@ sister repository.
 
 ## This workspace
 
-Version 1.3.0, edition 2024. Lines counted on 2026-11-21, tests included.
+Version 1.7.1, edition 2024. Lines counted on 2026-11-21, tests included.
 
 | Path | Lines | What it holds |
 |---|---|---|
@@ -102,8 +102,8 @@ The crates mdedit uses from `markdown-shared-rs`:
 - The helper is built separately with the toolkit's own lockfile and release profile.
   The engine build scripts use the full revision of `mdshared-md-render` in mdedit's `Cargo.lock`.
 
-mdview pins the shared crates too, at its own commit (`cb0ffd3` on 2026-11-21, older than the
-editor's). **A change to a shared crate must therefore not change what an existing caller draws
+mdview pins the shared crates too, at its own pin in its `Cargo.toml` (on 2026-12-11 `7613c96`, the same commit as the
+editor's, but the two are moved separately). **A change to a shared crate must therefore not change what an existing caller draws
 or does unless that caller opts in.** Add a variant beside the old function
 (`pane::draw_head_switches` beside `draw_head`), an option that is off unless asked for
 (`Menu::access_keys(true)`), or a cargo feature (`client-margin`).

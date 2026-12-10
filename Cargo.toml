@@ -52,6 +52,9 @@ strip = "symbols"
 # process; the unwind tables cost about 0.9 MB of exe. Unwinding to catch a panic in the preview
 # pane's renderer was measured on Windows (2026-11-16): about 0.3 ms more per keystroke and
 # scroll frame, and 3 MB of exe; the owner chose "abort".
+# Consequence (audit C-02): the toolkit's picture decoder wraps decoding in catch_unwind, which
+# catches nothing under abort, so a decoder panic in the preview pane ends mdedit while mdview
+# (unwind) survives it. The owner kept abort on 2026-12-11 (docs/work-plan-2026-12.md, phase 0).
 panic = "abort"
 
 # Code that runs once and waits on the user or the disk (file dialogs, the folder watcher's
