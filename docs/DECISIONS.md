@@ -3351,3 +3351,15 @@ the lines that would have gone there stay in the source note, unchanged. No "uns
 **Overturned by.** The owner.
 **From.** `docs/ai-tasks-next-plan.md`, section 10.
 
+## D-309 — 2026-12-11 — Sync may use plain `http://` on the home network
+
+**Decision.** The sync server may be `https://` anywhere, or `http://` to this PC, a private
+address (192.168.x, 10.x, 172.16–31.x, fd00::/8) or a name ending in `.local`, `.lan` or
+`.home`, with a warning under the address that the password travels unencrypted on the home
+network. A name that resolves to a public address is refused. The AI keeps its own stricter rule
+(`https://` or this PC). Extends D-306.
+**Why.** The owner's answer to `docs/sync-plan.md`'s question 2 (2026-12-11): Stalwart over
+`https://` and a NAS at home over `http://`, with home names counted as home.
+**Overturned by.** The owner.
+**From.** `docs/sync-plan.md`, section 9.
+

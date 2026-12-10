@@ -592,7 +592,7 @@ Not measured, and said so in the report: anything on Linux or macOS.
 Each becomes an entry after D-308, naming D-306: the whole-file rule and "no clock is compared"
 (1, 3.4); removals wait, go to the Recycle Bin, and never happen on a first sync (3.6, 3.7);
 the record per PC beside the settings, `.runs` and outside notes not synced (3.1, 3.9);
-`mdedit-ai sync` makes the requests (3.2); `https://` only and no redirects (3.10). And what is
+`mdedit-ai sync` makes the requests (3.2); `https://`, or `http://` to this PC or the home network (the owner's answer 2), and no redirects (3.10). And what is
 not built: a timer, merging, rename detection, WebDAV locks, S3, SFTP, encryption on the
 server, a second server, syncing settings or prompts.
 
@@ -620,3 +620,18 @@ server, a second server, syncing settings or prompts.
 6. **Does mdview get a Sync button?** My answer: yes, after mdedit's works: one button that
    starts mdedit's helper, 1 day, no network code in mdview. Until then mdview shows whatever
    mdedit synced, after Refresh.
+
+### The owner's answers (2026-12-11)
+
+1. Yes, build WebDAV.
+2. Stalwart over `https://` (its `/dav/file/<account>/`), **and** a NAS on plain `http://` at
+   home. `http://` is allowed to a private address (192.168.x, 10.x, 172.16–31.x, fd00::/8)
+   or this PC, and to a name ending in `.local`, `.lan` or `.home`, with a warning line under
+   the address that the password travels unencrypted on the home network. A name that resolves
+   to a public address is still refused (the apps session's reading: "home" is never the
+   internet). The AI's rule (phase 0) stays `https://` or this PC only. The real run before
+   release is made against Stalwart and a home `http://` server.
+3. `mdedit-ai sync`.
+4. On open, on close, and on coming back after 15 minutes or more. No timer.
+5. Keep both lists.
+6. Yes, mdview's button after mdedit's works.
