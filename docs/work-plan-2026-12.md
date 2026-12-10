@@ -86,6 +86,14 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
      A decision entry records it.
    - the prompt history's list may move to the toolkit menu now that it has heading rows; the
      two-link foot is still missing there (a toolkit roadmap row).
+   - **frosted menus** (the owner, 2026-12-11): once toolkit PR #349 (`menu::Glass`,
+     `gfx::Blurred`; a draft on 2026-12-11, based on `port/integration`, not on `main`) is on the
+     toolkit's `main`, the text, tab and library context menus and the menu bar opt in with
+     `look.glass = Some(Glass::DEFAULT)`, and the menu bar joins its open menu as a tab
+     (`MenuStrip::joined(true)`; the owner, 2026-12-11: yes). The Barbican session says when
+     #349 is on `main`. Cost measured: the blur is taken once per menu opening, so measure the frame
+     that opens a menu against the scroll-frame budget. If #349 has not landed when phase 1
+     ends, this moves to the phase where it does.
 3. **The scroll bar covers the last line** with word wrap off: the last line scrolls clear of the
    bar.
 4. **A long line loses its colours**: find where highlighting stops (a span cap, or a cut in
