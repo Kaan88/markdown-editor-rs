@@ -124,10 +124,13 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `3e8f27b` (D-339), `2fe67cb` (D-323) before it; 1.7.1
-  shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
-  colours (D-315), File its parts' new notes (D-324) and the library's sorts, ages and manual
-  order (D-327 to D-331) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,
+- Shared crates and embedded preview: on `feat/pin-f8b920b`, the toolkit branch
+  `feat/preview-pictures` at `9563b51` (main `3e8f27b` and the preview's picture request, D-344;
+  to move to its merge once merged), `3e8f27b` (D-339) for the rest of the branch, `2fe67cb`
+  (D-323) on main; 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces
+  only the long-line colours (D-315), File its parts' new notes (D-324) and their review fixes
+  (D-341, D-343), the library's sorts, ages and manual order (D-327 to D-331) and #368's
+  opt-ins (D-342), and pictures in lists (D-344) are taken; Put in (#370) is not yet. The 1.0.6 updater test pin `49de4ec` stays: its one user,
   `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer
   `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
 - Branches: `main`; old merged branches kept on origin (`f/renderer`, `f/task-names`,
