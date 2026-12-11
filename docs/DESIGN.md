@@ -4034,8 +4034,12 @@ is sent. A note is made only of a picture that was looked at. A notice bar over 
 says which. The plan card counts `answers` apart from `failures`.
 
 **Pasting.** Ctrl+V on Write them up with no text on the clipboard adds its picture, saved as
-`%TEMP%\mdedit-pasted\Screenshot <ms>.png`; the window's pasted files go when it closes, and any
-older than a day when a picture is pasted (D-227).
+`mdedit-pasted\Screenshot <ms>.png` beside the settings file this run reads (`MDEDIT_SETTINGS`, or the
+default one); a run with no settings file (`--no-session` alone) keeps it in
+`mdedit-pasted-<process id>` in the temporary folder, never in the owner's data folder. The folder is made
+0700 on Unix, must be a real folder of the user's (a planted link is refused), and the file is written
+whole (audit S-02). The window's pasted files go when it closes, and any older than a day (with
+half-written `.tmp` files) when a picture is pasted (D-227).
 
 ## 93. "What is sent" as a card (2026-11-25, plan section 13)
 

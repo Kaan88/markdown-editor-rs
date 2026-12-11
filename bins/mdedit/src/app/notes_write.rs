@@ -493,7 +493,7 @@ impl App {
 }
 
 /// Why the window stays open after a write, or `None` when it may close: no note was written, or
-/// a pasted picture could not be copied, and its file in the temp folder is its only copy.
+/// a pasted picture could not be copied, and its file in the pasted folder is its only copy.
 fn stays_open(report: &runs::Report) -> Option<String> {
     if report.notes() == 0 {
         let why = report

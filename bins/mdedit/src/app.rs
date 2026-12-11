@@ -4755,6 +4755,14 @@ pub fn run() -> i32 {
             explicit.or_else(|| mdshared_app::settings::default_settings_path("mdedit"))
         }
     };
+    // Where the pasted pictures' folder goes: beside the settings file this run reads. A run with
+    // no session and no `MDEDIT_SETTINGS` has none and keeps its pictures in a folder of its own
+    // in the temporary folder, never in the owner's data folder.
+    crate::notes_task::set_pasted_root(if args.no_session {
+        settings_override.as_deref()
+    } else {
+        session_path.as_deref()
+    });
     // The settings path this window listens on for other launches, kept even when the session
     // itself is not used (`session_path` set to `None` below).
     let instance_path = session_path.clone().filter(|_| args.shot.is_none());
