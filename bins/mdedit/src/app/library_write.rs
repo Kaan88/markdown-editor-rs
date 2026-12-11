@@ -51,6 +51,31 @@ pub(super) fn library_put_text(file: &Path, text: &str, bom: bool) -> std::io::R
     mdshared_app::files::replace(file, &bytes)
 }
 
+/// Why a write was refused when the file changed between its read and its write.
+pub(super) const LIBRARY_CHANGED_MEANWHILE: &str =
+    "the file was changed by another program while it was written; nothing was written";
+
+/// A test's stand-in for another program: what it runs between a library file's read and its
+/// write, once.
+#[cfg(test)]
+pub(super) mod between {
+    thread_local! {
+        static NEXT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` between the next write's read and its replace.
+    pub fn set(f: impl FnOnce() + 'static) {
+        NEXT.with(|n| *n.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn run() {
+        if let Some(f) = NEXT.with(|n| n.borrow_mut().take()) {
+            f();
+        }
+    }
+}
+
 /// How an attempt to write a library file ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Wrote {
@@ -210,6 +235,21 @@ impl App {
             return Wrote::Refused(strings::library_failed(
                 "the file would not read back as its notes",
             ));
+        }
+        // A file grown past what the reader takes would be read as no group at all, its notes
+        // gone from the pane (review of #53, F18).
+        if new.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
+            return Wrote::Refused(strings::library_failed(&format!(
+                "the file would be larger than the {} KB the library reads",
+                library::MAX_FILE_BYTES / 1024
+            )));
+        }
+        #[cfg(test)]
+        between::run();
+        // Read again just before it is replaced: a file another program wrote since the read
+        // above would lose that write to this one (review of #53, F1).
+        if library_text(file).ok() != Some((text, bom)) {
+            return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
         }
         if let Err(e) = library_put_text(file, &new, bom) {
             return Wrote::Refused(strings::library_failed(&e.to_string()));

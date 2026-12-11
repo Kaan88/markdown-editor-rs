@@ -80,3 +80,74 @@ fn the_library_demonstration_keeps_to_a_folder_of_its_own_and_says_when_it_canno
     super::library_order_demo::DEMO_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+// ---- F1: a library file written by another program meanwhile ---------------------------------
+
+#[test]
+fn a_library_file_changed_between_its_read_and_its_write_is_not_written_over() {
+    let (mut a, l) = Two::new("rv-f1");
+    // Another program adds a line to the file while the rename is being made.
+    let file = l.personal.clone();
+    super::library_write::between::set(move || {
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("\n- [Elsewhere](elsewhere.md)\n");
+        std::fs::write(&file, text).unwrap();
+    });
+    a.act(Act::Library(LibAct::Rename, row_of(&a, "Banana")));
+    type_text(&mut a, "Mango");
+    press(&mut a, KeyName::Enter);
+    let text = super::library_write_tests::read(&l.personal);
+    assert!(
+        text.contains("[Elsewhere]"),
+        "the other write is kept: {text}"
+    );
+    assert!(text.contains("[Banana]"), "and the rename not made: {text}");
+    assert!(
+        super::library_write_tests::toast(&a).contains("another program"),
+        "{}",
+        super::library_write_tests::toast(&a)
+    );
+}
+
+// ---- F18: a write that would take a group file past the reader's size -------------------------
+
+#[test]
+fn a_move_that_would_take_a_group_file_past_what_the_reader_reads_is_refused() {
+    use super::library_order_tests::hold_at;
+    use super::library_write_tests::read;
+    let (mut a, l) = Two::new("rv-f18");
+    // Personal is filled with prose to just under the reader's limit.
+    let mut text = read(&l.personal);
+    let room = mdshared_app::library::MAX_FILE_BYTES - 10 - text.len();
+    text.push('\n');
+    for _ in 0..room / 64 {
+        text.push_str(&"x".repeat(63));
+        text.push('\n');
+    }
+    std::fs::write(&l.personal, &text).unwrap();
+    a.library_changed();
+    super::library_order_tests::settle(&mut a);
+    assert!(
+        labels(&a).contains(&"Banana".to_string()),
+        "read: {:?}",
+        labels(&a)
+    );
+    let work = read(&l.work);
+    a.compose();
+    let personal = a.hit_rect(Hit::LibraryRow(row_of(&a, "Personal"))).unwrap();
+    hold_at(&mut a, "Plan", personal.cx(), personal.cy());
+    assert_eq!(a.ui.library.drop, Some(row_of(&a, "Personal")));
+    a.left_release();
+    assert_eq!(read(&l.personal), text, "Personal not written");
+    assert_eq!(read(&l.work), work, "Plan still in Work");
+    assert!(
+        labels(&a).contains(&"Banana".to_string()),
+        "{:?}",
+        labels(&a)
+    );
+    assert!(
+        super::library_write_tests::toast(&a).contains("larger than"),
+        "{}",
+        super::library_write_tests::toast(&a)
+    );
+}
