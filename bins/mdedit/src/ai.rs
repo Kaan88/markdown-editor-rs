@@ -772,11 +772,22 @@ impl Ai {
         req["id"] = id.into();
         let sent = self.client.as_ref().is_some_and(|c| c.send(req));
         if !sent {
-            self.client = None;
+            // The engine's input is gone, so it is ending. The client stays until its end is
+            // read: what was asked of it before is told then, not left waiting for an answer
+            // that can no longer come (review of #54, 11).
             return Err("The AI engine stopped.".into());
         }
         self.pending.insert(id, ask);
         Ok(id)
+    }
+
+    /// Tests: the engine's input is gone, as when writing to it failed: the thread that writes
+    /// ends, the engine's input closes, and no request can be sent from now on.
+    #[cfg(test)]
+    pub fn break_input(&mut self) {
+        if let Some(c) = self.client.as_mut() {
+            c.input = mpsc::channel().0;
+        }
     }
 
     /// How many requests are waited for.

@@ -652,3 +652,34 @@ fn an_answer_ahead_read_with_the_engines_end_is_kept() {
     };
     assert_eq!(rv.result, "# Done\n");
 }
+
+#[test]
+fn a_request_that_cannot_be_sent_ahead_strands_nothing() {
+    // Review of #54, 11: the engine's input is gone when the next file is asked ahead. That
+    // request is not sent, and the one out before it is still heard from: its answer, or the
+    // engine's end, comes.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-broken-input",
+        &[
+            ("a.md", PASTA),
+            ("b.md", "# Bread\n\nAHEADSLOW\n"),
+            ("c.md", SOUP),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    assert_eq!(ahead(&a), Some((1, false)), "still out");
+    a.ai.break_input();
+    a.task_review_apply();
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1), "its turn waits");
+    assert!(s.ahead.is_none(), "the third could not be sent");
+    wait(&mut a, |a| {
+        a.task.as_ref().is_some_and(|s| s.asking.is_none())
+    });
+    let s = a.task.as_ref().expect("the window");
+    assert!(
+        reviewed(&a) == Some(1) || s.blocked.is_some(),
+        "the second file's answer or the engine's end was heard"
+    );
+}
