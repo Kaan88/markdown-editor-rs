@@ -1614,6 +1614,61 @@ fn a_place_put_back_with_word_wrap_does_not_open_past_the_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The owner: with word wrap off and the horizontal bar shown, the last line could not be scrolled
+/// clear of the bar. Scrolled to the bottom, the last line ends above the bar's top; the vertical
+/// bar and the minimap agree (the thumb reaches the end of its track). With word wrap on nothing
+/// changed: the last line still scrolls up to the top, and no bar takes room from the view.
+#[test]
+fn without_word_wrap_the_last_line_scrolls_clear_of_the_horizontal_bar() {
+    let dir = scratch("last-line-hbar");
+    let file = dir.join("a.txt");
+    let mut text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    text.push_str(&"x".repeat(600));
+    std::fs::write(&file, &text).unwrap();
+    for wrap_on in [false, true] {
+        let mut a = app();
+        a.docs.wrap = wrap_on;
+        open_now(&mut a, &file);
+        a.compose();
+        let r = a.docs.active_ready_mut().unwrap();
+        assert_eq!(r.wrapped(), wrap_on);
+        crate::view::scroll_rows(r, 1e6);
+        a.compose();
+        let region = a.areas.text;
+        let scale = a.scale;
+        let i = a.docs.active().unwrap();
+        let g = a.view.layout(&mut a.docs.tabs[i], region, scale).unwrap();
+        let line_h = a.view.metrics(scale).line_h as f64 / scale as f64;
+        let r = a.docs.active_ready().unwrap();
+        let last_bottom = g.area.y as f64 + (g.rows as f64 - g.top) * line_h;
+        if wrap_on {
+            assert!(g.hbar(r.view.left).is_none());
+            // As before: scrolled until the last line is at the top.
+            assert_eq!(g.top, 120.0);
+            assert_eq!(
+                g.view_lines,
+                (g.area.h as f64 * scale as f64).round() / (line_h * scale as f64)
+            );
+        } else {
+            let (track, _) = g.hbar(r.view.left).expect("the long line shows the bar");
+            assert!(
+                last_bottom <= track.y as f64 + 0.01,
+                "last line ends at {last_bottom}, the bar starts at {}",
+                track.y
+            );
+            // The view is the area less the bar, so nothing more scrolls: the thumb is at the end.
+            let (_, thumb) = g.vbar().expect("the text is longer than the view");
+            let (track, _) = (g.area, ());
+            assert!(thumb.bottom() <= track.bottom() + 0.01);
+            let (content, view) = g.vscroll();
+            assert_eq!(g.top as f32, content - view);
+            let scene = crate::view::map_scene(a.docs.active_ready_mut().unwrap(), &g);
+            assert_eq!(scene.first, scene.range);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn text_sent_as_unicode_packets_is_typed_into_the_text_and_the_palette() {
     use super::input::event_key;

@@ -456,6 +456,14 @@ impl Geom {
     }
 }
 
+/// Whether the horizontal bar shows for a text region: the same test as [`Geom::hbar`] makes.
+fn hbar_shown(area: Rect, gutter_w: f32, extent: f32, view_w: f32) -> bool {
+    !crate::live::bare()
+        && extent > view_w + 0.5
+        && (area.w - gutter_w - HBAR_H).max(0.0) >= 24.0
+        && area.h >= HBAR_H
+}
+
 /// The horizontal track and thumb for `area`, or `None` when everything fits.
 pub fn hscrollbar(area: Rect, content: f32, view: f32, offset: f32) -> Option<(Rect, Rect)> {
     if content <= view + 0.5 || area.w < 24.0 || area.h < HBAR_H {
@@ -1654,7 +1662,6 @@ fn geom(r: &mut Ready, area: Rect, m: &Metrics) -> Geom {
         GUTTER_PAD_L + GUTTER_PAD_R
     };
     let (y0, y1) = ((area.y * scale).round(), (area.bottom() * scale).round());
-    let vl = view_lines(y1 - y0, m.line_h);
     let view_w = (area.w - gutter_w - TEXT_PAD).max(0.0);
     r.unfold_carets();
     let rows = shown_rows(r);
@@ -1664,6 +1671,14 @@ fn geom(r: &mut Ready, area: Rect, m: &Metrics) -> Geom {
     } else {
         extent(r.info.longest_line_chars, adv_l, r.view.widest)
     };
+    // The horizontal bar covers the view's bottom edge: the lines end above it, so the last
+    // line can be scrolled clear of it.
+    let bar = if !wrapped && hbar_shown(area, gutter_w, extent, view_w) {
+        (HBAR_H * scale).round()
+    } else {
+        0.0
+    };
+    let vl = view_lines(y1 - y0 - bar, m.line_h);
     r.view.view_lines = vl;
     r.view.view_w = view_w;
     r.view.advance = adv_l;
