@@ -714,3 +714,28 @@ fn a_window_parked_behind_what_is_sent_takes_the_settings_changed_meanwhile() {
         assert!(a.ai.answered(id, false).is_none(), "{tag}: cancelled");
     }
 }
+
+#[test]
+fn with_the_ai_turned_off_during_a_review_the_run_sends_nothing_more() {
+    // Review of #54, 13: the AI is turned off in Settings while a file is reviewed. Apply
+    // writes it; the run asks the engine for nothing more, and the window says the AI is off.
+    let (mut a, _dir, paths) = edit_each(
+        "ahead-off-review",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", SOUP)],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    a.ai_open_settings();
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.close_settings();
+    let sent = a.task_sent.requests;
+    let waiting = a.ai.waiting();
+    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
+    assert_eq!(a.task_sent.requests, sent, "nothing sent");
+    assert!(a.ai.waiting() <= waiting, "nothing asked of the engine");
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.asking.is_none() && s.ahead.is_none());
+    assert!(!s.ai_on, "it says the AI is off");
+    assert!(!s.files[1].done, "the next file waits");
+}

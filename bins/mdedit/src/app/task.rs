@@ -2953,13 +2953,35 @@ impl App {
             self.task_rewrite_finish();
             return;
         };
+        if self.task_ai_gone() {
+            return;
+        }
         if self.task_ahead_take(index) {
             return;
         }
         self.task_rewrite_begin(index);
     }
 
+    /// The AI was turned off since the run began (in Settings, over a review): the run sends
+    /// nothing more, and the window says the AI is off, its button with it; `true` then
+    /// (review of #54, 13). Turned on again, the button goes on from the next file.
+    fn task_ai_gone(&mut self) -> bool {
+        if self.ai_conn() != Connection::Off {
+            return false;
+        }
+        self.task_drop_ahead();
+        if let Some(s) = self.task.as_mut() {
+            s.ai_on = false;
+            s.tick += 1;
+        }
+        self.redraw();
+        true
+    }
+
     fn task_rewrite_begin(&mut self, index: usize) {
+        if self.task_ai_gone() {
+            return;
+        }
         // The file is read again: the request is made from what is on disk now, not from what
         // was read when it was added, so a file edited since can still be rewritten (audit 4,
         // B12).
