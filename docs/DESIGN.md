@@ -2619,7 +2619,8 @@ keeps the drawing, the cursor, folding and the name box.
 
 - **The re-read runs on a job, never in the event loop.** `library_tick` still does the cheap
   look (`Library::changed`: the folder's names and their stamps, 2.25 ms on the big library) and
-  decides whether a read is worth starting. The first read after the pane is shown stays where it
+  decides whether a read is worth starting. The job reads the library's sort and its notes'
+  times with it (`read_library`, section 103). The first read after the pane is shown stays where it
   was; every later one is `mdshared_app::job::Job::start`, with `Wake::Library` as its wake. At
   most one is kept (`library_job`): a tick that finds one running waits for its result, and the
   next tick after it finishes reads again if the folder moved meanwhile.
@@ -3170,10 +3171,10 @@ longer holds the note (the file changed and the pane has not read it again) writ
 (audit 4 C12a, D-182); then the destination file is written, the source line is taken out second,
 both only when neither is open with unsaved changes, and each write reads the file again and
 checks it reads back as the old notes plus the change. The note's file is never
-copied, moved, renamed or deleted, and nothing outside the library files is written. No other row
-starts a drag: a group is a library file whose order is its file name, and a section is a block of
-lines that would be a cross-file rewrite; the design of record for drag and drop says "notes
-only", and what those two should do is the owner's to say. Files dropped from File Explorer are
+copied, moved, renamed or deleted, and nothing outside the library files is written. A section
+never starts a drag: it is a block of lines that would be a cross-file rewrite, and the design of
+record for drag and drop says "notes only". In the manual sort a note also goes between two rows,
+and a group row is dragged between groups (section 103, D-331). Files dropped from File Explorer are
 not taken by the pane either: winit's Windows drop handler is given the drop point and throws it
 away, so the window knows a file arrived but not which row it fell on (D-130).
 
@@ -3235,8 +3236,9 @@ watching it fail.
 **Shots:** `library-drag` and `library-drag-dark` (`--library-demo drag`): a made-up library with
 "Asakusa and the river" held over "Food", the chip at the pointer.
 
-**Not built:** dragging a group or a section; a keyboard equivalent beyond "Move to…" (which is
-the keyboard path); files from File Explorer (see above); a drop between two windows.
+**Not built:** dragging a section; a keyboard equivalent beyond "Move to…" (which is the keyboard
+path); files from File Explorer (see above); a drop between two windows. Dragging between rows,
+and dragging a group, in the manual sort: section 103.
 
 ## 81. Add a folder to the library (2026-11-23, phase 4a)
 
@@ -4975,3 +4977,101 @@ blinks again.
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame at the caret's blink time (the caret held: nothing drawn again) and a frame that
 lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-320.
+
+## 103. The library's sorts, the age beside a note, and the manual order (2026-12-11)
+
+The work plan's phase 3, items 2 to 4, on the toolkit's model (#363, pin D-323; its
+`docs/features/library-sort-ages-manual.md`). `library_pane.rs`, `docs.rs`, `app/library.rs`,
+`app/library_drag.rs`, `app/library_write.rs`, `palette.rs`; decisions D-327 to D-331.
+
+**What is held.** `Docs::library` is the library as shown: the read, without the files that only
+name a note, in the order the sort chooses (`library_pane::arrange`, which puts a library back in
+the order it is read in, groups by file and notes by line, before `order::arranged`). Beside it,
+`library_order` (`Order`: the sort and the groups' dragged order, from `library.ini`) with the
+stamp of that file when it was read (`library_order_stamp`), and `library_times` (`Times`: each
+listed note's change, creation and last-open time). The re-read's job is `read_library(dir)`: the
+order, the library and `Times::read` (`LibraryRead`). A read on the event loop (`library_load`, the
+first list, which is on the launch path when the pane comes back; `library_changed` after a write)
+is `read_library_now`, the order and the library only, and `library_times_start` then reads the
+times on a thread of their own (`library_times_job`, woken by `Wake::Library`, taken in
+`library_read_take`; `Docs::hold_library_times` keeps them only for the folder they are of, and
+under a time sort the rows follow on the next pass). So the one look per note is never paid on
+the event loop: taken there it cost the first frame 42 ms with 312 notes. `hold_library_read`
+takes what a read has, keeping the times held when it has none; `hold_library` alone (the
+demonstrations, a test) keeps the sort and times held.
+`rearrange_library` arranges again after the sort or the times change. Everything that writes
+the library goes by a group's file and a note's line, which no sort changes, so the writers did
+not change.
+
+**The sort.** `panes::draw_pane_head` draws a sort button (`Hit::LibrarySort`, `glyph::SORT`)
+left of the Notes head's plus; it opens `overlays::library_sort_menu` (`PopupKind::LibrarySort`)
+under itself, right-aligned: the five sorts by `Sort::ALL`, the one in use ticked, each with an
+access key. `Act::LibrarySort` is `App::library_set_sort`: the sort is set, `library.ini` written
+(`Order::write`, a temporary file and a rename) when the folder is there, its stamp kept, the
+library arranged and the rows made again. A write that fails says so and keeps the sort until the
+window closes. `library_tick` calls `library_order_check` after its cheap look: when
+`library.ini`'s stamp moved, the order is read again and, if it differs, the rows follow.
+
+**The age.** `row_side(row, times, now)`: a note's age (`Times::age`), a group's `home:` folder.
+`draw` takes one `SystemTime::now()` per frame and writes a note's age dimmed at its right, where
+it wrote the note's folder (the title is cut first; an age wider than half the room is left
+out). Two note rows of one title in one group (`twins`, made in `build`) show their folders, as
+before. A pane under `FOLDER_MIN_PANE` shows neither. The Files region's signature carries
+`shown_ages` (the ages of the rows in sight), so the pane is drawn again when an age moves, and
+only then. `Docs::save` and `save_as` call `library_note_saved`: a file the library lists (by
+`tree::listing`) has its times looked at again (`Times::refresh`), the library is arranged again
+and `library_rearranged` asks the next `library_tick` to make the rows again.
+
+**The search.** The "Notes library" list (`palette::library`) is made from the shown library, so
+it lists in the sort's order, and a search ranks over it. With a query the group headers go;
+`PaletteState::library_search` makes the entries again when the query becomes non-empty and
+back, and while searching each hint is the group's name before the section ("Personal ›
+Money").
+
+**Last opened.** `App::open` calls `library_opened`: for a file `tree::listing` finds, the open is
+noted in the times held (`Times::opened`; under the "Last opened" sort the library is arranged
+again) and written by `times::record_open` on a thread of its own (a read, a write and an fsync;
+a test build writes before going on). Nothing for a file the library does not list.
+
+**The manual sort's drags.** The drag is D-130's (section 80): `Drag::LibraryNote`, the hold by
+`RowId`, `library_drag_key` for Escape, `end_held` for a lost press. `library_drag_row` lets a
+group row start one in the manual sort. `LibraryPane::aim(x, y, area, manual)` sets either
+`drop` (into a heading) or `gap` (between rows, the row it goes above). In the manual sort it asks
+`dnd::place::in_rows` with the pane's geometry: for a held note every row takes "into" in its
+middle half (`drop_place`: a note row stands for its heading) and its quarters are gaps, kept
+only when `Place::moves` says the note moves and `tree::note_drop` gives a place; for a held
+group by halves, the gap being the row of the group `tree::group_drop` puts it above, none when it
+is the group itself or the next one. In the other sorts `aim` is `drop_row` as before. `build`
+drops a gap with the rows, and `let_go` clears it. The release aims once more at the pointer:
+a gap goes to `library_gap_drop`: a note to `library_move_before` (the same file:
+`move_note_before`; another: `add_note_before` written first, then `remove_note` in the old file,
+with `library_move`'s checks, which it now calls with `before: None`), a group to
+`library_move_group` (`Order::move_group` on the shown library, then `write`; a failed write reads
+the order back and says so). The gap is drawn as a 2 px accent line between the rows, indented to
+the row's depth (none for a group); the chip shows a group's bookmark for a held group.
+
+**Tests** (`app/library_order_tests.rs`): the menu lists every sort with the one in use ticked
+and closes on a second press; a sort orders the rows, writes `library.ini` and touches no group
+file, and Manual is the files' order again; Last changed puts the newest note and its group
+first; a `library.ini` written by another window is read at the next look; the list follows the
+sort and a search names each note's group, the entries made again as the query starts and ends;
+arranging from another sort gives the read order back; a note shows its age and a group its
+folder, a missing note nothing; the age is drawn; a save makes the age "now" and moves the note
+up "Last changed"; a re-read on the worker brings the times; an open of a listed note is written
+in `opened.ini` and sorts it first, an unlisted file writes nothing; a note dropped above another
+in its group and in another group is written there; a group dropped above another is kept in
+`library.ini`; a row's middle is still its heading in the manual sort; no gap and no group drag
+outside it; no gap where nothing would move; Escape and a lost press put a held note or group
+back; the gap is drawn; a group row starts a drag only in the manual sort. The older tests of the
+pane, the drag and the folder on a row pass unchanged, but the right-hand text test, now named
+for the age.
+
+**Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
+`library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,
+`library-search`, each also `-dark` (`--library-demo`, `app/library_order_demo.rs`): a small
+library written in a new folder of the temporary folder, each note's change time set back by a
+fixed amount, its `opened.ini` written, its notes made 20 ms apart for "Created". `--notes` opens
+the pane at start, for measuring with a library (`MDEDIT_SETTINGS` naming a scratch one).
+
+**Not built:** the sort and the drags by keyboard (the menu has access keys; "Move to…" moves a
+note); a reverse order; dragging a section; a timer that redraws an idle pane's ages.

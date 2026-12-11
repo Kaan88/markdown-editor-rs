@@ -194,6 +194,15 @@ impl App {
                     self.library_empty_menu(r.right(), r.bottom() + 4.0, true, cues);
                 }
             }
+            // The sort button opens its menu under itself, right-aligned to it.
+            Hit::LibrarySort => {
+                if self.ui.popup_kind() == Some(PopupKind::LibrarySort) {
+                    self.ui.popup = None;
+                } else if let Some(r) = self.hit_rect(Hit::LibrarySort) {
+                    let cues = self.ui.keyboard;
+                    self.library_sort_menu(r.right(), r.bottom() + 4.0, cues);
+                }
+            }
             Hit::LibraryRow(i) => self.library_row(i),
             Hit::LibraryNewGroup => self.library_act(crate::ui::LibAct::NewGroup, 0),
             Hit::LibraryAddOpen => self.command(C::LibraryAdd),
@@ -584,6 +593,7 @@ impl App {
             return;
         }
         self.docs.open(path);
+        self.library_opened(path);
         self.caret_reset();
     }
 
@@ -599,6 +609,7 @@ impl App {
             Act::AiPrompt(k) => self.ai_saved(k),
             Act::AiEditPrompt(k) => self.ai_edit_saved(k),
             Act::Library(op, i) => self.library_act(op, i),
+            Act::LibrarySort(sort) => self.library_set_sort(sort),
             Act::LinesMenu
             | Act::ConvertMenu
             | Act::MarkdownMenu

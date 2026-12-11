@@ -3798,3 +3798,96 @@ that the toolkit does not offer.
 re-placing themselves on a resize.
 **From.** `app/menu_review_tests.rs` (`a_new_window_size_closes_the_menu_hung_from_the_bar`,
 `losing_the_focus_closes_the_menu`).
+
+## D-327 — 2026-12-11 — A note's row shows its age where its folder was; the search names the group
+
+**Decision.** D-307 as built in mdedit. In the Notes pane a note row shows, dimmed at its right,
+how long ago its file changed (`fmt::age`: "now", "5 min", "2 h", "3 d", "4 mo", "2 y"), where it
+showed the name of the folder the note is in, which was most often its group's own folder (the
+"redundant library names" of the owner's note). A group row keeps the folder its new notes go in.
+A pane narrower than 210 px shows neither, as it did the folder. Two notes of one title in one
+group keep their folders, which tell them apart where two equal ages would not. A note not on
+disk shows nothing beside its warning icon. The times are never read on the event loop: a re-read
+on the worker takes them with the library, and a read on the event loop (the first list, which
+is on the launch path when the pane comes back, and the read after a write) takes the library and
+its sort only, the times following from a thread a moment later (measured: taking them there cost
+the first frame 42 ms with 312 notes). A frame only looks them up; a save of a listed note
+looks at that one file again (`Times::refresh`). An age is worked out when a frame is drawn, so an
+idle window shows the age it last drew: no timer is added (no CPU at idle). The "Notes library"
+list keeps its group headers while its query is empty; once a query is typed the headers go, so
+each note's hint then starts with its group's name ("Personal › Money").
+**Why.** The owner's choice of 2026-12-11 (D-307). The twins' folder and the narrow pane keep two
+older tests' behaviour (`two_notes_with_the_same_title_are_told_apart_by_their_folders`, the
+pane-width test).
+**Overturned by.** The owner's look at the shots `library-sort-*` and `library-search`.
+**From.** `docs/work-plan-2026-12.md`, phase 3, item 3; toolkit #363. On the toolkit pin
+`2fe67cb` (D-323), the shots at the old pin `ce0a195` and at `2fe67cb` before this work were
+compared byte for byte: all 787 were identical but the ten `runs*` shots, which draw the clock;
+the exe grew 16 KiB with the pin alone.
+
+## D-328 — 2026-12-11 — The library's sort is chosen in the Notes head and kept in `library.ini`
+
+**Decision.** A sort button left of the Notes head's plus opens a menu of the toolkit's five
+sorts, "Name", "Last changed", "Last opened", "Created" and "Manual", the one in use ticked. The
+choice is written to `library.ini` in the library folder, beside the group files, with the
+groups' dragged order (the toolkit's choice: it travels with the folder, and mdview reads the same
+file; a line in each group file would rewrite the owner's Markdown to move one group). The pane,
+and the "Notes library" list, show the library in that order (`order::arranged`). The folder
+watch that looks at the group files every 800 ms while the pane shows looks at `library.ini`'s
+stamp too, and reads the sort again when another window or mdview changed it. A library with no
+`library.ini` is in the manual sort, groups by file name and notes as written: as every library
+read before. The sorts order the notes inside each section, and the groups; sections keep the
+order they are written in. Under a time sort a group goes by its newest note, notes and groups
+with no time go last, and every sort is stable on the manual order (all the toolkit's).
+**Why.** The work plan's phase 3, item 2 (the owner's go, 2026-12-11).
+**Overturned by.** The owner's look at `library-sort-menu`; a wish to keep the sort per computer
+rather than per library.
+**From.** Toolkit #363, `docs/features/library-sort-ages-manual.md`.
+
+## D-329 — 2026-12-11 — Opening a listed note is written in the library's `opened.ini`
+
+**Decision.** When a tab opens a file the library lists (`App::open`: the pane, the "Notes
+library" list, Recent, the Open dialog, a drop), the open is written in `opened.ini` in the
+library folder (`times::record_open`: newest first, at most 1,000 lines, shared with mdview),
+on a thread of its own since it ends in an fsync (4 to 5 ms), and the times held know it at once,
+so "Last opened" shows it without a read. A file the library does not list writes nothing. A tab
+restored by the session at launch is not recorded: the library is not read then. A log that
+cannot be written loses that one open and says nothing. Opening a note is the first thing that
+writes into the library folder without the owner editing the library.
+**Why.** The "Last opened" sort needs the opens, and both apps show one library: the toolkit keeps
+the log in the folder, separate from `library.ini` so its frequent writes never put the chosen
+order at risk.
+**Overturned by.** The owner preferring opens to stay out of a synced folder.
+**From.** Toolkit #363.
+
+## D-330 — 2026-12-11 — "Created" is the file's birth time, which a save on macOS and Linux renews
+
+**Decision.** The "Created" sort goes by the file system's creation time. On Windows mdedit's
+saves keep it (they replace the file with `ReplaceFileW`). On macOS and Linux a save writes a new
+file and renames it over the old one, which gives the note a new creation time, so there
+"Created" reads as the last save from mdedit. Where the system keeps no creation time at all, it
+is the last change. Not changed here.
+**Why.** The toolkit's finding (#363): the only fix would be a save that keeps the old file's
+birth time, which macOS and Linux do not offer for a rename.
+**Overturned by.** A save on those systems that writes in place, if one is ever wanted for other
+reasons.
+**From.** Toolkit #363, `library/times.rs`.
+
+## D-331 — 2026-12-11 — In the manual sort, notes and groups are dragged between rows
+
+**Decision.** Extends D-130 (a note dragged onto a group or a section). In the manual sort (and
+so in any library with no `library.ini`) a held note is also dropped between two rows: in the
+top or bottom quarter of a row, an accent line marks the gap, and the note's line is written
+just above the note under the gap (`move_note_before`; from another file `add_note_before` there
+first, then its line taken out of the old file, the order `library_move` always kept), or at the
+end of the section above it. The middle half of a row is still "into its heading", as in every
+sort. A group row is dragged too, only in the manual sort, by halves between groups; its place is
+written in `library.ini` (`Order::move_group`), no group file is touched. Sections are never
+dragged. No gap is offered where nothing would move. Escape and a lost press (focus gone) put
+it back with nothing written. In the other sorts a drag is what it was.
+**Why.** The work plan's phase 3, item 4 (the owner, 2026-12-09): the order is kept in the
+library itself and travels with the folder. Keeping a row's middle as "into the heading" keeps
+the drag the owner already knows, and every older drag test, as it was.
+**Overturned by.** The owner's look at `library-manual-drag` and `library-group-drag`.
+**From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
+3.4 ("notes only, never sections").

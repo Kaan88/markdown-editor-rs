@@ -48,8 +48,9 @@ review, Windows checks here, merged to `main`, CI looked at on `main` afterwards
   `InfoBar`; the toast stack; `tip_shortcut`; `BarPointer`; undo in the find, replace, go-to and
   instruction boxes; the API key's wiping; `Guarded`; macOS `exchange-required`. Then File its
   parts on a copy of the owner's wiki, and the phase's shots and measurements against 1.7.1.
-- Then phases 2 to 5: small AI-task gains; the library (sort, manual sort, ages, pictures capped
-  in lists; WebDAV sync is not built, D-319); mdview's background open.
+- Phase 3's library sorts, ages, opens and manual drags (D-327 to D-331, DESIGN 103) on
+  `feat/p3-library`; pictures capped in lists and mdview's background open still to come (WebDAV
+  sync is not built, D-319).
 
 ## For the owner's look at the end
 
@@ -59,6 +60,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   `settings-prompts-held`;
 - the last line: `nowrap-*`; the crash-copy notice, cut to "…" at 520 px with a crowded strip;
 - `settings-field-focus` (the toolkit's accent outline on a focused box, #32);
+- the library: `library-sort-*`, `library-manual-drag`, `library-group-drag`, `library-search`;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 
@@ -124,7 +126,8 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 - Shared crates and embedded preview: `2fe67cb` (D-323), `ce0a195` (D-314) before it; 1.7.1
   shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
-  colours (D-315) and File its parts' new notes (D-324) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,
+  colours (D-315), File its parts' new notes (D-324) and the library's sorts, ages and manual
+  order (D-327 to D-331) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,
   `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer
   `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
 - Branches: `main`; old merged branches kept on origin (`f/renderer`, `f/task-names`,

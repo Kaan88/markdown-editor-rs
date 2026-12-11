@@ -1527,6 +1527,18 @@ pub struct Docs {
     /// no notes in it. A second whole library answering "has anything changed" earns nothing;
     /// [`mdshared_app::library::Library::changed`] is the check, unchanged, over this slim copy.
     pub library_stamp: mdshared_app::library::Library,
+    /// The library's sort and its groups' dragged order, from `library.ini` in its folder, and
+    /// that file's stamp when it was read: the folder watch reads it again when the stamp moves
+    /// (another window, or mdview, chose a sort).
+    pub library_order: mdshared_app::library::order::Order,
+    pub library_order_stamp: FileStamp,
+    /// Each listed note's change, creation and last-open time, taken with the library: what the
+    /// time sorts go by and what the pane writes beside a note ("2 h"). No disk is read for them
+    /// in a frame.
+    pub library_times: mdshared_app::library::times::Times,
+    /// A listed note was saved and the library put in order again: the pane's rows are made
+    /// again on the next pass of the loop.
+    pub library_rearranged: bool,
     /// What a running AI rewrite has done so far, shown at the left of the status strip.
     pub ai_status: Option<String>,
     /// A result of the AI is kept (Escape closed its review): the status strip says so, and the
@@ -1641,12 +1653,68 @@ impl Docs {
     pub fn forget_library(&mut self) {
         self.library = mdshared_app::library::Library::default();
         self.library_stamp = mdshared_app::library::Library::default();
+        self.library_order = Default::default();
+        self.library_order_stamp = FileStamp::Missing;
+        self.library_times = Default::default();
     }
 
-    /// Holds what the reader found, and the library the app shows from it.
+    /// Holds what the reader found, and the library the app shows from it, in the order the
+    /// sort held now chooses ([`crate::library_pane::arrange`]). The sort and the times are kept
+    /// as they are: [`Docs::hold_library_read`] is the read that brings new ones.
     pub fn hold_library(&mut self, read: mdshared_app::library::Library) {
-        self.library = crate::library_pane::without_notes(&read);
         self.library_stamp = stamp_of(&read);
+        self.library = crate::library_pane::arrange(
+            crate::library_pane::without_notes(&read),
+            &self.library_order,
+            &self.library_times,
+        );
+    }
+
+    /// Holds a read of the library: its notes, its sort and, when the read took them, its
+    /// notes' times. A read without them keeps the times held, which the times read after it on
+    /// a thread replace ([`Docs::hold_library_times`]).
+    pub fn hold_library_read(&mut self, read: crate::library_pane::LibraryRead) {
+        self.library_order = read.order;
+        self.library_order_stamp = read.order_stamp;
+        if let Some(times) = read.times {
+            self.library_times = times;
+        }
+        self.hold_library(read.library);
+    }
+
+    /// The times of the library in `dir`, read on a thread: held, and the library put in order
+    /// again, when it is still that folder's. False when they came too late for it.
+    pub fn hold_library_times(
+        &mut self,
+        dir: &Path,
+        times: mdshared_app::library::times::Times,
+    ) -> bool {
+        if self.library.dir != dir {
+            return false;
+        }
+        self.library_times = times;
+        self.rearrange_library();
+        true
+    }
+
+    /// The library held, put in order again after its sort or its times changed.
+    pub fn rearrange_library(&mut self) {
+        let held = std::mem::take(&mut self.library);
+        self.library = crate::library_pane::arrange(held, &self.library_order, &self.library_times);
+    }
+
+    /// A file was saved: when the library lists it, its times are looked at again (one look at
+    /// the disk) and the library is put in order again, for the age beside it and the sorts by
+    /// time. A file the library does not list costs a walk over the notes' paths, no disk.
+    pub fn library_note_saved(&mut self, path: &Path) {
+        let Some(listed) =
+            crate::library_pane::listing(&self.library, path).map(|(_, entry)| entry.path.clone())
+        else {
+            return;
+        };
+        self.library_times.refresh(&listed);
+        self.rearrange_library();
+        self.library_rearranged = true;
     }
 
     pub fn new(code_page: u32, waker: Waker) -> Docs {
@@ -1694,6 +1762,10 @@ impl Docs {
             ai_parts_prompts: Vec::new(),
             library: mdshared_app::library::Library::default(),
             library_stamp: mdshared_app::library::Library::default(),
+            library_order: Default::default(),
+            library_order_stamp: FileStamp::Missing,
+            library_times: Default::default(),
+            library_rearranged: false,
             ai_status: None,
             ai_kept: false,
             ai_phase: 0,
@@ -3313,6 +3385,7 @@ impl Docs {
         doc.changed_on_disk = false;
         doc.discard = false;
         doc.encoding_changed = false;
+        self.library_note_saved(&path);
         Ok(())
     }
 
@@ -3393,6 +3466,7 @@ impl Docs {
         doc.discard = false;
         doc.encoding_changed = false;
         mdshared_ui::platform::note_recent_document(&path);
+        self.library_note_saved(&path);
         self.recents.add(path);
         self.watch_changed = true;
         Ok(())

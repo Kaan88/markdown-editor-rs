@@ -452,7 +452,7 @@ fn rows_made_again_under_a_held_note_still_move_the_note_held() {
         ),
     )
     .unwrap();
-    let read_now = mdshared_app::library::read(&l.dir.join("library"));
+    let read_now = crate::library_pane::read_library(&l.dir.join("library"));
     assert!(a.library_accept(read_now), "the read is shown");
     assert_eq!(row_of(&a, "Two"), two + 1, "the rows moved under the note");
     assert_eq!(
@@ -506,7 +506,7 @@ fn a_click_on_a_note_opens_the_note_pressed_after_the_rows_were_made_again() {
         ),
     )
     .unwrap();
-    assert!(a.library_accept(mdshared_app::library::read(&l.dir.join("library"))));
+    assert!(a.library_accept(crate::library_pane::read_library(&l.dir.join("library"))));
     assert_eq!(row_of(&a, "Two"), two - 1);
     a.left_release();
     assert_eq!(
@@ -527,7 +527,7 @@ fn a_click_on_a_note_opens_the_note_pressed_after_the_rows_were_made_again() {
         ),
     )
     .unwrap();
-    assert!(a.library_accept(mdshared_app::library::read(&l.dir.join("library"))));
+    assert!(a.library_accept(crate::library_pane::read_library(&l.dir.join("library"))));
     assert_eq!(a.ui.library.held_at, None, "the note held is gone");
     a.left_release();
     assert_ne!(

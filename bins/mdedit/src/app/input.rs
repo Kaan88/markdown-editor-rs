@@ -899,9 +899,10 @@ impl App {
                 self.caret_reset();
             }
             Hit::DlgCard => {}
-            // A pressed note may be dragged onto a heading; the press alone is still a click,
-            // taken when the button comes up (see `left_release`).
-            Hit::LibraryRow(i) if self.library_note_row(i) => self.library_drag_press(i, x, y),
+            // A pressed note may be dragged onto a heading, and in the manual sort a note or a
+            // group between two rows; the press alone is still a click, taken when the button
+            // comes up (see `left_release`).
+            Hit::LibraryRow(i) if self.library_drag_row(i) => self.library_drag_press(i, x, y),
             h if h.is_button() => self.ui.pressed = Some(h),
             _ => {}
         }

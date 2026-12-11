@@ -147,7 +147,11 @@ impl App {
     /// the pane kept the old name (seen on Windows CI).
     pub(super) fn library_changed(&mut self) {
         match self.library_dir() {
-            Some(dir) => self.docs.hold_library(library::read(&dir)),
+            Some(dir) => {
+                self.docs
+                    .hold_library_read(crate::library_pane::read_library_now(&dir));
+                self.library_times_start();
+            }
             None => self.docs.forget_library(),
         }
         self.library_rows();
@@ -254,6 +258,12 @@ impl App {
             false,
         );
         self.ui.popup = Some(Popup::with_cues(PopupKind::LibraryRow(i), menu, cues));
+    }
+
+    /// The Notes head's sort menu, below its button: every sort, the one in use ticked.
+    pub(super) fn library_sort_menu(&mut self, x: f32, y: f32, cues: bool) {
+        let menu = overlays::library_sort_menu(self.docs.library_order.sort, x, y);
+        self.ui.popup = Some(Popup::with_cues(PopupKind::LibrarySort, menu, cues));
     }
 
     /// The menu of the pane's empty space, at the pointer, or below the Notes head's plus button.
@@ -1013,6 +1023,25 @@ impl App {
         to: &Path,
         section: &[String],
     ) -> bool {
+        self.library_move_before(from, line, title, note, to, section, None)
+    }
+
+    /// [`App::library_move`] to a place in the manual sort: just above the note written on line
+    /// `before` of `to` (the note takes that note's section), or with `None` at the end of
+    /// `section`, as `library_move` does. The same checks and the same order of writes: within
+    /// one file one write (`move_note_before`), between two the new place first
+    /// (`add_note_before`) and the old line removed after.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn library_move_before(
+        &mut self,
+        from: &Path,
+        line: usize,
+        title: &str,
+        note: &Path,
+        to: &Path,
+        section: &[String],
+        before: Option<usize>,
+    ) -> bool {
         let dir = self.docs.library.dir.clone();
         if same_path(from, to) {
             let done = self.library_write(
@@ -1020,6 +1049,9 @@ impl App {
                 |t| {
                     if !note_at(t, &dir, line, note) {
                         return None;
+                    }
+                    if let Some(before) = before {
+                        return library::move_note_before(t, line, before);
                     }
                     // The group's own row has no section heading: the line goes in the group's
                     // own notes rather than at the end of the file, under its last section.
@@ -1067,7 +1099,10 @@ impl App {
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
         let added = self.library_write(
             to,
-            |t| Some(library::add_note_in_group(t, section, title, &link)),
+            |t| match before {
+                Some(before) => library::add_note_before(t, before, title, &link),
+                None => Some(library::add_note_in_group(t, section, title, &link)),
+            },
             |b, a| a.entries.len() == b.entries.len() + 1,
         );
         if !added {

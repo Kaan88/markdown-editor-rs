@@ -102,6 +102,9 @@ mod library_drag_tests;
 mod library_keys_tests;
 #[cfg(test)]
 mod library_leak_tests;
+mod library_order_demo;
+#[cfg(test)]
+mod library_order_tests;
 #[cfg(test)]
 mod library_pane_tests;
 #[cfg(test)]
@@ -523,7 +526,11 @@ struct App {
     import_dir: Option<PathBuf>,
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
-    library_job: Option<mdshared_app::job::Job<Option<mdshared_app::library::Library>>>,
+    library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
+    /// The notes' times read on a thread after a read on the event loop, which takes none
+    /// (`library_times_start`): the folder they are of, and the times.
+    library_times_job:
+        Option<mdshared_app::job::Job<Option<(PathBuf, mdshared_app::library::times::Times)>>>,
     /// `--type-steps`: keystrokes left and typed, each one's time from keystroke to pixels (ms),
     /// and the part of it spent in the edit itself.
     type_steps: Option<u32>,
@@ -720,6 +727,7 @@ impl App {
             import_job: None,
             import_dir: None,
             library_job: None,
+            library_times_job: None,
             settled: false,
             load_traced: false,
             colours_traced: false,
@@ -1374,7 +1382,7 @@ impl App {
                     Some(Drag::LibraryNote { row, x, y, moving }) => Some((
                         row,
                         moving,
-                        ui.library.drop,
+                        (ui.library.drop, ui.library.gap),
                         x.to_bits(),
                         y.to_bits(),
                         ui.mouse.0.to_bits(),
@@ -1417,6 +1425,10 @@ impl App {
                         self.docs.library.omitted,
                         self.docs.library_stamp.groups.len(),
                     ),
+                    // The ages beside the notes in sight (D-307): they move with the clock and
+                    // with a save, not with the rows.
+                    ui.library
+                        .shown_ages(&self.docs.library_times, std::time::SystemTime::now()),
                 ))
             }
             Region::Files => {
@@ -4272,6 +4284,10 @@ impl App {
                 self.find_in_tabs();
             }
         }
+        if a.notes {
+            self.ui.panes.files = true;
+            self.ui.set_pane_face(crate::ui::PaneFace::Notes);
+        }
         if a.outline {
             self.library_read_abandon();
             self.ui.set_pane_face(crate::ui::PaneFace::Functions);
@@ -4759,8 +4775,10 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.note_demo.clone() {
         app.note_demo(&kind);
     }
-    if let Some(kind) = app.args.library_demo.clone() {
-        app.library_demo(&kind);
+    if let Some(kind) = app.args.library_demo.clone()
+        && !app.library_demo(&kind)
+    {
+        app.library_order_demo(&kind);
     }
     // Settings was opened before the demonstrations: its library row as they leave it (D-311).
     app.settings_sync_held();
