@@ -69,6 +69,10 @@ libc = "0.2"
 # macOS: AppKit through winit, and the pasteboard for pasting a picture or copied files. The
 # objc2 crates are the versions arboard already brings in.
 [target.'cfg(target_os = "macos")'.dependencies]
+# An update that cannot swap the app bundle in one step (a volume without `renamex_np(RENAME_SWAP)`) fails
+# and leaves the installed bundle, rather than leaving no app between two renames (D-317). Same
+# crate and rev as the entry above; the feature is only added on macOS, so no other build changes.
+mdshared-app = { workspace = true, features = ["exchange-required"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = { version = "=0.4.8", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSBitmapImageRep", "NSImageRep"] }

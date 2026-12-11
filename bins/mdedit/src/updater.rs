@@ -170,9 +170,18 @@ pub fn refusal_text(error: &InstallError) -> Option<&'static str> {
         InstallError::InstallationChanged => Some(
             "The installed mdedit was replaced while this window was open. Close it and open mdedit again, then check for updates.",
         ),
+        // macOS, with the toolkit's `exchange-required` (D-317): the volume cannot swap the app
+        // in one step, so the update stopped and the installed app is untouched.
+        InstallError::Failed(why) if why.contains(EXCHANGE_REFUSED) => Some(
+            "This disk cannot swap the new mdedit in as one step, so it was not updated and your mdedit is unchanged. Move mdedit to a Mac-formatted disk (such as the one macOS starts from) to update it.",
+        ),
         _ => None,
     }
 }
+
+/// The words of the toolkit's error when `exchange-required` finds a volume that cannot exchange
+/// bundles (`mdshared-app`'s `bundle/macos.rs`); the test below pins them to the same text.
+const EXCHANGE_REFUSED: &str = "cannot exchange application bundles";
 
 /// What [`spawn_look`] posts.
 #[derive(Debug)]
@@ -434,5 +443,11 @@ mod tests {
             assert!(refusal_text(&e).is_some_and(|t| t.ends_with('.')), "{e:?}");
         }
         assert_eq!(refusal_text(&InstallError::Failed("x".into())), None);
+        // macOS `exchange-required`: a volume that cannot swap the bundle in one step.
+        let refused = InstallError::Failed(
+            "this volume cannot exchange application bundles atomically: Operation not supported"
+                .into(),
+        );
+        assert!(refusal_text(&refused).is_some_and(|t| t.contains("unchanged")));
     }
 }
