@@ -3950,3 +3950,31 @@ way to remove a row from the window (then the marks follow it, as they already d
 **From.** `docs/ai-tasks-next-plan.md` 4.3 row 3 and 9 row 10; `task_ui.rs` (`whole_digest`,
 `same_as_of`), `app/task.rs` (`Probe::file`), `task_draw.rs` (`with_same`); the ignored
 measurement `cost_of_a_whole_file_digest`.
+
+## D-333 — 2026-12-12 — The six card lists' scroll bars are the toolkit's `BarPointer`, one per bar where a card has two
+
+**Decision.** The card lists over the window (the AI review's changes, the task window's files,
+the plan card's group and page, the filing review's rows and comparison, the "what is sent"
+card) keep the toolkit's `scroll::BarPointer`, not a hand-written grab. Where the pointer lives
+follows the card: in `hunks_ui::ListState::bar` for the two lists drawn by `hunks_ui` (the AI
+review and the filing review's comparison), in `task_ui::ListState::bar` and
+`crate::sent_card::SentCard::bar` for their cards, and in `notes_plan_ui::NotesPlan` as two
+(`tree_bar`, `page_bar`), because a `BarPointer` holds one press and says only `Down` or
+`Across`, so one pointer on the plan card's two vertical tracks could not tell the tick and the
+drawing which of them was held. The filing review's rows take their presses through the
+`ScrollArea`'s own pointer (`pointer_press` and the rest) rather than a second bare one: the
+area already owns the viewport the pointer works on, and its page keeps a line in view where
+the bare pointers keep a tenth of the view, as the main window's other scrollers do.
+**Why.** The audit row of `docs/toolkit-suggestions-2026-12.md` (2026-12-05, #220) named the six
+copies of the same thumb code; the main window's bars had moved to `BarPointer` in #46 and the
+cards kept paging by jumping the thumb to the pointer, with no repeat and a drag worked out in
+`f32`. The task window's list gained a working thumb press: its `Hit::Thumb` hit won the hit
+test, so the branch that grabbed the thumb was never reached and the thumb could not be dragged
+at all.
+**Overturned by.** A toolkit where one `BarPointer` can say which of several vertical bars it
+holds (a held-bar id the caller chooses): the plan card's two would become one, and the
+`ScrollArea`'s overlap might do for every card list.
+**From.** `docs/toolkit-suggestions-2026-12.md`, the 2026-12-05 row "Six more copies of the same
+thumb pointer in the card lists"; #46's `app/bars.rs` for the shape of the wiring. Built and run
+on Windows; the paging, the repeat and the focus loss have a test per card list, each seen to
+fail with that card's wiring undone.
