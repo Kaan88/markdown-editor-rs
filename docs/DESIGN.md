@@ -48,6 +48,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | AI rewriting, and its review with ticks | 68, 79 |
 | File its parts: review, write, report and undo | 100 |
 | The AI task window's prompt history | 101 |
+| Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -4654,3 +4655,50 @@ may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still 
 and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
 call, so `TZ` is read through the C library's `getenv` that once only.
 
+## 102. Menus: frosted, joined to the bar, heading and danger rows, the menu key (2026-12-11)
+
+`bins/mdedit/src/ui.rs` (`frosted`, `popup_look`, `Popup::under_changed`, `Popup::glass_over`),
+`motion.rs` (`glass_reach`, `draw_popup`), the frame in `app.rs` (`compose`); tests in
+`app/menu_glass_tests.rs`. The toolkit's `menu::Glass` and `gfx::Blurred` (its
+`docs/features/menu-frosted.md`), from the pin `ce0a195` (D-314). D-317.
+
+**Frosted menus.** Every popup of the window but the word completion list is drawn with
+`look.glass = Some(Glass::DEFAULT)` (`popup_look`, from `Popup::new` and `Popup::cascade`, so a
+cascade's submenus take the root's look): the text menu (and the minimap's and the preview
+page's, which are the same kind), the tab menu, the notes pane's row and empty-space menus, the
+bar's menus (the main menu and its submenus, Recent, the Preview button's arrow, AI edit, the
+format bar's Markdown menu), the status strip's line-ending and encoding menus and the find box's
+menu. The completion list opens again on each letter typed and would take a blur each time; it
+stays opaque. Menus that cards draw themselves (the notes plan's, the task window's, Settings')
+are not popups and stay opaque. Under high contrast every menu is opaque: the system's setting
+(`platform::system_high_contrast`) is read each time the window gains the keyboard
+(`focus_gained`), never at launch, and held for the window's thread (`ui::set_high_contrast`); a
+menu opened after it follows it. mdedit has no composition layers, so the toolkit's rule for a
+menu over a layer's slot does not arise; the frosted window backdrop (section 67) marks its
+chrome with alpha 254, which the blur reads as opaque. The text on the glass keeps its contrast
+by the toolkit's fit (4.5:1 for labels, 3:1 for icons and marks); the AI menu's Modify buttons
+have a fill of their own.
+
+**When a menu takes a new copy.** A frosted menu blurs what is under it once, when it opens, and
+lays that copy down on every later frame. `compose` tells it when what is under it was drawn anew
+(`Popup::under_changed`) before the overlays are drawn: when a region whose content changed
+(typing, a scroll, colours arriving, an AI result, the caret's blink, which draws the caret's
+lines or the whole text) overlaps the menus' bounds grown by three blur radii and the copy's
+margin (`glass_reach`), on a whole-window frame (a resize, a new scale or theme), and when a
+dialog or Settings under it changed. That frame draws the overlays, and so every region under
+them, before the menu takes its copy. A frame that only lights another row, or scrolls the menu,
+lays the old copy down. The entrance draws the menu a few px above its place, within the copy's
+margin, so the copy taken then serves the whole entrance; the frame it arrives on takes it again
+at its place, so a menu at rest has the same pixels whether it faded in or not (the motion tests
+compare them). A submenu is drawn after its parent and blurs it where they meet; the cascade
+would watch that itself, but `draw_popup` draws the two menus one by one, so before the
+submenu is drawn `Popup::glass_over` hashes the root's pixels where the submenu's blur reads them,
+with the root's count of copies, and the submenu takes a new copy when that changed (another row
+lit beside it). On a frosted menu the toolkit marks the row the pointer or the keys light with two
+strokes while its fill is too faint to tell from the glass, which includes the first frames of a
+row's hover fade (`motion_tests::a_menu_row_fades_its_fill_in_and_then_rests` therefore runs on
+an opaque menu, and `a_frosted_menus_row_fades_in_and_rests` checks the frosted fade).
+
+**Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
+menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at
+scale 1 and 1.5; the figures are in D-317.

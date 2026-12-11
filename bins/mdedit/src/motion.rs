@@ -443,6 +443,13 @@ pub fn popup_bounds(popup: &Popup) -> Rect {
     }
 }
 
+/// What a frosted popup's blur reads: its menus' bounds and three radii round them (the blur
+/// reaches that far) and the few px of its kept copy. None for a popup that is not frosted.
+pub fn glass_reach(popup: &Popup) -> Option<Rect> {
+    let glass = popup.root().glass()?;
+    Some(popup_bounds(popup).inset(-(3.0 * glass.radius + mdshared_ui::menu::KEPT)))
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect::new(
@@ -489,6 +496,7 @@ pub fn draw_popup(
         mouse,
         anim,
     );
+    popup.glass_over(p);
     if let Some(which) = popup.sub_kind().zip(popup.sub_serial())
         && let Some(s) = popup.sub_mut()
     {

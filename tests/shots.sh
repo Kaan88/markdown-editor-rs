@@ -183,6 +183,11 @@ shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/samp
 shot menu-tab --dark --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text --light --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
+# Frosted menus (D-317): the text menu over the code at scale 1.5, in both themes (every menu
+# shot above and below is frosted too).
+shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-convert --light --select 9:1-10:20 --menu text-convert "$fx/sample.rs"

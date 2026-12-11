@@ -2997,9 +2997,13 @@ fn returning_to_a_rename_offer_does_not_replay_its_entrance() {
 
 /// A menu's hovered row fades its fill in (`Menu::draw_in_animated`): once the menu itself has
 /// arrived, putting the pointer on a row asks the animator for frames again, the row changes,
-/// and it rests with no timer left.
+/// and it rests with no timer left. On an opaque menu (high contrast): a frosted one marks the
+/// lit row with two strokes from the fade's first frame, while its fill is still too faint to
+/// see (the toolkit's `menu::Glass`), so its first frame is not the rest look; the frosted
+/// fade is `menu_glass_tests::a_frosted_menus_row_fades_in_and_rests`.
 #[test]
 fn a_menu_row_fades_its_fill_in_and_then_rests() {
+    crate::ui::set_high_contrast(true);
     let mut a = moving();
     a.focused = false;
     a.compose();
