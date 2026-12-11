@@ -49,7 +49,7 @@ review, Windows checks here, merged to `main`, CI looked at on `main` afterwards
   instruction boxes; the API key's wiping; `Guarded`; macOS `exchange-required`. Then File its
   parts on a copy of the owner's wiki, and the phase's shots and measurements against 1.7.1.
 - Then phases 2 to 5: small AI-task gains; the library (sort, manual sort, ages, pictures capped
-  in lists, sync over WebDAV, D-306 to D-309, `docs/sync-plan.md`); mdview's background open.
+  in lists; WebDAV sync is not built, D-319); mdview's background open.
 
 ## For the owner's look at the end
 
