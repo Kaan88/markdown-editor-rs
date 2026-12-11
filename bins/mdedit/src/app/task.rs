@@ -4564,10 +4564,13 @@ impl App {
         if name == "edit-added-wait" {
             // Edit each's run is done with its files, and one dropped in during it waits for the
             // next press (review of #54, 1). Shots `task-edit-added-wait` and its 520 px form.
-            let last = s.files.len().saturating_sub(1);
-            for f in s.files.iter_mut().take(last) {
-                f.done = true;
-                f.ticked = false;
+            let texts: Vec<usize> = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .collect();
+            let (&last, done) = texts.split_last().unwrap_or((&0, &[]));
+            for &i in done {
+                s.files[i].done = true;
+                s.files[i].ticked = false;
             }
             let name = s
                 .files
@@ -4581,11 +4584,18 @@ impl App {
             // The AI changed nothing in a file that changed on disk after it was sent: the run
             // stops at it (review of #54, 3). Shots `task-edit-changed-since-sent` and its
             // 520 px form.
-            if let Some(f) = s.files.first_mut() {
+            let texts: Vec<usize> = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .collect();
+            if let Some(f) = texts.first().and_then(|&i| s.files.get_mut(i)) {
                 f.done = true;
                 f.ticked = false;
             }
-            let name = s.files.get(1).map(|f| f.name.clone()).unwrap_or_default();
+            let name = texts
+                .get(1)
+                .and_then(|&i| s.files.get(i))
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
             let label = s.primary_label();
             s.notice = Some(changed_since_sent(&name, &label));
         }
