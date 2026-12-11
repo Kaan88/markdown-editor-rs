@@ -142,7 +142,16 @@ pub fn spawn_install(
 /// `Ok(false)` when nothing was missing, an update holds the installation, the installation
 /// changed since launch or the release lists none of it; `Err` when a download, its hash or the
 /// write failed: nothing is in place then, and the next start or look tries again.
+///
+/// The manifest is fetched before the toolkit takes the installation's lock (`Guarded` has no way
+/// to take it earlier), so a repair under another copy's lock still fetches the manifest and
+/// nothing else: no download, no write.
 pub fn repair(session: &Session) -> Result<bool, String> {
+    repair_with(session, fetch)
+}
+
+/// [`repair`] with the transport given, so a test controls every request.
+pub fn repair_with(session: &Session, fetch: shared::FetchFn) -> Result<bool, String> {
     if !missing_parts(&session.files) {
         return Ok(false);
     }
@@ -377,8 +386,32 @@ mod tests {
         (dir, app)
     }
 
+    /// Every URL the test's own transport was asked for.
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    const ENGINE_BYTES: &[u8] = b"engine";
+
+    /// A transport that serves, from memory, the manifest of this version listing the engine, and
+    /// the engine itself, and records every URL it is asked for.
+    fn serve_manifest_and_engine(url: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
+        ASKED.lock().unwrap().push(url.to_string());
+        if url.ends_with("/engine") {
+            return Ok(ENGINE_BYTES.to_vec());
+        }
+        let key = "windows-x86_64";
+        let sha = mdshared_app::update::sha256_hex(ENGINE_BYTES);
+        Ok(format!(
+            "manifest: 1\nversion: {}\nnotes: x\n{key}.asset: mdedit.exe\n\
+             {key}.url: https://example.invalid/mdedit.exe\n{key}.sha256: {}\n\
+             {key}.engine.url: https://example.invalid/engine\n{key}.engine.sha256: {sha}\n",
+            env!("CARGO_PKG_VERSION"),
+            "0".repeat(64)
+        )
+        .into_bytes())
+    }
+
     /// Audit 2, now the toolkit's lock: a repair and an update write the same files; while another
     /// holder has the installation, a repair leaves them alone, and so does an install (`Busy`).
+    /// No real network: the repair's transport is the test's own, and it records what is asked.
     #[cfg(windows)]
     #[test]
     fn a_repair_and_an_install_leave_the_files_alone_while_another_copy_holds_them() {
@@ -399,7 +432,16 @@ mod tests {
             .open(dir.join("mdedit.exe.lck"))
             .unwrap();
         lock.try_lock().unwrap();
-        assert_eq!(repair(&session), Ok(false));
+        ASKED.lock().unwrap().clear();
+        assert_eq!(repair_with(&session, serve_manifest_and_engine), Ok(false));
+        // The manifest is read first (the toolkit takes the lock after it); nothing else is.
+        let asked = ASKED.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            [repair_manifest_url()],
+            "only the manifest is fetched"
+        );
+        assert!(!dir.join("mdview-engine.exe").exists());
         assert_eq!(
             session
                 .guarded
@@ -408,6 +450,15 @@ mod tests {
         );
         drop(lock);
         assert!(!dir.join("mdview-engine.exe").exists());
+        // Control: with the lock free, the same repair fetches the engine and writes it, so the
+        // assertions above are about the lock and not about a transport that serves nothing.
+        ASKED.lock().unwrap().clear();
+        assert_eq!(repair_with(&session, serve_manifest_and_engine), Ok(true));
+        assert_eq!(ASKED.lock().unwrap().len(), 2);
+        assert_eq!(
+            std::fs::read(dir.join("mdview-engine.exe")).unwrap(),
+            ENGINE_BYTES
+        );
         _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -433,21 +484,38 @@ mod tests {
         _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Each typed refusal reads in the app's words, its own: not another's, not a generic line,
+    /// and each says what to do next.
     #[test]
     fn each_refusal_has_the_apps_own_words() {
-        for e in [
-            InstallError::Busy,
-            InstallError::InstallerRequired,
-            InstallError::InstallationChanged,
-        ] {
-            assert!(refusal_text(&e).is_some_and(|t| t.ends_with('.')), "{e:?}");
-        }
+        let text = |e: InstallError| refusal_text(&e).expect("a refusal has words");
+        let busy = text(InstallError::Busy);
+        let installer = text(InstallError::InstallerRequired);
+        let changed = text(InstallError::InstallationChanged);
+        assert_eq!(
+            busy,
+            "Another copy of mdedit is installing an update. Wait for it to finish, then try again."
+        );
+        assert_eq!(
+            installer,
+            "mdedit cannot write its update lock here. Run the mdedit installer to update this copy."
+        );
+        assert!(
+            changed.starts_with("The installed mdedit was replaced"),
+            "{changed}"
+        );
+        assert!(changed.contains("open mdedit again"), "{changed}");
+        assert!(changed.ends_with("then check for updates."), "{changed}");
+        assert!(busy != installer && busy != changed && installer != changed);
         assert_eq!(refusal_text(&InstallError::Failed("x".into())), None);
         // macOS `exchange-required`: a volume that cannot swap the bundle in one step.
         let refused = InstallError::Failed(
             "this volume cannot exchange application bundles atomically: Operation not supported"
                 .into(),
         );
-        assert!(refusal_text(&refused).is_some_and(|t| t.contains("unchanged")));
+        let exchange = refusal_text(&refused).unwrap();
+        assert!(exchange.contains("was not updated and your mdedit is unchanged"));
+        assert!(exchange.contains("Move mdedit to a Mac-formatted disk"));
+        assert!(![busy, installer, changed].contains(&exchange));
     }
 }

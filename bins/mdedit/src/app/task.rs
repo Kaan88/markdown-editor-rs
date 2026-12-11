@@ -2608,7 +2608,7 @@ impl App {
                             group.name
                         ),
                     }),
-                    Err(e) => self.docs.set_toast(&format!(
+                    Err(e) => self.docs.fail_toast(&format!(
                         "Added {what} to the library in {}, but its record could not be written \
                          ({e}), so AI runs\u{2026} cannot undo it.",
                         group.name
@@ -3067,7 +3067,7 @@ impl App {
             Ok(closed) => {
                 if let Err(e) = closed {
                     self.docs
-                        .set_toast(&format!("The record could not be updated: {e}"));
+                        .fail_toast(&format!("The record could not be updated: {e}"));
                 }
                 let name = fr
                     .path
@@ -3151,7 +3151,7 @@ impl App {
             record.state = runs::State::Done;
             if let Err(e) = record.close(&path, library) {
                 self.docs
-                    .set_toast(&format!("The record could not be updated: {e}"));
+                    .fail_toast(&format!("The record could not be updated: {e}"));
             }
         }
         if self.task_record.is_none() {
@@ -3282,7 +3282,7 @@ impl App {
         };
         let Some(fr) = rv.file.clone() else { return };
         if !self.task_owns(&fr) {
-            self.docs.set_toast(
+            self.docs.fail_toast(
                 "The task window this file was in is closed, so it cannot be asked again. \
                  Apply, Copy result or Discard this result.",
             );

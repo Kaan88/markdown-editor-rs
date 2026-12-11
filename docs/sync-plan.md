@@ -1,5 +1,7 @@
 # Library sync: a plan
 
+**Not built (D-319, 2026-12-11).** The owner: a library folder pointed at a folder another program syncs does the same. Kept as a record.
+
 Written 2026-12-11 for the owner's look, the one stop in `docs/work-plan-2026-12.md` (phase 3,
 item 5, lines 118 to 133). Nothing here is built. D-306 allows it: one WebDAV server the owner
 names, off by default, off the launch path, the password in the credential store.

@@ -177,6 +177,9 @@ shot toast-repeated-dark --dark --toast "File path copied" --toast "Image saved 
 # out and coming in again (which would leave nothing there for this frame).
 shot toast-repeat-newest-light --light --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
 shot toast-repeat-newest-dark --dark --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
+# A failure has a warning glyph, a confirmation a tick ("!" starts a failure).
+shot toast-failed-light --light --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
+shot toast-failed-dark --dark --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
 shot toasts-short-light --light --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot toasts-short-dark --dark --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/sample.toml"
@@ -286,6 +289,9 @@ shot tab-hover-light --light --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/s
 shot tab-hover-dark --dark --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/sample.rs"
 # A tooltip part way into its fade (--tip-ms, on the shot's clock), in both themes: the Open
 # button's tip, over a document.
+# The same tip at rest: the label, then its shortcut greyed after it (Bubble::tip_shortcut).
+shot tip-key-light --light --hover 46,63 "$fx/sample.rs"
+shot tip-key-dark --dark --hover 46,63 "$fx/sample.rs"
 shot tip-rising-light --light --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot tip-rising-dark --dark --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot scale-150 --light --scale 1.5 "$fx/sample.rs"
@@ -415,6 +421,15 @@ for t in "" "-dark"; do
     shot "review-long$t" $th --size 1280x800 --ai-demo review-long "$data/review-long.md"
     shot "review-preview-partial$t" $th --size 1280x800 --ai-demo review-preview-partial "$fx/review-demo.md"
     shot "review-closed$t" $th --size 1280x800 --ai-demo review-closed "$fx/review-demo.md"
+done
+# The AI bar, an InfoBar card, in each severity: a busy service (warning), a refused key (error),
+# AI off (information with its action), a change-free rewrite (information alone), an empty answer.
+for th in light dark; do
+    for name in bar bar-error bar-info bar-info-plain bar-empty; do
+        shot "ai-$name-$th" "--$th" --size 1280x800 --ai-demo "$name" "$fx/review-demo.md"
+    done
+    shot "ai-bar-520-$th" "--$th" --size 520x500 --ai-demo bar-error "$fx/review-demo.md"
+    shot "ai-bar-360-$th" "--$th" --size 360x500 --ai-demo bar-error "$fx/review-demo.md"
 done
 shot review-min --light --size 800x560 --ai-demo review-partial "$fx/review-demo.md"
 

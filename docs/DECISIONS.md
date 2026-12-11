@@ -3644,3 +3644,17 @@ passed over. A decision is never edited; a wrong one is corrected by a new entry
 **Overturned by.** Nothing: this entry is the record of #38's lock and stands until it moves
 again.
 **From.** The ChatGPT Pro review of #38; `git diff 15862a3^1 15862a3 -- Cargo.lock`.
+
+## D-319 — 2026-12-11 — Library sync over WebDAV is not built; replaces D-306 and D-309
+
+**Decision.** mdedit and mdview do not sync the library over WebDAV. D-306 (sync as a third
+allowed network use) and D-309 (plain `http://` on the home network) no longer stand: the apps'
+network uses stay their own updates and the AI. A library kept in step across computers is a
+library folder pointed at a folder another program syncs (a cloud drive, Syncthing, a NAS share).
+Phase 3 item 5 of the work plan is dropped; `docs/sync-plan.md` is kept as a record.
+**Why.** The owner (2026-12-11): "defer webdav, since pointing the folder to whatever accomplishes
+the same thing. so pretty much scrapped." It was 10.5 of the plan's remaining days and its one
+open design stop, and it would have added a third network use and a stored password.
+**Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
+program resolves by losing the library list).
+**From.** The owner's answer of 2026-12-11 on speeding up the work plan.

@@ -1127,3 +1127,307 @@ fn the_engine_s_version_is_read_and_an_old_one_takes_no_pictures() {
     );
     assert_eq!(crate::ai::pictures_refused_at(2), None);
 }
+
+/// The AI bar is the toolkit's `InfoBar`: a card of the height the layout reserves, with its
+/// action on the title row beside the close button at every width, however long the text; the
+/// words are the old ones; and each state has its severity.
+#[test]
+fn the_ai_bar_is_an_info_bar_card_with_its_action_on_the_title_row() {
+    use mdshared_ui::infobar::Severity;
+    let long = "A very long sentence that says again and again what went wrong with the rewrite, \
+        so that it can never fit on one line of the bar however wide the window is made. "
+        .repeat(3);
+    for w in [520.0_f32, 900.0, 1600.0] {
+        for action in [
+            None,
+            Some(BarAction::OpenSettings),
+            Some(BarAction::TryAgain),
+        ] {
+            let mut bm = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+            let bar = crate::ai::Bar {
+                text: long.clone(),
+                action,
+                severity: Severity::Error,
+            };
+            let card_w = w - 2.0 * view::AI_CARD_INSET;
+            let ib = crate::chrome::ai_infobar(&mut p, &bar, card_w);
+            assert_eq!(ib.severity(), Severity::Error);
+            assert_eq!(ib.height(&mut p, card_w), view::AI_CARD_H, "{w} {action:?}");
+            let card = Rect::new(0.0, 0.0, card_w, view::AI_CARD_H);
+            let parts = ib.parts(&mut p, card);
+            assert_eq!(parts.actions.len(), usize::from(action.is_some()));
+            let close = parts.close.expect("close button");
+            for (_, r) in &parts.actions {
+                assert!(
+                    r.y >= 0.0 && r.bottom() <= card.h,
+                    "{r:?} is on the title row"
+                );
+                assert!(r.right() <= close.x, "{r:?} is left of the close button");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_ai_bar_state_has_the_right_severity_and_keeps_its_words() {
+    use mdshared_ui::infobar::Severity;
+    let (mut a, dir) = ai_app("text\n");
+    a.ai_failed("auth", "Refused (401).".into(), None);
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(
+        (b.severity, b.text.as_str()),
+        (Severity::Error, "Refused (401).")
+    );
+    a.ai_failed("rate", "Busy.".into(), Some(40));
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(b.severity, Severity::Warning);
+    assert_eq!(b.text, "Busy. Try again in 40 s.");
+    a.ai.bar = None;
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(b.severity, Severity::Info);
+    assert_eq!(
+        b.text,
+        "AI is off. Choose a connection in Settings \u{203A} AI to rewrite with it."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The two buttons of the bar answer the pointer: the action does its thing and closes the bar,
+/// the cross only closes it.
+#[test]
+fn the_ai_bar_buttons_work_by_the_pointer() {
+    let (mut a, dir) = ai_app("text\n");
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    a.compose();
+    let strip_h = view::AI_BAR_H;
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    let close = a.hit_rect(Hit::AiBarClose).expect("the cross is drawn");
+    assert!(go.h <= strip_h && close.h <= strip_h && go.right() <= close.x);
+    a.pointer_moved(close.cx(), close.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ai.bar.is_none(), "the cross closes it");
+    a.command(C::AiFormat);
+    a.compose();
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    a.pointer_moved(go.cx(), go.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ai.bar.is_none(), "the action closes it too");
+    assert!(a.ui.settings.is_some(), "and opens the AI settings");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ctrl(a: &mut App, key: char, shift: bool) {
+    a.mods.ctrl = true;
+    a.mods.shift = shift;
+    a.key_pressed(keys::Key::Name(KeyName::Char(key)), None);
+    a.mods = Default::default();
+}
+
+fn type_chars(a: &mut App, text: &str) {
+    for c in text.chars() {
+        let s = c.to_string();
+        a.key_pressed(keys::Key::Name(KeyName::Char(c)), Some(&s));
+    }
+}
+
+/// Ctrl+Z and Ctrl+Y in the find, replace and go to boxes undo their own text; the document's
+/// own undo history is not touched.
+#[test]
+fn ctrl_z_in_the_bar_boxes_undoes_their_text_not_the_documents() {
+    let (mut a, dir) = ai_app("text\n");
+    // Something in the document to undo, so a stray Ctrl+Z would show.
+    a.docs.edit(EditOp::Insert("zz"), a.service.as_ref());
+    let doc = |a: &App| {
+        let mut t = String::new();
+        let r = a.docs.active_ready().unwrap();
+        r.buffer.text(0..r.buffer.len_bytes(), &mut t);
+        t
+    };
+    let before = doc(&a);
+    a.command(C::Find);
+    type_chars(&mut a, "one two");
+    assert_eq!(a.ui.find.text(), "one two");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.find.text(), "one ");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.find.text(), "");
+    ctrl(&mut a, 'y', false);
+    assert_eq!(a.ui.find.text(), "one ");
+    ctrl(&mut a, 'z', true);
+    assert_eq!(a.ui.find.text(), "one two", "Ctrl+Shift+Z redoes too");
+    assert_eq!(doc(&a), before, "the document was not undone");
+    a.command(C::Replace);
+    a.ui.focus_field(crate::ui::BarField::Replace);
+    type_chars(&mut a, "new");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.replace.text(), "");
+    assert_eq!(a.ui.find.text(), "one two");
+    a.ui.focus_field(crate::ui::BarField::Goto);
+    type_chars(&mut a, "12");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.goto.text(), "");
+    assert_eq!(doc(&a), before, "still not undone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same in the AI instruction box.
+#[test]
+fn ctrl_z_in_the_ai_instruction_box_undoes_its_text() {
+    let (mut a, dir) = ai_app("text\n");
+    a.command(C::AiRewrite);
+    type_chars(&mut a, "make it shorter");
+    let said = |a: &App| match &a.ai.panel {
+        Some(Panel::Instruction(i)) => i.field.text().to_string(),
+        _ => panic!("the instruction box is open"),
+    };
+    assert_eq!(said(&a), "make it shorter");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(said(&a), "make it ");
+    ctrl(&mut a, 'y', false);
+    assert_eq!(said(&a), "make it shorter");
+    assert_eq!(text(&a), "text\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The bytes of the whole allocation of `s`, its spare room too (a wiped string keeps it).
+fn allocation(s: &String) -> Vec<u8> {
+    // SAFETY: `wipe` fills the buffer to its capacity, and typing fills the length, so every byte
+    // of the allocation was written before it is read here.
+    unsafe { std::slice::from_raw_parts(s.as_ptr(), s.capacity()) }.to_vec()
+}
+
+#[test]
+fn wipe_overwrites_the_whole_allocation_and_leaves_the_string_empty() {
+    let mut s = String::with_capacity(64);
+    s.push_str("sk-secret-key-0123");
+    let room = s.capacity();
+    crate::ai::wipe(&mut s);
+    assert!(s.is_empty());
+    assert!(s.capacity() >= room, "the allocation is kept");
+    assert!(
+        allocation(&s).iter().all(|b| *b == 0),
+        "{:?}",
+        allocation(&s)
+    );
+    let mut none = String::new();
+    crate::ai::wipe(&mut none);
+    assert!(none.is_empty());
+}
+
+/// No copy of a typed API key stays in the app's state: closing Settings wipes the draft, and so
+/// does saving it, and a draft replaced by typing is wiped first.
+#[test]
+fn a_typed_api_key_is_wiped_when_settings_closes_or_the_key_is_saved() {
+    use super::modal::{AI_KEY, AI_KEY_SAVE};
+    let key = "sk-test-key-for-wiping";
+    let find = |bytes: &[u8]| bytes.windows(key.len()).any(|w| w == key.as_bytes());
+    let (mut a, dir) = ai_app("t\n");
+    a.session_path = Some(dir.join("settings.ini"));
+    a.command(C::AiSettings);
+    wait(&mut a, |a| {
+        a.ai.models
+            .values()
+            .any(|m| m.as_ref().is_ok_and(|l| !l.is_empty()))
+    });
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY));
+    type_chars(&mut a, key);
+    assert_eq!(a.ai.key_draft, key);
+    // Closing Settings: the draft is empty, and its memory holds no key.
+    let (ptr, room) = (a.ai.key_draft.as_ptr(), a.ai.key_draft.capacity());
+    assert!(find(&allocation(&a.ai.key_draft)));
+    a.close_settings();
+    assert!(a.ui.settings.is_none());
+    assert!(a.ai.key_draft.is_empty());
+    assert_eq!(
+        (a.ai.key_draft.as_ptr(), a.ai.key_draft.capacity()),
+        (ptr, room)
+    );
+    assert!(allocation(&a.ai.key_draft).iter().all(|b| *b == 0));
+    // Saving it: the same.
+    a.command(C::AiSettings);
+    wait(&mut a, |a| {
+        a.ai.models
+            .values()
+            .any(|m| m.as_ref().is_ok_and(|l| !l.is_empty()))
+    });
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY));
+    type_chars(&mut a, key);
+    assert!(find(&allocation(&a.ai.key_draft)));
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY_SAVE));
+    a.key_pressed(keys::Key::Name(KeyName::Enter), None);
+    assert!(a.ai.key_draft.is_empty(), "sent to the store");
+    assert!(allocation(&a.ai.key_draft).iter().all(|b| *b == 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Narrower than the toolkit keeps a title beside the action, the action sits on a second row and
+/// the strip is as tall as that card: the action's rect is inside the strip, at 360 px and at
+/// every width down to a very narrow window.
+#[test]
+fn the_ai_bar_action_is_not_clipped_in_a_narrow_window() {
+    use mdshared_ui::infobar::Severity;
+    let long = "A very long sentence that says what went wrong with the rewrite. ".repeat(3);
+    for w in [260.0_f32, 320.0, 360.0, 420.0, 439.0] {
+        for action in [BarAction::OpenSettings, BarAction::TryAgain] {
+            let mut bm = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+            let bar = crate::ai::Bar {
+                text: long.clone(),
+                action: Some(action),
+                severity: Severity::Error,
+            };
+            let strip_h = view::ai_bar_h(w);
+            let card = Rect::new(
+                0.0,
+                0.0,
+                w - 2.0 * view::AI_CARD_INSET,
+                strip_h - view::AI_CARD_INSET,
+            );
+            let ib = crate::chrome::ai_infobar(&mut p, &bar, card.w);
+            assert_eq!(
+                ib.height(&mut p, card.w),
+                card.h,
+                "{w}: the card is as tall as its strip"
+            );
+            let parts = ib.parts(&mut p, card);
+            for (_, r) in &parts.actions {
+                assert!(
+                    r.x >= card.x
+                        && r.right() <= card.right()
+                        && r.y >= card.y
+                        && r.bottom() <= card.bottom(),
+                    "{w} {action:?}: {r:?} is not inside {card:?}"
+                );
+            }
+            assert_eq!(parts.actions.len(), 1);
+        }
+    }
+    // In the window: the hit rect of the action lies inside the strip under the command bar.
+    let (mut a, dir) = ai_app("text\n");
+    a.size = (360, 700);
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    a.compose();
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    let close = a.hit_rect(Hit::AiBarClose).expect("the cross is drawn");
+    // The strip is the last thing above the text.
+    let strip_bottom = a.areas.text.y;
+    let strip_top = strip_bottom - view::ai_bar_h(360.0);
+    assert!(
+        go.y >= strip_top && go.bottom() <= strip_bottom && go.right() <= 360.0,
+        "{go:?} in {strip_top}..{strip_bottom}"
+    );
+    assert!(close.bottom() <= strip_bottom);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -690,7 +690,7 @@ impl App {
             return false;
         };
         if !platform::set_clipboard_text(&text) {
-            self.docs.set_toast("Could not copy to the clipboard");
+            self.docs.fail_toast("Could not copy to the clipboard");
             return false;
         }
         true
@@ -735,7 +735,7 @@ impl App {
             }
         }
         if !platform::set_clipboard_text(&text) {
-            self.docs.set_toast("Could not copy to the clipboard");
+            self.docs.fail_toast("Could not copy to the clipboard");
             return false;
         }
         true
@@ -858,7 +858,7 @@ impl App {
             }
             Err(e) => self
                 .docs
-                .set_toast(&format!("Could not save the image: {e}")),
+                .fail_toast(&format!("Could not save the image: {e}")),
         }
     }
 
@@ -883,7 +883,7 @@ impl App {
                         let _ = std::fs::remove_file(&c.path);
                     }
                     self.docs
-                        .set_toast(&format!("Could not copy the image: {e}"));
+                        .fail_toast(&format!("Could not copy the image: {e}"));
                     return;
                 }
             }
@@ -930,7 +930,7 @@ impl App {
                 false
             }
             Err(SaveFailed::NotSavable) => {
-                self.docs.set_toast(&format!("{name} cannot be saved"));
+                self.docs.fail_toast(&format!("{name} cannot be saved"));
                 self.cancel_pending();
                 false
             }
@@ -1004,7 +1004,7 @@ impl App {
                 false
             }
             Err(SaveFailed::NotSavable | SaveFailed::Untitled) => {
-                self.docs.set_toast("This file cannot be saved");
+                self.docs.fail_toast("This file cannot be saved");
                 false
             }
         }
@@ -2253,7 +2253,7 @@ impl App {
                     .filter(|_| self.docs.active_doc().is_some());
                 match path {
                     Some(p) => self.task_open_on_file(p),
-                    None => self.docs.set_toast(
+                    None => self.docs.fail_toast(
                         "AI task on this file\u{2026} needs a file on disk: save it first.",
                     ),
                 }
@@ -2469,7 +2469,7 @@ impl App {
             Wake::Update(updater::Answer::Repaired(result)) => {
                 if let Err(e) = result {
                     eprintln!("mdedit: could not put the AI engine in place: {e}");
-                    self.docs.set_toast(&strings::repair_failed(&e));
+                    self.docs.fail_toast(&strings::repair_failed(&e));
                 }
             }
             Wake::Update(updater::Answer::Update(updater::Event::Checked { manual, result })) => {
@@ -2652,6 +2652,15 @@ impl App {
                 }
             } else {
                 at(due);
+            }
+        }
+        // A held scroll bar's track pages again; nothing is held, no deadline, no wake.
+        if let Some(due) = self.ui.bars.deadline() {
+            if now >= due {
+                self.bar_tick(now);
+            }
+            if let Some(d) = self.ui.bars.deadline() {
+                at(d);
             }
         }
         if let Some(until) = self.toast_until {
