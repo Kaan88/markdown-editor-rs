@@ -182,3 +182,15 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Phase | What | Shots |
 |---|---|---|
 | 1 | "AI runs…" marks the runs undo will refuse (another account's signature, unsigned and outside the library, unsigned inside it) | `runs-standing`, `runs-standing-dark` |
+| 2 | The examples a task shows with no saved prompt: five, one under the pointer, one clicked into the box, and the 520 px window with three | `task-examples`, `task-examples-hover`, `task-examples-filled`, `task-examples-520` (each also `-dark`) |
+| 2 | The report of Write them up with "File its parts from this note…" beside Undo this run, wide and at 760 px | `task-notes-report`, `task-notes-report-760` (each also `-dark`) |
+| 2 | That report's link refused: the note was taken out of the library since, and the toast says so (review of #47) | `task-notes-report-gone` (also `-dark`) |
+| 4 | File its parts with no note ticked: the button and the list's heading say every part goes to a new note | `task-parts-new`, `task-parts-new-520` (each also `-dark`) |
+| 4 | The card with new notes: a new note selected (its whole text, the title marked), a name the folder has refused on its row, a new note unticked (its lines stay), F2 renaming one, a rename to a taken name refused, and the 520 px form | `parts-review-new`, `parts-review-new-clash`, `parts-review-new-off`, `parts-review-new-rename`, `parts-review-new-taken`, `parts-review-new-520` (each `-light` and `-dark`) |
+| 4 | The report with the new notes made, the undo question naming them, and the undo's result, wide and at 520 px | `parts-report-new`, `parts-undo-new`, `parts-undone-new` (each also `-520`, each `-light` and `-dark`) |
+| 3 | The library's sort menu open (the button left of the Notes head's +, Manual ticked) | `library-sort-menu` (also `-dark`) |
+| 3 | The pane in each sort, each note's age at its right where its folder was (D-327) | `library-sort-name`, `library-sort-changed`, `library-sort-opened`, `library-sort-created`, `library-sort-manual` (each also `-dark`) |
+| 3 | The manual sort: a note held between two rows (the accent line), a group held above another | `library-manual-drag`, `library-group-drag` (each also `-dark`) |
+| 3 | The "Notes library" list searched: each note's group in its hint | `library-search` (also `-dark`) |
+| 5 | Stop on Edit each with the next file asked for ahead: the window says that file was not written (D-326), wide and at 520 px | `task-edit-stopped-ahead`, `task-edit-stopped-ahead-520` (each also `-dark`) |
+| 5 | File them's rows say "the same as …" for files of the same bytes, wide and at 520 px | `task-files-same`, `task-files-same-520` (each also `-dark`) |

@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 pub(crate) mod parts_state;
 use parts_state::PartsState;
 
+#[path = "task_examples.rs"]
+pub(crate) mod examples;
+
 // ---- the numbers of the layout ----------------------------------------------------------------------
 
 pub const CARD_W: f32 = 880.0;
@@ -28,6 +31,8 @@ pub const FIELD_H: f32 = 36.0;
 pub const PROMPTS_H: f32 = 96.0;
 pub const DEST_H: f32 = 40.0;
 pub const PROMPT_ROW: f32 = 44.0;
+/// A line of the examples shown where the task has no saved prompt: five fit [`PROMPTS_H`].
+pub const EXAMPLE_ROW: f32 = 16.0;
 pub const GROUP_H: f32 = 26.0;
 pub const ROW_H: f32 = 34.0;
 /// A picture's row on Write notes: its thumbnail beside the name (pictures plan 5).
@@ -287,8 +292,8 @@ pub fn tip(task: TaskKind, ai_on: bool) -> String {
             "The file is sent whole, and nothing is written until you have gone through its changes; its original is kept in AI runs.",
         ),
         TaskKind::Parts => (
-            "Moves parts of one note into your other notes, under the heading that fits.",
-            "That note is sent whole and the others as headings and paragraph starts; nothing is written until you have ticked the parts.",
+            "Moves parts of one note into your other notes, under the heading that fits, or into new notes beside it.",
+            "That note is sent whole and the others as headings and paragraph starts; with none ticked, every part goes to a new note. Nothing is written until you have ticked the parts.",
         ),
     };
     let second = if ai_on {
@@ -349,6 +354,10 @@ pub struct FileEntry {
     pub bom: bool,
     /// The first 1,200 bytes of the text, for a digest; empty for a picture or a file not read.
     pub sample: String,
+    /// The SHA-256 of the whole file's bytes, when the window read them: what a row's "the same
+    /// as …" compares (D-332). `None` for a picture, another kind, a file too large for
+    /// the window, and one that could not be read — none of them is marked.
+    pub digest: Option<[u8; 32]>,
     /// The first `# ` heading of the text, without its marker.
     pub heading: Option<String>,
     /// What the model filed it as, and where.
@@ -741,6 +750,8 @@ pub enum Hit {
     Card,
     Field,
     Prompt(usize),
+    /// An example shown while the task has no saved prompt (`examples`).
+    Example(usize),
     Kind(TaskKind),
     /// "Add": opens the Add menu.
     AddFiles,
@@ -774,7 +785,8 @@ pub enum Hit {
     /// A look request failed: send the failed ones again, or go on without them.
     TryAgain,
     GoOn,
-    /// The Options popover's own ground: a click there does nothing, and keeps it open.
+    /// The ground of the Options popover and of the destination menu: a click there does
+    /// nothing, keeps it open, and reaches nothing under it (a disabled line of the menu).
     Popover,
     /// The prompt history's button at the right end of the instruction box (D-312).
     HistoryButton,
@@ -973,8 +985,17 @@ pub struct TaskScreen {
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
     pub planned: bool,
+    /// The instruction the plan of File them was made with: the run's record keeps it, not what
+    /// the box says when the plan is applied (review of #47, 6).
+    pub plan_instruction: String,
     /// A request is out: what it is for.
     pub asking: Option<Asking>,
+    /// Edit each's request for the file after the one in front, out while that one is asked
+    /// for or reviewed (D-326).
+    pub ahead: Option<Ahead>,
+    /// A request asked ahead came back rate-limited: this window asks one file at a time from
+    /// then on, as it did before D-326.
+    pub ahead_off: bool,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1049,6 +1070,23 @@ pub struct TaskScreen {
     pub history_now: (i64, i32),
 }
 
+/// Edit each's request for the next file, sent while the file in front is asked for or
+/// reviewed (D-326). Its answer is held until its turn: never shown, never written before it.
+#[derive(Clone, Debug)]
+pub struct Ahead {
+    /// The request, as the window shows it once its turn comes.
+    pub asking: Asking,
+    /// The file as it was read for the request. Its row takes it at its turn, and its review is
+    /// checked against these bytes: a file changed on disk since is refused as any other.
+    pub fresh: FileEntry,
+    /// What it was asked with besides the file: the connection, the model, the effort and the
+    /// instruction. When these differ at its turn, the answer is dropped and the file asked
+    /// again.
+    pub with: String,
+    /// The engine's answer once it came: the text, or the error's kind and message.
+    pub answer: Option<Result<String, (String, String)>>,
+}
+
 /// A request in flight from the window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asking {
@@ -1103,7 +1141,10 @@ impl TaskScreen {
             hits: Vec::new(),
             via,
             planned: false,
+            plan_instruction: String::new(),
             asking: None,
+            ahead: None,
+            ahead_off: false,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,
@@ -1376,6 +1417,19 @@ impl TaskScreen {
         })
     }
 
+    /// The name of the earlier row whose bytes are the same as file `i`'s, as its row says it
+    /// ("the same as pasta.md"): the first of the set, in the order the rows stand (D-332). The
+    /// first of a set has no mark, and neither has a file whose bytes the window never read —
+    /// a picture, another kind, one too large, one that could not be read. Derived from the
+    /// digests as the rows are drawn, so a file taken out of the window updates the marks.
+    pub fn same_as_of(&self, i: usize) -> Option<&str> {
+        let made = self.files.get(i)?.digest?;
+        self.files[..i]
+            .iter()
+            .find(|f| f.digest == Some(made))
+            .map(|f| f.name.as_str())
+    }
+
     /// Write notes: why the text files are not used now, if they are not. With the AI off the
     /// notes are the pictures' own; with One per picture no request reads the text.
     pub fn notes_text_unused(&self) -> Option<&'static str> {
@@ -1585,12 +1639,24 @@ impl TaskScreen {
             .copied()
     }
 
+    /// Takes the light off a saved prompt or an example: the list under a still pointer has
+    /// changed (a switch of task, a scroll), and the row lit is no longer the one under it. The
+    /// next move lights the row that is (review of #47, 7).
+    pub fn drop_list_hover(&mut self) {
+        if matches!(self.hover, Some(Hit::Example(_) | Hit::Prompt(_))) {
+            self.hover = None;
+            self.tick += 1;
+        }
+    }
+
     /// The task changes: what takes part changes with it, and the prompts are of its kind.
     pub fn set_task(&mut self, task: TaskKind) {
         if self.task == task {
             return;
         }
         self.task = task;
+        // A saved prompt or an example lit under a still pointer is the old task's row.
+        self.drop_list_hover();
         self.cancel_fields();
         for f in &mut self.files {
             if f.limited {
@@ -1790,6 +1856,9 @@ impl TaskScreen {
             TaskKind::Rewrite if n == 0 => "Edit".to_string(),
             TaskKind::Rewrite => format!("Edit {}", files(n)),
             TaskKind::Parts if self.parts_ready_for_setup() => "Review the plan".into(),
+            TaskKind::Parts if n == 0 && self.parts.source().is_some() => {
+                "Make the plan for new notes".into()
+            }
             TaskKind::Parts if n == 0 => "Make the plan".into(),
             TaskKind::Parts => format!("Make the plan for {}", parts_state::note_count(n)),
         }
@@ -1838,6 +1907,20 @@ pub fn digest_of(file: &FileEntry) -> String {
 
 /// The most bytes one file's digest takes in a "File them" request.
 pub const DIGEST_MAX: usize = 2048;
+
+/// The SHA-256 of a whole file's bytes, as a row's "the same as …" compares them (D-332):
+/// two files whose digests are equal have the same bytes. It is made once, when the file is
+/// added, on the thread its bytes were read on — never per frame. `sha2` is already in the lock
+/// through `mdedit-ai`; no new package, and nothing is sent for it.
+pub fn whole_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let made = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    for (o, b) in out.iter_mut().zip(made.iter()) {
+        *o = *b;
+    }
+    out
+}
 
 /// The date of `secs` since 1970, as `YYYY-MM-DD` (UTC), for a digest: the model need only a
 /// rough date, and the program has no date library of its own.
@@ -2148,6 +2231,7 @@ mod tests {
             text: Some("text\n".to_string()),
             bom: false,
             sample: "text\n".to_string(),
+            digest: None,
             heading: None,
             title: None,
             sections: Vec::new(),
@@ -2417,5 +2501,23 @@ mod tests {
             moved_text(&plan, &same, &MoveOut::default()),
             format!("2 copied, not moved ({})", ci::UNSAVED)
         );
+    }
+
+    /// The cost of the whole-file digest a row's "the same as …" rests on: SHA-256 over 50 MB of
+    /// bytes, at the worst the window can see — a file the window reads is at most
+    /// [`ADD_MAX`] (8 MB), a fifth of this, and one over that is never read at all. Run with
+    /// `cargo +1.99.1 test --release -p mdedit cost_of_a_whole_file_digest -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_a_whole_file_digest() {
+        let bytes = vec![0x5au8; 50 << 20];
+        let start = std::time::Instant::now();
+        let made = whole_digest(&bytes);
+        let took = start.elapsed();
+        println!(
+            "SHA-256 of 50 MB: {took:.1?} ({:.0} MB/s)",
+            50.0 / took.as_secs_f64()
+        );
+        assert_eq!(made.len(), 32);
     }
 }

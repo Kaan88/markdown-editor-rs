@@ -236,10 +236,12 @@ impl App {
             }
             KeyName::Space if !c.narrow || !c.changes => c.toggle(c.selected),
             KeyName::F(2) if !c.narrow || !c.changes => {
-                if let RowId::Heading(i) = c.selected {
-                    c.start_rename(i);
-                    self.caret_reset();
+                match c.selected {
+                    RowId::Heading(i) => c.start_rename(i),
+                    RowId::NewNote(k) => c.start_rename_new(k),
+                    _ => return,
                 }
+                self.caret_reset();
             }
             KeyName::F(7) => c.step(self.mods.shift),
             KeyName::Left | KeyName::Backspace if c.narrow && c.changes => c.changes = false,
@@ -291,7 +293,14 @@ impl App {
         if !held
             && matches!(
                 hit,
-                Some(Hit::UntickHeadings | Hit::Changes | Hit::Parts | Hit::Rename(_))
+                Some(
+                    Hit::UntickHeadings
+                        | Hit::UntickNewNotes
+                        | Hit::Changes
+                        | Hit::Parts
+                        | Hit::Rename(_)
+                        | Hit::RenameNote(_)
+                )
             )
         {
             cursor = CursorIcon::Pointer;
@@ -396,9 +405,17 @@ impl App {
                 c.start_rename(i);
                 self.caret_reset();
             }
+            Some(Hit::RenameNote(k)) => {
+                c.start_rename_new(k);
+                self.caret_reset();
+            }
             Some(Hit::UntickHeadings) => {
                 c.cancel_rename();
                 c.untick_headings();
+            }
+            Some(Hit::UntickNewNotes) => {
+                c.cancel_rename();
+                c.untick_new_notes();
             }
             Some(Hit::Diff(hunks_ui::Hit::Change(i))) => c.diff.current = i,
             Some(Hit::Step(back)) => c.step(back),
@@ -500,6 +517,9 @@ impl App {
                 | "parts-report-record-failed"
                 | "parts-undone"
                 | "parts-undo-refused"
+                | "parts-report-new"
+                | "parts-undo-new"
+                | "parts-undone-new"
         ) {
             return self.parts_report_demo(name);
         }
@@ -517,6 +537,12 @@ impl App {
                 | "parts-review-nothing"
                 | "parts-review-changed"
                 | "parts-review-bench"
+                | "parts-review-new"
+                | "parts-review-new-clash"
+                | "parts-review-new-off"
+                | "parts-review-new-rename"
+                | "parts-review-new-taken"
+                | "parts-review-new-520"
         ) {
             return false;
         }
@@ -535,6 +561,37 @@ impl App {
                     );
                 }
                 "parts-review-520-changes" => c.changes = true,
+                "parts-review-new" | "parts-review-new-520" => {
+                    if let Some(k) = demo_new_row(c, "quick-dinners.md") {
+                        c.pick(RowId::NewNote(k));
+                    }
+                }
+                "parts-review-new-clash" => {
+                    if let Some(k) = demo_new_row(c, "shopping.md") {
+                        c.pick(RowId::NewNote(k));
+                    }
+                }
+                "parts-review-new-off" => {
+                    if let Some(k) = demo_new_row(c, "quick-dinners.md") {
+                        c.toggle(RowId::NewNote(k));
+                        c.pick(RowId::NewNote(k));
+                    }
+                }
+                "parts-review-new-rename" | "parts-review-new-taken" => {
+                    if let Some(k) = demo_new_row(c, "shopping.md") {
+                        c.start_rename_new(k);
+                        if let Some(e) = c.rename.as_mut() {
+                            e.field.set_text(if name == "parts-review-new-taken" {
+                                "Shopping"
+                            } else {
+                                "Shopping list"
+                            });
+                        }
+                        if name == "parts-review-new-taken" {
+                            c.commit_rename();
+                        }
+                    }
+                }
                 "parts-review-heading-off" => c.toggle(heading),
                 "parts-review-rename" | "parts-review-rename-menu" => {
                     if let RowId::Heading(i) = heading {
@@ -595,6 +652,13 @@ impl App {
 /// The diff list's bar pair, as it was last drawn.
 fn diff_bars(c: &Review) -> Bars {
     (hunks_ui::bar(c.diff.area, &c.diff), None)
+}
+
+/// The demo's new-note row named `file`.
+fn demo_new_row(c: &Review, file: &str) -> Option<usize> {
+    c.plan
+        .new_notes()
+        .find_map(|(k, n)| (n.file_name == file).then_some(k))
 }
 
 /// The diff list as `BarPointer` sees it: the content and the view down, the scroll as the

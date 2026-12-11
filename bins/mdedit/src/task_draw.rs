@@ -23,6 +23,17 @@ use mdshared_ui::theme::Palette;
 
 const PAD: f32 = DIALOG_PAD;
 
+/// A row's second line with "the same as …" after it, when the file's bytes are an earlier
+/// row's (D-332): greyed with the line, and cut first in a narrow window, where the line's own
+/// words stay.
+fn with_same(sub: String, same: Option<&str>) -> String {
+    match same {
+        Some(name) if sub.is_empty() => format!("the same as {name}"),
+        Some(name) => format!("{sub} \u{00B7} the same as {name}"),
+        None => sub,
+    }
+}
+
 fn edit_off_note(p: &mut Painter, room: f32) -> &'static str {
     let full = "The AI connection is off. Edit each and File its parts need it; Write them up, File them and Cut into notes do not.";
     if p.measure(Face::Ui, 11.0, full) <= room {
@@ -280,7 +291,7 @@ pub fn draw(
         inner,
     );
     let list = Rect::new(prompts.x, prompts.y + 16.0, prompts.w, prompts.h - 16.0);
-    if s.prompts.is_empty() {
+    if s.prompts.is_empty() && task_ui::examples::of(s.task).is_empty() {
         // Right under its label, and on a second line in a narrow window rather than cut.
         let text = task_ui::prompts_empty(s.task);
         let rows = crate::hunks_ui::wrap(&text, inner, &mut |t| p.measure(Face::Ui, 12.0, t));
@@ -296,6 +307,53 @@ pub fn draw(
                 inner,
             );
         }
+    } else if s.prompts.is_empty() {
+        // No saved prompt of this kind: the task's examples, a quiet tag at each one's right.
+        // The area scrolls when fewer than five fit (a stacked, narrow window).
+        let examples = &task_ui::examples::of(s.task)[..task_ui::examples::of(s.task)
+            .len()
+            .min(task_ui::examples::MAX)];
+        let content = examples.len() as f32 * task_ui::EXAMPLE_ROW;
+        s.prompt_scroll = s.prompt_scroll.clamp(0.0, (content - list.h).max(0.0));
+        let tag_w = p.measure(Face::Ui, 11.0, task_ui::examples::TAG);
+        let old = p.clip(list);
+        for (k, text) in examples.iter().enumerate() {
+            let row = Rect::new(
+                list.x,
+                list.y + k as f32 * task_ui::EXAMPLE_ROW - s.prompt_scroll,
+                list.w,
+                task_ui::EXAMPLE_ROW,
+            );
+            if row.bottom() < list.y || row.y > list.bottom() {
+                continue;
+            }
+            if hover == Some(Hit::Example(k)) {
+                p.rbox(row, 4.0, pal.hover);
+            }
+            p.text(
+                Face::Ui,
+                12.0,
+                row.x + 4.0,
+                row.cy(),
+                text,
+                pal.muted,
+                (row.w - tag_w - 24.0).max(0.0),
+            );
+            p.text_right(
+                Face::Ui,
+                11.0,
+                row.right() - 6.0,
+                row.cy(),
+                task_ui::examples::TAG,
+                pal.faint,
+            );
+            // Only the part of the row inside the list takes a click: a row scrolled half out
+            // gives none over the heading or the destination row (review of #47, 2).
+            if let Some(hit) = within(row, list) {
+                hits.push((Hit::Example(k), hit));
+            }
+        }
+        p.restore(old);
     } else {
         let content = s.prompts.len() as f32 * task_ui::PROMPT_ROW;
         s.prompt_scroll = s.prompt_scroll.clamp(0.0, (content - list.h).max(0.0));
@@ -332,7 +390,9 @@ pub fn draw(
                 pal.muted,
                 row.w - 160.0,
             );
-            hits.push((Hit::Prompt(k), row));
+            if let Some(hit) = within(row, list) {
+                hits.push((Hit::Prompt(k), hit));
+            }
         }
         p.restore(old);
     }
@@ -564,6 +624,12 @@ pub fn draw(
                         } else if *kind == FileKind::Text && s.task == TaskKind::Parts && !s.ai_on {
                             "FILED INTO · NOT SENT"
                         } else if *kind == FileKind::Text
+                            && s.task == TaskKind::Parts
+                            && s.parts.source().is_some()
+                            && s.count() == 0
+                        {
+                            crate::task_ui::parts_state::NOTHING_TICKED
+                        } else if *kind == FileKind::Text
                             && s.parts
                                 .pending
                                 .as_ref()
@@ -645,6 +711,13 @@ pub fn draw(
                         p.rbox(row, 5.0, mix(pal.popup, pal.text, 0.05));
                     }
                     let reason = s.reason_of(*i);
+                    // The same bytes (D-332): on File them, the row of a file whose bytes are an
+                    // earlier row's says so at the foot of its line, greyed with the line.
+                    let same = if s.task == TaskKind::File {
+                        s.same_as_of(*i)
+                    } else {
+                        None
+                    };
                     let enabled = reason.is_none() && !f.done && !busy;
                     let tick_at = Rect::new(row.x + 12.0, row.cy() - 8.0, 16.0, 16.0);
                     draw_tick(
@@ -673,7 +746,7 @@ pub fn draw(
                         (row.w - 260.0).max(80.0),
                     );
                     let sub = if let Some(why) = &reason {
-                        why.clone()
+                        with_same(why.clone(), same)
                     } else if s.task == TaskKind::Parts {
                         task_ui::size_text(f.size)
                     } else if let Some(with) = f.with {
@@ -682,24 +755,39 @@ pub fn draw(
                             .get(with)
                             .map(|t| t.title.clone().unwrap_or_else(|| t.name.clone()))
                             .unwrap_or_default();
-                        format!("with {target}")
+                        with_same(format!("with {target}"), same)
                     } else if !f.sections.is_empty() {
                         match s.copy_note(*i).filter(|_| s.planned && !f.done) {
-                            Some(note) => {
-                                format!("in {} \u{00B7} {note}", f.sections.join(" \u{203A} "))
+                            Some(note) => with_same(
+                                format!("in {} \u{00B7} {note}", f.sections.join(" \u{203A} ")),
+                                same,
+                            ),
+                            None => {
+                                with_same(format!("in {}", f.sections.join(" \u{203A} ")), same)
                             }
-                            None => format!("in {}", f.sections.join(" \u{203A} ")),
                         }
                     } else if s.planned && !s.was_sent(*i) {
-                        s.left_out_note().to_string()
+                        with_same(s.left_out_note().to_string(), same)
                     } else if s.planned {
-                        "not placed".to_string()
+                        with_same("not placed".to_string(), same)
                     } else if f.done {
-                        "written".to_string()
+                        with_same("written".to_string(), same)
                     } else if f.kind == FileKind::Text {
-                        format!("{} \u{00B7} read and sent", task_ui::size_text(f.size))
+                        // The mark takes the place of "read and sent": it says more about the
+                        // same file, and the row keeps its room in a narrow window (D-332).
+                        match same {
+                            Some(name) => {
+                                format!(
+                                    "{} \u{00B7} the same as {name}",
+                                    task_ui::size_text(f.size)
+                                )
+                            }
+                            None => {
+                                format!("{} \u{00B7} read and sent", task_ui::size_text(f.size))
+                            }
+                        }
                     } else {
-                        task_ui::size_text(f.size)
+                        with_same(task_ui::size_text(f.size), same)
                     };
                     p.text(
                         Face::Ui,
@@ -1614,6 +1702,16 @@ fn draw_options(
 
 /// The Add menu under its button (D-207): the open tabs' files, the one in front first, then
 /// "Files…". Its rows are hit before anything under them, being pushed last.
+/// The part of `r` inside `bounds`, or `None` when nothing of it is: a row of a clipped list
+/// takes a click only where it is drawn.
+pub(crate) fn within(r: Rect, bounds: Rect) -> Option<Rect> {
+    let x = r.x.max(bounds.x);
+    let y = r.y.max(bounds.y);
+    let right = r.right().min(bounds.right());
+    let bottom = r.bottom().min(bounds.bottom());
+    (right > x && bottom > y).then(|| Rect::new(x, y, right - x, bottom - y))
+}
+
 /// The width of the Add menu, under the right of Add….
 const ADD_MENU_W: f32 = 320.0;
 
@@ -1672,6 +1770,9 @@ fn draw_dest_menu(
     };
     let r = Rect::new(g.dest.x + 100.0, y, width, h);
     p.frame(r, 7.0, pal.popup, pal.popup_line);
+    // Its ground first: a click on a disabled line or between lines reaches nothing under the
+    // menu, an example or a saved prompt (review of #47, 7).
+    hits.push((Hit::Popover, r));
     for (k, (label, enabled)) in items.iter().enumerate() {
         let row = Rect::new(r.x + 4.0, r.y + 4.0 + k as f32 * row_h, r.w - 8.0, row_h);
         let hot = hover == Some(Hit::DestItem(k)) && *enabled;

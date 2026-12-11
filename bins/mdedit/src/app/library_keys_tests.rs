@@ -544,15 +544,18 @@ fn ink(a: &mut App, r: Rect) -> usize {
 }
 
 #[test]
-fn a_note_s_folder_is_drawn_dimmed_at_the_right_of_its_row_unless_the_pane_is_narrow() {
+fn a_note_s_age_is_drawn_dimmed_at_the_right_of_its_row_unless_the_pane_is_narrow() {
     let (mut a, l) = lib("libk-folder");
+    // The notes' times are read on a thread after the first list: the ages come with them.
+    super::library_order_tests::settle(&mut a);
     for (w, shown) in [(300.0, true), (211.0, true), (209.0, false), (180.0, false)] {
         a.ui.panes.files_w = w;
         a.compose();
         let row = a.hit_rect(Hit::LibraryRow(2)).expect("the note's row");
         let pane = a.areas.files.unwrap();
         assert!((pane.w - w).abs() < 1.0, "the pane is {w} wide: {pane:?}");
-        // The right end of the row, where the folder is: nothing else is drawn there.
+        // The right end of the row, where the age is (D-307; the note's folder was drawn there
+        // before): nothing else is drawn there.
         let end = Rect::new(row.right() - 28.0, row.y + 6.0, 14.0, row.h - 12.0);
         assert_eq!(ink(&mut a, end) > 4, shown, "pane {w}");
         // The title is where it was.

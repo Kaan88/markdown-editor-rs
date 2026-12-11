@@ -24,6 +24,8 @@ pub enum ShotMenu {
     Tab,
     /// The text area's right-click menu.
     Text,
+    /// The same menu opened by the Menu key, at the caret.
+    TextKey,
     Find,
     /// The minimap's right-click menu (needs `--minimap`).
     Minimap,
@@ -217,6 +219,9 @@ pub struct Args {
     pub find_in_tabs: bool,
     /// `--outline`: the left pane with the active document's function list.
     pub outline: bool,
+    /// `--notes`: the left pane with the notes library, read as a pane left open reads it (for
+    /// the budgets with a library, and with `MDEDIT_SETTINGS` naming a scratch library).
+    pub notes: bool,
     /// `--pane-focus`: give the pane the keyboard before capturing a shot.
     pub pane_focus: bool,
     /// `--field-menu`: the edit menu of the box that has the keys, the palette's or a name being
@@ -302,7 +307,7 @@ pub struct Args {
     /// `--move-demo move|results`: the "Move the notes…" card over a plan made in the program,
     /// or the results panel after a move (`move_ui::demo`).
     pub move_demo: Option<String>,
-    /// `--task-demo files|files-add|files-from|files-other|files-other-off|files-off|files-plan|files-copy|files-link|files-move|files-long-dest|review|sent|notes|notes-options|notes-looking|notes-failed|notes-arrange-failed|notes-no-vision|notes-limit|notes-off`: the AI task window over
+    /// `--task-demo files|files-add|files-from|files-other|files-other-off|files-off|files-plan|files-copy|files-link|files-move|files-long-dest|files-same|review|sent|notes|notes-options|notes-looking|notes-failed|notes-arrange-failed|notes-no-vision|notes-limit|notes-off`: the AI task window over
     /// files for a shot, made from `fixtures/task-demo/`, with no engine and nothing sent.
     /// File its parts uses `parts`, `parts-pick`, `parts-asking`, `parts-off`, `parts-too-big`,
     /// `parts-unreadable`, `parts-none` and `parts-ready`, from `fixtures/task-parts/`.
@@ -312,9 +317,12 @@ pub struct Args {
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).
     pub note_demo: Option<String>,
-    /// `--library-demo drag|ai-menu`: the notes pane with a note held over another heading, or a
-    /// section's menu with the AI task at its head, for a shot
+    /// `--library-demo drag|ai-menu|group-menu`: the notes pane with a note held over another
+    /// heading, a section's menu with the AI task at its head, or a group's menu, for a shot
     /// (`app/library_drag.rs`). The library is made up; nothing is read or written.
+    /// `sort-menu`, `sort-<name|changed|opened|created|manual>`, `manual-drag`, `group-drag` and
+    /// `search` show the sorts, the ages and the manual drags over a small library written in
+    /// the temporary folder (`app/library_order_demo.rs`).
     pub library_demo: Option<String>,
     /// `--compare A B`: open both files, side by side, compared.
     pub compare: Option<(PathBuf, PathBuf)>,
@@ -437,6 +445,7 @@ impl Args {
                 "--minimap" => out.minimap = true,
                 "--find-in-tabs" => out.find_in_tabs = true,
                 "--outline" => out.outline = true,
+                "--notes" => out.notes = true,
                 "--pane-focus" => out.pane_focus = true,
                 "--field-menu" => out.field_menu = true,
                 "--bookmark" => {
@@ -626,6 +635,7 @@ impl Args {
                         "encoding" => Some(ShotMenu::Encoding),
                         "tab" => Some(ShotMenu::Tab),
                         "text" => Some(ShotMenu::Text),
+                        "text-key" => Some(ShotMenu::TextKey),
                         "find" => Some(ShotMenu::Find),
                         "minimap" => Some(ShotMenu::Minimap),
                         "macro-rec" => Some(ShotMenu::MacroRec),
@@ -797,6 +807,7 @@ mod tests {
             ("main-macro", ShotMenu::MainMacro),
             ("tab", ShotMenu::Tab),
             ("text", ShotMenu::Text),
+            ("text-key", ShotMenu::TextKey),
             ("find", ShotMenu::Find),
             ("minimap", ShotMenu::Minimap),
             ("macro-rec", ShotMenu::MacroRec),

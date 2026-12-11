@@ -158,6 +158,9 @@ pub struct PaletteState {
     mode: Option<Mode>,
     /// Whether the folder's files are among the entries (only once the query has text).
     with_files: bool,
+    /// Whether the notes library's entries were made for a search: then the group headers are
+    /// gone, and each note's hint names its group (D-307).
+    library_search: bool,
     /// The mode it was opened in, whatever the query: the language list.
     fixed: Option<Mode>,
     /// The language list stands above the status bar's language field.
@@ -167,6 +170,13 @@ pub struct PaletteState {
 }
 
 impl PaletteState {
+    /// Whether the notes library's entries were last made for a search (their hints name the
+    /// group).
+    #[cfg(test)]
+    pub fn library_search(&self) -> bool {
+        self.library_search
+    }
+
     fn new(query: &str) -> PaletteState {
         let mut palette = Palette::new();
         palette.set_placeholder(strings::PALETTE_PLACEHOLDER);
@@ -182,6 +192,7 @@ impl PaletteState {
             targets: Vec::new(),
             mode: None,
             with_files: false,
+            library_search: false,
             fixed: None,
             anchored: false,
             note: None,
@@ -203,10 +214,15 @@ impl PaletteState {
     fn sync(&mut self, src: &Sources, force: bool) {
         let (mode, skip) = self.mode();
         let with_files = mode == Mode::Files && !self.palette.needle().is_empty();
-        let changed = self.mode != Some(mode) || with_files != self.with_files || force;
+        let library_search = mode == Mode::Library && !self.palette.needle().is_empty();
+        let changed = self.mode != Some(mode)
+            || with_files != self.with_files
+            || library_search != self.library_search
+            || force;
         if changed {
             self.mode = Some(mode);
             self.with_files = with_files;
+            self.library_search = library_search;
             self.palette.set_ignore_prefix(skip);
             let (entries, targets) = match mode {
                 Mode::Files => files(src, with_files),
@@ -218,7 +234,7 @@ impl PaletteState {
                     self.note = Some(language_note(src.docs));
                     languages(src)
                 }
-                Mode::Library => library(src),
+                Mode::Library => library(&src.docs.library, library_search),
                 Mode::LibraryAdd => library_places(src, false),
                 Mode::LibraryMove => library_places(src, true),
                 Mode::LibraryFiles => library_files(src),
@@ -697,14 +713,23 @@ pub fn section_path(sections: &[String]) -> String {
     sections.join(" \u{203a} ")
 }
 
-/// The notes of the library, each under the group (the library file) it is in: the title is the
-/// row, the section and a note that is no longer on disk are its hint. A missing note cannot be
-/// chosen; the library file is where it is put right.
-fn library(src: &Sources) -> (Vec<Entry>, Vec<Target>) {
+/// The notes of the library, each under the group (the library file) it is in, in the order the
+/// library's sort gives them: the title is the row, the section and a note that is no longer on
+/// disk are its hint. A search has no group headers, so there the hint starts with the group's
+/// name (D-307: results that mix groups keep it). A missing note cannot be chosen; the library
+/// file is where it is put right.
+pub(crate) fn library(
+    library: &mdshared_app::library::Library,
+    searching: bool,
+) -> (Vec<Entry>, Vec<Target>) {
     let (mut entries, mut targets) = (Vec::new(), Vec::new());
-    for (g, group) in src.docs.library.groups.iter().enumerate() {
+    for (g, group) in library.groups.iter().enumerate() {
         for e in &group.entries {
-            let section = section_path(&e.sections);
+            let section = if searching {
+                section_path(&[std::slice::from_ref(&group.name), &e.sections[..]].concat())
+            } else {
+                section_path(&e.sections)
+            };
             let hint = match (section.as_str(), e.missing) {
                 ("", false) => String::new(),
                 ("", true) => strings::LIBRARY_MISSING.to_string(),

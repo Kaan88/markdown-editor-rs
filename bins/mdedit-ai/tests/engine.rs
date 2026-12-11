@@ -598,6 +598,78 @@ fn a_local_server_is_asked_without_the_proxy() {
     untouched(&hits);
 }
 
+/// Edit each asks one file ahead (D-326): two runs are out at once. The second is answered while
+/// the first is held by the server, and a cancel of the first leaves the second alone. The
+/// engine runs every request on a thread of its own, so it needed no change for this.
+#[test]
+fn two_runs_are_out_at_once_and_each_is_cancelled_alone() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let (release, held) = mpsc::channel::<()>();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(s) = s else { break };
+            let held = held.clone();
+            std::thread::spawn(move || {
+                let Some(req) = read_request(&s) else {
+                    return;
+                };
+                let body = if req.path.starts_with("/v1/models") {
+                    json!({"data": [{"id": "m1", "max_tokens": 1000}], "has_more": false})
+                        .to_string()
+                } else {
+                    let first = req.body.contains("the first file");
+                    if first && let Ok(rx) = held.lock() {
+                        let _ = rx.recv_timeout(Duration::from_secs(10));
+                    }
+                    sse(&[
+                        json!({"type": "message_start", "message": {}}),
+                        json!({"type": "content_block_delta", "index": 0,
+                               "delta": {"type": "text_delta",
+                                         "text": if first { "one" } else { "two" }}}),
+                        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+                        json!({"type": "message_stop"}),
+                    ])
+                };
+                let mut w = &s;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = w.write_all(head.as_bytes());
+                let _ = w.write_all(body.as_bytes());
+            });
+        }
+    });
+    let mut e = Engine::start(&[("ANTHROPIC_BASE_URL", &base)]);
+    let run = |id: u64, prompt: &str| {
+        json!({"op": "run", "id": id, "conn": {"kind": "claude-api"}, "model": "m1",
+               "effort": "", "system": "Rewrite as Markdown.", "prompt": prompt})
+    };
+    e.send(run(7, "the first file"));
+    e.send(run(8, "the second file"));
+    let a = e.answer();
+    assert_eq!(
+        (a["ev"].as_str(), a["id"].as_u64()),
+        (Some("done"), Some(8)),
+        "{a}"
+    );
+    assert_eq!(a["text"], "two");
+    e.send(json!({"op": "cancel", "id": 7}));
+    let a = e.answer();
+    assert_eq!(
+        (a["kind"].as_str(), a["id"].as_u64()),
+        (Some("cancelled"), Some(7)),
+        "{a}"
+    );
+    let _ = release.send(());
+    // No answer comes for the cancelled run once the server lets it go.
+    while let Ok(a) = e.events.recv_timeout(Duration::from_millis(1500)) {
+        assert_eq!(a["ev"], "delta", "an answer after the cancel: {a}");
+    }
+}
+
 #[test]
 fn a_bad_line_is_answered_and_the_engine_goes_on() {
     let mut e = Engine::start(&[]);

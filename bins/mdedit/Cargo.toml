@@ -38,6 +38,9 @@ serde_json = "1"
 # the shared renderer itself only in the embedded build.
 mdview-preview.workspace = true
 mdview-render = { workspace = true, optional = true }
+# The whole-file digest "File them" marks rows of the same bytes with (D-332). Already in the
+# lock through `mdedit-ai`, which holds its own entry for its picture check: no new package.
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }

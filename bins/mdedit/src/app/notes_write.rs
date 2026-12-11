@@ -323,10 +323,12 @@ impl App {
                 })
         };
         let planned = nw::plan(&arranged.notes, &group.home, &of, &naming, &taken_at)?;
-        // The instruction that made the plan: "Arrange again…"'s own, else the window's.
+        // The instruction that made the plan: "Arrange again…"'s own, else the one kept with the
+        // plan, never what the box says now (review of #47, 6).
         let instruction = run
             .arrange_instruction
             .clone()
+            .or_else(|| run.plan_instruction.clone())
             .unwrap_or_else(|| s.instruction.text().trim().to_string());
         // What was sent, when anything was: the AI off sends nothing.
         let sent = (s.ai_on && run.requests > 0).then(|| {
@@ -483,13 +485,37 @@ impl App {
         self.library_rows();
         self.docs
             .set_toast(&written_toast(&report, &job.group.name));
-        self.show_outcome(Outcome::run(&report, &library));
+        let mut outcome = Outcome::run(&report, &library);
+        // The next step the plan names: File its parts from a note just written, read back and
+        // linked.
+        outcome.next = next_note(&report);
+        self.show_outcome(outcome);
         self.open_notes_of(&report, &job.request());
         if let Some(first) = report.notes_written.first().cloned() {
             self.open_after_run(&first, true);
         }
         self.redraw();
     }
+}
+
+/// The note the report offers File its parts from: the first written that read back and was
+/// linked into the group, or none. A note that failed its read-back is not linked; when the links
+/// failed, or the run stopped before them, no note of the run is in the library (review of #47,
+/// 4).
+pub(super) fn next_note(report: &runs::Report) -> Option<PathBuf> {
+    if report.linked.is_empty() || !report.link_failures.is_empty() {
+        return None;
+    }
+    report
+        .notes_written
+        .iter()
+        .find(|p| {
+            !report
+                .check_failures
+                .iter()
+                .any(|f| mdshared_app::paths::same_path(&f.path, p))
+        })
+        .cloned()
 }
 
 /// Why the window stays open after a write, or `None` when it may close: no note was written, or
@@ -938,6 +964,28 @@ fn keep_added(
 }
 
 impl App {
+    /// `--task-demo notes-report`: the report of a Write them up run of three notes, with
+    /// "File its parts from this note…" beside "Undo this run". Nothing is written: the report is
+    /// made in memory and its record path names no file.
+    pub(super) fn notes_report_demo(&mut self) -> bool {
+        let root = PathBuf::from("library");
+        let home = root.join("House");
+        let report = runs::Report {
+            notes_written: ["the-kitchen.md", "the-bathroom.md", "the-hall.md"]
+                .iter()
+                .map(|n| home.join(n))
+                .collect(),
+            record_path: Some(root.join("runs").join("demo-notes.json")),
+            linked: vec![root.join("House.md")],
+            ..Default::default()
+        };
+        let mut outcome = Outcome::run(&report, &root);
+        outcome.next = next_note(&report);
+        self.show_outcome(outcome);
+        self.redraw();
+        true
+    }
+
     /// `--dialog run-undone-pictures`: the report after undoing a run of Write notes whose first
     /// note the owner changed since: it is kept, and so is the copy it shows (plan section 10),
     /// said as kept for that note; the other notes, their copies and their lines went.

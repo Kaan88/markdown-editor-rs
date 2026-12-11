@@ -1611,8 +1611,8 @@ dependencies = [
  "mdedit-core",
  "mdedit-highlight",
  "mdedit-outline",
+ "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5)",
  "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=49de4ecfa4b2d038354749a89acce41e09b871dc)",
- "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16)",
  "mdshared-fetch",
  "mdshared-md-preview",
  "mdshared-md-render",
@@ -1625,6 +1625,7 @@ dependencies = [
  "rfd",
  "ropey",
  "serde_json",
+ "sha2",
  "softbuffer",
  "unicode-segmentation",
  "windows-sys 0.61.2",
@@ -1653,7 +1654,7 @@ version = "1.7.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
- "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16)",
+ "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5)",
  "memchr",
  "regex-automata",
  "ropey",
@@ -1680,16 +1681,7 @@ dependencies = [
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=49de4ecfa4b2d038354749a89acce41e09b871dc#49de4ecfa4b2d038354749a89acce41e09b871dc"
-dependencies = [
- "notify 8.2.1",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "mdshared-app"
-version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "libc",
  "notify 9.0.0",
@@ -1697,9 +1689,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdshared-app"
+version = "0.1.0"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=49de4ecfa4b2d038354749a89acce41e09b871dc#49de4ecfa4b2d038354749a89acce41e09b871dc"
+dependencies = [
+ "notify 8.2.1",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "mdshared-fetch"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "libc",
  "libloading 0.9.1",
@@ -1709,7 +1710,7 @@ dependencies = [
 [[package]]
 name = "mdshared-highlight"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "syntect",
 ]
@@ -1717,9 +1718,9 @@ dependencies = [
 [[package]]
 name = "mdshared-md-core"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
- "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16)",
+ "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5)",
  "memchr",
  "pulldown-cmark",
  "regex-syntax",
@@ -1729,12 +1730,12 @@ dependencies = [
 [[package]]
 name = "mdshared-md-engine-proto"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 
 [[package]]
 name = "mdshared-md-preview"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "mdshared-md-core",
  "mdshared-md-render",
@@ -1743,7 +1744,7 @@ dependencies = [
 [[package]]
 name = "mdshared-md-render"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "gif",
  "image-webp",
@@ -1759,7 +1760,7 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "parley",
  "png",
@@ -1773,11 +1774,11 @@ dependencies = [
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16#ce0a195568db937bee836fa49721000bef936e16"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5#2fe67cbd8fd5492382b2a7a852de3c214df223a5"
 dependencies = [
  "arboard",
  "icu_properties",
- "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=ce0a195568db937bee836fa49721000bef936e16)",
+ "mdshared-app 0.1.0 (git+https://github.com/Kaan88/markdown-shared-rs?rev=2fe67cbd8fd5492382b2a7a852de3c214df223a5)",
  "mdshared-text",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

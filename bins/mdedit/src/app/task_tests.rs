@@ -518,6 +518,8 @@ fn a_file_changed_since_the_answer_is_not_written_and_says_so() {
     assert!(runs::list(&dir.join("library")).is_empty());
 }
 
+/// The second file is asked for ahead while the first is reviewed (D-326, in place of D-142's
+/// one request at a time), and written only after its own review.
 #[test]
 fn the_second_file_waits_for_the_first_files_review() {
     let dir = scratch("task-two");
@@ -536,7 +538,10 @@ fn the_second_file_waits_for_the_first_files_review() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    assert_eq!(a.task_sent.requests, 1, "one request at a time");
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "the first file, and the second asked ahead"
+    );
     assert_eq!(
         std::fs::read_to_string(&two).expect("bread"),
         "# Bread\n\nBake it.\n",
@@ -881,7 +886,7 @@ fn review_parts_sent_text_includes_the_retry_instruction() {
     a.task_run();
     a.task_done("{}");
     let retry = &a.task.as_ref().unwrap().asking.as_ref().unwrap().prompt;
-    let sent = format!("SYSTEM:\n{}\n\nPROMPT:\n{retry}", parts::SYSTEM);
+    let sent = format!("SYSTEM:\n{}\n\nPROMPT:\n{retry}", parts::SYSTEM_NEW);
     assert_eq!(a.task_sent.requests, 2);
     assert_ne!(original, sent);
     assert_eq!(a.task_request_text().unwrap(), sent);
@@ -1010,8 +1015,8 @@ fn review_parts_editing_or_picking_instruction_replaces_refusal_with_request_siz
 }
 
 #[test]
-fn parts_requires_a_source_then_a_destination_and_never_ticks_its_source() {
-    use crate::task_ui::parts_state::{CHOOSE_DESTINATIONS, CHOOSE_SOURCE};
+fn parts_requires_a_source_and_never_ticks_its_source() {
+    use crate::task_ui::parts_state::CHOOSE_SOURCE;
     let (mut a, dir) = ai_open("parts-source", TaskKind::Parts, Vec::new());
     parts_files(&mut a, &dir);
     assert_eq!(
@@ -1029,10 +1034,42 @@ fn parts_requires_a_source_then_a_destination_and_never_ticks_its_source() {
         s.files[0].ticked,
         "the source's ordinary file tick is undisturbed"
     );
+}
+
+/// With no note ticked to file into, File its parts still runs: only the source is in the
+/// request, it asks with the new-notes system text, and the answer's new note is on the card
+/// (ai-tasks-next-plan 3.1, 3.5).
+#[test]
+fn parts_with_no_note_ticked_sends_only_the_source_and_proposes_new_notes() {
+    use crate::task_ui::parts_state::NOTHING_TICKED;
+    use mdshared_app::parts;
+    let (mut a, dir) = ai_open("parts-new-only", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    let s = a.task.as_mut().unwrap();
     s.toggle(1);
-    assert_eq!(s.primary_blocked().as_deref(), Some(CHOOSE_DESTINATIONS));
+    assert_eq!(s.count(), 0);
+    assert_eq!(s.primary_blocked(), None, "nothing ticked is not refused");
+    assert_eq!(s.primary_label(), "Make the plan for new notes");
+    assert!(s.summary().starts_with("uncategorized.md into new notes"));
+    assert!(NOTHING_TICKED.contains("EVERY PART GOES TO A NEW NOTE"));
+    s.instruction.set_text("PARTSNEW");
+    let shown = a.task_request_text().unwrap();
+    assert!(shown.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM_NEW)));
+    assert!(
+        shown.contains("First sauce.") && !shown.contains("<note") && !shown.contains("Boil it.")
+    );
     a.task_run();
-    assert!(a.task.as_ref().unwrap().asking.is_none());
+    assert_eq!(a.task_sent.requests, 1);
+    wait(&mut a, |a| a.parts_review.is_some());
+    let card = a.parts_review.as_ref().expect("the card with a new note");
+    let notes: Vec<_> = card
+        .plan
+        .new_notes()
+        .map(|(_, n)| n.file_name.clone())
+        .collect();
+    assert_eq!(notes, ["sauces.md"]);
+    assert_eq!(card.apply_label().as_deref(), Some("File 1 part"));
 }
 
 #[test]
@@ -1112,7 +1149,7 @@ fn parts_shows_the_exact_prompt_and_rereads_both_source_and_notes_at_send() {
     assert!(expected.contains("3 Fresh source.") && expected.contains("# Fresh note heading"));
     assert!(!expected.contains("First sauce.") && !expected.contains("Never sent"));
     assert!(!expected.contains(&dir.to_string_lossy().to_string()));
-    assert!(expected.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM)));
+    assert!(expected.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM_NEW)));
     a.task_run();
     let s = a.task.as_ref().unwrap();
     let pending = s.parts.pending.as_ref().unwrap();
@@ -1124,7 +1161,7 @@ fn parts_shows_the_exact_prompt_and_rereads_both_source_and_notes_at_send() {
         expected,
         format!(
             "SYSTEM:\n{}\n\nPROMPT:\n{}",
-            parts::SYSTEM,
+            parts::SYSTEM_NEW,
             s.asking.as_ref().unwrap().prompt
         )
     );
@@ -4915,4 +4952,220 @@ fn a_press_on_the_task_thumb_takes_it_and_the_drag_follows() {
     let s = a.task.as_ref().unwrap();
     assert!(s.list.bar.held().is_none() && s.list.bar.deadline().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- files of the same bytes (phase 5, item 4; D-332) ------------------------------------
+
+/// A copy of `pasta.md` under another name, so a window can hold two of the same bytes.
+fn pasta_twin(dir: &Path) -> PathBuf {
+    let p = dir.join("pasta2.md");
+    std::fs::write(&p, "# Pasta\n\nBoil it.\n").expect("pasta2");
+    p
+}
+
+/// The whole pixels of file `i`'s row, as the window last drew them: the mark shows as a
+/// different second line, everything else on the row the same.
+fn row_pixels(a: &App, i: usize) -> Vec<u8> {
+    let (_, r) = a
+        .task
+        .as_ref()
+        .expect("open")
+        .hits
+        .iter()
+        .find(|(h, _)| *h == Hit::File(i))
+        .copied()
+        .expect("the row was drawn");
+    let w = a.screen.width as usize;
+    let s = a.scale;
+    let y0 = (r.y * s) as usize;
+    let y1 = (r.bottom() * s) as usize;
+    let x0 = (r.x * s) as usize;
+    let x1 = (r.right() * s) as usize;
+    let mut out = Vec::new();
+    for y in y0..y1 {
+        let at = (y * w + x0) * 4;
+        out.extend_from_slice(&a.screen.pixels[at..at + (x1 - x0) * 4]);
+    }
+    out
+}
+
+/// Two files of the same bytes: the second's row says "the same as" the first, which says
+/// nothing, and their digests are equal.
+#[test]
+fn two_files_of_the_same_bytes_and_the_second_says_so() {
+    let (mut a, dir) = open("task-same-two", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir), pasta_twin(&dir)]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.files[0].name, "pasta.md");
+    let made = s.files[0].digest.expect("the bytes were read, so hashed");
+    assert_eq!(
+        s.files[1].digest,
+        Some(made),
+        "the same bytes, the same digest"
+    );
+    assert_eq!(s.same_as_of(0), None, "the first of the set says nothing");
+    assert_eq!(s.same_as_of(1), Some("pasta.md"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Three of the same bytes: the later two both name the first of the set.
+#[test]
+fn three_files_of_the_same_bytes_mark_the_later_two_with_the_first() {
+    let (mut a, dir) = open("task-same-three", TaskKind::File, Vec::new());
+    let third = dir.join("pasta3.md");
+    std::fs::write(&third, "# Pasta\n\nBoil it.\n").expect("pasta3");
+    a.task_add_paths(vec![pasta(&dir), pasta_twin(&dir), third]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.same_as_of(0), None);
+    assert_eq!(s.same_as_of(1), Some("pasta.md"));
+    assert_eq!(s.same_as_of(2), Some("pasta.md"), "both name the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files of different bytes say nothing, whatever their names.
+#[test]
+fn files_of_different_bytes_say_nothing() {
+    let (mut a, dir) = open("task-same-different", TaskKind::File, Vec::new());
+    let other = dir.join("pasta2.md");
+    std::fs::write(&other, "# Soup\n\nWarm it.\n").expect("other");
+    a.task_add_paths(vec![pasta(&dir), other]);
+    let s = a.task.as_ref().expect("open");
+    let first = s.files[0].digest.expect("read, so hashed");
+    let second = s.files[1].digest.expect("read, so hashed");
+    assert_ne!(first, second, "different bytes, different digests");
+    assert_eq!(s.same_as_of(0), None);
+    assert_eq!(s.same_as_of(1), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file taken out of the window updates the marks: they are derived from the rows the window
+/// holds as they are drawn, not kept from the add. (No way to remove a row from the window
+/// exists yet; the test takes it out of the list the rows draw from, as any removal would.)
+#[test]
+fn removing_a_file_updates_the_marks() {
+    let (mut a, dir) = open("task-same-remove", TaskKind::File, Vec::new());
+    let third = dir.join("pasta3.md");
+    std::fs::write(&third, "# Pasta\n\nBoil it.\n").expect("pasta3");
+    a.task_add_paths(vec![pasta(&dir), pasta_twin(&dir), third]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.same_as_of(1), Some("pasta.md"));
+    assert_eq!(s.same_as_of(2), Some("pasta.md"));
+    // The first of the set gone: the first row says nothing, and the last now names the new
+    // first of the set — the marks follow the rows as they stand.
+    a.task.as_mut().expect("open").files.remove(0);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.same_as_of(0), None, "pasta2.md is the first now");
+    assert_eq!(s.same_as_of(1), Some("pasta2.md"));
+    // The last gone too: nothing is marked, one file of its own bytes is left.
+    a.task.as_mut().expect("open").files.remove(1);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.same_as_of(0), None);
+    // The first added again, now last: it takes the name of whoever stands before it.
+    let first = a.task_probe(&dir.join("pasta.md"));
+    a.task.as_mut().expect("open").files.push(first);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.same_as_of(1), Some("pasta2.md"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file that cannot be read is never marked, and nothing panics; a twin beside it still is.
+#[test]
+fn a_file_that_cannot_be_read_is_never_marked() {
+    let (mut a, dir) = open("task-same-unreadable", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir), pasta_twin(&dir)]);
+    // Gone before its read, as the folder test above does: the probe says why and reads nothing.
+    let gone = dir.join("gone.md");
+    a.task_add_paths(vec![gone]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.files[2].name, "gone.md");
+    assert!(
+        s.files[2]
+            .why
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not be read"),
+        "{:?}",
+        s.files[2].why
+    );
+    assert_eq!(s.files[2].digest, None, "never read, never hashed");
+    assert_eq!(s.same_as_of(2), None);
+    assert_eq!(
+        s.same_as_of(1),
+        Some("pasta.md"),
+        "the readable twin still is"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two empty files have the same bytes — none of them — and their rows say so; the window reads
+/// nothing of an empty file, so its digest is the constant one (D-332).
+#[test]
+fn two_empty_files_are_marked_the_same() {
+    let (mut a, dir) = open("task-same-empty", TaskKind::File, Vec::new());
+    let first = dir.join("empty.md");
+    std::fs::write(&first, "").expect("empty");
+    let second = dir.join("empty2.md");
+    std::fs::write(&second, "").expect("empty2");
+    a.task_add_paths(vec![first, second]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(
+        s.files[0].why.as_deref(),
+        Some("empty"),
+        "the probe says why"
+    );
+    let made = s.files[0]
+        .digest
+        .expect("an empty file is hashed as itself");
+    assert_eq!(s.files[1].digest, Some(made));
+    assert_eq!(s.same_as_of(0), None, "the first says nothing");
+    assert_eq!(s.same_as_of(1), Some("empty.md"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A picture's bytes are never read (D-204), so two pictures of the same bytes are never marked;
+/// the text files around them still are.
+#[test]
+fn two_pictures_of_the_same_bytes_are_never_marked() {
+    let (mut a, dir) = open("task-same-pictures", TaskKind::File, Vec::new());
+    let one = dir.join("lasagne.jpg");
+    std::fs::write(&one, [0xFF, 0xD8, 0xFF, 0xE0]).expect("picture");
+    let two = dir.join("lasagne2.jpg");
+    std::fs::write(&two, [0xFF, 0xD8, 0xFF, 0xE0]).expect("picture2");
+    a.task_add_paths(vec![one, two, pasta(&dir), pasta_twin(&dir)]);
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.files[0].kind, FileKind::Picture);
+    assert_eq!(s.files[1].kind, FileKind::Picture);
+    assert_eq!(s.files[0].digest, None, "a picture is never read");
+    assert_eq!(s.files[1].digest, None);
+    assert_eq!(s.same_as_of(1), None, "nor marked");
+    assert_eq!(s.same_as_of(3), Some("pasta.md"), "the text twin still is");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The drawn row: the second of a pair of the same bytes draws a different second line than the
+/// same pair of different bytes — the mark — with the name, the tick and the rest the same.
+#[test]
+fn the_row_of_the_same_bytes_draws_the_same_as_the_earlier_one() {
+    let (mut a, dir) = open("task-same-row", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir), pasta_twin(&dir)]);
+    a.compose();
+    let marked = row_pixels(&a, 1);
+    let (mut b, other) = open("task-same-row-plain", TaskKind::File, Vec::new());
+    // The same length in bytes as the twin, so the row's size text and everything else on it
+    // draws the same and only the mark can make the difference.
+    let soup = other.join("pasta2.md");
+    std::fs::write(&soup, "# Soups\n\nWarm it.\n").expect("soup");
+    b.task_add_paths(vec![pasta(&other), soup]);
+    b.compose();
+    let plain = row_pixels(&b, 1);
+    assert_ne!(marked, plain, "the mark is drawn on the row");
+    // The first of the set draws the same as its plain twin: it has no mark.
+    let first_marked = row_pixels(&a, 0);
+    let first_plain = row_pixels(&b, 0);
+    assert_eq!(
+        first_marked, first_plain,
+        "the first of the set says nothing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
 }

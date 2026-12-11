@@ -3003,9 +3003,13 @@ fn returning_to_a_rename_offer_does_not_replay_its_entrance() {
 
 /// A menu's hovered row fades its fill in (`Menu::draw_in_animated`): once the menu itself has
 /// arrived, putting the pointer on a row asks the animator for frames again, the row changes,
-/// and it rests with no timer left.
+/// and it rests with no timer left. On an opaque menu (high contrast): a frosted one marks the
+/// lit row with two strokes from the fade's first frame, while its fill is still too faint to
+/// see (the toolkit's `menu::Glass`), so its first frame is not the rest look; the frosted
+/// fade is `menu_glass_tests::a_frosted_menus_row_fades_in_and_rests`.
 #[test]
 fn a_menu_row_fades_its_fill_in_and_then_rests() {
+    crate::ui::set_high_contrast(true);
     let mut a = moving();
     a.focused = false;
     a.compose();
@@ -3149,6 +3153,32 @@ fn a_status_is_plain_a_confirmation_has_a_tick_and_a_failure_a_warning() {
     assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
     let (old, new) = width(&mut failed);
     assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
+}
+
+/// A save that fails says so with a warning, not as a plain status: the file is made read-only
+/// after it was opened, Save is refused, and the toast carries the warning glyph.
+#[test]
+fn a_failed_save_shows_a_warning() {
+    use mdshared_ui::overlay::Toast;
+    let dir = scratch("save-fail");
+    let path = dir.join("a.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let mut a = still_on(&path);
+    let id = a.docs.tabs[0].id;
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert!(
+        !a.save_doc(id, false, crate::ui::After::Nothing),
+        "it failed"
+    );
+    a.compose();
+    let one = a.motion.toast_frame[0].toast.clone();
+    assert_eq!(
+        one,
+        Toast::new("a.txt: The file is read-only.").glyph(crate::chrome::glyph::WARN)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A tooltip with a shortcut keeps the label and the key apart and draws them as the toolkit's

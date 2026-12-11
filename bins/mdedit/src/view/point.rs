@@ -28,9 +28,12 @@ impl View {
             r.buffer
                 .text(start.offset..offset.max(start.offset), &mut text);
             let cols = start.cols().after(&text, crate::live::tab_width());
+            // A wrapped row is drawn from the text's left edge: the x from the row's start, not
+            // from the line's (the review of #49, F8).
+            let (advance, wide) = (r.view.advance, r.view.wide_advance);
             (
                 n as f64,
-                cols_x(cols, r.view.advance, r.view.wide_advance) as f32,
+                (cols_x(cols, advance, wide) - cols_x(start.cols(), advance, wide)) as f32,
             )
         } else {
             let row = r.row_of_line(r.buffer.line_of(offset)) as f64;

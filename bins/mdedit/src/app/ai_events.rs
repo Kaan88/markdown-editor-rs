@@ -530,6 +530,8 @@ impl App {
                             a.chars = chars;
                         }
                         t.tick += 1;
+                    } else if self.task_ahead_delta(id, chars) {
+                        // Asked ahead (D-326): counted, shown at its turn.
                     } else if let Some(r) = self.ai.run.as_mut().filter(|r| r.id == id) {
                         r.chars = chars;
                         self.ai_status();
@@ -553,6 +555,9 @@ impl App {
                         .is_some_and(|t| t.asking.as_ref().is_some_and(|a| a.request == id))
                     {
                         self.task_done(&text);
+                    } else if ask == Some(Ask::Task) && self.task_ahead_of(id).is_some() {
+                        // Asked ahead (D-326): held for its file's turn.
+                        self.task_ahead_answered(id, Ok(text));
                     } else if self.ai.split.as_ref().is_some_and(|r| r.id == id) {
                         self.split_done(&text);
                     } else if self.ai.run.as_ref().is_some_and(|r| r.id == id) {
@@ -605,6 +610,9 @@ impl App {
                             .is_some_and(|a| a.request == id)
                         {
                             self.task_failed(&kind, &message);
+                        } else {
+                            // Asked ahead (D-326): said at its file's turn, not before.
+                            self.task_ahead_answered(id, Err((kind, message)));
                         }
                     }
                     Some(Ask::Note) => {
@@ -681,6 +689,7 @@ impl App {
                     if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
                         self.task_failed("ended", &why);
                     }
+                    self.task_ahead_ended(&why);
                     self.notes_engine_ended(&why);
                     if self.ai.split.is_some() {
                         self.split_failed("ended", &why);

@@ -8,8 +8,9 @@ use crate::library_pane::Kind;
 use crate::session::ThemeChoice;
 use crate::ui::{Act, Dialog, DialogKind, EditAct, FindOpt, Hit, Scroller, Ui};
 use mdedit_core::find::FindOptions;
+use mdshared_app::library::order::Sort;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
-use mdshared_ui::menu::{Item, Menu, escape_access};
+use mdshared_ui::menu::{Item, MarkedItem, Menu, escape_access};
 pub use mdshared_ui::overlay::Bubble;
 use mdshared_ui::overlay::{
     DIALOG_FOOTER, DIALOG_PAD, dialog_button_w, dialog_card, draw_backdrop, draw_dialog_button,
@@ -155,10 +156,15 @@ pub fn macro_menu(
             .enabled(!recording);
         items.push(if i == 0 { item.sep() } else { item });
     }
+    let mut items: Vec<MarkedItem<Act>> = items.into_iter().map(MarkedItem::from).collect();
     if !saved.is_empty() {
-        items.push(cmd(C::DeleteMacros, "&Delete saved macros…", glyph::DELETE).sep());
+        items.push(
+            cmd(C::DeleteMacros, "&Delete saved macros…", glyph::DELETE)
+                .sep()
+                .danger(),
+        );
     }
-    Menu::new(items, x, y, align_right).access_keys(true)
+    Menu::new_marked(items, x, y, align_right).access_keys(true)
 }
 
 /// The notes library's menu, opened from the main menu in its place: the list of notes, the
@@ -229,7 +235,33 @@ pub fn library_row_menu(
     y: f32,
     align_right: bool,
 ) -> Menu<Act> {
-    Menu::new(library_row_items(kind, home, i, can_add), x, y, align_right).access_keys(true)
+    library_marked(
+        kind,
+        library_row_items(kind, home, i, can_add),
+        x,
+        y,
+        align_right,
+    )
+}
+
+/// A notes pane row's menu with its destructive rows in the error ink (`Item::danger`):
+/// "Delete this library file…" of a group and "Remove this section…" of a section, which ask
+/// first. A note's "Remove from the library" only takes its link out and stays plain.
+fn library_marked(
+    kind: &Kind,
+    items: Vec<Item<Act>>,
+    x: f32,
+    y: f32,
+    align_right: bool,
+) -> Menu<Act> {
+    use crate::ui::LibAct as L;
+    let section = matches!(kind, Kind::Section);
+    let items = items.into_iter().map(|item| match item.id {
+        Act::Library(L::DeleteFile, _) => item.danger(),
+        Act::Library(L::Remove, _) if section => item.danger(),
+        _ => item.into(),
+    });
+    Menu::new_marked(items, x, y, align_right).access_keys(true)
 }
 
 /// The same menu with "AI task on this note / these N notes…" at its head (pictures plan 4.2):
@@ -267,7 +299,7 @@ pub fn library_row_menu_with_ai(
         items[0].separator_before = true;
         items.insert(0, ai);
     }
-    Menu::new(items, x, y, align_right).access_keys(true)
+    library_marked(kind, items, x, y, align_right)
 }
 
 fn library_row_items(kind: &Kind, home: Option<&str>, i: usize, can_add: bool) -> Vec<Item<Act>> {
@@ -387,6 +419,29 @@ pub fn library_empty_menu(has_file: bool, x: f32, y: f32, align_right: bool) -> 
     Menu::new(items, x, y, align_right).access_keys(true)
 }
 
+/// The Notes head's sort menu: the library's sorts, the one in use ticked. In the manual sort
+/// notes and groups are dragged into place.
+pub fn library_sort_menu(current: Sort, x: f32, y: f32) -> Menu<Act> {
+    let items = Sort::ALL
+        .into_iter()
+        .map(|sort| Item::new(Act::LibrarySort(sort), sort_label(sort)).checked(sort == current))
+        .collect();
+    Menu::new(items, x, y, true).access_keys(true)
+}
+
+/// A sort's name in the sort menu, with its access key.
+pub fn sort_label(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Name => "&Name",
+        Sort::Changed => "Last &changed",
+        Sort::Opened => "Last &opened",
+        Sort::Created => "C&reated",
+        Sort::Manual => "&Manual",
+        // A sort added to the toolkit later: its own English name, until it is given words here.
+        other => other.label(),
+    }
+}
+
 /// "Preview in mdview" (checked while the file is previewed) and "Preview side by side" for the
 /// active tab, or for tab `index`. Listed for Markdown files, which is what the viewer is for,
 /// for a document that has no file yet (it has no name to tell its kind by, and a note begun
@@ -473,12 +528,14 @@ pub fn preview_menu(docs: &Docs, x: f32, y: f32, align_right: bool) -> Menu<Act>
         modes.push((PreviewMode::Viewer, "In m&dview"));
         modes.push((PreviewMode::SideBySide, "Side by s&ide"));
     }
+    let mut items: Vec<MarkedItem<Act>> = items.into_iter().map(MarkedItem::from).collect();
     if modes.len() > 1 {
         let chosen = crate::chrome::preview_mode(docs);
+        // A heading over the radio rows: never lit, chosen or reached by the arrows.
         items.push(
             Item::new(Act::PreviewDefault(chosen), "The Preview button opens")
                 .sep()
-                .enabled(false),
+                .heading(),
         );
         for (mode, label) in modes {
             let icon = if mode == chosen {
@@ -486,10 +543,14 @@ pub fn preview_menu(docs: &Docs, x: f32, y: f32, align_right: bool) -> Menu<Act>
             } else {
                 crate::chrome::RADIO_OFF
             };
-            items.push(Item::new(Act::PreviewDefault(mode), label).icon(icon));
+            items.push(
+                Item::new(Act::PreviewDefault(mode), label)
+                    .icon(icon)
+                    .into(),
+            );
         }
     }
-    Menu::new(items, x, y, align_right).access_keys(true)
+    Menu::new_marked(items, x, y, align_right).access_keys(true)
 }
 
 /// The View menu, opened from the main menu in its place.

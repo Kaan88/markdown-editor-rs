@@ -397,7 +397,7 @@ fn replace_in_files_plans_asks_applies_reports_and_undoes() {
 // ---- compare ---------------------------------------------------------------------------------
 
 /// Two files in a split, the first at the left and active, and the comparison running.
-fn compared(a_text: &str, b_text: &str) -> (App, PathBuf, usize, usize) {
+pub(super) fn compared(a_text: &str, b_text: &str) -> (App, PathBuf, usize, usize) {
     let dir = scratch("cmp");
     std::fs::write(dir.join("a.txt"), a_text).unwrap();
     std::fs::write(dir.join("b.txt"), b_text).unwrap();

@@ -99,7 +99,67 @@ impl App {
         if self.docs.library_stamp.dir == dir && !self.docs.library_stamp.changed() {
             return;
         }
-        self.docs.hold_library(library::read(&dir));
+        // The library and its sort only: the times are a look at every note's file, read on a
+        // thread after this (the first list is on the launch path when the pane comes back).
+        self.docs
+            .hold_library_read(crate::library_pane::read_library_now(&dir));
+        self.library_times_start();
+    }
+
+    /// Reads the notes' times of the library held on a thread of their own, after a read that
+    /// took none; a read of them still running is let go first. Without a thread, they are read
+    /// here.
+    pub(super) fn library_times_start(&mut self) {
+        if let Some(job) = self.library_times_job.take() {
+            job.cancel();
+        }
+        let library = self.docs.library.clone();
+        if library.groups.is_empty() {
+            return;
+        }
+        let wake = self.docs.waker();
+        let started = mdshared_app::job::Job::start(
+            move || wake(Wake::Library),
+            move |cancel, _progress| {
+                if cancel.cancelled() {
+                    return None;
+                }
+                let times = library::times::Times::read(&library);
+                (!cancel.cancelled()).then_some((library.dir, times))
+            },
+        );
+        match started {
+            Ok(job) => self.library_times_job = Some(job),
+            Err(_) => {
+                let times = library::times::Times::read(&self.docs.library);
+                let dir = self.docs.library.dir.clone();
+                self.library_times_accept(&dir, times);
+            }
+        }
+    }
+
+    /// Takes the notes' times read on their thread, once they are there.
+    fn library_times_take(&mut self) {
+        let Some(job) = self.library_times_job.as_ref() else {
+            return;
+        };
+        let read = job.take();
+        if read.is_none() && job.running() {
+            return;
+        }
+        self.library_times_job = None;
+        if let Some(Some((dir, times))) = read {
+            self.library_times_accept(&dir, times);
+        }
+    }
+
+    /// The times arrived: the ages beside the notes are drawn from them, and under a sort by
+    /// time the rows follow. Not while a note is held: the rows must not move under it.
+    fn library_times_accept(&mut self, dir: &Path, times: library::times::Times) {
+        if self.docs.hold_library_times(dir, times) && self.ui.library.on {
+            self.docs.library_rearranged = true;
+            self.redraw();
+        }
     }
 
     /// Reads the library on its own thread; the rows on screen stay as they are until a result
@@ -117,7 +177,9 @@ impl App {
                 if cancel.cancelled() {
                     return None;
                 }
-                let read = library::read(&dir);
+                // The notes' times and the sort are read here too: a look at every note's file
+                // is as long as the read itself, and never paid on the event loop.
+                let read = crate::library_pane::read_library(&dir);
                 (!cancel.cancelled()).then_some(read)
             },
         );
@@ -145,6 +207,7 @@ impl App {
     /// Takes a read that has finished, on every pass of the loop: the wake that says it is done
     /// can arrive after the pane was hidden or pointed at another folder.
     pub(super) fn library_read_take(&mut self) {
+        self.library_times_take();
         let Some(job) = self.library_job.as_ref() else {
             return;
         };
@@ -161,7 +224,7 @@ impl App {
     /// Shows a library a thread read, unless the folder moved under it, or the pane no longer
     /// shows the notes or no longer reads that folder: then nothing is touched and it is false.
     /// The keyboard's cursor follows its note or heading by identity, in `build`.
-    pub(super) fn library_accept(&mut self, read: mdshared_app::library::Library) -> bool {
+    pub(super) fn library_accept(&mut self, read: crate::library_pane::LibraryRead) -> bool {
         if read.changed() {
             // A stamp moved while it was read, so the result mixes two states. It is dropped,
             // and the next pass reads again at once rather than wait out the interval.
@@ -169,11 +232,11 @@ impl App {
             return false;
         }
         if !(self.ui.panes.files && self.ui.library.on)
-            || self.library_dir().as_deref() != Some(read.dir.as_path())
+            || self.library_dir().as_deref() != Some(read.library.dir.as_path())
         {
             return false;
         }
-        self.docs.hold_library(read);
+        self.docs.hold_library_read(read);
         // The rows moved under a name being typed: it is dropped rather than put on the wrong
         // row.
         self.ui.library.stop_edit();
@@ -457,6 +520,11 @@ impl App {
         if matches!(self.ui.drag, Some(Drag::LibraryNote { moving: true, .. })) {
             return;
         }
+        // A listed note was saved: its age and its place in a sort by time changed.
+        if std::mem::take(&mut self.docs.library_rearranged) && self.ui.library.on {
+            self.library_build();
+            self.redraw();
+        }
         // A finished read is taken first, whatever else this pass does.
         self.library_read_take();
         if !(self.ui.panes.files && self.ui.library.on) || !self.ui.library.due(now) {
@@ -486,10 +554,95 @@ impl App {
             }
             return;
         }
+        self.library_order_check();
         if self.library_job.is_some() || !self.docs.library_stamp.changed() {
             return;
         }
         self.library_start_read();
+    }
+
+    /// The library's `library.ini` is looked at with its files: when it changed (another
+    /// window, or mdview, chose a sort or moved a group) the sort is read again and the rows
+    /// follow. One look at one small file's stamp per look at the folder.
+    fn library_order_check(&mut self) {
+        let dir = self.docs.library_stamp.dir.clone();
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        let stamp = crate::library_pane::order_stamp(&dir);
+        if stamp == self.docs.library_order_stamp {
+            return;
+        }
+        self.docs.library_order_stamp = stamp;
+        let order = library::order::Order::read(&dir);
+        if order == self.docs.library_order {
+            return;
+        }
+        self.docs.library_order = order;
+        self.docs.rearrange_library();
+        self.library_build();
+        self.redraw();
+    }
+
+    /// The sort the pane's menu chose: kept in the library's `library.ini`, so the folder carries
+    /// it to another computer and mdview shows the same order, and the rows made again in it.
+    /// A library folder that is not there yet keeps it only until the window closes.
+    pub(super) fn library_set_sort(&mut self, sort: library::order::Sort) {
+        if self.docs.library_order.sort == sort {
+            return;
+        }
+        self.docs.library_order.sort = sort;
+        let dir = self.docs.library_stamp.dir.clone();
+        if !dir.as_os_str().is_empty() && dir.is_dir() {
+            match self.docs.library_order.write(&dir) {
+                Ok(()) => {
+                    self.docs.library_order_stamp = crate::library_pane::order_stamp(&dir);
+                }
+                Err(e) => self
+                    .docs
+                    .fail_toast(&strings::library_failed(&e.to_string())),
+            }
+        }
+        self.docs.rearrange_library();
+        self.library_build();
+        self.redraw();
+    }
+
+    /// Whether the library is shown in the order dragged by hand, the one sort a drag between
+    /// rows is offered in.
+    pub(super) fn library_manual(&self) -> bool {
+        self.docs.library_order.sort == library::order::Sort::Manual
+    }
+
+    /// A tab opened `path`: when the library lists it, the open is written in the library's
+    /// `opened.ini` on a thread of its own (a read, a write and an fsync), and the times held
+    /// know it at once, for the "Last opened" sort. Nothing is written for a file the library
+    /// does not list.
+    pub(super) fn library_opened(&mut self, path: &Path) {
+        let Some(note) = crate::library_pane::listing(&self.docs.library, path)
+            .map(|(_, entry)| entry.path.clone())
+        else {
+            return;
+        };
+        let dir = self.docs.library.dir.clone();
+        let now = std::time::SystemTime::now();
+        self.docs.library_times.opened(&note, now);
+        if self.docs.library_order.sort == library::order::Sort::Opened {
+            self.docs.rearrange_library();
+            self.docs.library_rearranged = true;
+        }
+        let write = move || {
+            // A log that cannot be written loses this open and nothing else; nothing to say.
+            let _ = library::times::record_open(&dir, &note, now);
+        };
+        // A test writes it before going on, so what it reads next is what was written.
+        #[cfg(test)]
+        write();
+        // No thread could be made: the open goes unrecorded rather than stall the window.
+        #[cfg(not(test))]
+        let _ = std::thread::Builder::new()
+            .name("library-open".into())
+            .spawn(write);
     }
 
     /// The "Notes library" command: the list of notes, read again first.

@@ -4,7 +4,10 @@
 use crate::hunks_ui;
 pub use crate::task_ui::parts_state::{PartsInput as Files, Snapshot as File};
 use mdedit_core::hunks::Hunks;
-use mdshared_app::parts::{self, Check, HeadingFault, NoteEdit, PlacedParts, Plan, ProofError};
+use mdshared_app::parts::{
+    self, Check, HeadingFault, NewCheck, NewNoteEdit, NoteEdit, PlacedParts, Plan, ProofError,
+    Renamed, TitleFault,
+};
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::scrollarea::ScrollArea;
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldInput, TextField};
@@ -14,6 +17,8 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileId {
     Note(usize),
+    /// A new note the AI proposed, by its row in `Plan::new_notes`.
+    New(usize),
     Source,
 }
 
@@ -21,6 +26,8 @@ pub enum FileId {
 pub enum RowId {
     File(FileId),
     Heading(usize),
+    /// A new note's own row: its file name, its title line and its tick.
+    NewNote(usize),
     Part(usize),
     Stays,
 }
@@ -31,6 +38,12 @@ pub struct Row {
     pub detail: String,
     pub check: Option<(bool, bool)>, // ticked, enabled
     pub indent: bool,
+    /// A new note's row only: what it will be ("NEW NOTE · +7 lines"), or empty.
+    pub side: String,
+    /// A new note's row only: why it is not made (a name the folder has), or empty.
+    pub refusal: String,
+    /// A part of a new note that will not be made: drawn dim, its lines stay in the source.
+    pub dim: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +51,9 @@ pub enum Hit {
     Row(RowId),
     Tick(RowId),
     Rename(usize),
+    RenameNote(usize),
     UntickHeadings,
+    UntickNewNotes,
     ListBar,
     Diff(hunks_ui::Hit),
     Changes,
@@ -74,6 +89,8 @@ pub struct Report {
 
 pub struct Rename {
     pub id: usize,
+    /// The row renamed is a new note's (its title), not a new heading's.
+    pub new_note: bool,
     pub hashes: String,
     pub field: TextField,
     pub input: FieldInput,
@@ -85,6 +102,8 @@ struct Summary {
     lines: usize,
     headings: usize,
     placed: Option<PlacedParts>,
+    /// A new note's first line is the app's title line, made from the AI's words.
+    titled: bool,
 }
 
 fn receipt(summary: &Result<Summary, ProofError>) -> Option<&PlacedParts> {
@@ -102,6 +121,8 @@ pub struct Review {
     pub(crate) files: Files,
     pub(crate) sent: Option<mdshared_app::runs::Sent>,
     notes: Vec<Result<Summary, ProofError>>,
+    /// Each new-note row's proved preview: `None` for a row a rename retired.
+    new_notes: Vec<Option<Result<Summary, ProofError>>>,
     source: Result<Option<String>, ProofError>,
     comparison: Option<Comparison>,
     pub owner: Option<u64>,
@@ -135,15 +156,21 @@ impl Review {
         // `parts::parse` keeps only this prefix; an unsent snapshot has no proof to run.
         files.notes.truncate(parts::MAX_NOTES);
         let len = files.notes.len();
+        let new_len = plan.new_notes().map(|(i, _)| i + 1).max().unwrap_or(0);
         let file = plan
             .parts()
             .iter()
             .find_map(|p| p.note)
-            .map_or(FileId::Source, FileId::Note);
-        let selected = plan
-            .headings()
-            .find(|(_, h)| FileId::Note(h.note) == file)
-            .map_or(RowId::File(file), |(id, _)| RowId::Heading(id));
+            .map(FileId::Note)
+            .or_else(|| plan.new_notes().next().map(|(i, _)| FileId::New(i)))
+            .unwrap_or(FileId::Source);
+        let selected = match file {
+            FileId::New(i) => RowId::NewNote(i),
+            _ => plan
+                .headings()
+                .find(|(_, h)| FileId::Note(h.note) == file)
+                .map_or(RowId::File(file), |(id, _)| RowId::Heading(id)),
+        };
         let mut review = Self {
             plan,
             files,
@@ -153,6 +180,7 @@ impl Review {
             selected,
             file,
             notes: vec![Ok(Summary::default()); len],
+            new_notes: vec![None; new_len],
             source: Ok(None),
             comparison: None,
             rows: Vec::new(),
@@ -176,6 +204,7 @@ impl Review {
             #[cfg(test)]
             composed_notes: Default::default(),
         };
+        review.refresh_new(0..new_len);
         review.refresh_previews(0..len, true);
         review.build_rows();
         review
@@ -184,8 +213,80 @@ impl Review {
     pub fn name(&self, id: FileId) -> &str {
         match id {
             FileId::Note(i) => self.files.notes.get(i).map_or("Note", |f| f.name.as_str()),
+            FileId::New(i) => self
+                .plan
+                .new_notes()
+                .find_map(|(k, n)| (k == i).then_some(n.file_name.as_str()))
+                .unwrap_or("New note"),
             FileId::Source => &self.files.source.name,
         }
+    }
+
+    /// The new note at `row`, while the plan has it.
+    pub fn new_note(&self, row: usize) -> Option<&parts::NewNote> {
+        self.plan
+            .new_notes()
+            .find_map(|(k, n)| (k == row).then_some(n))
+    }
+
+    /// How many new notes the plan proposes, and how many of them will be made with these ticks.
+    pub fn new_note_counts(&self) -> (usize, usize) {
+        let made = self
+            .new_notes
+            .iter()
+            .flatten()
+            .filter(|r| r.as_ref().is_ok_and(|s| s.placed.is_some()))
+            .count();
+        (self.plan.new_notes().count(), made)
+    }
+
+    fn compose_new(&self, row: usize) -> Result<Option<NewNoteEdit>, ProofError> {
+        self.plan.compose_new_note(row)
+    }
+
+    /// Prove the new notes at `rows` again; whether a receipt changed, so the source must be
+    /// composed again. A row a rename retired loses its preview.
+    fn refresh_new(&mut self, rows: impl IntoIterator<Item = usize>) -> bool {
+        let mut source_dirty = false;
+        for i in rows {
+            if i >= self.new_notes.len() {
+                continue;
+            }
+            let summary = if self.new_note(i).is_some() {
+                let edit = self.compose_new(i);
+                let summary = edit.as_ref().map_err(|&err| err).map(|edit| {
+                    edit.as_ref().map_or(Summary::default(), |e| Summary {
+                        lines: line_count(&e.text),
+                        headings: 0,
+                        placed: Some(e.placed.clone()),
+                        titled: e.title_added,
+                    })
+                });
+                if self.file == FileId::New(i) {
+                    let preview = edit.ok().flatten();
+                    let text = preview.as_ref().map(|e| e.text.as_str());
+                    let marks: &[usize] = if preview.as_ref().is_some_and(|e| e.title_added) {
+                        &[1]
+                    } else {
+                        &[]
+                    };
+                    update_comparison(&mut self.comparison, "", text, marks);
+                    self.clamp_change();
+                }
+                Some(summary)
+            } else {
+                None
+            };
+            let old = self.new_notes[i].as_ref();
+            source_dirty |= old.map(Result::is_ok) != summary.as_ref().map(Result::is_ok)
+                || old.and_then(receipt) != summary.as_ref().and_then(receipt);
+            self.new_notes[i] = summary;
+        }
+        source_dirty
+    }
+
+    fn all_new_rows(&self) -> std::ops::Range<usize> {
+        0..self.new_notes.len()
     }
 
     fn compose_note(&self, i: usize) -> Result<Option<NoteEdit>, ProofError> {
@@ -217,6 +318,7 @@ impl Review {
                         lines: line_count(&e.text).saturating_sub(line_count(&old.text)),
                         headings: e.heading_lines.len(),
                         placed: Some(e.placed.clone()),
+                        titled: false,
                     })
                 })
                 .map_err(|&err| err);
@@ -229,7 +331,7 @@ impl Review {
                 let marks = preview
                     .as_ref()
                     .map_or(&[][..], |e| e.heading_lines.as_slice());
-                update_comparison(&mut self.comparison, old, text, marks);
+                update_comparison(&mut self.comparison, &old.text, text, marks);
                 self.clamp_change();
             }
         }
@@ -253,6 +355,7 @@ impl Review {
         let written: Vec<_> = self
             .notes
             .iter()
+            .chain(self.new_notes.iter().flatten())
             .filter_map(|r| receipt(r).cloned())
             .collect();
         self.source = self.plan.compose_source(self.files.take, &written);
@@ -263,9 +366,14 @@ impl Review {
             self.comparison = None;
             self.diff = hunks_ui::ListState::default();
         }
+        if let FileId::New(i) = self.file {
+            self.refresh_new([i]);
+            return;
+        }
         let old;
         let preview;
         let (text, marks) = match self.file {
+            FileId::New(_) => return,
             FileId::Note(i) => {
                 old = self.files.notes.get(i);
                 preview = self.compose_note(i).ok().flatten();
@@ -285,7 +393,7 @@ impl Review {
             }
         };
         if let Some(old) = old {
-            update_comparison(&mut self.comparison, old, text, marks);
+            update_comparison(&mut self.comparison, &old.text, text, marks);
             self.clamp_change();
         }
     }
@@ -305,7 +413,9 @@ impl Review {
     }
 
     pub fn proof_failed(&self) -> bool {
-        self.source.is_err() || self.notes.iter().any(Result::is_err)
+        self.source.is_err()
+            || self.notes.iter().any(Result::is_err)
+            || self.new_notes.iter().flatten().any(Result::is_err)
     }
 
     pub fn preview_message(&self) -> &str {
@@ -315,6 +425,24 @@ impl Review {
             FileId::Note(i) if self.notes.get(i).is_some_and(Result::is_err) => {
                 "This note did not pass its check."
             }
+            FileId::New(i)
+                if self
+                    .new_notes
+                    .get(i)
+                    .is_some_and(|r| r.as_ref().is_some_and(Result::is_err)) =>
+            {
+                "This new note did not pass its check."
+            }
+            FileId::New(i) => match self.new_note(i) {
+                Some(n) if n.taken => {
+                    "Not made: a file of this name is in the folder. F2 renames it."
+                }
+                Some(n) if !n.ticked => {
+                    "Not made: the new note is unticked, so its lines stay in the source."
+                }
+                Some(_) => "Not made: none of its parts is ticked.",
+                None => "No changes with these ticks.",
+            },
             FileId::Note(i)
                 if self
                     .plan
@@ -340,16 +468,25 @@ impl Review {
         )
     }
 
+    /// The parts that leave the source if every write succeeds: ticked, and going to a sent
+    /// note or to a new note that is ticked and free (`Plan::part_moves`).
+    pub fn moving(&self) -> usize {
+        (0..self.plan.parts().len())
+            .filter(|&i| self.plan.part_moves(i))
+            .count()
+    }
+
     pub fn apply_label(&self) -> Option<String> {
-        let (_, ticked, _) = self.totals();
-        (ticked > 0
+        let moving = self.moving();
+        (moving > 0
             && !self.proof_failed()
             && (self.files.take
+                || self.new_note_counts().1 > 0
                 || self
                     .notes
                     .iter()
                     .any(|r| r.as_ref().is_ok_and(|s| s.lines != 0))))
-        .then(|| format!("File {ticked} {}", plural(ticked, "part", "parts")))
+        .then(|| format!("File {moving} {}", plural(moving, "part", "parts")))
     }
 
     pub fn heading_count(&self) -> usize {
@@ -380,6 +517,25 @@ impl Review {
                 "The AI proposed {headings} new {} for {} parts.",
                 plural(headings, "heading", "headings"),
                 parts.len()
+            ));
+        }
+        let (new_notes, _) = self.new_note_counts();
+        if new_notes > 0
+            && parts.iter().filter(|p| p.new_note().is_some()).count() > parts.len() / 2
+        {
+            text.push(format!(
+                "The AI proposed {new_notes} new {} for {} parts.",
+                plural(new_notes, "note", "notes"),
+                parts.len()
+            ));
+        }
+        if self.plan.over_new_notes() > 0 {
+            text.push(format!(
+                "{} more new {} past the limit of {}: {} stay in the source.",
+                self.plan.over_new_notes(),
+                plural(self.plan.over_new_notes(), "note", "notes"),
+                parts::MAX_NEW_NOTES,
+                plural(self.plan.over_new_notes(), "its lines", "their lines"),
             ));
         }
         if dropped > 0 {
@@ -426,7 +582,15 @@ impl Review {
                 .find_map(|(k, h)| (k == id).then_some(h))
         });
         let duplicate = part.checks.contains(&Check::AlreadyThere);
+        let new_note = part.new_note().and_then(|k| Some((k, self.new_note(k)?)));
         let place = match (part.note, heading) {
+            (None, _) if let Some((k, n)) = new_note => {
+                if n.ticked && !n.taken {
+                    format!("into {}", self.name(FileId::New(k)))
+                } else {
+                    "stays in the source".into()
+                }
+            }
             (Some(n), _) if duplicate => {
                 if self.files.take {
                     format!(
@@ -442,9 +606,12 @@ impl Review {
             _ => "stays in the source".into(),
         };
         let mut details: Vec<String> = part.checks.iter().filter_map(check_text).collect();
+        details.extend(part.new_checks().iter().map(new_check_text));
         if let Some(c) = part.confidence {
             details.push(format!("{:.0}% confidence", c * 100.0));
-        } else if !part.checks.contains(&Check::NotSure) && part.note.is_some() {
+        } else if !part.checks.contains(&Check::NotSure)
+            && (part.note.is_some() || new_note.is_some())
+        {
             details.push("no confidence given".into());
         }
         if !part.why.is_empty() {
@@ -455,7 +622,52 @@ impl Review {
             title: format!("{} · {place}", lines(&part.range)),
             detail: details.join(" · "),
             check: Some((part.ticked, part.can_tick())),
-            indent: heading.is_some(),
+            indent: heading.is_some() || new_note.is_some(),
+            dim: new_note.is_some_and(|(_, n)| !n.ticked || n.taken),
+            side: String::new(),
+            refusal: String::new(),
+        }
+    }
+
+    /// A new note's row: its file name, then its title line as it will be written.
+    fn new_note_row(&self, k: usize, n: &parts::NewNote) -> Row {
+        let summary = match self.new_notes.get(k).and_then(Option::as_ref) {
+            Some(Err(_)) => "Check failed".to_string(),
+            Some(Ok(s)) if s.placed.is_some() => {
+                format!(
+                    "NEW NOTE · +{} {}",
+                    s.lines,
+                    plural(s.lines, "line", "lines")
+                )
+            }
+            _ => "NEW NOTE · not made".into(),
+        };
+        let titled = self
+            .new_notes
+            .get(k)
+            .and_then(Option::as_ref)
+            .and_then(|r| r.as_ref().ok())
+            .is_none_or(|s| s.placed.is_none() || s.titled);
+        Row {
+            id: RowId::NewNote(k),
+            title: n.file_name.clone(),
+            detail: if titled {
+                n.line()
+            } else {
+                "Its first line is its title".into()
+            },
+            check: Some((n.ticked, !n.taken)),
+            indent: false,
+            side: summary,
+            dim: false,
+            refusal: if n.taken {
+                format!(
+                    "Not made: there is a {} in the folder. F2 renames it, or add that note and ask again.",
+                    n.file_name
+                )
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -491,6 +703,9 @@ impl Review {
                             detail: "NEW · the AI's words".into(),
                             check: Some((heading.ticked, true)),
                             indent: false,
+                            side: String::new(),
+                            dim: false,
+                            refusal: String::new(),
                         });
                     }
                     rows.extend(
@@ -503,6 +718,23 @@ impl Review {
                     rows.push(self.part_row(id));
                 }
             }
+        }
+        let new_rows: Vec<(usize, Row)> = self
+            .plan
+            .new_notes()
+            .map(|(k, n)| (k, self.new_note_row(k, n)))
+            .collect();
+        for (k, row) in new_rows {
+            let ids: Vec<_> = parts
+                .iter()
+                .enumerate()
+                .filter_map(|(id, p)| (p.note.is_none() && p.new_note() == Some(k)).then_some(id))
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            rows.push(row);
+            rows.extend(ids.into_iter().map(|id| self.part_row(id)));
         }
         let source_summary = match &self.source {
             _ if !self.files.take => "Left whole".into(),
@@ -534,12 +766,15 @@ impl Review {
             detail: stays_text,
             check: None,
             indent: false,
+            side: String::new(),
+            dim: false,
+            refusal: String::new(),
         });
         rows.extend(
             parts
                 .iter()
                 .enumerate()
-                .filter_map(|(i, p)| p.note.is_none().then_some(i))
+                .filter_map(|(i, p)| (p.note.is_none() && p.new_note().is_none()).then_some(i))
                 .map(|i| self.part_row(i)),
         );
         self.rows = rows;
@@ -550,11 +785,13 @@ impl Review {
         let file = match id {
             RowId::File(file) => Some(file),
             RowId::Stays => Some(FileId::Source),
-            RowId::Part(i) => self
-                .plan
-                .parts()
-                .get(i)
-                .map(|p| p.note.map_or(FileId::Source, FileId::Note)),
+            RowId::Part(i) => self.plan.parts().get(i).map(|p| {
+                p.note
+                    .map(FileId::Note)
+                    .or(p.new_note().map(FileId::New))
+                    .unwrap_or(FileId::Source)
+            }),
+            RowId::NewNote(k) => Some(FileId::New(k)),
             RowId::Heading(i) => self
                 .plan
                 .headings()
@@ -594,6 +831,44 @@ impl Review {
     }
 
     fn toggle_row(&mut self, id: RowId, pick: bool) {
+        let new_row = match id {
+            RowId::NewNote(k) => {
+                let Some(on) = self.new_note(k).map(|n| n.ticked) else {
+                    return;
+                };
+                if !self.plan.set_new_note_ticked(k, !on) {
+                    return;
+                }
+                Some(k)
+            }
+            RowId::Part(i) => self.plan.parts().get(i).and_then(|p| p.new_note()),
+            _ => None,
+        };
+        if let Some(k) = new_row {
+            if let RowId::Part(i) = id {
+                let Some(p) = self.plan.parts().get(i) else {
+                    return;
+                };
+                if !self.plan.set_part_ticked(i, !p.ticked) {
+                    return;
+                }
+            }
+            if pick {
+                self.selected = id;
+                self.reveal = true;
+                if self.file != FileId::New(k) {
+                    self.file = FileId::New(k);
+                    self.comparison = None;
+                    self.diff = hunks_ui::ListState::default();
+                }
+            }
+            let dirty = self.refresh_new([k]);
+            self.refresh_previews([], dirty);
+            self.notice = None;
+            self.write_error = None;
+            self.build_rows();
+            return;
+        }
         let note = match id {
             RowId::Part(i) => {
                 let Some(p) = self.plan.parts().get(i) else {
@@ -653,6 +928,66 @@ impl Review {
         }
     }
 
+    /// "Untick the new notes": none is made, and their lines stay in the source (D-308).
+    pub fn untick_new_notes(&mut self) {
+        if self.plan.new_notes().all(|(_, n)| !n.ticked) {
+            return;
+        }
+        self.plan.untick_new_notes();
+        self.write_error = None;
+        let dirty = self.refresh_new(self.all_new_rows());
+        self.refresh_previews([], dirty);
+        self.build_rows();
+    }
+
+    /// F2 on a new note's row: its title's words in a field, the file name following them.
+    pub fn start_rename_new(&mut self, row: usize) {
+        let Some(n) = self.new_note(row) else {
+            return;
+        };
+        let mut field = TextField::new();
+        field.set_text(&n.words);
+        field.select_all();
+        self.rename = Some(Rename {
+            id: row,
+            new_note: true,
+            field,
+            hashes: "#".into(),
+            area: None,
+            input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
+        });
+        self.notice = None;
+        self.changes = false;
+        self.pick(RowId::NewNote(row));
+    }
+
+    fn commit_rename_new(&mut self, row: usize, words: &str) {
+        match self.plan.rename_new_note(row, words) {
+            Ok(to) => {
+                self.rename = None;
+                self.notice = None;
+                self.write_error = None;
+                // A merge or a sent note's name retires the row: every preview is proved again.
+                let dirty = self.refresh_new(self.all_new_rows());
+                let (notes, next) = match to {
+                    Renamed::Row(k) => (None, RowId::NewNote(k)),
+                    Renamed::Note(i) => (Some(i), RowId::File(FileId::Note(i))),
+                };
+                self.refresh_previews(notes, dirty || notes.is_some());
+                self.build_rows();
+                let file = match next {
+                    RowId::NewNote(k) => FileId::New(k),
+                    RowId::File(f) => f,
+                    _ => self.file,
+                };
+                self.file = file;
+                self.refresh_comparison(false);
+                self.pick(next);
+            }
+            Err(fault) => self.notice = Some(title_fault(fault)),
+        }
+    }
+
     pub fn start_rename(&mut self, id: usize) {
         let Some((_, h)) = self.plan.headings().find(|(i, _)| *i == id) else {
             return;
@@ -662,6 +997,7 @@ impl Review {
         field.select_all();
         self.rename = Some(Rename {
             id,
+            new_note: false,
             field,
             hashes: "#".repeat(h.level.into()),
             area: None,
@@ -674,6 +1010,11 @@ impl Review {
 
     pub fn commit_rename(&mut self) {
         let Some(edit) = &self.rename else { return };
+        if edit.new_note {
+            let (row, words) = (edit.id, edit.field.text().to_string());
+            self.commit_rename_new(row, &words);
+            return;
+        }
         match self.plan.rename_heading(edit.id, edit.field.text()) {
             Ok(still) => {
                 self.rename = None;
@@ -681,7 +1022,7 @@ impl Review {
                 self.write_error = None;
                 let note = match self.file {
                     FileId::Note(i) => Some(i),
-                    FileId::Source => None,
+                    FileId::New(_) | FileId::Source => None,
                 };
                 // A new place can make a part unsafe, changing its tick.
                 self.refresh_previews(note, true);
@@ -747,11 +1088,11 @@ impl Review {
 /// The visible comparison has already been cleared if the selected file changed.
 fn update_comparison(
     slot: &mut Option<Comparison>,
-    old: &File,
+    old: &str,
     text: Option<&str>,
     marks: &[usize],
 ) {
-    if let Some(text) = text.filter(|&text| text != old.text) {
+    if let Some(text) = text.filter(|&text| text != old) {
         if let Some(c) = slot.as_mut().filter(|c| c.hunks.result() == text) {
             if c.marked != marks {
                 c.marked.clear();
@@ -760,7 +1101,7 @@ fn update_comparison(
             return;
         }
         *slot = Some(Comparison {
-            hunks: Hunks::new(&old.text, text),
+            hunks: Hunks::new(old, text),
             marked: marks.to_vec(),
         });
     } else {
@@ -776,6 +1117,9 @@ impl Row {
             detail,
             check: None,
             indent: false,
+            side: String::new(),
+            dim: false,
+            refusal: String::new(),
         }
     }
 }
@@ -825,6 +1169,37 @@ fn heading_fault(fault: HeadingFault) -> &'static str {
         HeadingFault::InvalidParent => "The parent is not a heading.",
         HeadingFault::Limit => "The plan has reached the heading limit.",
         HeadingFault::UnknownHeading => "That heading is no longer in the plan.",
+    }
+}
+
+fn title_fault(fault: TitleFault) -> &'static str {
+    match fault {
+        TitleFault::Address => "A new note's title cannot hold a link.",
+        TitleFault::NoWords | TitleFault::NotString => {
+            "A new note's title needs a letter or a digit."
+        }
+        TitleFault::NoName => "Those words give no file name.",
+        TitleFault::Taken => "A file of that name is in the folder already.",
+        TitleFault::UnknownRow => "That new note is no longer in the plan.",
+    }
+}
+
+fn new_check_text(check: &NewCheck) -> String {
+    match check {
+        NewCheck::NoteWon { proposed } => {
+            format!("the AI also proposed a new note “{proposed}”; the note it named wins")
+        }
+        NewCheck::SentNote { proposed, .. } => {
+            format!("the AI proposed a new note “{proposed}”, which is this note")
+        }
+        NewCheck::NoTitle(fault) => format!(
+            "no new note: {}",
+            title_fault(*fault).trim_end_matches('.').to_lowercase()
+        ),
+        NewCheck::Limit => format!(
+            "no new note: past the limit of {} new notes",
+            parts::MAX_NEW_NOTES
+        ),
     }
 }
 
@@ -882,6 +1257,26 @@ const DEMO_ANSWER: &[u8] = br#"{"version":1,"parts":[
     {"from":19,"to":19,"note":2,"confidence":0.99,"why":"the same stock tip"}
 ]}"#;
 
+/// The new-notes demo's answer: a sent note, two parts with one title (one new note), a
+/// title the folder has (`shopping.md`), a title that names a sent note, and one more.
+const DEMO_NEW_ANSWER: &[u8] = br#"{"version":1,"parts":[
+    {"from":3,"to":4,"note":0,"under":5,"confidence":0.94,"why":"a tomato sauce"},
+    {"from":6,"to":6,"new":"Sourdough starter","confidence":0.91,"why":"starter care"},
+    {"from":8,"to":9,"new":"Quick dinners","confidence":0.89,"why":"a weeknight pasta"},
+    {"from":11,"to":11,"new":"Shopping","confidence":0.8,"why":"a list"},
+    {"from":13,"to":13,"new":"Quick dinner","confidence":0.92,"why":"another fast main"},
+    {"from":17,"to":17,"new":"Soups","confidence":0.82,"why":"chilled stock"}
+]}"#;
+
+/// The names the new-notes demo's folder holds, beside its notes.
+pub const DEMO_FOLDER: &[&str] = &[
+    "uncategorized.md",
+    "pasta.md",
+    "bread.md",
+    "soups.md",
+    "shopping.md",
+];
+
 pub fn demo(name: &str) -> Option<(Plan, Files)> {
     let file = |path: &str, text: &str| File::new(path.into(), path.into(), text.into());
     let mut files = Files {
@@ -918,6 +1313,13 @@ pub fn demo(name: &str) -> Option<(Plan, Files)> {
         let text = &mut files.notes[0].text;
         text.push_str(&line.repeat((200_000 - text.len()) / line.len()));
         text.push_str(&"x".repeat(200_000 - text.len()));
+    }
+    if name.starts_with("parts-review-new") || name.starts_with("parts-report-new") {
+        let folder: Vec<String> = DEMO_FOLDER.iter().map(|s| s.to_string()).collect();
+        let plan = files
+            .parse_in(std::str::from_utf8(DEMO_NEW_ANSWER).ok()?, &folder)
+            .ok()?;
+        return Some((plan, files));
     }
     let plan = parse_demo(&files, &answer)?;
     Some((plan, files))
@@ -1012,5 +1414,224 @@ mod tests {
         );
         assert_eq!(r.check, Some((true, true)));
         assert!(c.comparison().unwrap().0.result().contains("Aglio e olio"));
+    }
+
+    fn new_card() -> Review {
+        let (plan, files) = demo("parts-review-new").unwrap();
+        Review::new(plan, files, None)
+    }
+
+    fn new_row(c: &Review, file: &str) -> usize {
+        c.plan
+            .new_notes()
+            .find_map(|(k, n)| (n.file_name == file).then_some(k))
+            .unwrap_or_else(|| panic!("no new note {file}"))
+    }
+
+    fn row_of(c: &Review, id: RowId) -> &Row {
+        c.rows.iter().find(|r| r.id == id).expect("the row")
+    }
+
+    fn source_text(c: &Review) -> String {
+        c.source.clone().unwrap().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_new_note_has_its_own_row_with_its_title_and_parts_with_one_title_share_it() {
+        let c = new_card();
+        let k = new_row(&c, "quick-dinners.md");
+        let row = row_of(&c, RowId::NewNote(k));
+        assert_eq!(row.title, "quick-dinners.md");
+        assert_eq!(row.detail, "# Quick dinners");
+        assert_eq!(row.check, Some((true, true)));
+        assert!(row.side.starts_with("NEW NOTE · +"), "{}", row.side);
+        // "Quick dinners" and "Quick dinner" are one note, its parts under its row in order.
+        let at = c
+            .rows
+            .iter()
+            .position(|r| r.id == RowId::NewNote(k))
+            .unwrap();
+        let under: Vec<_> = c.rows[at + 1..]
+            .iter()
+            .take_while(|r| matches!(r.id, RowId::Part(_)))
+            .map(|r| r.title.clone())
+            .collect();
+        assert_eq!(
+            under,
+            [
+                "lines 8–9 · into quick-dinners.md",
+                "line 13 · into quick-dinners.md"
+            ]
+        );
+        assert_eq!(c.new_note_counts(), (3, 2));
+        assert!(!source_text(&c).contains("Cacio e pepe"));
+        assert!(!source_text(&c).contains("Aglio e olio"));
+    }
+
+    #[test]
+    fn a_selected_new_note_shows_its_whole_text_with_the_title_marked() {
+        let mut c = new_card();
+        let k = new_row(&c, "quick-dinners.md");
+        c.pick(RowId::NewNote(k));
+        let (hunks, marks) = c.comparison().expect("a new note is all added lines");
+        assert!(
+            hunks
+                .result()
+                .starts_with("# Quick dinners\n\nAglio e olio: ten minutes, start to finish.\n")
+        );
+        assert!(
+            hunks
+                .result()
+                .ends_with("Cacio e pepe: add the cheese off the heat.\n")
+        );
+        assert_eq!(marks, [1], "the title line is the AI's words");
+    }
+
+    #[test]
+    fn a_taken_name_cannot_be_ticked_says_why_and_leaves_its_lines_in_the_source() {
+        let mut c = new_card();
+        let k = new_row(&c, "shopping.md");
+        let row = row_of(&c, RowId::NewNote(k));
+        assert_eq!(row.check, Some((false, false)));
+        assert!(
+            row.refusal
+                .contains("there is a shopping.md in the folder. F2 renames it")
+        );
+        let part = c
+            .rows
+            .iter()
+            .find(|r| r.title.starts_with("line 11 "))
+            .unwrap();
+        assert_eq!(part.title, "line 11 · stays in the source");
+        assert!(source_text(&c).contains("Shopping list: lemons"));
+        c.toggle(RowId::NewNote(k));
+        assert_eq!(row_of(&c, RowId::NewNote(k)).check, Some((false, false)));
+        c.pick(RowId::NewNote(k));
+        assert!(c.comparison().is_none());
+        assert!(
+            c.preview_message()
+                .starts_with("Not made: a file of this name")
+        );
+    }
+
+    #[test]
+    fn unticking_a_new_note_keeps_its_lines_in_the_source_and_ticking_it_brings_them_back() {
+        let mut c = new_card();
+        let k = new_row(&c, "quick-dinners.md");
+        let before = c.apply_label();
+        c.toggle(RowId::NewNote(k));
+        assert!(
+            source_text(&c).contains("Aglio e olio") && source_text(&c).contains("Cacio e pepe")
+        );
+        assert!(
+            c.rows
+                .iter()
+                .filter(|r| r.title.contains("· stays in the source"))
+                .any(|r| r.title.starts_with("lines 8–9"))
+        );
+        assert_eq!(c.new_note_counts(), (3, 1));
+        assert_ne!(c.apply_label(), before, "two parts fewer move");
+        c.toggle(RowId::NewNote(k));
+        assert!(!source_text(&c).contains("Aglio e olio"));
+        assert_eq!(c.apply_label(), before);
+    }
+
+    #[test]
+    fn untick_the_new_notes_unticks_every_one_and_their_lines_stay() {
+        let mut c = new_card();
+        c.untick_new_notes();
+        assert_eq!(c.new_note_counts(), (3, 0));
+        assert!(c.plan.new_notes().all(|(_, n)| !n.ticked));
+        let text = source_text(&c);
+        assert!(text.contains("Feed the starter") && text.contains("Aglio e olio"));
+        assert!(
+            !text.contains("Simmer the tomatoes"),
+            "a sent note's part still moves"
+        );
+    }
+
+    #[test]
+    fn f2_renames_a_taken_note_to_a_free_name_which_ticks_it_and_refuses_a_taken_one() {
+        let mut c = new_card();
+        let k = new_row(&c, "shopping.md");
+        c.start_rename_new(k);
+        // A sent note's name: its parts go into that note.
+        let mut sent = new_card();
+        sent.start_rename_new(k);
+        sent.rename.as_mut().unwrap().field.set_text("Pasta");
+        sent.commit_rename();
+        assert!(sent.rename.is_none());
+        assert_eq!(sent.file, FileId::Note(0));
+        assert!(
+            sent.comparison()
+                .unwrap()
+                .0
+                .result()
+                .contains("Shopping list")
+        );
+        // A name the folder has is refused, with the reason, and the field stays.
+        c.rename.as_mut().unwrap().field.set_text("Shopping");
+        c.commit_rename();
+        assert_eq!(
+            c.notice,
+            Some("A file of that name is in the folder already.")
+        );
+        assert!(c.rename.is_some());
+        c.rename.as_mut().unwrap().field.set_text("Lists to buy");
+        c.commit_rename();
+        assert!(c.rename.is_none() && c.notice.is_none());
+        let row = row_of(&c, RowId::NewNote(k));
+        assert_eq!(row.title, "lists-to-buy.md");
+        assert_eq!(row.detail, "# Lists to buy");
+        assert_eq!(
+            row.check,
+            Some((true, true)),
+            "a taken note renamed free is ticked"
+        );
+        assert!(row.refusal.is_empty());
+        assert!(!source_text(&c).contains("Shopping list"));
+    }
+
+    #[test]
+    fn a_title_naming_a_sent_note_files_the_part_there_and_says_so() {
+        let c = new_card();
+        let row = c
+            .rows
+            .iter()
+            .find(|r| r.title.starts_with("line 17 "))
+            .unwrap();
+        assert!(
+            row.title.contains("at the end of the note"),
+            "{}",
+            row.title
+        );
+        assert!(
+            row.detail
+                .contains("the AI proposed a new note “Soups”, which is this note")
+        );
+        assert!(!c.plan.new_notes().any(|(_, n)| n.file_name == "soups.md"));
+    }
+
+    #[test]
+    fn the_line_over_the_list_says_when_most_parts_bring_a_new_note() {
+        let c = new_card();
+        assert_eq!(
+            c.list_notice().as_deref(),
+            Some("The AI proposed 3 new notes for 6 parts.")
+        );
+        let (_, files) = demo("parts-review").unwrap();
+        let plan = files
+            .parse_in(
+                r#"{"parts":[{"from":3,"to":4,"new":"Sauces","confidence":0.9}]}"#,
+                &[],
+            )
+            .unwrap();
+        let c = Review::new(plan, files, None);
+        assert_eq!(
+            c.selected,
+            RowId::NewNote(0),
+            "a new note is picked when nothing else is"
+        );
+        assert_eq!(c.file, FileId::New(0));
     }
 }

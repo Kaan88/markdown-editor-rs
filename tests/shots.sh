@@ -42,11 +42,20 @@ parts_review_shots() {
         shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
         shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
         shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        # File its parts makes new notes (ai-tasks-next-plan 3.5): a new note selected, a name the
+        # folder has refused on its row, a new note unticked, F2 renaming one, a rename to a taken
+        # name refused, and the 520 px form.
+        for name in parts-review-new parts-review-new-clash parts-review-new-off \
+            parts-review-new-rename parts-review-new-taken; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-new-520-$th" "--$th" --size 520x600 --task-demo parts-review-new-520
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
             for name in parts-review-changed parts-report parts-report-failed parts-report-none \
-                parts-report-record-failed parts-undone parts-undo-refused; do
+                parts-report-record-failed parts-undone parts-undo-refused parts-report-new \
+                parts-undo-new parts-undone-new; do
                 shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
             done
             for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
@@ -186,6 +195,19 @@ shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/samp
 shot menu-tab --dark --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text --light --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
+# Frosted menus (D-320): the text menu over the code at scale 1.5, in both themes (every menu
+# shot above and below is frosted too).
+shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
+# The bar's menus hang from their buttons, drawn as their tab (D-321): the main menu in a window
+# tall enough for it to hang under "⋯" (at 800 px it is pushed up over the bar and drawn apart,
+# as menu-main shows), at scale 1, 1.25 and 1.5, where the menu's edge must stay on the button's,
+# in both themes; menu-recent, preview-menu and bar-ai-menu show the others.
+shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-convert --light --select 9:1-10:20 --menu text-convert "$fx/sample.rs"
@@ -464,6 +486,10 @@ for t in "" "-dark"; do
     shot "task-esc$t" $th --size 1280x800 --task-demo files-esc
     shot "task-empty$t" $th --size 1280x800 --task-demo files-empty
     shot "task-files-520$t" $th --size 520x600 --task-demo files
+    # Files of the same bytes (phase 5, item 4): the copy's row says "the same as pasta.md",
+    # at both widths; the mark takes the place of "read and sent" in a narrow window.
+    shot "task-files-same$t" $th --size 1280x800 --task-demo files-same
+    shot "task-files-same-520$t" $th --size 520x600 --task-demo files-same
     # Fable's review of the task fixes: Settings opened from the window, in front of it.
     shot "task-settings$t" $th --size 1280x800 --task-demo files-settings
     # Fable's second review: the Add menu open in a narrow window, over the line under the title.
@@ -480,9 +506,12 @@ for t in "" "-dark"; do
     shot "task-files-unreadable$t" $th --size 1280x800 --task-demo files-unreadable
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
+    # Stop on Edit each with the next file asked for ahead says it was not written (D-326).
+    shot "task-edit-stopped-ahead$t" $th --size 1280x800 --task-demo edit-stopped-ahead
+    shot "task-edit-stopped-ahead-520$t" $th --size 520x600 --task-demo edit-stopped-ahead
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
-        parts-keep parts-stale parts-unblocked parts-sent-retry; do
+        parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
@@ -495,6 +524,13 @@ for t in "" "-dark"; do
     # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
     # heading, its foot inside the window and nothing over the box.
     shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
+    # The examples a task shows while it has no saved prompt (4.6, 1): five, each tagged "an
+    # example"; the third under the pointer; one clicked, its text in the box; and the stacked
+    # 520 px window, where three fit and the rest scroll.
+    shot "task-examples$t" "$th" --size 1280x800 --task-demo parts-examples
+    shot "task-examples-hover$t" "$th" --size 1280x800 --task-demo parts-examples --hover 400,268
+    shot "task-examples-filled$t" "$th" --size 1280x800 --task-demo parts-examples-filled
+    shot "task-examples-520$t" "$th" --size 520x600 --task-demo parts-examples
     # Hover inside each segment of the switch, including its narrow strip. The shot clock
     # advances the real tooltip's rest delay, just as it does for the status strip.
     tip_names=(write file cut edit parts)
@@ -520,6 +556,14 @@ for t in "" "-dark"; do
         notes-plan notes-plan-one notes-empty notes-failed-all; do
         shot "task-$d$t" $th --size 1280x800 --task-demo "$d"
     done
+    # The report of Write them up, offering File its parts from the first note (4.5, 1), wide
+    # and at 760 px, where the button gives way to keep the title its room.
+    shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
+    shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
+    # Its link clicked after the note was taken out of the library: the toast says why and no
+    # window opens (review of #47, 5).
+    shot "task-notes-report-gone$t" $th --size 1280x800 --task-demo notes-report \
+        --toast "!“the-kitchen.md” is not a note of the library any more."
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
@@ -866,6 +910,23 @@ for t in "" "-dark"; do
     [ -n "$t" ] && th=--dark
     shot "library-drag$t" $th --library-demo drag
     shot "library-ai-menu$t" $th --library-demo ai-menu
+    # A group's menu, its "Delete this library file…" a danger row (the section's "Remove this
+    # section…" is in library-ai-menu).
+    shot "library-group-menu$t" $th --library-demo group-menu
+    # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
+    shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
+done
+# The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
+# the temporary folder: the sort menu open; the pane in each sort, each note's age at its right
+# (D-307); a note and a group held between two rows in the manual sort; and the notes list
+# searched for "t", each hint naming its group.
+for t in "" "-dark"; do
+    th=--light
+    [ -n "$t" ] && th=--dark
+    for kind in sort-menu sort-name sort-changed sort-opened sort-created sort-manual \
+        manual-drag group-drag search; do
+        shot "library-$kind$t" $th --library-demo "$kind"
+    done
 done
 
 ls "$out" | wc -l

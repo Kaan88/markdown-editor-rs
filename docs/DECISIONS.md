@@ -3658,3 +3658,295 @@ open design stop, and it would have added a third network use and a stored passw
 **Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
 program resolves by losing the library list).
 **From.** The owner's answer of 2026-12-11 on speeding up the work plan.
+
+## D-320 — 2026-12-11 — Frosted menus: every popup but the completion list, a new copy only when what is under it is drawn anew
+
+**Decision.** Takes up D-314's frosted menus (toolkit `menu::Glass`, `Glass::DEFAULT`). Every
+popup of the window is frosted, not only the text, tab, notes and bar menus the work plan names:
+the status strip's two menus and the find box's menu too, so no two menus of the window look
+different. The word completion list stays opaque: it opens again on each letter typed, and each
+opening would take a blur inside the keystroke. Menus a card draws itself (the notes plan's, the
+task window's, Settings') stay opaque; they are not popups. Under high contrast every menu is
+opaque; the system's setting is read when the window gains the keyboard, not at launch.
+A menu takes its blurred copy when it opens, and again only when what is under it, or within the
+blur's reach of it, was drawn anew: a region whose content changed, the caret's lines when they
+are within reach, a whole-window frame, a dialog or Settings under it. A frame that only lights
+a row lays the copy down again. While any menu is open the caret is held still, shown, and does
+not blink (no blink deadline); it blinks again when the menu closes. So no blink frame draws the
+text under a menu again. With motion on, the frame a menu arrives on takes the copy again
+at its place (one more blur per opening), so the menu at rest is the pixels of one that did not
+fade in.
+Measured with `menu_glass_cost` (release, one thread, drawn and not presented, median of 41, the
+PC busy with other builds), the text menu over code at 1280 x 800 logical:
+
+| Scale | Menu | The frame that opens it | A frame at the caret's blink time | A frame that lights a row |
+|---|---|---|---|---|
+| 1 | opaque | 1.67 ms | 0.01 ms | 1.61 ms |
+| 1 | frosted | 4.00 ms | 0.03 ms | 1.71 ms |
+| 1.5 | opaque | 3.59 ms | 0.03 ms | 3.57 ms |
+| 1.5 | frosted | 8.82 ms | 0.03 ms | 3.68 ms |
+
+The caret column is a frame composed at the blink's time with the caret held: nothing is drawn
+again (before the hold it was 3.87 ms at scale 1 and 8.41 ms at 1.5, frosted, about twice a
+second while the menu stayed open). The app draws no such frame at all, having no blink deadline
+while a menu is open. So only the frame that opens a menu is at the 4 ms scroll-frame budget at
+scale 1 and over it, twice, at scale 1.5, once per opening. The scroll frame
+itself, the keystroke, the first frame and idle memory are not touched: nothing is blurred while
+no menu is open, and no copy exists then.
+**Why.** The owner asked for frosted menus (2026-12-11). One look for every menu; the completion
+list's cost would fall on typing.
+**Overturned by.** The owner finding the opening frame's cost too much at 1.5, or wanting the
+caret to blink under an open menu (then 8.4 ms a blink at 1.5, frosted), or a menu that should
+stay solid.
+**From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
+
+## D-321 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
+
+**Decision.** The work plan's "the menu bar joins its open menu as a tab
+(`MenuStrip::joined(true)`)" (the owner: yes, 2026-12-11) is taken as the bar's drop-downs, since
+mdedit has no menu bar of titles: its menus open from the bar's buttons. "⋯" (the main menu),
+Recent, AI edit, and the Preview button with its arrow (one tab) are drawn as the tab of the menu
+they open, with the toolkit's `Menu::draw_join_under` and `draw_join_over`, the pieces
+`MenuStrip::joined` is made of. Those menus now hang flush from their button (they stood 4 px
+below it) and fade in place with their tab, without the 6 px drop. The format bar's Markdown menu,
+the status strip's menus and the menus a menu opens stay apart. A menu taller than the room under
+its button is pushed up over the bar, as before, and drawn apart; the main menu is, in a window
+under about 830 px tall.
+**Why.** The owner's yes to the joined look; mdedit's own bar is where its menus hang.
+**Overturned by.** The owner wanting a menu bar of titles (then `MenuStrip::joined`), or the old
+look for the bar's buttons.
+**From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
+`app/menu_join_tests.rs`.
+
+## D-322 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
+
+**Decision.** The Menu key, or Shift+F10 with no Ctrl and no Alt (the toolkit's
+`keys::opens_context_menu`), pressed where no box, pane, list or the preview page takes it, opens
+the text's menu under the caret's line while the text has the keyboard, and otherwise (a tab not
+read yet, visual editing with no block open) the active tab's menu under its tab, both with their
+access-key underlines. The menu's first row is not lit, as the notes pane's menu by key is not.
+**Why.** The toolkit survey of 2026-12-02: a keyboard user could not reach Cut, Copy, Paste, the
+AI items or Close tab. The window has no keyboard place on the tab strip, so the tab's menu by key
+can only be the one left when the text has none.
+**Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
+has it).
+**From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
+
+## D-323 — 2026-12-11 — Toolkit `2fe67cb`: new notes from File its parts, and library sorts, both opt-in
+
+**Decision.** Replaces D-314's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `ce0a195` to `2fe67cbd8fd5492382b2a7a852de3c214df223a5`, the toolkit's
+`main` after #364 (13 commits: #362, the catalogue's sibling pins; #363, library sorts, ages and
+the manual order; #364, File its parts may make new notes). Its `docs/CHANGES.md` has two
+entries in that span, both opt-in: `parts::parse_new`, `SYSTEM_NEW` and `runs::start_parts_new`
+(taken at once, the next decision), and `library::order`, `library::times` and `fmt::age`
+(not taken here; phase 3's library work takes them). The one behaviour change reaches no record
+mdedit writes today: `Record::from_json` reads a version-2 parts record, and `parts_sentence`
+and the parts undo question say more only for such a record. No item was deprecated; the build
+and clippy (`-D warnings`) gave no warning. `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places, sorted by revision): no third-party
+package is new or moved. All 788 shots are byte-identical to `ce0a195`'s but `dialog-recent`,
+which shows the folder the shots were run from (the after run was taken from a copy of the
+tree). Measured on Windows, seven interleaved runs, `tools/compare-builds.py` on `sample.rs`,
+the PC busy with other agents' builds: first frame 92.8 to 108.4 ms (medians; ranges 82.3 to
+121.1 and 79.8 to 125.1, overlapping: noise, as no launch-path code changed), idle private
+memory 27.4 to 27.6 MiB, keystroke and scroll level within the noise. The exe grows from
+11,367,424 to 11,383,808 bytes (+16 KiB).
+**Why.** The work plan's phase 4, N3: the new notes of File its parts are in the toolkit from
+#364. The library builder of phase 3 pins the same revision.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`.
+
+## D-324 — 2026-12-11 — File its parts makes new notes, each worded by one title line
+
+**Decision.** Extends D-293, as `docs/ai-tasks-next-plan.md` section 3 drafted it (its D-306 and
+D-307, never entered under those numbers). The window asks with the toolkit's `SYSTEM_NEW` and
+reads the answer with `parse_new`: a part may give `new`, a new note's title, where no ticked
+note fits. The model's words reach a file as one cleaned title line, shown and renamable, and,
+cut down by the toolkit, as the file's name; the rest of the note is the source's own lines.
+File its parts runs with no note ticked: only the source is sent, the button reads "Make the
+plan for new notes", and the list's heading says every part goes to a new note (D-308's
+"cutting by topic"). The source's folder is listed once when the plan is made, names only and
+at most 100,000; a name it has gives a row that cannot be ticked, with the reason, and nothing
+is numbered. On the card a new note is a row of its own with its own tick: unticked, its lines
+stay in the source (D-308). Apply counts the parts that move, not the ticks. The write makes
+each note with `files::create_new` beside the source, never over a file, and marks it made in
+the record; a note that cannot be made, or is made and cannot be marked, keeps its lines in the
+source and the report says so. When the library lists the source, the made notes' link lines go
+into the same library file and section, through the window's library gate, before the sent
+notes are written; a refused line leaves the notes made and unlisted, with a warning. Undo of a
+parts run now uses the Recycle Bin, as every other undo does, and keeps a note a tab holds with
+changes not saved; the toolkit removes a made note only after the source is back and only with
+the run's own bytes in it. The undo question names the new notes it removes first.
+**Why.** The owner, on a wiki dump: "Bullets that match no existing file go into a new file named
+for their topic, one per topic"; the owner's go for phase 4 (2026-12-11). Undo through the bin:
+undo now deletes files for this kind too, and every other kind's deletions go to the bin (D-071).
+**Overturned by.** The owner; or new notes that prove to be noise.
+**From.** `docs/ai-tasks-next-plan.md` 3.1 to 3.9; D-030, D-071, D-293, D-297, D-308; toolkit #364.
+## D-325 — 2026-12-11 — An open menu closes when the window loses the focus or changes size
+
+**Decision.** Every popup menu closes when the window loses the focus and when its content size
+changes (a resize that keeps the size keeps it). It is not re-placed from the moved bar button,
+tab or caret, nor kept with its look changed.
+**Why.** The review of #49 (F9, F10): a bar menu kept its anchor and tab when a wider window
+moved "⋯", and a frosted menu left open across a focus loss kept its glass after high contrast
+was turned on meanwhile (D-320 says opaque). A system menu closes in both cases, so closing is
+what a user expects, and one rule covers every menu's anchor (bar buttons, tabs, status fields,
+the caret), where re-placing would need each anchor found again, and a way to move a placed menu
+that the toolkit does not offer.
+**Overturned by.** A menu that must outlive a focus change (none now), or the toolkit's own menus
+re-placing themselves on a resize.
+**From.** `app/menu_review_tests.rs` (`a_new_window_size_closes_the_menu_hung_from_the_bar`,
+`losing_the_focus_closes_the_menu`).
+
+
+## D-326 — 2026-12-11 — Edit each asks one file ahead
+
+**Decision.** Replaces D-142's "Rewrite them one file per request, the next sent only when the
+previous file's review is applied, discarded or copied"; the rest of D-142 (File them's batches,
+Cut into notes one plan at a time) stands. Edit each now has a request out for the file after
+the one in front while that one is asked for or reviewed: one ahead, never more, always the file
+whose turn is next, so requests still go out in the window's order and every review is shown in
+it. The ahead request's answer is held, never shown or written before its turn; at its turn its
+review opens at once, an error it got is said then and not before, and one still out is waited
+for as any request. Every file is still reviewed before it is written. The ahead request reads
+its file again, as the file in front is (audit 4, B12), and its review is of what was sent and
+checked against those bytes: a file changed on disk since is refused at its review, with the
+reason, as any file changed under a review, and Run again asks for it as it is now. Refusing,
+not asking again by itself, is the cheaper of the two: no request is spent until the owner
+asks. Stop, closing the window, a switch of task, the end of the run, and Settings closed with
+the AI off or another connection, model or effort cancel the ahead request through the engine,
+and its answer, if it still comes, is not read; the run's record holds only what was written,
+and Stop says the file asked ahead was not written. An ahead request asked with another
+instruction or connection than the one its turn would use is cancelled and the file asked
+again. Back from a review keeps it: the run is only paused. A request ahead that comes back
+rate-limited is not shown: its file is asked again at its turn, and the window asks one file
+at a time from then on. The engine needed no change: it runs each request on a thread of its
+own (`mdedit-ai`'s `handle`), and still reports a 429 as `rate` with its wait, retrying nothing.
+**Why.** The owner (2026-12-11): Edit each asks for the next file while the current one is
+reviewed, always on, no setting; `docs/ai-tasks-next-plan.md` 4.4 "Missed: ask one file ahead".
+Its cost: a run stopped, closed or switched has spent at most one request more than before, for
+a file it never shows (D-080 priced parallel requests; this is one ahead, not three).
+**Overturned by.** The owner; or rate limits making two at a time worse than one in practice.
+**From.** D-080, D-142; `docs/ai-tasks-next-plan.md` 4.4 and question 8.
+## D-327 — 2026-12-11 — A note's row shows its age where its folder was; the search names the group
+
+**Decision.** D-307 as built in mdedit. In the Notes pane a note row shows, dimmed at its right,
+how long ago its file changed (`fmt::age`: "now", "5 min", "2 h", "3 d", "4 mo", "2 y"), where it
+showed the name of the folder the note is in, which was most often its group's own folder (the
+"redundant library names" of the owner's note). A group row keeps the folder its new notes go in.
+A pane narrower than 210 px shows neither, as it did the folder. Two notes of one title in one
+group keep their folders, which tell them apart where two equal ages would not. A note not on
+disk shows nothing beside its warning icon. The times are never read on the event loop: a re-read
+on the worker takes them with the library, and a read on the event loop (the first list, which
+is on the launch path when the pane comes back, and the read after a write) takes the library and
+its sort only, the times following from a thread a moment later (measured: taking them there cost
+the first frame 42 ms with 312 notes). A frame only looks them up; a save of a listed note
+looks at that one file again (`Times::refresh`). An age is worked out when a frame is drawn, so an
+idle window shows the age it last drew: no timer is added (no CPU at idle). The "Notes library"
+list keeps its group headers while its query is empty; once a query is typed the headers go, so
+each note's hint then starts with its group's name ("Personal › Money").
+**Why.** The owner's choice of 2026-12-11 (D-307). The twins' folder and the narrow pane keep two
+older tests' behaviour (`two_notes_with_the_same_title_are_told_apart_by_their_folders`, the
+pane-width test).
+**Overturned by.** The owner's look at the shots `library-sort-*` and `library-search`.
+**From.** `docs/work-plan-2026-12.md`, phase 3, item 3; toolkit #363. On the toolkit pin
+`2fe67cb` (D-323), the shots at the old pin `ce0a195` and at `2fe67cb` before this work were
+compared byte for byte: all 787 were identical but the ten `runs*` shots, which draw the clock;
+the exe grew 16 KiB with the pin alone.
+
+## D-328 — 2026-12-11 — The library's sort is chosen in the Notes head and kept in `library.ini`
+
+**Decision.** A sort button left of the Notes head's plus opens a menu of the toolkit's five
+sorts, "Name", "Last changed", "Last opened", "Created" and "Manual", the one in use ticked. The
+choice is written to `library.ini` in the library folder, beside the group files, with the
+groups' dragged order (the toolkit's choice: it travels with the folder, and mdview reads the same
+file; a line in each group file would rewrite the owner's Markdown to move one group). The pane,
+and the "Notes library" list, show the library in that order (`order::arranged`). The folder
+watch that looks at the group files every 800 ms while the pane shows looks at `library.ini`'s
+stamp too, and reads the sort again when another window or mdview changed it. A library with no
+`library.ini` is in the manual sort, groups by file name and notes as written: as every library
+read before. The sorts order the notes inside each section, and the groups; sections keep the
+order they are written in. Under a time sort a group goes by its newest note, notes and groups
+with no time go last, and every sort is stable on the manual order (all the toolkit's).
+**Why.** The work plan's phase 3, item 2 (the owner's go, 2026-12-11).
+**Overturned by.** The owner's look at `library-sort-menu`; a wish to keep the sort per computer
+rather than per library.
+**From.** Toolkit #363, `docs/features/library-sort-ages-manual.md`.
+
+## D-329 — 2026-12-11 — Opening a listed note is written in the library's `opened.ini`
+
+**Decision.** When a tab opens a file the library lists (`App::open`: the pane, the "Notes
+library" list, Recent, the Open dialog, a drop), the open is written in `opened.ini` in the
+library folder (`times::record_open`: newest first, at most 1,000 lines, shared with mdview),
+on a thread of its own since it ends in an fsync (4 to 5 ms), and the times held know it at once,
+so "Last opened" shows it without a read. A file the library does not list writes nothing. A tab
+restored by the session at launch is not recorded: the library is not read then. A log that
+cannot be written loses that one open and says nothing. Opening a note is the first thing that
+writes into the library folder without the owner editing the library.
+**Why.** The "Last opened" sort needs the opens, and both apps show one library: the toolkit keeps
+the log in the folder, separate from `library.ini` so its frequent writes never put the chosen
+order at risk.
+**Overturned by.** The owner preferring opens to stay out of a synced folder.
+**From.** Toolkit #363.
+
+## D-330 — 2026-12-11 — "Created" is the file's birth time, which a save on macOS and Linux renews
+
+**Decision.** The "Created" sort goes by the file system's creation time. On Windows mdedit's
+saves keep it (they replace the file with `ReplaceFileW`). On macOS and Linux a save writes a new
+file and renames it over the old one, which gives the note a new creation time, so there
+"Created" reads as the last save from mdedit. Where the system keeps no creation time at all, it
+is the last change. Not changed here.
+**Why.** The toolkit's finding (#363): the only fix would be a save that keeps the old file's
+birth time, which macOS and Linux do not offer for a rename.
+**Overturned by.** A save on those systems that writes in place, if one is ever wanted for other
+reasons.
+**From.** Toolkit #363, `library/times.rs`.
+
+## D-331 — 2026-12-11 — In the manual sort, notes and groups are dragged between rows
+
+**Decision.** Extends D-130 (a note dragged onto a group or a section). In the manual sort (and
+so in any library with no `library.ini`) a held note is also dropped between two rows: in the
+top or bottom quarter of a row, an accent line marks the gap, and the note's line is written
+just above the note under the gap (`move_note_before`; from another file `add_note_before` there
+first, then its line taken out of the old file, the order `library_move` always kept), or at the
+end of the section above it. The middle half of a row is still "into its heading", as in every
+sort. A group row is dragged too, only in the manual sort, by halves between groups; its place is
+written in `library.ini` (`Order::move_group`), no group file is touched. Sections are never
+dragged. No gap is offered where nothing would move. Escape and a lost press (focus gone) put
+it back with nothing written. In the other sorts a drag is what it was.
+**Why.** The work plan's phase 3, item 4 (the owner, 2026-12-09): the order is kept in the
+library itself and travels with the folder. Keeping a row's middle as "into the heading" keeps
+the drag the owner already knows, and every older drag test, as it was.
+**Overturned by.** The owner's look at `library-manual-drag` and `library-group-drag`.
+**From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
+3.4 ("notes only, never sections").
+
+## D-332 — 2026-12-11 — The whole-file digest is made where the file's bytes are read, and only the files added together are marked
+
+**Decision.** "File them" marks files with the same bytes (the plan's 4.3 row 3, without the AI):
+when a file is added, the probe hashes its whole bytes with SHA-256 (`task_ui::whole_digest`,
+`FileEntry.digest`) where the bytes were read anyway, on whatever thread that probing runs on —
+the folder reads and the probes of an answered question on the window's job thread, the single
+file added by name on the interface thread, as that add has always been read there. Nothing is
+hashed per frame, and nothing is hashed over `ADD_MAX` (8 MB): a larger file is never read at
+all. Measured once (the ignored test `cost_of_a_whole_file_digest`): SHA-256 of 50 MB in 21.2 ms
+(about 2.4 GB/s), so the largest file the window can read costs about 3.5 ms, beside its read.
+The mark is derived from the digests as the rows are drawn (`TaskScreen::same_as_of`), never
+kept from the add, so a file taken out of the window updates the marks. Only the files added
+together are compared: the library's own files are not read for this (a note the library lists
+still takes part once it is in the window); a picture, another kind of file, one too large and
+one that cannot be read is never hashed and never marked; two empty files are marked (their
+bytes are the same: none). The mark draws on File them's rows only, greyed at the foot of the
+row's line, in English as the window's words are.
+**Why.** The digest at the read means no second read of the file and no new thread or ordering
+rules beside D-250 to D-254; the bound makes the interface-thread case a few milliseconds.
+Deriving the marks at draw is what makes "removing a file updates the marks" hold without a new
+removal feature (the window has none yet). Reading a whole library to find twins of the added
+files could mean reading hundreds of files for a mark the owner has not asked for.
+**Overturned by.** The owner wanting duplicates against the library's own files, or the mark on
+the other tasks' rows (then the probe scans the library folder, or the draw gate opens), or a
+way to remove a row from the window (then the marks follow it, as they already do).
+**From.** `docs/ai-tasks-next-plan.md` 4.3 row 3 and 9 row 10; `task_ui.rs` (`whole_digest`,
+`same_as_of`), `app/task.rs` (`Probe::file`), `task_draw.rs` (`with_same`); the ignored
+measurement `cost_of_a_whole_file_digest`.

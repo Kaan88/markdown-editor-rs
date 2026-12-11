@@ -122,7 +122,7 @@ impl SentCard {
             card.tabs.push(SentTab {
                 label: "Sent request".into(),
                 pictures: Vec::new(),
-                system: mdshared_app::parts::SYSTEM,
+                system: mdshared_app::parts::SYSTEM_NEW,
                 prompt: asking.prompt.clone(),
                 arrange: false,
             });

@@ -1840,7 +1840,7 @@ fn a_row_menu_left_open_closes_when_the_rows_under_it_are_made_again() {
         format!("{}\n- [Other]({})\n", l.text(), slash(&other)),
     )
     .unwrap();
-    assert!(a.library_accept(mdshared_app::library::read(&folder)));
+    assert!(a.library_accept(crate::library_pane::read_library(&folder)));
     assert_eq!(labels(&a)[at], "Last year");
     assert_eq!(
         a.ui.popup_kind(),
@@ -1860,7 +1860,7 @@ fn a_row_menu_left_open_closes_when_the_rows_under_it_are_made_again() {
         ),
     )
     .unwrap();
-    assert!(a.library_accept(mdshared_app::library::read(&folder)));
+    assert!(a.library_accept(crate::library_pane::read_library(&folder)));
     assert_ne!(labels(&a)[at], "Last year", "the rows moved under the menu");
     assert_eq!(a.ui.popup_kind(), None, "the menu went with its row");
     // So nothing acts on the row that now has its index, and every line is still there.

@@ -7,21 +7,117 @@ use crate::chrome::{Ctx, glyph};
 use crate::commands::strings;
 use crate::docs::Docs;
 use crate::ui::{BarField, Drag, Hit, Scroller, Ui};
+use mdshared_app::files::FileStamp;
 use mdshared_app::library::Library;
+use mdshared_app::library::order::{Order, Sort};
+use mdshared_app::library::times::Times;
 pub use mdshared_app::library::tree::{
-    Empty, Kind, Row, empty_state, folder_of, key_of, link_path, listing, lists, omitted_label,
-    rows, same_note, without_notes,
+    Empty, Kind, Row, empty_state, folder_of, group_drop, key_of, link_path, listing, lists,
+    note_drop, omitted_label, rows, same_note, without_notes,
 };
+use mdshared_ui::dnd::place::{Place, in_rows};
 use mdshared_ui::gfx::{Face, Rect, mix};
 use mdshared_ui::pane::{HEAD, ROW, ROW_H, draw_row_fill};
 use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
 use mdshared_ui::textfield::{FieldColors, TextField};
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a library is used before the folder is looked at again, while the pane shows.
 pub const RECHECK: Duration = Duration::from_millis(800);
+
+/// One read of the library folder: the library, its sort and groups' order (`library.ini`, with
+/// the stamp it was read at) and its notes' times. A read on the reading thread has the times;
+/// one on the event loop ([`read_library_now`]) has none, so their one look per note is never
+/// paid there, and the times are read on a thread after it.
+#[derive(Clone, Debug)]
+pub struct LibraryRead {
+    pub library: Library,
+    pub order: Order,
+    pub order_stamp: FileStamp,
+    pub times: Option<Times>,
+}
+
+impl LibraryRead {
+    /// Whether a library file changed while it was read (see [`Library::changed`]).
+    pub fn changed(&self) -> bool {
+        self.library.changed()
+    }
+}
+
+/// The stamp of the library folder's `library.ini`.
+pub fn order_stamp(dir: &Path) -> FileStamp {
+    mdshared_app::files::stamp(&dir.join(mdshared_app::library::order::FILE))
+}
+
+/// Reads the library in `dir` whole: its files, `library.ini`, and the times of its notes. For a
+/// thread: the times are a look at every note's file.
+pub fn read_library(dir: &Path) -> LibraryRead {
+    let mut read = read_library_now(dir);
+    read.times = Some(Times::read(&read.library));
+    read
+}
+
+/// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
+/// event loop makes (the first list, after a write), as fast as the library's read alone.
+pub fn read_library_now(dir: &Path) -> LibraryRead {
+    let order_stamp = order_stamp(dir);
+    let order = Order::read(dir);
+    let library = mdshared_app::library::read(dir);
+    LibraryRead {
+        library,
+        order,
+        order_stamp,
+        times: None,
+    }
+}
+
+/// `library` in the order `order` chooses ([`mdshared_app::library::order::arranged`]). It may
+/// already be in another order (the one held before a new sort was chosen), so it is first put
+/// back in the order it is read in: the groups by file, as the reader lists them, and each
+/// group's notes by their line.
+pub fn arrange(mut library: Library, order: &Order, times: &Times) -> Library {
+    library.groups.sort_by(|a, b| a.file.cmp(&b.file));
+    for group in &mut library.groups {
+        group.entries.sort_by_key(|e| e.line);
+    }
+    if order.sort == Sort::Manual && order.groups().is_empty() {
+        return library;
+    }
+    mdshared_app::library::order::arranged(&library, order, times)
+}
+
+/// The note rows of `rows` whose title another note row of the same group has.
+fn twins(rows: &[Row]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        match row.kind {
+            Kind::Group => seen.clear(),
+            Kind::Note { .. } => {
+                if let Some(first) = seen.insert(row.label.as_str(), i) {
+                    out.insert(first);
+                    out.insert(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the pane writes at the right of `row`: for a note, how long ago its file changed ("2 h",
+/// D-307), in place of the folder it used to show, which was most often its group's own; for a
+/// group, the folder its new notes go in. Nothing for a section, a note not on disk, or a note
+/// the times do not know.
+pub fn row_side(row: &Row, times: &Times, now: SystemTime) -> Option<String> {
+    match &row.kind {
+        Kind::Note { path, .. } => times.age(path, now),
+        Kind::Group => row.home.clone(),
+        _ => None,
+    }
+}
 
 /// What the box over the pane is typing a name for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +251,20 @@ pub struct LibraryPane {
     /// That note's row in the rows as they are now; `None` while nothing is held, and when the
     /// note held is no longer in the rows, so a release then moves and opens nothing.
     pub held_at: Option<usize>,
+    /// In the manual sort, the place between two rows a held note or group would go: the row
+    /// it would go above (the count of rows: after the last), where the insert line is drawn.
+    /// Never set together with [`LibraryPane::drop`], and never where nothing would move.
+    pub gap: Option<usize>,
+    /// The note rows whose title another note of the same group has: they show their folder,
+    /// which tells them apart, in place of their age (D-327).
+    twins: HashSet<usize>,
+}
+
+/// Where a drop lands in the manual sort: into a heading, or between two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    Into(usize),
+    Gap(usize),
 }
 
 /// Whether two places in a library are the same one: the same file, and the same heading path
@@ -229,6 +339,23 @@ impl LibraryPane {
             _ if notes == 1 => format!("The one note of {place}, from the Notes pane."),
             _ => format!("The {notes} notes of {place}, from the Notes pane."),
         }
+    }
+
+    /// The ages written beside the rows in sight at `now`, for the frame's check of what
+    /// changed: a few hash look-ups, no disk.
+    pub fn shown_ages(&self, times: &Times, now: SystemTime) -> Vec<Option<String>> {
+        let first = (self.scroll / ROW).floor().max(0.0) as usize;
+        let count = (self.view / ROW).ceil() as usize + 2;
+        self.rows
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(count)
+            .map(|(i, row)| match row.kind {
+                Kind::Note { .. } if !self.twins.contains(&i) => row_side(row, times, now),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Scrolls so that row `at` shows.
@@ -392,6 +519,7 @@ impl LibraryPane {
         self.held = self.id_at(i);
         self.held_at = self.held.as_ref().map(|_| i);
         self.drop = None;
+        self.gap = None;
     }
 
     /// The press is over, or abandoned: nothing is held and nothing is marked.
@@ -399,6 +527,61 @@ impl LibraryPane {
         self.held = None;
         self.held_at = None;
         self.drop = None;
+        self.gap = None;
+    }
+
+    /// Whether a group row is held (only the manual sort lets one be).
+    pub fn holds_group(&self) -> bool {
+        self.held_at
+            .and_then(|at| self.rows.get(at))
+            .is_some_and(|r| r.kind == Kind::Group)
+    }
+
+    /// Where a drop at `(x, y)` lands in the manual sort. For a held note, a row's middle half
+    /// is what it is in every sort: into the group or section, or into the heading a note row
+    /// is written under; the quarters at a row's top and bottom are the gap between two rows,
+    /// which must move the note. A held group goes only between groups, by halves: the gap is
+    /// the row of the group it would go above. `None` off the list and where nothing would
+    /// change.
+    pub fn aim_manual(&self, x: f32, y: f32, area: Rect) -> Option<Aim> {
+        let held = self.held_at?;
+        let group = self.rows.get(held)?.kind == Kind::Group;
+        let into = !group;
+        let model = mdshared_ui::rows::Rows {
+            row_h: ROW,
+            view: area.h,
+            count: self.rows.len(),
+            scroll: self.scroll,
+        };
+        let spot = in_rows(&model, area, x, y, into)?;
+        match spot.place {
+            Place::Onto(_) => self
+                .drop_place(x, y, area)
+                .filter(|&at| self.drop_ok(at))
+                .map(Aim::Into),
+            Place::Before(at) if group => {
+                let to = group_drop(&self.rows, at);
+                let next = group_drop(&self.rows, held + 1);
+                (to != Some(held) && to != next).then(|| Aim::Gap(to.unwrap_or(self.rows.len())))
+            }
+            place @ Place::Before(at) => (place.moves(held).is_some()
+                && note_drop(&self.rows, at).is_some())
+            .then_some(Aim::Gap(at)),
+        }
+    }
+
+    /// Marks where a drop at `(x, y)` would land: in the manual sort a heading or a gap between
+    /// rows, in every other sort a heading only.
+    pub fn aim(&mut self, x: f32, y: f32, area: Rect, manual: bool) {
+        (self.drop, self.gap) = if manual {
+            match self.aim_manual(x, y, area) {
+                Some(Aim::Into(i)) => (Some(i), None),
+                Some(Aim::Gap(at)) => (None, Some(at)),
+                None => (None, None),
+            }
+        } else {
+            (self.drop_row(x, y, area), None)
+        };
     }
 
     /// The row that is what `id` names, if the rows have it.
@@ -572,6 +755,7 @@ impl LibraryPane {
                 },
             );
         }
+        self.twins = twins(&self.rows);
         self.restore_cur();
         // A note held while the rows were made again is found again by what it is; when it is
         // gone, nothing is held any more and nothing is marked.
@@ -580,6 +764,9 @@ impl LibraryPane {
             self.drop = marked
                 .and_then(|id| self.find(&id))
                 .filter(|&at| self.drop_ok(at));
+            // A gap is between two rows that may no longer be neighbours: the next move of the
+            // pointer finds it again.
+            self.gap = None;
         }
     }
 }
@@ -647,9 +834,9 @@ pub fn folder_fit(
     (shown, w)
 }
 
-/// The folder shown at the right of `row`, and the room it takes: a note's own folder, or the
-/// folder a group's new notes go in. Nothing at all on a pane narrower than
-/// [`FOLDER_MIN_PANE`], where the titles need the room.
+/// The folder shown at the right of a group's row, and the room it takes: the folder its new
+/// notes go in. Nothing for any other row (a note shows its age, [`row_side`]), and nothing at
+/// all on a pane narrower than [`FOLDER_MIN_PANE`], where the titles need the room.
 fn row_folder(
     p: &mut mdshared_ui::gfx::Painter,
     row: &Row,
@@ -661,8 +848,8 @@ fn row_folder(
         return (String::new(), 0.0);
     }
     let folder = match &row.kind {
-        Kind::Note { path, .. } => folder_of(path),
-        _ => row.home.clone(),
+        Kind::Group => row.home.clone(),
+        _ => None,
     };
     let Some(folder) = folder else {
         return (String::new(), 0.0);
@@ -757,6 +944,10 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         _ => None,
     };
     let target = dragged.and(ui.library.drop);
+    let gap = dragged.and(ui.library.gap);
+    // One clock for every row's age in this frame; the ages are looked up, never read from disk.
+    let now = SystemTime::now();
+    let times = &docs.library_times;
     let lib = &mut ui.library;
     lib.content = lib.rows.len() as f32 * ROW + 8.0;
     lib.view = area.h;
@@ -896,15 +1087,47 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         } else {
             let right = rr.right() - 12.0;
             let mut max = (right - x).max(0.0);
-            // A note's folder, or where a group's new notes go, dimmed at the right: which
-            // taxes.md is this one, and where the next note of this group lands.
-            let (shown, w) = row_folder(c.p, row, face, r.w, max);
+            // A note's age (D-307), or where a group's new notes go, dimmed at the right: how
+            // fresh this note is, and where the next note of this group lands.
+            // A narrow pane leaves both out, as it always left the folder: the titles need
+            // the room. Two notes of one title in a group keep their folders (D-327).
+            let (shown, w) = match &row.kind {
+                Kind::Note { .. } if r.w < FOLDER_MIN_PANE => (String::new(), 0.0),
+                Kind::Note { path, .. } if lib.twins.contains(&i) => match folder_of(path) {
+                    Some(folder) => {
+                        let title = c.p.measure(face, 12.5, &row.label);
+                        folder_fit(c.p, &folder, max, title)
+                    }
+                    None => (String::new(), 0.0),
+                },
+                Kind::Note { .. } => row_side(row, times, now)
+                    .map(|age| (c.p.measure(Face::Ui, 11.5, &age), age))
+                    .filter(|(w, _)| *w <= max * 0.5)
+                    .map_or((String::new(), 0.0), |(w, age)| (age, w)),
+                _ => row_folder(c.p, row, face, r.w, max),
+            };
             if w > 0.0 {
                 c.p.text_right(Face::Ui, 11.5, right, cy, &shown, pal.faint);
                 max = (max - w - FOLDER_GAP).max(0.0);
             }
             c.p.text(face, 12.5, x, cy, &row.label, color, max);
         }
+    }
+    // Where a held note or group goes in the manual sort: a line in the accent colour between
+    // the two rows.
+    if let Some(at) = gap {
+        let y = area.y + at as f32 * ROW - scroll;
+        let depth = lib
+            .rows
+            .get(at)
+            .or_else(|| lib.rows.get(at.wrapping_sub(1)))
+            .map_or(0, |row| if lib.holds_group() { 0 } else { row.depth });
+        let x = r.x + 14.0 + depth as f32 * 14.0;
+        c.p.rbox(
+            Rect::new(x, y - 1.0, (r.right() - 8.0 - x).max(0.0), 2.0),
+            1.0,
+            pal.accent,
+        );
     }
     c.p.restore(old);
     let thumb_hit = Hit::ScrollBar(Scroller::Files);
@@ -987,7 +1210,12 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
             .max(r.y + HEAD + 2.0);
         let chip = Rect::new(x, y, w, ROW_H);
         c.p.frame(chip, 6.0, pal.popup, pal.accent);
-        c.p.icon(glyph::DOC, 13.0, chip.x + 14.0, chip.cy(), pal.muted);
+        let (icon, ink) = if row.kind == Kind::Group {
+            (glyph::BOOKMARK, pal.folder)
+        } else {
+            (glyph::DOC, pal.muted)
+        };
+        c.p.icon(icon, 13.0, chip.x + 14.0, chip.cy(), ink);
         c.p.text(
             Face::Ui,
             12.5,

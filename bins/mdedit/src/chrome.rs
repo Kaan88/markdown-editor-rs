@@ -350,6 +350,7 @@ pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
         Hit::StatusLanguage => "Language (click to change)".into(),
         Hit::FilesFolder => with("Open folder", CommandId::OpenFolder),
         Hit::LibraryAdd => "Add to the notes library".into(),
+        Hit::LibrarySort => "Sort the notes".into(),
         Hit::PaneFace(PaneFace::Files) => with("Files pane", CommandId::ToggleFiles),
         Hit::PaneFace(PaneFace::Functions) => with("Function list", CommandId::ToggleOutline),
         Hit::PaneFace(PaneFace::Notes) => with("Notes library", CommandId::ToggleLibraryPane),
@@ -431,9 +432,7 @@ pub fn draw_title(
 
     // Tabs.
     let labels = docs.labels();
-    let avail = (right - DRAG_MIN - NEW_TAB_W - TABS_LEFT).max(0.0);
-    let natural: Vec<f32> = labels.iter().map(|l| tab_natural_width(c.p, l)).collect();
-    let widths = tab_widths(&natural, avail);
+    let (avail, widths) = tab_layout(c.p, &labels, right);
     let active = docs.active();
     let mut x = TABS_LEFT;
     // Tabs that still do not fit at the floor width are cut off rather than drawn over the buttons.
@@ -507,6 +506,25 @@ pub fn draw_title(
         c.pressed == Some(Hit::NewTab),
     );
     c.hit(Hit::NewTab, b);
+}
+
+/// The room the tabs have between the logo and the window buttons whose left edge is `right`,
+/// and each tab's width: the title row's layout, as `draw_title` draws it.
+fn tab_layout(p: &mut Painter, labels: &[String], right: f32) -> (f32, Vec<f32>) {
+    let avail = (right - DRAG_MIN - NEW_TAB_W - TABS_LEFT).max(0.0);
+    let natural: Vec<f32> = labels.iter().map(|l| tab_natural_width(p, l)).collect();
+    (avail, tab_widths(&natural, avail))
+}
+
+/// Tab `i`'s rectangle in the title row `r`, from the row's layout: where `draw_title` draws it
+/// and lays its hit, whether a frame has drawn it yet or not (a tab opened since the last frame).
+pub fn tab_rect(p: &mut Painter, docs: &Docs, r: Rect, i: usize) -> Option<Rect> {
+    let buttons = if NATIVE_FRAME { 0.0 } else { 3.0 };
+    let labels = docs.labels();
+    let (_, widths) = tab_layout(p, &labels, r.right() - buttons * WIN_BTN_W);
+    let x = TABS_LEFT + widths.get(..i)?.iter().sum::<f32>();
+    // The toolkit's `draw_tab` returns this rectangle as the tab's.
+    Some(Rect::new(x, 6.0, *widths.get(i)?, TITLE_H - 6.0))
 }
 
 // ---- command bar -----------------------------------------------------------------------------
@@ -1018,6 +1036,86 @@ pub fn draw_ai_bar(c: &mut Ctx, ai: &crate::ai::Bar, strip: Rect) {
     }
 }
 
+/// A bar button whose menu hangs from it, drawn as the menu's tab (`Menu::draw_join_under`,
+/// `draw_join_over`): the button's place and what it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarTab {
+    pub rect: Rect,
+    pub glyph: &'static str,
+    pub label: Option<&'static str>,
+    /// The Preview button with its arrow, the two one tab.
+    pub chevron: bool,
+    /// The icon in the accent: the Preview button while its preview shows.
+    pub on: bool,
+}
+
+/// The bar button a menu of `kind` hangs from, where the last bar drawn put it (`hit`): the
+/// main menu from "⋯", Recent from its button, AI edit's menu from it, and the Preview
+/// button's arrow from the button and the arrow together. None for every other menu, and for a
+/// button the bar does not show.
+pub fn bar_tab(docs: &Docs, kind: PopupKind, hit: impl Fn(Hit) -> Option<Rect>) -> Option<BarTab> {
+    let bar = |item| hit(Hit::Bar(item));
+    let (rect, glyph, label, chevron, on) = match kind {
+        PopupKind::Main => (bar(BarItem::More)?, glyph::MORE, None, false, false),
+        PopupKind::Recent => (
+            bar(BarItem::Recent)?,
+            glyph::RECENT,
+            Some("Recent"),
+            false,
+            false,
+        ),
+        PopupKind::Ai => (bar(BarItem::AiEdit)?, SPARKLE, Some(AI_EDIT), false, false),
+        PopupKind::Preview => {
+            let (button, arrow) = (bar(BarItem::Preview)?, bar(BarItem::PreviewMenu)?);
+            let both = Rect::new(
+                button.x,
+                button.y,
+                arrow.right() - button.x,
+                button.h.max(arrow.h),
+            );
+            let on = preview_button(docs).unwrap_or(false);
+            (both, glyph::VIEW, Some("Preview"), true, on)
+        }
+        _ => return None,
+    };
+    // A button without its label is an icon's width.
+    let button_w = rect.w - if chevron { CHEVRON_W } else { 0.0 };
+    let label = label.filter(|_| button_w > ICON_BTN + 0.5);
+    Some(BarTab {
+        rect,
+        glyph,
+        label,
+        chevron,
+        on,
+    })
+}
+
+/// What the bar button of `t` shows, drawn again on its tab, where the bar's `button` draws it
+/// (the label in the text colour, as on a menu).
+pub fn draw_tab_face(p: &mut Painter, pal: &Palette, t: &BarTab) {
+    let r = t.rect;
+    let cy = r.y + 16.0;
+    let button_w = r.w - if t.chevron { CHEVRON_W } else { 0.0 };
+    let gx = if t.label.is_some() {
+        r.x + 18.0
+    } else {
+        r.x + button_w / 2.0
+    };
+    p.icon(
+        t.glyph,
+        15.0,
+        gx,
+        cy,
+        if t.on { pal.accent } else { pal.text },
+    );
+    if let Some(l) = t.label {
+        p.text(Face::Ui, 13.0, r.x + 34.0, cy, l, pal.text, f32::INFINITY);
+    }
+    if t.chevron {
+        p.icon(CHEVRON, 12.0, r.right() - CHEVRON_W / 2.0, cy, pal.muted);
+    }
+}
+
 pub fn draw_bar(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, choice: ThemeChoice) {
     let pal = *c.pal;
     c.p.fill(r, pal.bar);
@@ -1026,6 +1124,9 @@ pub fn draw_bar(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, choice: ThemeCho
     let y = r.y + (BAR_H - 32.0) / 2.0;
     let cy = y + 16.0;
     let open = ui.popup_kind();
+    // The button a menu hangs from as its tab: the menu draws it, over no fill of the bar's.
+    let tab = ui.popup.as_ref().and_then(|p| p.tab).map(|t| t.rect);
+    let joined = |b: Rect| tab.is_some_and(|t| t.contains(b.cx(), b.cy()));
 
     let has_tab = docs.active().is_some();
     let has_matches = docs
@@ -1058,7 +1159,10 @@ pub fn draw_bar(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, choice: ThemeCho
                     | (BarItem::More, Some(PopupKind::Main))
                     | (BarItem::AiEdit, Some(PopupKind::Ai))
             );
-            if let Some(fill) = c.fill_for(hit, on, menu_open).filter(|_| enabled) {
+            if let Some(fill) = c
+                .fill_for(hit, on, menu_open)
+                .filter(|_| enabled && !joined(b))
+            {
                 c.p.rbox(b, 6.0, fill);
             }
             let gx = if label.is_some() { x + 18.0 } else { b.cx() };
@@ -1125,7 +1229,7 @@ pub fn draw_bar(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, choice: ThemeCho
             let b = Rect::new(x + w, y, CHEVRON_W, 32.0);
             let hit = Hit::Bar(BarItem::PreviewMenu);
             let menu_open = open == Some(PopupKind::Preview);
-            if let Some(fill) = c.fill_for(hit, false, menu_open) {
+            if let Some(fill) = c.fill_for(hit, false, menu_open).filter(|_| !joined(b)) {
                 c.p.rbox(b, 6.0, fill);
             }
             c.p.icon(CHEVRON, 12.0, b.cx(), cy, pal.muted);

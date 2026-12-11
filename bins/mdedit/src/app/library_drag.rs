@@ -5,9 +5,13 @@
 //! a few px, a plain click still opening the note, `Esc` abandons it, and a hold at the pane's
 //! edge scrolls the list.
 //!
-//! Only notes are dragged. The redesign's design of record (`docs/archive/library-redesign.md`,
-//! 3.4) says "notes only, never sections", and a group row is a library file whose order is its
-//! file name; what dragging those should do is the owner's to say.
+//! In the manual sort (phase 3 of the work plan, item 4) a note also goes between two rows, its
+//! line written just above the note it is dropped above (`move_note_before`, or
+//! `add_note_before` and the removal from its old file, the order `library_move` keeps), and a
+//! group row is dragged between two groups, its place kept in the library's `library.ini`
+//! (`Order::move_group`). Sections are never dragged ("notes only, never sections", the
+//! redesign's design of record, `docs/archive/library-redesign.md` 3.4); groups only in the
+//! manual sort, where their order is the one shown.
 
 use super::*;
 use crate::keys::KeyName;
@@ -25,6 +29,18 @@ impl App {
             .is_some_and(|r| matches!(r.kind, Kind::Note { .. }))
     }
 
+    /// Whether a drag may start on row `i`: a note, and in the manual sort a group too.
+    pub(super) fn library_drag_row(&self, i: usize) -> bool {
+        self.library_note_row(i)
+            || (self.library_manual()
+                && self
+                    .ui
+                    .library
+                    .rows
+                    .get(i)
+                    .is_some_and(|r| r.kind == Kind::Group))
+    }
+
     /// A press on note row `i` at `(x, y)`: the drag waits to move, and the pane holds the note
     /// by what it is, so the release acts on this note whatever the rows become meanwhile.
     pub(super) fn library_drag_press(&mut self, i: usize, x: f32, y: f32) {
@@ -40,11 +56,19 @@ impl App {
     /// The pointer moved while a note is held: the heading it would go into is marked, and a
     /// pointer at the pane's edge starts the scroll.
     pub(super) fn library_drag(&mut self, x: f32, y: f32) {
-        let area = self.areas.files.map(library_pane::list);
-        self.ui.library.drop = area.and_then(|a| self.ui.library.drop_row(x, y, a));
+        self.library_drag_aim(x, y);
         self.library_drag_arm(x, y);
         self.set_cursor(CursorIcon::Grabbing);
         self.redraw();
+    }
+
+    /// Marks where the held note or group would go if let go at `(x, y)`.
+    fn library_drag_aim(&mut self, x: f32, y: f32) {
+        let manual = self.library_manual();
+        match self.areas.files.map(library_pane::list) {
+            Some(area) => self.ui.library.aim(x, y, area, manual),
+            None => (self.ui.library.drop, self.ui.library.gap) = (None, None),
+        }
     }
 
     /// While a note is held at the top or the bottom of the pane, a scroll step a tick, so a
@@ -77,7 +101,7 @@ impl App {
         };
         if step != 0.0 {
             self.ui.library.scroll_by(step);
-            self.ui.library.drop = self.ui.library.drop_row(x, y, area);
+            self.library_drag_aim(x, y);
             self.redraw();
         }
         self.library_drag_arm(x, y);
@@ -121,12 +145,15 @@ impl App {
     fn library_drag_release(&mut self) {
         self.ui.autoscroll_due = None;
         self.set_cursor(CursorIcon::Default);
-        let Some(area) = self.areas.files.map(library_pane::list) else {
-            return;
-        };
         let (x, y) = self.ui.mouse;
-        let target = self.ui.library.drop_row(x, y, area);
+        self.library_drag_aim(x, y);
+        let (target, gap) = (self.ui.library.drop, self.ui.library.gap);
         self.ui.library.drop = None;
+        self.ui.library.gap = None;
+        if let (Some(at), Some(source)) = (gap, self.ui.library.held_at) {
+            self.library_gap_drop(source, at);
+            return;
+        }
         let (Some(target), Some(source)) = (target, self.ui.library.held_at) else {
             return;
         };
@@ -154,11 +181,88 @@ impl App {
         }
     }
 
+    /// A drop between two rows in the manual sort: the held group goes above the group on row
+    /// `at` (after the last when there is none), the held note just above the note on row `at`
+    /// or at the end of the place above it. Nothing is said when nothing moved.
+    fn library_gap_drop(&mut self, source: usize, at: usize) {
+        let Some(row) = self.ui.library.rows.get(source).cloned() else {
+            return;
+        };
+        match row.kind {
+            Kind::Group => {
+                let held = PathBuf::from(&row.key);
+                let before = library_pane::group_drop(&self.ui.library.rows, at)
+                    .and_then(|i| self.ui.library.rows.get(i))
+                    .map(|r| PathBuf::from(&r.key));
+                self.library_move_group(&held, before.as_deref());
+            }
+            Kind::Note { path, line, .. } => {
+                let Some(place) = library_pane::note_drop(&self.ui.library.rows, at) else {
+                    return;
+                };
+                let (Some(file), Some(from)) = (
+                    self.ui.library.group_file(place.group),
+                    self.ui.library.group_file(source),
+                ) else {
+                    return;
+                };
+                if self.library_move_before(
+                    &from,
+                    line,
+                    &row.label,
+                    &path,
+                    &file,
+                    &place.section,
+                    place.before,
+                ) {
+                    self.ui.library.unfold_to(&file, &place.section);
+                    self.library_rows();
+                    self.ui.library.follow(RowId::Note(
+                        library_pane::key_of(&file, &place.section),
+                        path,
+                    ));
+                    self.redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Moves the group whose file is `held` above the group whose file is `before` (to the end
+    /// for `None`) in the library's manual order, and keeps the order in its `library.ini`.
+    pub(super) fn library_move_group(&mut self, held: &Path, before: Option<&Path>) {
+        if !self
+            .docs
+            .library_order
+            .move_group(&self.docs.library, held, before)
+        {
+            return;
+        }
+        let dir = self.docs.library.dir.clone();
+        match self.docs.library_order.write(&dir) {
+            Ok(()) => {
+                self.docs.library_order_stamp = library_pane::order_stamp(&dir);
+            }
+            Err(e) => {
+                // Not kept: the order shown goes back to the one the folder has.
+                self.docs.library_order = mdshared_app::library::order::Order::read(&dir);
+                self.docs
+                    .fail_toast(&crate::commands::strings::library_failed(&e.to_string()));
+            }
+        }
+        self.docs.rearrange_library();
+        self.library_build();
+        self.ui
+            .library
+            .follow(RowId::Fold(held.to_string_lossy().into_owned()));
+        self.redraw();
+    }
+
     /// `--library-demo drag`: the notes pane with a note held over another heading, for a shot;
     /// `ai-menu`: a section's menu open, the AI task at its head (pictures plan 4.2). The library
     /// is made up; nothing is read or written.
     pub(super) fn library_demo(&mut self, name: &str) -> bool {
-        if name != "drag" && name != "ai-menu" {
+        if name != "drag" && name != "ai-menu" && name != "group-menu" {
             return false;
         }
         use mdshared_app::files::FileStamp;
@@ -221,8 +325,14 @@ impl App {
         self.library_build();
         self.ui.library.focused = true;
         self.compose();
-        if name == "ai-menu" {
-            let Some(tokyo) = self.ui.library.rows.iter().position(|r| r.label == "Tokyo") else {
+        if name == "ai-menu" || name == "group-menu" {
+            // A section's menu, or a group's: each ends with its row that asks before it deletes.
+            let label = if name == "ai-menu" {
+                "Tokyo"
+            } else {
+                "Japan 2025"
+            };
+            let Some(tokyo) = self.ui.library.rows.iter().position(|r| r.label == label) else {
                 return true;
             };
             self.ui.library.set_cur(tokyo);

@@ -46,8 +46,10 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
-| File its parts: review, write, report and undo | 100 |
+| File its parts: review, write, report and undo, new notes | 100 |
 | The AI task window's prompt history | 101 |
+| Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
+| Edit each asks one file ahead | 83, 103 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -2618,7 +2620,8 @@ keeps the drawing, the cursor, folding and the name box.
 
 - **The re-read runs on a job, never in the event loop.** `library_tick` still does the cheap
   look (`Library::changed`: the folder's names and their stamps, 2.25 ms on the big library) and
-  decides whether a read is worth starting. The first read after the pane is shown stays where it
+  decides whether a read is worth starting. The job reads the library's sort and its notes'
+  times with it (`read_library`, section 103). The first read after the pane is shown stays where it
   was; every later one is `mdshared_app::job::Job::start`, with `Wake::Library` as its wake. At
   most one is kept (`library_job`): a tick that finds one running waits for its result, and the
   next tick after it finishes reads again if the folder moved meanwhile.
@@ -3172,10 +3175,10 @@ longer holds the note (the file changed and the pane has not read it again) writ
 (audit 4 C12a, D-182); then the destination file is written, the source line is taken out second,
 both only when neither is open with unsaved changes, and each write reads the file again and
 checks it reads back as the old notes plus the change. The note's file is never
-copied, moved, renamed or deleted, and nothing outside the library files is written. No other row
-starts a drag: a group is a library file whose order is its file name, and a section is a block of
-lines that would be a cross-file rewrite; the design of record for drag and drop says "notes
-only", and what those two should do is the owner's to say. Files dropped from File Explorer are
+copied, moved, renamed or deleted, and nothing outside the library files is written. A section
+never starts a drag: it is a block of lines that would be a cross-file rewrite, and the design of
+record for drag and drop says "notes only". In the manual sort a note also goes between two rows,
+and a group row is dragged between groups (section 103, D-331). Files dropped from File Explorer are
 not taken by the pane either: winit's Windows drop handler is given the drop point and throws it
 away, so the window knows a file arrived but not which row it fell on (D-130).
 
@@ -3237,8 +3240,9 @@ watching it fail.
 **Shots:** `library-drag` and `library-drag-dark` (`--library-demo drag`): a made-up library with
 "Asakusa and the river" held over "Food", the chip at the pointer.
 
-**Not built:** dragging a group or a section; a keyboard equivalent beyond "Move to…" (which is
-the keyboard path); files from File Explorer (see above); a drop between two windows.
+**Not built:** dragging a section; a keyboard equivalent beyond "Move to…" (which is the keyboard
+path); files from File Explorer (see above); a drop between two windows. Dragging between rows,
+and dragging a group, in the manual sort: section 103.
 
 ## 81. Add a folder to the library (2026-11-23, phase 4a)
 
@@ -3503,7 +3507,8 @@ instruction when one is typed; Writing that plan closes the file's place and ope
 order. Escape closes the plan back to the window and leaves the file alone (its plan is not
 parked, because it is a step of the run).
 
-**Edit each.** The button reads "Edit N files". One file at a time: the prompt is `core_ai::prompt`
+**Edit each.** The button reads "Edit N files". One file in front at a time, the next one asked
+for ahead while it is (section 104, D-326): the prompt is `core_ai::prompt`
 of the text and the instruction; the answer is fitted (`fit_end`), written in the file's own line
 endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit <name>", through the
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
@@ -4645,6 +4650,52 @@ separately. Refused undo returns to the same report with the reason on it. Undo 
 drops an unrelated parked review. The report shots exercise the writer and undo on local
 fixtures. Other run kinds keep their dialog and undo behavior.
 
+**New notes** (`docs/ai-tasks-next-plan.md` section 3, D-308, and D-324, which extends
+D-293; toolkit `2fe67cb`, its `docs/features/parts-new-notes.md`). The window asks with
+`parts::SYSTEM_NEW` and reads the answer with `parts::parse_new`, so a part may name a new note
+by its title's words. With no note ticked to file into, the window no longer refuses: only the
+source is in the request, the button reads "Make the plan for new notes", and the list's
+heading says every part goes to a new note. `PartsInput::parse` lists the source's folder once,
+names only (at most 100,000), when the plan is made; a name it has gives a row that cannot be
+ticked. `parse_in` takes the names, for the demos.
+
+On the card a new note is a row of its own (`RowId::NewNote`, `FileId::New`) after the sent
+notes: its file name and "NEW NOTE · +n lines", then its title line beside "the AI's title" and
+**Rename**. Its parts are indented under it and say "into quick-dinners.md", or "stays in the
+source" while the note is unticked or taken; a taken row says why in the error colour. Its
+tick is its own: unticking it keeps its lines in the source (D-308), ticking it again brings
+back the parts that were ticked. Selecting it shows its whole text as added lines, the title
+line marked as the AI's words. F2 or **Rename** edits the title's words in the same
+`FieldInput` as a heading's; the toolkit refuses a taken name or words that are no title
+(the footer says why), merges two notes with one name, sends the parts to a sent note whose name
+the words give, and ticks a taken note renamed to a free name. "Untick the new notes" sits over
+the list beside "Untick the new headings"; the line over the list says when most parts bring a
+new note, and how many titles were past the 50. Each new note's text is composed and proved by
+the toolkit on every tick, as a sent note's is; the source's preview takes both kinds of receipt.
+The footer counts the new notes that will be made, and Apply counts the parts that move
+(`Plan::part_moves`), not the ticks.
+
+The write keeps the plan's order (3.6). `runs::start_parts_new` records each planned note
+(path beside the source, digest, ranges, the library section and link line) before anything is
+written. Each note is proved again and made with `files::create_new`, never over a file, then
+`Record::mark_note_made`; a note that cannot be made is a failed row and its lines stay in the
+source; one made but not marked keeps its lines in the source too, and the report says undo
+will leave it. When the library lists the source, the made notes' link lines go into the same
+library file and section through the window's gate (`PlanGate::add_links`), before the sent
+notes are written; a refused line is a warning, the notes stay made and unlisted. The source is
+composed last from the receipts of the notes filed and the notes made. The report has a row per
+new note and its title says "(n new)". Undo of a parts run now goes through the Recycle Bin
+like every other undo (`runs::undo_with`, sparing notes open with changes not saved). The
+toolkit removes a made note only after the source is back, only with the run's own bytes in it
+and only when no library line lists it; the question names the notes it removes, the link lines
+it takes out, and the notes it keeps because they changed or are listed.
+
+Nothing of it is on the launch path: all of it is reached from the task window, and the folder
+is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
+interleaved runs on `sample.rs`, the PC busy: first frame 81.2 to 79.4 ms (medians), idle private
+memory 27.3 to 27.4 MiB, keystroke and scroll level; the exe grows by 60 KiB, 16 KiB of it the
+pin's.
+
 ## 101. The AI task window's prompt history (2026-12-01)
 
 D-312, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
@@ -4710,6 +4761,47 @@ may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still 
 and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
 call, so `TZ` is read through the C library's `getenv` that once only.
 
+**The examples beside it (4.6, 1).** While a task has no saved prompt of its kind, its SAVED
+PROMPTS area lists five examples instead of "None of this kind yet" (`task_examples.rs`: one
+table, `of(task)`, the only place their words are). Each is one line at `EXAMPLE_ROW` (16 px,
+so five fit `PROMPTS_H`), quiet, with "an example" at its right; a click (`Hit::Example(k)`)
+fills the instruction box as a saved prompt does, takes back a parts refusal the same way, and
+runs nothing. Choosing one saves nothing: not to `ai-prompts.md`, not to the history. Run, its
+text goes into the history as any instruction does. The first saved prompt of the kind makes
+them go (the list is `s.prompts`, empty or not), and a stale click on one then fills nothing; the
+window reads `ai-prompts.md` (`ai_load_prompts`, again only when it changed) when it opens and on
+a switch of task, so a window opened before the AI menu ever read the file shows its prompts, not
+the examples. In the stacked window (`source_rows`, 64 px) three fit and the wheel scrolls the
+rest, through `prompt_scroll`; a row, an example's or a saved prompt's, takes a click only where
+it is inside the list (`task_draw::within`), and a row lit under a still pointer goes dark on a
+scroll or a switch (`drop_list_hover`). The destination menu's ground is a `Hit::Popover`, so its
+disabled line passes no click to an example under it. A plan applied after an example was clicked
+records the instruction it was made with: File them keeps it in `plan_instruction` when the plan
+is asked or made, Write them up in its run's `plan_instruction` when the arrange answers or the
+plan is made here ("Arrange again…"'s own still first). English only, like the rest of the
+window.
+Tests `app/task_examples_tests.rs`; shots `task-examples`, `task-examples-hover`,
+`task-examples-filled`, `task-examples-520`. `prompts_empty` stays for a task that has none.
+
+**A report's link to the next task (4.5, 1).** The report of Write them up (the results panel
+after `notes_write`) carries `Outcome::next`, the first note the run wrote that read back and
+was linked (`next_note`; none when the links failed or the run stopped before them), and draws
+"File its parts from this note…" (`Hit::ResultsNext`) beside "Undo this run", at its left; when
+the title would be left under `TITLE_MIN` and its `TITLE_GAP` the button is not drawn. A click
+calls `task_open_parts_from`. A window parked by "Show what is sent" comes back as it was, the
+note not put in, as the Notes pane's route does. The report may be old, so the note is checked
+first (`parts_from_check`): a file that reads and that the library as it is now lists, wherever
+its group keeps it (a home outside the library's folder is fine); deleted, moved, a folder in its
+place, unreadable or no longer listed, a toast says which and no window opens. Then
+the window opens on File its parts with that note put in and chosen as its source, the same
+`parts.origin` route a note's own menu takes, so the group's other notes are offered as peers.
+It is a link and not a mode: the notes are accepted and written first, and File its parts then
+proves and reviews its own lines (`docs/ai-tasks-next-plan.md` 4.5, 1). Nothing is sent by the
+click. With several notes written the link takes the first that read back and was linked; the
+note opened after the run, if the after-run setting opens one, is the first written, which is
+the same note unless that one failed its read-back. No other report has a next task. English only. Tests in `app/notes_write_tests.rs`; shots
+`task-notes-report` and `task-notes-report-760`.
+
 
 ## The AI bar (an `InfoBar`, 2026-12-11)
 
@@ -4721,8 +4813,9 @@ height the window reserves), its one action sits on the title row beside the clo
 (`inline_actions`), and `Bar::severity` picks the glyph and colours: Info (AI off, text too long,
 a rewrite that changed nothing), Warning (a busy service, an empty answer), Error (a failed run).
 Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
-it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
-toolkit puts the action on a second row, which the strip clips.
+it takes no keyboard focus; its action is also reachable from the commands. Under
+`view::AI_NARROW_W` (440 px) the toolkit puts the action on a second row, and the strip grows to
+fit it (`view::ai_bar_h(w)`: the two-row card, 80 px, and its inset).
 
 ## Tooltips with a shortcut (2026-12-11)
 
@@ -4785,3 +4878,344 @@ below (`AI_CARD_NARROW_H`, 80 px) and its inset; the title keeps the whole row. 
 height is a function of the window's width alone, so layout needs no painter. A toolkit with an
 `inline_actions` that could shrink the title below 160 px would let the strip stay one row:
 roadmap row wanted there.
+
+## 102. Menus: frosted, joined to the bar, heading and danger rows, the menu key (2026-12-11)
+
+`bins/mdedit/src/ui.rs` (`frosted`, `popup_look`, `Popup::under_changed`, `Popup::glass_over`,
+`Popup::tab`), `motion.rs` (`glass_reach`, `draw_popup`), `chrome.rs` (`bar_tab`,
+`draw_tab_face`), the frame in `app.rs` (`compose`); tests in `app/menu_glass_tests.rs` and
+`app/menu_join_tests.rs`. The toolkit's `menu::Glass` and `gfx::Blurred` (its
+`docs/features/menu-frosted.md`), from the pin `ce0a195` (D-314). D-320.
+
+**Frosted menus.** Every popup of the window but the word completion list is drawn with
+`look.glass = Some(Glass::DEFAULT)` (`popup_look`, from `Popup::new` and `Popup::cascade`, so a
+cascade's submenus take the root's look): the text menu (and the minimap's and the preview
+page's, which are the same kind), the tab menu, the notes pane's row and empty-space menus, the
+bar's menus (the main menu and its submenus, Recent, the Preview button's arrow, AI edit, the
+format bar's Markdown menu), the status strip's line-ending and encoding menus and the find box's
+menu. The completion list opens again on each letter typed and would take a blur each time; it
+stays opaque. Menus that cards draw themselves (the notes plan's, the task window's, Settings')
+are not popups and stay opaque. Under high contrast every menu is opaque: the system's setting
+(`platform::system_high_contrast`) is read each time the window gains the keyboard
+(`focus_gained`), never at launch, on a thread of its own (`ask_high_contrast`: on Linux the read
+asks the settings portal and may wait half a second), which wakes the window with the answer
+(`Wake::HighContrast`); it is held for the window's thread (`ui::set_high_contrast`), the last
+value standing until the answer comes, and a menu opened after it follows it. A menu open when
+the answer changes it closes. mdedit has no composition layers, so the toolkit's rule for a
+menu over a layer's slot does not arise; the frosted window backdrop (section 67) marks its
+chrome with alpha 254, which the blur reads as opaque. The text on the glass keeps its contrast
+by the toolkit's fit (4.5:1 for labels, 3:1 for icons and marks); the AI menu's Modify buttons
+have a fill of their own.
+
+**When a menu takes a new copy.** A frosted menu blurs what is under it once, when it opens, and
+lays that copy down on every later frame. `compose` tells it when what is under it was drawn anew
+(`Popup::under_changed`) before the overlays are drawn: when a region whose content changed
+(typing, a scroll, colours arriving, an AI result, the caret moved, which draws the caret's
+lines or the whole text) overlaps the menus' bounds grown by three blur radii and the copy's
+margin (`glass_reach`), on a whole-window frame (a resize, a new scale or theme), and when a
+dialog or Settings under it changed. That frame draws the overlays, and so every region under
+them, before the menu takes its copy. A frame that only lights another row, or scrolls the menu,
+lays the old copy down. The overlays' signature holds the popup's own number (`Popup::serial`),
+its cues and its menus' rectangles, so a menu put in the place of one of the same kind and rows
+(a right-click in the selection after Shift+F10) is drawn, and the old one's place with it (the
+frame draws every region under the old bounds and the new). The caret's lines, when the caret
+alone moved, are drawn again on their rows (`row_of_line`), which in a comparison lie below the
+gaps. The entrance draws the menu a few px above its place, within the copy's margin, so the
+copy taken then serves the whole entrance; the frame it arrives on takes it again at its place,
+so a menu at rest has the same pixels whether it faded in or not (the motion tests compare
+them). A submenu is drawn after its parent and blurs it where they meet; the cascade
+would watch that itself, but `draw_popup` draws the two menus one by one, so before the
+submenu is drawn `Popup::glass_over` hashes the root's pixels where the submenu's blur reads them,
+with the root's count of copies, and the submenu takes a new copy when that changed (another row
+lit beside it). On a frosted menu the toolkit marks the row the pointer or the keys light with two
+strokes while its fill is too faint to tell from the glass, which includes the first frames of a
+row's hover fade (`motion_tests::a_menu_row_fades_its_fill_in_and_then_rests` therefore runs on
+an opaque menu, and `a_frosted_menus_row_fades_in_and_rests` checks the frosted fade).
+
+**The bar's menus hang from their buttons.** mdedit has no menu bar of titles (`MenuStrip`); its
+bar's buttons open its menus: "⋯" the main menu, Recent, AI edit, and the Preview button's arrow.
+Each of these menus is joined to the button it hangs from, as the toolkit's joined strip joins a
+title (`menu::join_under`, `join_over`, through `Menu::draw_join_under` and `draw_join_over` so a
+frosted menu fills the tab from its own copy). `open_popup` places such a menu by the button
+(`Menu::around`, flush under it: the 4 px gap is gone; `hang_from_bar`), and each frame's layout
+sets `Popup::tab` (`chrome::bar_tab`: the button's rectangle from the last bar drawn, its glyph,
+its label when the bar shows labels, the Preview button and its arrow as one tab) when the placed
+menu joins it (`menu::joins`); a menu that does not is drawn apart as before: Recent opened in
+the main menu's place, and a menu taller than the room under its button, which is pushed up over
+the bar to fit. The main menu is such a menu in a window under about 830 px tall (1280 x 800 among
+them); the toolkit's way to cut a menu to the room below its control and scroll it
+(`Around::Clear`, which its drop-downs use) is not public. `draw_bar` draws no fill under a joined button;
+`motion::draw_menu` draws the tab's shadow, the menu, the tab over the menu's top line, then the
+button's icon and label on it in the menu's text colour (`draw_tab_face`). The tab and the menu's
+shadow round it are in the popup's bounds (`Popup::tab_bounds`), so the bar under it is drawn again
+when the menu changes or closes. A joined menu fades in place with its tab, without the 6 px drop,
+as the toolkit's `menu_join` asks of a joined menu that fades. Its submenus stand apart, as the
+toolkit's do.
+
+**The heading row.** "The Preview button opens" over the Preview menu's modes is the toolkit's
+heading row (`Item::heading`, the menu made by `Menu::new_marked`; it was a greyed ordinary row):
+smaller, semibold, muted, never lit or chosen, and the arrows pass it by.
+
+**Danger rows.** The rows that destroy and ask first are the toolkit's danger rows
+(`Item::danger`), their label and icon in the error ink: "Delete saved macros…" (`macro_menu`), a
+library group's "Delete this library file…" and a section's "Remove this section…"
+(`library_marked`). A note's "Remove from the library" only takes its link out and stays plain.
+The main menu's submenus are made from `MarkedNode`s (`make_popup`, `Popup::cascade_marked`), so
+the Macro menu beside it keeps its danger row; a submenu listed again (`with_popup_transition`)
+keeps its rows' kinds by their place.
+
+**The Menu key and Shift+F10** (`keys::opens_menu`: the toolkit's `keys::opens_context_menu`, the
+Menu key, or Shift+F10 with no Ctrl and no Alt; `key_of` names the Menu key by the toolkit's
+`is_menu_key`). Where no box, pane, list or the preview page took the key (`key_menu`, in
+`key_pressed` before the shortcuts): with the text holding the keyboard, the text's menu opens
+under the caret's line (at the text's corner when the caret is out of sight), with its access-key
+underlines; otherwise (no text read yet in the tab, visual editing with no block open) the active
+tab's menu opens under its tab. The window gives the tab strip no keyboard place of its own, so the
+tab's menu by key is that fallback. The notes pane's own route (Shift+F10 or the Menu key on its
+row) is unchanged. Under the caret means at its x on its row: on a wrapped line, from the start of
+the row the caret is on (`View::point_of`). In visual editing the open block's box may lie above
+or below the page; the menu opens under the caret only when the caret is on the part of the box
+the page shows, and at that part's corner (or the page's) otherwise. The tab is placed from the
+title row's layout (`chrome::tab_rect`, which `draw_title` lays its tabs out by), so a tab opened
+since the last frame gets its menu too. While the left button holds a press (a button, a tab, a
+selection being dragged: `ui.pressed` or `ui.drag`), the keys open nothing: the release still acts
+on what was pressed. Neither key is recorded in a macro, and playback passes over one an older
+macro holds: the menu would stop the run.
+
+**When a menu closes by itself.** A menu acts on what it was opened for. The text's menus, the
+completion list, AI edit and the status strip's menus are tied to the active document, a tab's
+menu to its tab's document (`show_popup`, `Popup::doc`); after every window event and wake, and
+before a key reaches a menu, one whose document is no longer that one closes
+(`popup_keeps_its_doc`): a press held on a tab's close button and let go there, a file dropped or
+handed over. Every menu closes when the window loses the focus and when its size changes (D-325):
+a system menu does both, and a menu hangs from what a new size moves (a bar button, a tab, a
+status field, the caret).
+
+**The caret is held while a menu is open.** While any popup is open the caret shows and does not
+blink: `compose_frame` sets it on and drops its deadline, and `timers` sets none while a popup is
+open, so no blink frame draws the text under a menu again (a frosted menu would blur it again:
+8.4 ms a blink at scale 1.5). When the menu closes, `timers` gives the caret a new deadline and it
+blinks again.
+
+**Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
+menu, a frame at the caret's blink time (the caret held: nothing drawn again) and a frame that
+lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-320.
+
+## 103. The library's sorts, the age beside a note, and the manual order (2026-12-11)
+
+The work plan's phase 3, items 2 to 4, on the toolkit's model (#363, pin D-323; its
+`docs/features/library-sort-ages-manual.md`). `library_pane.rs`, `docs.rs`, `app/library.rs`,
+`app/library_drag.rs`, `app/library_write.rs`, `palette.rs`; decisions D-327 to D-331.
+
+**What is held.** `Docs::library` is the library as shown: the read, without the files that only
+name a note, in the order the sort chooses (`library_pane::arrange`, which puts a library back in
+the order it is read in, groups by file and notes by line, before `order::arranged`). Beside it,
+`library_order` (`Order`: the sort and the groups' dragged order, from `library.ini`) with the
+stamp of that file when it was read (`library_order_stamp`), and `library_times` (`Times`: each
+listed note's change, creation and last-open time). The re-read's job is `read_library(dir)`: the
+order, the library and `Times::read` (`LibraryRead`). A read on the event loop (`library_load`, the
+first list, which is on the launch path when the pane comes back; `library_changed` after a write)
+is `read_library_now`, the order and the library only, and `library_times_start` then reads the
+times on a thread of their own (`library_times_job`, woken by `Wake::Library`, taken in
+`library_read_take`; `Docs::hold_library_times` keeps them only for the folder they are of, and
+under a time sort the rows follow on the next pass). So the one look per note is never paid on
+the event loop: taken there it cost the first frame 42 ms with 312 notes. `hold_library_read`
+takes what a read has, keeping the times held when it has none; `hold_library` alone (the
+demonstrations, a test) keeps the sort and times held.
+`rearrange_library` arranges again after the sort or the times change. Everything that writes
+the library goes by a group's file and a note's line, which no sort changes, so the writers did
+not change.
+
+**The sort.** `panes::draw_pane_head` draws a sort button (`Hit::LibrarySort`, `glyph::SORT`)
+left of the Notes head's plus; it opens `overlays::library_sort_menu` (`PopupKind::LibrarySort`)
+under itself, right-aligned: the five sorts by `Sort::ALL`, the one in use ticked, each with an
+access key. `Act::LibrarySort` is `App::library_set_sort`: the sort is set, `library.ini` written
+(`Order::write`, a temporary file and a rename) when the folder is there, its stamp kept, the
+library arranged and the rows made again. A write that fails says so and keeps the sort until the
+window closes. `library_tick` calls `library_order_check` after its cheap look: when
+`library.ini`'s stamp moved, the order is read again and, if it differs, the rows follow.
+
+**The age.** `row_side(row, times, now)`: a note's age (`Times::age`), a group's `home:` folder.
+`draw` takes one `SystemTime::now()` per frame and writes a note's age dimmed at its right, where
+it wrote the note's folder (the title is cut first; an age wider than half the room is left
+out). Two note rows of one title in one group (`twins`, made in `build`) show their folders, as
+before. A pane under `FOLDER_MIN_PANE` shows neither. The Files region's signature carries
+`shown_ages` (the ages of the rows in sight), so the pane is drawn again when an age moves, and
+only then. `Docs::save` and `save_as` call `library_note_saved`: a file the library lists (by
+`tree::listing`) has its times looked at again (`Times::refresh`), the library is arranged again
+and `library_rearranged` asks the next `library_tick` to make the rows again.
+
+**The search.** The "Notes library" list (`palette::library`) is made from the shown library, so
+it lists in the sort's order, and a search ranks over it. With a query the group headers go;
+`PaletteState::library_search` makes the entries again when the query becomes non-empty and
+back, and while searching each hint is the group's name before the section ("Personal ›
+Money").
+
+**Last opened.** `App::open` calls `library_opened`: for a file `tree::listing` finds, the open is
+noted in the times held (`Times::opened`; under the "Last opened" sort the library is arranged
+again) and written by `times::record_open` on a thread of its own (a read, a write and an fsync;
+a test build writes before going on). Nothing for a file the library does not list.
+
+**The manual sort's drags.** The drag is D-130's (section 80): `Drag::LibraryNote`, the hold by
+`RowId`, `library_drag_key` for Escape, `end_held` for a lost press. `library_drag_row` lets a
+group row start one in the manual sort. `LibraryPane::aim(x, y, area, manual)` sets either
+`drop` (into a heading) or `gap` (between rows, the row it goes above). In the manual sort it asks
+`dnd::place::in_rows` with the pane's geometry: for a held note every row takes "into" in its
+middle half (`drop_place`: a note row stands for its heading) and its quarters are gaps, kept
+only when `Place::moves` says the note moves and `tree::note_drop` gives a place; for a held
+group by halves, the gap being the row of the group `tree::group_drop` puts it above, none when it
+is the group itself or the next one. In the other sorts `aim` is `drop_row` as before. `build`
+drops a gap with the rows, and `let_go` clears it. The release aims once more at the pointer:
+a gap goes to `library_gap_drop`: a note to `library_move_before` (the same file:
+`move_note_before`; another: `add_note_before` written first, then `remove_note` in the old file,
+with `library_move`'s checks, which it now calls with `before: None`), a group to
+`library_move_group` (`Order::move_group` on the shown library, then `write`; a failed write reads
+the order back and says so). The gap is drawn as a 2 px accent line between the rows, indented to
+the row's depth (none for a group); the chip shows a group's bookmark for a held group.
+
+**Tests** (`app/library_order_tests.rs`): the menu lists every sort with the one in use ticked
+and closes on a second press; a sort orders the rows, writes `library.ini` and touches no group
+file, and Manual is the files' order again; Last changed puts the newest note and its group
+first; a `library.ini` written by another window is read at the next look; the list follows the
+sort and a search names each note's group, the entries made again as the query starts and ends;
+arranging from another sort gives the read order back; a note shows its age and a group its
+folder, a missing note nothing; the age is drawn; a save makes the age "now" and moves the note
+up "Last changed"; a re-read on the worker brings the times; an open of a listed note is written
+in `opened.ini` and sorts it first, an unlisted file writes nothing; a note dropped above another
+in its group and in another group is written there; a group dropped above another is kept in
+`library.ini`; a row's middle is still its heading in the manual sort; no gap and no group drag
+outside it; no gap where nothing would move; Escape and a lost press put a held note or group
+back; the gap is drawn; a group row starts a drag only in the manual sort. The older tests of the
+pane, the drag and the folder on a row pass unchanged, but the right-hand text test, now named
+for the age.
+
+**Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
+`library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,
+`library-search`, each also `-dark` (`--library-demo`, `app/library_order_demo.rs`): a small
+library written in a new folder of the temporary folder, each note's change time set back by a
+fixed amount, its `opened.ini` written, its notes made 20 ms apart for "Created". `--notes` opens
+the pane at start, for measuring with a library (`MDEDIT_SETTINGS` naming a scratch one).
+
+**Not built:** the sort and the drags by keyboard (the menu has access keys; "Move to…" moves a
+note); a reverse order; dragging a section; a timer that redraws an idle pane's ages.
+## 104. Edit each asks one file ahead (2026-12-11)
+
+Phase 5, item 2 of `docs/work-plan-2026-12.md`; `docs/ai-tasks-next-plan.md` 4.4; D-326, which
+replaces D-142 for Edit each. While the file in front is asked for or reviewed, the request for
+the file whose turn is next is already out, so its review opens without a wait. Always on; no
+setting. Nothing visible is new but the line Stop says.
+
+**State.** `TaskScreen::ahead` (`task_ui::Ahead`): the request as the window will show it
+(`Asking`), the file as it was read for it (`fresh`, a `FileEntry`), what it was asked with
+besides the file (`with`: the connection's JSON, the model, the effort and the instruction, from
+`task_rewrite_with`), and the engine's answer once it came (`Ok(text)` or `Err((kind,
+message))`). One `Option`: there is never more than one ahead. `ahead_off` is set when an ahead
+request came back rate-limited.
+
+**Asking ahead** (`task_ask_ahead`, called when the file in front is sent, in
+`task_rewrite_begin`, when its review opens, at the end of `task_rewrite_answer`, and when an
+ahead request still out becomes the window's). The file in front is `task_front`: the one asked
+for, or the one whose review is open or kept by Escape, when it is this window's. The next is
+the first file taking part, not done and read, other than it: the file `task_rewrite_next` will
+take when the one in front is done, so requests go out in the window's order. An ahead request
+already out for that file, asked with the same `with`, is kept; any other is cancelled first
+(`task_drop_ahead`). The next file is read again from disk (`task_probe`, as the file in front
+is, audit 4 B12) into a copy of its row; its row is left as it is until its turn. A file that
+cannot be sent (too long, gone, not text) is not asked for here, and a request that cannot be
+sent is not said here: its turn says why, as before. The request is `task_rewrite_send`, the same
+request the file in front gets; its bytes and its count go into the run's `Sent` as it leaves.
+Nothing is asked ahead with the AI off, for another task, or after `ahead_off`.
+
+**Its answer** (`app/ai_events.rs`). A delta, a done or an error whose id is the ahead request's
+(`task_ahead_of`, in the window open or parked) is held on it: `task_ahead_delta`,
+`task_ahead_answered`. Nothing is drawn and nothing is written. The engine ending marks an ahead
+request still out with the engine's words (`task_ahead_ended`). A `cancelled` the window did not
+ask for drops it, so its turn asks again.
+
+**Its turn** (`task_ahead_take`, from `task_rewrite_next`). When the file whose turn it is was
+asked ahead: asked with another `with` (the instruction edited, another connection), the request
+is cancelled and the file asked for anew; rate-limited, it is not shown, the file is asked for
+anew and `ahead_off` makes the window one file at a time from then on, as it was before D-326
+(the engine still says a 429 as `rate` with its wait and retries nothing). Otherwise the row
+takes what was read for the request (`take_fresh`), the request becomes the window's `asking`,
+and: an answer opens its review at once (`task_rewrite_answer`); an error is said now
+(`task_failed`), not when it came; a request still out is waited for, the window saying "Asking
+… · name…" as for any request, and the next file is asked ahead of it.
+
+**A file changed after its request ahead.** Its review is of the text that was sent: the row took
+it at its turn, so `task_rewrite_answer`'s check (`task_file_changed`) compares the disk with
+those bytes and the byte-order mark. A file changed since is refused at its review with
+`BLOCKED_CHANGED`, as any file changed under a review; Apply writes nothing, and Run again asks
+for it as it is now. Refusing costs nothing until the owner asks; asking again by itself would
+spend a request on every edit made during a review.
+
+**Stopping.** Stop (`task_cancel_request`) cancels the request in front and the one ahead through
+the engine (`Ai::cancel_task`: the request leaves `pending` and the engine is sent `cancel`), and
+says "Stopped. <name> was asked for ahead: nothing was written to it." Closing the window
+(`task_close`), a switch of task, the run's end (`task_rewrite_finish`), and Settings closed with
+the AI off or another connection, model or effort (`task_ahead_still`) cancel it the same way. An
+answer that still comes is in no `pending` and on no window: it is read by nothing. The run's
+record holds the originals of the files written and nothing of the file asked ahead; its `Sent`
+counts the request, which was sent. Back from a review keeps the request ahead: the run is only
+paused, and the next press of the button finds it. **Cost:** a run stopped, closed or switched
+has spent at most one request more than before, for a file it never shows.
+
+**The engine** needed no change: `mdedit-ai` runs every request on a thread of its own and
+cancels each by its id. `two_runs_are_out_at_once_and_each_is_cancelled_alone` (engine tests)
+holds a first run at a stub server, gets the second's answer and cancels the first alone.
+
+**Budgets.** Nothing on the launch path: the code runs only in an Edit each run. No CPU at idle:
+the answer wakes the event loop (`Wake::Ai`), as every engine event does; nothing polls.
+
+**Tests** (`app/task_ahead_tests.rs`, with the AI tests' engine, which answers AHEADSLOW a second
+late, never answers AHEADHANG and rate-limits AHEADRATE): the next file asked for while one is
+reviewed and opened without a wait; never more than one ahead, Run again included; an answer
+that comes back first waits for the file before it; Stop cancels the ahead request and its answer
+is never read; closing the window cancels it and the record holds only what was written; the AI
+off or another connection in Settings cancels it; a file changed after its request ahead is
+refused at its review; a file edited before its request ahead is reviewed as it was sent; an
+error on the ahead request is said at its turn, not before; a rate-limited one is asked again at
+its turn, one file at a time from then on. `the_second_file_waits_for_the_first_files_review`
+(task tests) now expects the second file asked ahead.
+
+## 105. File them marks files with the same bytes (2026-12-11, phase 5)
+
+**The digest.** When a file is added, the probe hashes its whole bytes with SHA-256
+(`task_ui::whole_digest`; `sha2`, already in the lock through `mdedit-ai`: no new package) and
+keeps it on the entry (`FileEntry.digest`). It is made where the bytes were read anyway, on
+whatever thread that probing runs on — a folder's read and the probes of an answered question
+on the window's job thread, the single file added by name on the interface thread, as that add
+has always been read there (D-332). Nothing is hashed per frame, and nothing over `ADD_MAX`
+(8 MB): a larger file is never read at all, so never hashed. A file read again for its limits
+(`task_read_again`) has its digest read again.
+
+**The mark.** A row whose bytes are an earlier row's — the first of the set, in the order the
+rows stand (`TaskScreen::same_as_of`) — says "the same as <that name>" greyed at the foot of its
+line, after the line's own words (`task_draw::with_same`); on a text file before the plan the
+mark takes the place of "read and sent", so it keeps its room in a narrow window, where a
+longer line would cut it off first. The first of a set says nothing. Only the files added
+together are compared: the library's own files are not read for this, and a note the library
+lists takes part only once it is in the window. A picture, another kind of file, one too large
+and one that cannot be read is never hashed and never marked — the window never reads their
+bytes (D-204). Two empty files are marked: their bytes are the same, none. The mark shows on
+File them's rows only, with the AI on or off; nothing is sent for it, and the request's own
+digest (`digest_of`) is not changed by it. The words are English, as the window's are
+(`EditLabels::ENGLISH`).
+
+**Tests** (`app/task_tests.rs`): a pair marked with the first unmarked; three naming the first;
+a different pair unmarked, both digests made; a removal updates the marks (the mark names the
+new first of the set, and dies with the last twin); a file that cannot be read unmarked, a twin
+beside it marked; an empty pair marked; a picture pair never marked, the text twins beside them
+marked; and the drawn row — its whole pixels differ from the same pair of different bytes (same
+names, same sizes) only by the mark, and the first row of each pair draws the same. Each was
+watched failing with the digest piece undone; the drawn-row one with the drawing undone too.
+
+**Shots**: `task-files-same` (1280 px) and `task-files-same-520`, both themes, from
+`--task-demo files-same` and `fixtures/task-demo-same/` (a byte-identical copy of `pasta.md`
+beside the usual five; at the narrow width the demo scrolls the pair to the top of the list, so
+the mark is on screen).
+
+**Budgets.** Nothing on the launch path: `task_ui`, `task_draw` and `app/task.rs` run when the
+task window opens, draws or takes files. The digest is off the draw path — it is made once, at
+add time; the mark is a scan of the digests the visible rows stand over, microseconds even at
+the 2,000-file cap, and no file is read while drawing.
