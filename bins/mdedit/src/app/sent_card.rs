@@ -123,7 +123,7 @@ impl App {
                         "Copied."
                     });
                 } else {
-                    self.docs.set_toast("The clipboard could not be written.");
+                    self.docs.fail_toast("The clipboard could not be written.");
                 }
             }
             KeyName::Char('a') | KeyName::Char('A') if mods.ctrl && !mods.alt => {

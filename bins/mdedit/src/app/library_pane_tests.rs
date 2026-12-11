@@ -588,19 +588,19 @@ fn the_notes_button_and_the_head_switches_say_what_they_are_with_their_keys() {
     assert!(notes.contains('3'), "{notes}");
     assert_eq!(
         tip(Hit::Bar(BarItem::Library)),
-        format!("Notes library ({notes})")
+        format!("Notes library{}{notes}", crate::chrome::TIP_KEY)
     );
     assert_eq!(
         tip(Hit::PaneFace(PaneFace::Files)),
-        format!("Files pane ({files})")
+        format!("Files pane{}{files}", crate::chrome::TIP_KEY)
     );
     assert_eq!(
         tip(Hit::PaneFace(PaneFace::Functions)),
-        format!("Function list ({functions})")
+        format!("Function list{}{functions}", crate::chrome::TIP_KEY)
     );
     assert_eq!(
         tip(Hit::PaneFace(PaneFace::Notes)),
-        format!("Notes library ({notes})")
+        format!("Notes library{}{notes}", crate::chrome::TIP_KEY)
     );
     assert!(tip(Hit::LibraryAdd).starts_with("Add to the notes library"));
 }

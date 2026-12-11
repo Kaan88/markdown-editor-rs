@@ -289,7 +289,7 @@ pub struct Args {
     pub update_bar: Option<String>,
     /// Open the command palette with this text in its box, for a shot.
     pub palette: Option<String>,
-    /// `--ai-demo instruction|review|preview|stale|closed|result-kept|working|bar|settings|review-hunks|review-partial|review-nothing|review-long|review-preview-partial|review-closed`: an AI panel or state
+    /// `--ai-demo instruction|review|preview|stale|closed|result-kept|working|bar|bar-error|bar-info|bar-info-plain|bar-empty|settings|review-hunks|review-partial|review-nothing|review-long|review-preview-partial|review-closed`: an AI panel or state
     /// for a shot, with a made-up result and no engine.
     pub ai_demo: Option<String>,
     /// `--plan-demo split|split-gaps|split-rest|split-warn|split-again|split-rename|split-many|split-small|folder|folder-sections|folder-taken|folder-small|folder-over|folder-scheme|folder-scheme-rename|folder-ai|folder-ai-sorting|folder-ai-asking|folder-ai-off|folder-ai-failed|folder-unsorted`:

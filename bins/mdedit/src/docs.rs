@@ -1590,6 +1590,9 @@ pub struct Docs {
     /// (`confirm_toast`) or takes the place of the toasts showing (`set_toast`); its serial
     /// names it, a new one for every message (`toast_serial`).
     toast: Option<(String, Instant, bool, u64)>,
+    /// The glyph the toast shows before its text: a tick (`confirm_toast`), a warning
+    /// (`fail_toast`), or none.
+    toast_glyph: Option<&'static str>,
     toast_serial: u64,
     /// The set of open files changed: the watcher needs the new list.
     pub watch_changed: bool,
@@ -1680,6 +1683,7 @@ impl Docs {
             load_done: Default::default(),
             find_done: Default::default(),
             toast: None,
+            toast_glyph: None,
             toast_serial: 0,
             updates: crate::updater::Updates::default(),
             crash: None,
@@ -3608,7 +3612,12 @@ impl Docs {
     /// A status message: it takes the place of the toasts showing (a step, a readout, a
     /// refusal, a progress and its result), so a message said again changes in place.
     pub fn set_toast(&mut self, text: &str) {
-        self.put_toast(text, false);
+        self.put_toast(text, false, None);
+    }
+
+    /// A status message that says something did not work: as `set_toast`, with a warning glyph.
+    pub fn fail_toast(&mut self, text: &str) {
+        self.put_toast(text, false, Some(crate::chrome::glyph::WARN));
     }
 
     /// A one-shot confirmation of an event of its own ("File path copied", "Image saved as
@@ -3616,10 +3625,11 @@ impl Docs {
     /// again it never stands twice: it keeps its own toast while it is the newest, and moves to
     /// the bottom when one above it is the toast it repeats.
     pub fn confirm_toast(&mut self, text: &str) {
-        self.put_toast(text, true);
+        self.put_toast(text, true, Some(crate::chrome::glyph::CHECK));
     }
 
-    fn put_toast(&mut self, text: &str, stack: bool) {
+    fn put_toast(&mut self, text: &str, stack: bool, glyph: Option<&'static str>) {
+        self.toast_glyph = glyph;
         self.toast_serial = self.toast_serial.wrapping_add(1);
         self.toast = Some((
             text.to_string(),
@@ -3638,6 +3648,7 @@ impl Docs {
                 text,
                 until: *until,
                 stack: *stack,
+                glyph: self.toast_glyph,
             })
     }
 

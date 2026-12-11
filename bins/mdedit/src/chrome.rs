@@ -2,10 +2,12 @@
 //! time their region is dirty, recording what the pointer can hit. Adapted from the viewer's
 //! `bins/mdv-app/src/chrome.rs`; the bar has the editor's buttons.
 
+use crate::ai::BarAction;
 use crate::commands::{CommandId, hint, strings};
 use crate::docs::Docs;
 use crate::session::ThemeChoice;
 use crate::ui::{BarField, BarItem, Drag, FindOpt, Hit, PaneFace, PopupKind, Ui};
+use crate::view;
 use mdedit_core::prefs::PreviewMode;
 use mdshared_ui::anim::Animator;
 use mdshared_ui::chrome::{
@@ -15,6 +17,7 @@ use mdshared_ui::chrome::{
 };
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 pub use mdshared_ui::glyph;
+use mdshared_ui::infobar::InfoBar;
 
 /// The AI mark: a four-pointed star with a small one above it, as AI features are commonly
 /// marked. Drawn as the shared icons are (`glyph`: strokes on a 16 by 16 grid), kept here until
@@ -250,6 +253,11 @@ pub fn theme_label(choice: ThemeChoice) -> &'static str {
     }
 }
 
+/// What a tooltip's text is cut at: the label before it, the command's shortcut after it, which
+/// the window draws as a key apart from the label (`Bubble::tip_shortcut`). A tooltip without
+/// a shortcut has no mark and is only the label.
+pub const TIP_KEY: char = '\t';
+
 /// The tooltip for a chrome hit, if it has one.
 pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
     let with = |text: &str, id: CommandId| {
@@ -257,7 +265,7 @@ pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
         if k.is_empty() {
             text.to_string()
         } else {
-            format!("{text} ({k})")
+            format!("{text}{TIP_KEY}{k}")
         }
     };
     Some(match hit {
@@ -947,55 +955,67 @@ fn banner_hit(c: &mut Ctx, bar: Rect, t: f32, hit: Hit, r: Rect) {
     }
 }
 
-/// The bar under the command bar that says why an AI rewrite did not happen, or that one ended
-/// without a change, with the one thing to do about it.
-pub fn draw_ai_bar(c: &mut Ctx, ai: &crate::ai::Bar, bar: Rect) {
-    use mdshared_ui::notice::{bar_button, bar_button_w};
+/// The id of the AI bar's one action in its `InfoBar`.
+const AI_ACTION: u32 = 1;
+
+/// The AI bar as the toolkit's `InfoBar`, `card_w` wide: its text is the one-line title, its
+/// action sits on the title row beside the close button, and its severity picks the glyph and the
+/// colours. The text is cut to the room it has, so the bar keeps the one line and the height
+/// [`view::AI_CARD_H`] that the layout reserves for it.
+pub(crate) fn ai_infobar(p: &mut Painter, ai: &crate::ai::Bar, card_w: f32) -> InfoBar {
+    use mdshared_ui::infobar::{CLOSE_SIZE, GAP, ICON, PAD};
+    let narrow = card_w + 2.0 * view::AI_CARD_INSET < view::AI_NARROW_W;
+    let mut room = card_w - 2.0 * PAD - ICON - GAP - (CLOSE_SIZE + 4.0);
+    let label = ai.action.map(BarAction::label);
+    if let Some(label) = label.filter(|_| !narrow) {
+        room -= mdshared_ui::notice::bar_button_w(p, label) + GAP;
+    }
+    // Under half a pixel of slack: the bar goes inline only when the title fits whole.
+    let title = p.elide(Face::Semibold, 13.0, &ai.text, (room - 0.5).max(0.0));
+    let mut bar = InfoBar::new(ai.severity, title, "")
+        .closable(true)
+        .inline_actions(!narrow);
+    if let Some(label) = label {
+        bar = bar.action(AI_ACTION, label);
+    }
+    bar
+}
+
+/// The strip under the command bar that says why an AI rewrite did not happen, or that one ended
+/// without a change, with the one thing to do about it: an `InfoBar` card in the strip.
+pub fn draw_ai_bar(c: &mut Ctx, ai: &crate::ai::Bar, strip: Rect) {
+    use mdshared_ui::infobar::{Hit as IbHit, Look, draw_infobar_with};
     let pal = *c.pal;
-    let bg = if ai.info { pal.bar } else { pal.warn_bg };
-    c.p.fill(bar, bg);
+    c.p.fill(strip, pal.bar);
     c.p.fill(
-        Rect::new(bar.x, bar.bottom() - c.p.px(), bar.w, c.p.px()),
+        Rect::new(strip.x, strip.bottom() - c.p.px(), strip.w, c.p.px()),
         pal.line,
     );
-    let close = Rect::new(bar.right() - 34.0, bar.cy() - 12.0, 24.0, 24.0);
-    if c.hover == Some(Hit::AiBarClose) {
-        c.p.rbox(close, 5.0, mix(bg, pal.text, 0.10));
-    }
-    c.p.icon(glyph::CLOSE, 10.0, close.cx(), close.cy(), pal.muted);
-    c.hit(Hit::AiBarClose, close);
-    let mut right = close.x - 10.0;
-    if let Some(action) = ai.action {
-        let label = action.label();
-        right -= bar_button_w(c.p, label);
-        let b = bar_button(
-            c.p,
-            &pal,
-            right,
-            bar.cy(),
-            label,
-            false,
-            c.hover == Some(Hit::AiBarGo),
-            c.pressed == Some(Hit::AiBarGo),
-        );
-        c.hit(Hit::AiBarGo, b);
-        right -= 12.0;
-    }
-    let (icon, tint) = if ai.info {
-        (glyph::INFO, pal.muted)
-    } else {
-        (glyph::WARN, pal.warn)
-    };
-    c.p.icon(icon, 13.0, bar.x + 22.0, bar.cy(), tint);
-    c.p.text(
-        Face::Ui,
-        12.5,
-        bar.x + 38.0,
-        bar.cy(),
-        &ai.text,
-        pal.text,
-        (right - (bar.x + 38.0)).max(0.0),
+    let card = Rect::new(
+        strip.x + view::AI_CARD_INSET,
+        strip.y + view::AI_CARD_INSET / 2.0,
+        (strip.w - 2.0 * view::AI_CARD_INSET).max(0.0),
+        strip.h - view::AI_CARD_INSET,
     );
+    let bar = ai_infobar(c.p, ai, card.w);
+    let ib = |h: Option<Hit>| match h {
+        Some(Hit::AiBarGo) => Some(IbHit::Action(AI_ACTION)),
+        Some(Hit::AiBarClose) => Some(IbHit::Close),
+        _ => None,
+    };
+    let look = Look {
+        hover: ib(c.hover),
+        pressed: ib(c.pressed),
+        ..Look::default()
+    };
+    draw_infobar_with(c.p, &pal, card, &bar, look);
+    let parts = bar.parts(c.p, card);
+    for &(_, r) in &parts.actions {
+        c.hit(Hit::AiBarGo, r);
+    }
+    if let Some(r) = parts.close {
+        c.hit(Hit::AiBarClose, r);
+    }
 }
 
 pub fn draw_bar(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, choice: ThemeChoice) {

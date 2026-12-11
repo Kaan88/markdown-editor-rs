@@ -4358,6 +4358,18 @@ each earlier toast is stepped to rest, and the last one by `--motion-ms`, or to 
 part way in), `toasts-stacked-*`, `toast-repeated-*` (the first said again, at the bottom),
 `toasts-short-*` (520 × 220, the third left out).
 
+**The toolkit's toast (2026-12-11).** The stack's items are the toolkit's `overlay::Toast`
+(`Stack<Toast>`, `ToastShown::toast`), placed by `Toast::place` and drawn by `RichToast::draw` /
+`draw_presence` in `compose`; the stack's rules above (replace, stack, wait for the lift, three
+at most, 2.5 s) are unchanged and stay the app's. A plain status (`set_toast`) is a toast of text
+alone, which the toolkit places and draws as `Bubble::toast` did, pixel for pixel. A confirmation
+(`confirm_toast`) has a tick before its text and a failure (`fail_toast`: "Could not ...",
+"... cannot be saved", the library's and the run's failures) a warning, and the card is wider by
+the glyph. The card is placed at rest and drawn `up` higher by `Painter::offset`, so the lift
+stays a whole number of device pixels. `toast_stack` itself is not used: it draws at once, and
+the window needs each toast's bounds and signature before the overlays are drawn. The crash-copy
+notice on the status strip is not a toast.
+
 ## 98. Motion: the Settings form and the tree's chevrons (M-D, 2026-11-26)
 
 `motion.rs` (`DISCLOSURE`, `SIDEBAR`, `SETTINGS`), `panes.rs` (`draw_files`), `app.rs` (`compose`,
@@ -4677,3 +4689,78 @@ may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still 
 and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
 call, so `TZ` is read through the C library's `getenv` that once only.
 
+
+## The AI bar (an `InfoBar`, 2026-12-11)
+
+`chrome.rs` (`draw_ai_bar`, `ai_infobar`), `ai.rs` (`Bar`), `view.rs` (`AI_BAR_H`). The bar under
+the command bar that says why an AI run did not happen or ended without a change is the toolkit's
+`infobar::InfoBar`, drawn as a card inset 8 px in a 56 px strip (`AI_BAR_H`; it was 34 px). Its text is the
+card's one-line title (cut with an ellipsis before the bar is built, so the layout stays at the
+height the window reserves), its one action sits on the title row beside the close button
+(`inline_actions`), and `Bar::severity` picks the glyph and colours: Info (AI off, text too long,
+a rewrite that changed nothing), Warning (a busy service, an empty answer), Error (a failed run).
+Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
+it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
+toolkit puts the action on a second row, which the strip clips.
+
+## Tooltips with a shortcut (2026-12-11)
+
+`chrome.rs` (`tooltip`, `TIP_KEY`), `format_bar.rs` (`tooltip`), `app.rs` (`compose`). A tooltip
+that has a command's shortcut is one string with the label and the key apart, cut at `TIP_KEY`
+(a tab, never in a label), because `tooltip::Over` carries one text. `compose` splits it and draws
+it with `Bubble::tip_shortcut`: the label in the text colour, the key greyed and right of it, as
+the menus draw their shortcuts, in the words and the platform spelling of `hint` ("Ctrl+O",
+"⌘O"). A tooltip with no shortcut stays a `Bubble::tip`; the wrapped task-segment tip is as it was.
+
+## Undo in the bar's boxes (2026-12-11)
+
+`ui.rs` (`undoable_field`), `app/input.rs` (`find_key`), `app/ai_events.rs`. The find, replace and
+go to boxes and the AI instruction box are `TextField`s with `set_undo(true)`: Ctrl+Z undoes the
+box's own text and Ctrl+Y or Ctrl+Shift+Z redoes it, by the toolkit's steps (a word, a paste, a run
+of Backspace). `find_key`, which routes the bar's keys by hand, takes the three chords; the
+instruction box takes them in `handle_key`. The document's undo is not reached while a box has
+the keyboard (`command` still refuses `Undo` then). A text put in by the app (a remembered query
+chosen with Up) forgets the box's history, as `set_text` does. The boxes' right-click menus
+have no Undo entry yet.
+
+## The API key is wiped from memory (2026-12-11)
+
+`ai.rs` (`wipe`, `Secret`, `Ai::wipe_key_draft`, `Ai::set_key_draft`), `app/modal.rs`. The key
+row of Settings is a toolkit secret row, which wipes its own copies (edits, replacement, rebuilt
+pages, drop). The app owns the rest: `Ai::key_draft` (the text each keystroke hands back), and the
+copy Save sends. `wipe` overwrites a string's whole allocation, spare room included, and leaves
+it empty; `key_draft` is wiped when Settings closes, when a draft replaces another, when the
+connection or provider changes, and when Save sends it; `Secret` is the copy Save makes, wiped
+when it goes out of scope. Not covered, as in the toolkit's note: the `serde_json::Value` of the
+`key_set` request, which the engine's writer thread owns once sent, the clipboard, IME and
+winit's own event text, and stack or swap. The toolkit's own `wipe_string` is crate private; the
+app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the optimizer with
+`black_box`), as no `unsafe` is added to the app.
+
+## The main window's scroll bars (`BarPointer`, 2026-12-11)
+
+`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `drag_to`, `left_release`, `end_held`),
+`app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_target`). The text of both panes (down
+and across), the files pane, the dialogs' list, the results list and the visual editing page use
+the toolkit's `scroll::BarPointer`. Each call builds the bars and a `Viewport` from the
+geometry (the text in rows down and px across, kept in `view.top` and `view.left`, written back
+with `view::scroll_to` and `clamp_left` after each outcome that scrolled). A press on a thumb
+holds it and moves nothing; the drag is worked out in `f64` from the bars as they are, also
+outside the bar. A press on the track pages once (a row less than the view in the text, a tenth
+less elsewhere and sideways, as before) and, held, pages again after 200 ms and then every 50 ms
+until the thumb reaches the pointer. The next page is a deadline of `timers`, so an idle window
+has none and no wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets
+`Drag::Thumb` as it always did, which the drawing and the other holders know it by; the panes
+that set `Drag::Thumb` themselves (the outline, the library, the minimap's neighbours) still drag
+by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
+task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
+yet moved.
+
+**The AI bar in a narrow window (2026-12-11).** The toolkit's `InfoBar` keeps the action on the
+title row only while the title has `MIN_INLINE_TEXT` (160 px) beside it; below that it puts the
+action on a second row, which the fixed 56 px strip clipped. Under `view::AI_NARROW_W` (440 px)
+the strip is now `view::ai_bar_h(w)`: the card as the toolkit lays it out with the action
+below (`AI_CARD_NARROW_H`, 80 px) and its inset; the title keeps the whole row. The strip's
+height is a function of the window's width alone, so layout needs no painter. A toolkit with an
+`inline_actions` that could shrink the title below 160 px would let the strip stay one row:
+roadmap row wanted there.

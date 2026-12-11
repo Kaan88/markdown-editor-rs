@@ -334,6 +334,14 @@ pub enum Hit {
     MinimapOther,
 }
 
+/// A one-line box of the bar that takes Ctrl+Z and Ctrl+Y itself: they undo its own text, not the
+/// document's.
+pub fn undoable_field() -> TextField {
+    let mut f = TextField::new();
+    f.set_undo(true);
+    f
+}
+
 impl Hit {
     /// The region whose look depends on this hit being hovered or pressed.
     pub fn region(self) -> Option<Region> {
@@ -1108,6 +1116,9 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
+    /// The toolkit's pointer for the main window's scroll bars, and the bar it holds.
+    pub bars: mdshared_ui::scroll::BarPointer,
+    pub bar_target: Option<Scroller>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// What the question dialog on screen is about.
@@ -1197,7 +1208,7 @@ impl Ui {
                 files_view: 0.0,
             },
             tree: new_tree(),
-            find: TextField::new(),
+            find: undoable_field(),
             find_focused: false,
             field: BarField::Find,
             match_case: false,
@@ -1207,9 +1218,9 @@ impl Ui {
             outline: Default::default(),
             library: Default::default(),
             runs: RunsDialog::default(),
-            replace: TextField::new(),
+            replace: undoable_field(),
             replace_open: false,
-            goto: TextField::new(),
+            goto: undoable_field(),
             find_recall: crate::recall::Recall::default(),
             replace_recall: crate::recall::Recall::default(),
             naming: false,
@@ -1224,6 +1235,8 @@ impl Ui {
             hover: None,
             pressed: None,
             drag: None,
+            bars: mdshared_ui::scroll::BarPointer::new(),
+            bar_target: None,
             popup: None,
             dialog: None,
             pending: None,
