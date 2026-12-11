@@ -990,6 +990,10 @@ pub struct TaskScreen {
     /// A request asked ahead came back rate-limited: this window asks one file at a time from
     /// then on, as it did before D-326.
     pub ahead_off: bool,
+    /// Edit each: how many files the window held when its button was last pressed. The run
+    /// takes only those, ahead and in front; a file added during the run waits for the next
+    /// press (review of #54, 1). Files are only ever added at the end.
+    pub run_len: Option<usize>,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1139,6 +1143,7 @@ impl TaskScreen {
             asking: None,
             ahead: None,
             ahead_off: false,
+            run_len: None,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,
@@ -1384,6 +1389,12 @@ impl TaskScreen {
                 .iter()
                 .any(|&i| self.files[i].measure == crate::notes_task::Measure::Waiting);
         crate::notes_task::blocked(pictures.len(), text_bytes, waiting)
+    }
+
+    /// Whether the file at `i` is one Edit each's run covers: it was in the window when the
+    /// button was pressed (review of #54, 1).
+    pub fn in_run(&self, i: usize) -> bool {
+        self.run_len.is_none_or(|n| i < n)
     }
 
     /// The files that take part, by their place in `files`.

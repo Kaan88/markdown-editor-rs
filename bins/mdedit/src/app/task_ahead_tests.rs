@@ -418,3 +418,38 @@ fn a_rate_limited_request_ahead_is_asked_again_at_its_turn_one_file_at_a_time() 
     assert_eq!(s.blocked.as_deref(), Some("Too many requests."));
     assert_eq!(a.task_sent.requests, 3);
 }
+
+// ---- the review of #54 ------------------------------------------------------------------------
+
+#[test]
+fn a_file_added_during_a_run_waits_for_the_next_run() {
+    // Review of #54, 1: a file dropped into the window while the run goes on is not sent ahead,
+    // nor at the run's end; the next press of the button sends it.
+    let (mut a, dir, paths) = edit_each("ahead-added", &[("a.md", PASTA)]);
+    let added = dir.join("b.md");
+    std::fs::write(&added, BREAD).expect("b");
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 1);
+    a.dropped(added.clone());
+    assert_eq!(a.task.as_ref().map(|s| s.files.len()), Some(2), "in the window");
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    pump(&mut a, 100);
+    assert!(ahead(&a).is_none(), "not asked for ahead");
+    assert_eq!(a.task_sent.requests, 1, "only the run's own file");
+    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
+    assert!(a.ai.panel.is_none(), "no review of it");
+    let s = a.task.as_ref().expect("the window stays for it");
+    assert!(s.asking.is_none());
+    assert_eq!(a.task_sent.requests, 1, "nothing sent for it");
+    assert_eq!(
+        s.notice,
+        Some(super::task::added_wait(1, "b.md", &s.primary_label())),
+        "the window says why it stopped"
+    );
+    assert_eq!(std::fs::read_to_string(&added).expect("b"), BREAD);
+    // The next press sends it.
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2);
+    wait(&mut a, |a| reviewed(a) == Some(1));
+}

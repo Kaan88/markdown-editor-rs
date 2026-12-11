@@ -2057,7 +2057,14 @@ impl App {
             TaskKind::File => self.task_file_plan_now(),
             TaskKind::Split => self.task_split_start(),
             TaskKind::Rewrite if !on => self.ai_open_settings(),
-            TaskKind::Rewrite => self.task_rewrite_next(),
+            TaskKind::Rewrite => {
+                // The run covers the files in the window now; one added later waits for the
+                // next press (review of #54, 1).
+                if let Some(s) = self.task.as_mut() {
+                    s.run_len = Some(s.files.len());
+                }
+                self.task_rewrite_next();
+            }
             TaskKind::Parts => {}
         }
         self.task_history_after_run(task, &instruction);
@@ -2913,14 +2920,29 @@ impl App {
         self.redraw();
     }
 
-    /// "Edit each": the next file's request.
+    /// "Edit each": the next file's request. The run takes the files the window held when its
+    /// button was pressed; when those are done and files added since wait, the window stays and
+    /// says so, and the next press sends them (review of #54, 1).
     fn task_rewrite_next(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
-        let next = s
+        let part: Vec<usize> = s
             .taking_part()
             .into_iter()
-            .find(|&i| !s.files[i].done && s.files[i].text.is_some());
+            .filter(|&i| !s.files[i].done && s.files[i].text.is_some())
+            .collect();
+        let next = part.iter().copied().find(|&i| s.in_run(i));
         let Some(index) = next else {
+            if let Some(&first) = part.first() {
+                let notice = added_wait(part.len(), &s.files[first].name, &s.primary_label());
+                self.task_drop_ahead();
+                if let Some(s) = self.task.as_mut() {
+                    s.run_len = None;
+                    s.notice = Some(notice);
+                    s.tick += 1;
+                }
+                self.redraw();
+                return;
+            }
             self.task_rewrite_finish();
             return;
         };
@@ -3057,9 +3079,9 @@ impl App {
         let next = front
             .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off)
             .and_then(|front| {
-                s.taking_part()
-                    .into_iter()
-                    .find(|&i| i != front && !s.files[i].done && s.files[i].text.is_some())
+                s.taking_part().into_iter().find(|&i| {
+                    i != front && s.in_run(i) && !s.files[i].done && s.files[i].text.is_some()
+                })
             });
         if s.ahead
             .as_ref()
@@ -4213,9 +4235,8 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead" => {
-                TaskKind::Rewrite
-            }
+            "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead"
+            | "edit-added-wait" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -4369,6 +4390,18 @@ impl App {
             // Stop on Edit each with the next file asked for ahead (D-326): the window says that
             // file was not written. Shots `task-edit-stopped-ahead` and its 520 px form.
             s.notice = Some(stopped_ahead("bread.md"));
+        }
+        if name == "edit-added-wait" {
+            // Edit each's run is done with its files, and one dropped in during it waits for the
+            // next press (review of #54, 1). Shots `task-edit-added-wait` and its 520 px form.
+            let last = s.files.len().saturating_sub(1);
+            for f in s.files.iter_mut().take(last) {
+                f.done = true;
+                f.ticked = false;
+            }
+            let name = s.files.get(last).map(|f| f.name.clone()).unwrap_or_default();
+            let label = s.primary_label();
+            s.notice = Some(added_wait(1, &name, &label));
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -4780,6 +4813,20 @@ fn walk_stopped_note(folder: &Path, walked: &import::Every) -> Option<String> {
 /// What Stop says when Edit each had a file asked for ahead (D-326): its answer is never read.
 pub(super) fn stopped_ahead(name: &str) -> String {
     format!("Stopped. {name} was asked for ahead: nothing was written to it.")
+}
+
+/// What Edit each says when its run's files are done and `count` files added during the run
+/// wait, the first of them `first` (review of #54, 1): nothing was sent for them, and the
+/// button, `label`, sends them.
+pub(super) fn added_wait(count: usize, first: &str, label: &str) -> String {
+    if count == 1 {
+        format!("{first} was added during the run, so it was not sent. “{label}” sends it.")
+    } else {
+        format!(
+            "{count} files were added during the run, so they were not sent. “{label}” sends \
+             them."
+        )
+    }
 }
 
 /// A row takes what was read again for its file's rewrite request: its text and what is told

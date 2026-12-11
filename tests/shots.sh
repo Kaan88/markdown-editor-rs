@@ -505,6 +505,9 @@ for t in "" "-dark"; do
     # Stop on Edit each with the next file asked for ahead says it was not written (D-326).
     shot "task-edit-stopped-ahead$t" $th --size 1280x800 --task-demo edit-stopped-ahead
     shot "task-edit-stopped-ahead-520$t" $th --size 520x600 --task-demo edit-stopped-ahead
+    # Its run done, a file dropped in during it waits for the next press (review of #54, 1).
+    shot "task-edit-added-wait$t" $th --size 1280x800 --task-demo edit-added-wait
+    shot "task-edit-added-wait-520$t" $th --size 520x600 --task-demo edit-added-wait
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
         parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
