@@ -739,3 +739,21 @@ fn with_the_ai_turned_off_during_a_review_the_run_sends_nothing_more() {
     assert!(!s.ai_on, "it says the AI is off");
     assert!(!s.files[1].done, "the next file waits");
 }
+
+#[test]
+fn what_is_sent_shows_the_request_ahead_as_it_was_sent() {
+    // Review of #54, 14: the file was edited after it was added and before its request went
+    // ahead. "Show what is sent" shows that request as it went, not the text read when the file
+    // was added.
+    let (mut a, _dir, paths) = edit_each("ahead-shown", &[("a.md", PASTA), ("b.md", BREAD)]);
+    let edited = "# Bread\n\nKnead it first.\n";
+    std::fs::write(&paths[1], edited).expect("edit");
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_back();
+    let text = a.task_request_text().expect("the text");
+    assert!(text.contains("Knead it first."), "{text}");
+    assert!(!text.contains("Bake it."), "{text}");
+}

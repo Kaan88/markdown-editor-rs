@@ -3958,6 +3958,10 @@ impl App {
                 }
             }
             TaskKind::Rewrite => {
+                // A file asked for ahead, with what is chosen now, is shown as its request went:
+                // the file read when it was asked, not when it was added (review of #54, 14).
+                let with = self.task_rewrite_with();
+                let ahead = s.ahead.as_ref().filter(|a| a.with == with);
                 for (k, &i) in ids.iter().enumerate() {
                     let f = &s.files[i];
                     out.push_str(&format!(
@@ -3967,10 +3971,13 @@ impl App {
                         f.name,
                         core_ai::SYSTEM
                     ));
-                    out.push_str(&core_ai::prompt(
-                        &instruction,
-                        f.text.as_deref().unwrap_or(""),
-                    ));
+                    match ahead.filter(|a| a.asking.index == i) {
+                        Some(a) => out.push_str(&a.asking.prompt),
+                        None => out.push_str(&core_ai::prompt(
+                            &instruction,
+                            f.text.as_deref().unwrap_or(""),
+                        )),
+                    }
                     out.push('\n');
                 }
             }
