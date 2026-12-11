@@ -994,6 +994,10 @@ pub struct TaskScreen {
     /// takes only those, ahead and in front; a file added during the run waits for the next
     /// press (review of #54, 1). Files are only ever added at the end.
     pub run_len: Option<usize>,
+    /// The request in front was asked ahead and became the window's at its file's turn, before
+    /// its answer came: a rate limit on it falls back as one that came before its turn does
+    /// (review of #54, 8).
+    pub promoted: Option<u64>,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1144,6 +1148,7 @@ impl TaskScreen {
             ahead: None,
             ahead_off: false,
             run_len: None,
+            promoted: None,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,

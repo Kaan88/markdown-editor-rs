@@ -607,7 +607,11 @@ impl App {
                             .and_then(|t| t.asking.as_ref())
                             .is_some_and(|a| a.request == id)
                         {
-                            self.task_failed(&kind, &message);
+                            // One asked ahead keeps its fallback after its turn came (review
+                            // of #54, 8).
+                            if kind != "rate" || !self.task_rate_again(id) {
+                                self.task_failed(&kind, &message);
+                            }
                         } else {
                             // Asked ahead (D-326): said at its file's turn, not before.
                             self.task_ahead_answered(id, Err((kind, message)));

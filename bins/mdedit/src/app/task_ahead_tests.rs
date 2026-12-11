@@ -585,3 +585,43 @@ fn an_unchanged_answer_for_a_file_changed_since_it_was_sent_is_not_passed_over()
     };
     assert_eq!(rv.original, edited);
 }
+
+#[test]
+fn a_rate_limit_that_comes_after_its_turn_is_asked_again_one_file_at_a_time() {
+    // Review of #54, 8: the file's turn came while its request ahead was still out, and the
+    // rate limit came after. It is asked for again, and nothing more is asked ahead, as for a
+    // rate limit that came before its turn.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-late-rate",
+        &[
+            ("a.md", PASTA),
+            ("b.md", "# Bread\n\nAHEADLATERATE\n"),
+            ("c.md", SOUP),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    assert_eq!(ahead(&a), Some((1, false)), "still out");
+    a.task_review_apply();
+    let s = a.task.as_ref().expect("the window");
+    let b = s.asking.as_ref().map(|q| (q.index, q.request));
+    assert_eq!(b.map(|b| b.0), Some(1), "its turn waits for it");
+    assert_eq!(ahead(&a).map(|h| h.0), Some(2), "the third is asked ahead");
+    assert_eq!(a.task_sent.requests, 3);
+    // The rate limit comes.
+    wait(&mut a, |a| {
+        a.task
+            .as_ref()
+            .is_some_and(|s| s.asking.as_ref().map(|q| (q.index, q.request)) != b)
+    });
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(
+        s.asking.as_ref().map(|q| q.index),
+        Some(1),
+        "asked for again: {:?}",
+        s.blocked
+    );
+    assert!(s.ahead_off, "one file at a time from now on");
+    assert!(s.ahead.is_none(), "the third is no longer asked ahead");
+    assert_eq!(a.task_sent.requests, 4);
+}

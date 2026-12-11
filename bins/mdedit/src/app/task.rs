@@ -3147,6 +3147,7 @@ impl App {
             return false;
         };
         take_fresh(f, &ahead.fresh);
+        s.promoted = ahead.answer.is_none().then_some(ahead.asking.request);
         s.asking = Some(ahead.asking);
         s.blocked = None;
         s.tick += 1;
@@ -3158,6 +3159,32 @@ impl App {
             Some(Ok(text)) => self.task_rewrite_answer(&text),
             Some(Err((kind, message))) => self.task_failed(&kind, &message),
         }
+        true
+    }
+
+    /// Request `id`, the window's own, came back rate-limited. When it was asked ahead and
+    /// became the window's at its turn, the file is asked for again now and the window asks one
+    /// file at a time from then on, as for a rate limit that came before its turn; `true` then
+    /// (review of #54, 8). Any other is said as an error is.
+    pub(super) fn task_rate_again(&mut self, id: u64) -> bool {
+        let Some(s) = self.task.as_mut() else {
+            return false;
+        };
+        if s.promoted != Some(id) {
+            return false;
+        }
+        let Some(index) = s
+            .asking
+            .take_if(|q| q.request == id && q.task == TaskKind::Rewrite)
+            .map(|q| q.index)
+        else {
+            return false;
+        };
+        s.promoted = None;
+        s.ahead_off = true;
+        s.tick += 1;
+        self.task_drop_ahead();
+        self.task_rewrite_begin(index);
         true
     }
 
