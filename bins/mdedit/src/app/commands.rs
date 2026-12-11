@@ -88,9 +88,16 @@ impl App {
             // A read of the notes the pane no longer shows is not wanted.
             self.library_read_abandon();
         }
+        let shown = self.ui.panes.files && self.ui.library.on;
         self.ui.set_pane_face(face);
         if face == PaneFace::Notes {
+            let loaded = !self.docs.library_stamp.dir.as_os_str().is_empty();
             self.library_rows();
+            // Shown again: the notes' times read anew, the notes edited elsewhere meanwhile
+            // (review of #53, F13). A first read starts its own.
+            if loaded && !shown {
+                self.library_times_refresh();
+            }
         }
     }
 

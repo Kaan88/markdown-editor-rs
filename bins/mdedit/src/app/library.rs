@@ -105,6 +105,15 @@ impl App {
         self.docs
             .hold_library_read(crate::library_pane::read_library_now(&dir));
         self.library_times_start();
+        self.library_opens_resolve();
+    }
+
+    /// Files opened before the library was first read: written in its log of opens now, those
+    /// it lists (review of #53, F12).
+    fn library_opens_resolve(&mut self) {
+        for (file, when) in std::mem::take(&mut self.library_opens.unlisted) {
+            self.library_opened_at(&file, when);
+        }
     }
 
     /// Reads the notes' times of the library held on a thread of their own, after a read that
@@ -118,6 +127,7 @@ impl App {
         if library.groups.is_empty() {
             return;
         }
+        let since = self.docs.library_times_serial;
         let wake = self.docs.waker();
         let started = mdshared_app::job::Job::start(
             move || wake(Wake::Library),
@@ -125,16 +135,28 @@ impl App {
                 if cancel.cancelled() {
                     return None;
                 }
+                let stamp = crate::library_pane::opened_stamp(&library.dir);
                 let times = library::times::Times::read(&library);
-                (!cancel.cancelled()).then_some((library.dir, times))
+                (!cancel.cancelled()).then_some(TimesRead {
+                    dir: library.dir,
+                    times,
+                    since,
+                    stamp,
+                })
             },
         );
         match started {
             Ok(job) => self.library_times_job = Some(job),
             Err(_) => {
-                let times = library::times::Times::read(&self.docs.library);
                 let dir = self.docs.library.dir.clone();
-                self.library_times_accept(&dir, times);
+                let stamp = crate::library_pane::opened_stamp(&dir);
+                let times = library::times::Times::read(&self.docs.library);
+                self.library_times_accept(TimesRead {
+                    dir,
+                    times,
+                    since,
+                    stamp,
+                });
             }
         }
     }
@@ -149,15 +171,19 @@ impl App {
             return;
         }
         self.library_times_job = None;
-        if let Some(Some((dir, times))) = read {
-            self.library_times_accept(&dir, times);
+        if let Some(Some(read)) = read {
+            self.library_times_accept(read);
         }
     }
 
     /// The times arrived: the ages beside the notes are drawn from them, and under a sort by
     /// time the rows follow. Not while a note is held: the rows must not move under it.
-    fn library_times_accept(&mut self, dir: &Path, times: library::times::Times) {
-        if self.docs.hold_library_times(dir, times) && self.ui.library.on {
+    fn library_times_accept(&mut self, read: TimesRead) {
+        if self
+            .docs
+            .hold_library_times(&read.dir, read.times, read.since, read.stamp)
+            && self.ui.library.on
+        {
             self.docs.library_rearranged = true;
             self.redraw();
         }
@@ -169,6 +195,7 @@ impl App {
         let Some(dir) = self.library_dir() else {
             return;
         };
+        let since = self.docs.library_times_serial;
         let wake = self.docs.waker();
         let started = mdshared_app::job::Job::start(
             move || wake(Wake::Library),
@@ -180,7 +207,8 @@ impl App {
                 }
                 // The notes' times and the sort are read here too: a look at every note's file
                 // is as long as the read itself, and never paid on the event loop.
-                let read = crate::library_pane::read_library(&dir);
+                let mut read = crate::library_pane::read_library(&dir);
+                read.since = since;
                 (!cancel.cancelled()).then_some(read)
             },
         );
@@ -225,6 +253,14 @@ impl App {
         self.library_job = None;
         if let Some(Some(read)) = read {
             self.library_accept(read);
+        }
+        self.library_times_log_trim();
+    }
+
+    /// No read of the times under way: the changes kept for one are needed no more.
+    fn library_times_log_trim(&mut self) {
+        if self.library_job.is_none() && self.library_times_job.is_none() {
+            self.docs.library_times_log.clear();
         }
     }
 
@@ -569,9 +605,37 @@ impl App {
         }
         self.library_order_check();
         if self.library_job.is_some() || !self.docs.library_stamp.changed() {
+            self.library_opened_check();
             return;
         }
         self.library_start_read();
+    }
+
+    /// The library's `opened.ini` is looked at with its files: written by another window, or by
+    /// mdview, its times are read again (on their thread), so "Last opened" and the ages are not
+    /// left as they were (review of #53, F13). One look at one small file's stamp.
+    fn library_opened_check(&mut self) {
+        if self.library_times_job.is_some() || self.docs.library.groups.is_empty() {
+            return;
+        }
+        let stamp = crate::library_pane::opened_stamp(&self.docs.library.dir);
+        if stamp != self.docs.library_opened_stamp {
+            self.docs.library_opened_stamp = stamp;
+            self.library_times_start();
+        }
+    }
+
+    /// The notes may have changed in other programs, which nothing watches: their times are
+    /// read again, on their thread, when the pane is shown, a sort chosen, or the window comes
+    /// back to the front (review of #53, F13). Nothing before the library was first read.
+    pub(super) fn library_times_refresh(&mut self) {
+        if self.docs.library_stamp.dir.as_os_str().is_empty()
+            || !(self.ui.panes.files && self.ui.library.on)
+            || self.library_times_job.is_some()
+        {
+            return;
+        }
+        self.library_times_start();
     }
 
     /// The library's `library.ini` is looked at with its files: when it changed (another
@@ -634,6 +698,7 @@ impl App {
         }
         self.docs.rearrange_library();
         self.library_build();
+        self.library_times_refresh();
         self.redraw();
     }
 
@@ -644,34 +709,43 @@ impl App {
     }
 
     /// A tab opened `path`: when the library lists it, the open is written in the library's
-    /// `opened.ini` on a thread of its own (a read, a write and an fsync), and the times held
-    /// know it at once, for the "Last opened" sort. Nothing is written for a file the library
-    /// does not list.
+    /// `opened.ini` by the one thread that writes it, in order (review of #53, F11), and the
+    /// times held know it at once, for the "Last opened" sort. Nothing is written for a file the
+    /// library does not list. Before the library was first read the file waits for that read
+    /// (F12): nothing is read here, on the launch path.
     pub(super) fn library_opened(&mut self, path: &Path) {
+        let now = std::time::SystemTime::now();
+        if self.docs.library_stamp.dir.as_os_str().is_empty() {
+            if self.library_dir().is_some() {
+                self.library_opens.wait_for_library(path, now);
+            }
+            return;
+        }
+        self.library_opened_at(path, now);
+    }
+
+    /// The open of `path` at `when`, in a library that has been read.
+    fn library_opened_at(&mut self, path: &Path, when: std::time::SystemTime) {
         let Some(note) = crate::library_pane::listing(&self.docs.library, path)
             .map(|(_, entry)| entry.path.clone())
         else {
             return;
         };
         let dir = self.docs.library.dir.clone();
-        let now = std::time::SystemTime::now();
-        self.docs.library_times.opened(&note, now);
+        self.docs
+            .library_times_change(crate::docs::TimesChange::Opened(note.clone(), when));
         if self.docs.library_order.sort == library::order::Sort::Opened {
             self.docs.rearrange_library();
             self.docs.library_rearranged = true;
         }
-        let write = move || {
-            // A log that cannot be written loses this open and nothing else; nothing to say.
-            let _ = library::times::record_open(&dir, &note, now);
-        };
-        // A test writes it before going on, so what it reads next is what was written.
-        #[cfg(test)]
-        write();
-        // No thread could be made: the open goes unrecorded rather than stall the window.
-        #[cfg(not(test))]
-        let _ = std::thread::Builder::new()
-            .name("library-open".into())
-            .spawn(write);
+        self.library_opens.record(dir, note, when);
+    }
+
+    /// Writes the opens handed to the writer, and those still waiting for the library, before the
+    /// window closes (and in a test, before it reads the log).
+    pub(super) fn library_opens_drain(&mut self) {
+        let dir = self.library_dir();
+        self.library_opens.drain(dir);
     }
 
     /// The "Notes library" command: the list of notes, read again first.
@@ -823,6 +897,16 @@ impl App {
                 .open_library_files(&self.docs, &self.ui, &mut self.macros),
         }
     }
+}
+
+/// The notes' times read on a thread (`library_times_start`): the folder they are of, the times,
+/// the serial of the window's changes when the read began, and the stamp of the log of opens
+/// before it was read.
+pub(super) struct TimesRead {
+    dir: PathBuf,
+    times: library::times::Times,
+    since: u64,
+    stamp: mdshared_app::files::FileStamp,
 }
 
 /// The library file "Edit a library file" opens in a library that read as empty: `notes.md`,

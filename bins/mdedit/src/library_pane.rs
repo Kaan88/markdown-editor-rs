@@ -37,6 +37,11 @@ pub struct LibraryRead {
     pub order: Order,
     pub order_stamp: FileStamp,
     pub times: Option<Times>,
+    /// The stamp of the library's `opened.ini`, taken before the times were read.
+    pub opened_stamp: FileStamp,
+    /// The serial of the window's changes to the times when the read began
+    /// (`Docs::library_times_change`): those made since are put back over these times.
+    pub since: u64,
 }
 
 impl LibraryRead {
@@ -76,8 +81,14 @@ pub fn order_stamp(dir: &Path) -> FileStamp {
 /// thread: the times are a look at every note's file.
 pub fn read_library(dir: &Path) -> LibraryRead {
     let mut read = read_library_now(dir);
+    read.opened_stamp = opened_stamp(dir);
     read.times = Some(Times::read(&read.library));
     read
+}
+
+/// The stamp of the library folder's `opened.ini`, the log of opens.
+pub fn opened_stamp(dir: &Path) -> FileStamp {
+    mdshared_app::files::stamp(&dir.join(mdshared_app::library::times::OPENED_FILE))
 }
 
 /// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
@@ -91,6 +102,8 @@ pub fn read_library_now(dir: &Path) -> LibraryRead {
         order,
         order_stamp,
         times: None,
+        opened_stamp: FileStamp::Missing,
+        since: 0,
     }
 }
 

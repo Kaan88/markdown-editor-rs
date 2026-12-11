@@ -437,6 +437,130 @@ fn a_note_held_over_the_panes_foot_row_marks_nothing() {
     assert_eq!(super::library_write_tests::read(&l.personal), before);
 }
 
+// ---- F10: a read of the times from before an open or a save -----------------------------------
+
+#[test]
+fn an_open_made_while_the_times_were_read_is_not_lost_to_them() {
+    use std::time::Instant;
+    let (mut a, l) = Two::new("rv-f10");
+    a.act(Act::LibrarySort(Sort::Opened));
+    super::library_order_tests::settle(&mut a);
+    // A read of the library and its times on the worker (a group file saved elsewhere), done
+    // before Cherry is opened, its result taken after.
+    std::fs::write(
+        &l.work,
+        format!("{}\n", super::library_write_tests::read(&l.work)),
+    )
+    .unwrap();
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK);
+    read_done(&a);
+    a.library_row(row_of(&a, "Cherry"));
+    a.woken(Wake::Library);
+    let opened = |a: &App| {
+        a.docs
+            .library_times
+            .get(&l.note["cherry"])
+            .and_then(|t| t.opened)
+    };
+    assert!(opened(&a).is_some(), "the open is still known");
+    // And the times read on their own thread, the same way.
+    a.library_changed();
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    while a.library_times_job.as_ref().is_some_and(|j| j.running()) {
+        assert!(Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    a.library_row(row_of(&a, "Banana"));
+    a.woken(Wake::Library);
+    assert!(
+        a.docs
+            .library_times
+            .get(&l.note["banana"])
+            .and_then(|t| t.opened)
+            .is_some(),
+        "the open is still known"
+    );
+    a.library_tick(Instant::now());
+    assert_eq!(labels(&a)[..2], ["Personal", "Banana"], "{:?}", labels(&a));
+    a.library_opens_drain();
+}
+
+// ---- F11: two opens close together -----------------------------------------------------------
+
+#[test]
+fn opens_close_together_are_all_written_in_the_log() {
+    use mdshared_app::library::times::OPENED_FILE;
+    let (mut a, l) = Two::new("rv-f11");
+    for _ in 0..3 {
+        for name in ["Plan", "Banana", "apple", "Cherry", "Taxes"] {
+            a.library_row(row_of(&a, name));
+        }
+    }
+    a.library_opens_drain();
+    let log = super::library_write_tests::read(&l.lib.join(OPENED_FILE));
+    for name in ["plan", "banana", "apple", "cherry", "taxes"] {
+        assert!(log.contains(&format!("{name}.md")), "{name}: {log}");
+    }
+}
+
+// ---- F12: a note opened before the library was first read ------------------------------------
+
+#[test]
+fn a_listed_note_opened_before_the_library_is_read_is_written_when_it_is() {
+    use mdshared_app::library::times::OPENED_FILE;
+    let (a, l) = Two::new("rv-f12");
+    let log = l.lib.join(OPENED_FILE);
+    // Another window on the same settings, its pane hidden: nothing of the library read yet.
+    let mut b = super::files_tests::app();
+    b.session_path = a.session_path.clone();
+    assert!(b.docs.library.groups.is_empty());
+    b.open(&l.note["cherry"]);
+    let other = l.dir.join("other.md");
+    std::fs::write(&other, "x\n").unwrap();
+    b.open(&other);
+    assert!(b.docs.library.groups.is_empty(), "nothing read for it");
+    // The pane shown: the library read, and the open written.
+    b.command(crate::commands::CommandId::ToggleLibraryPane);
+    b.library_opens_drain();
+    let text = super::library_write_tests::read(&log);
+    assert!(text.contains("cherry.md"), "{text}");
+    assert!(!text.contains("other.md"), "only what it lists: {text}");
+    // A window that never reads the library writes it at its close.
+    std::fs::remove_file(&log).unwrap();
+    let mut c = super::files_tests::app();
+    c.session_path = a.session_path.clone();
+    c.open(&l.note["taxes"]);
+    c.library_opens_drain();
+    let text = super::library_write_tests::read(&log);
+    assert!(text.contains("taxes.md"), "{text}");
+}
+
+// ---- F13: the log written by another window, a note changed elsewhere -------------------------
+
+#[test]
+fn the_times_are_read_again_when_another_window_writes_the_log_and_when_the_window_comes_back() {
+    use std::time::{Instant, SystemTime};
+    let (mut a, l) = Two::new("rv-f13");
+    a.act(Act::LibrarySort(Sort::Opened));
+    super::library_order_tests::settle(&mut a);
+    assert_eq!(labels(&a)[0], "Work");
+    // mdview, or another window, opens Cherry.
+    mdshared_app::library::times::record_open(&l.lib, &l.note["cherry"], SystemTime::now())
+        .unwrap();
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK);
+    super::library_order_tests::settle(&mut a);
+    assert_eq!(labels(&a)[..2], ["Personal", "Cherry"], "{:?}", labels(&a));
+    // Plan changed in another program while the window was behind.
+    l.changed_ago("plan", 3 * 86_400);
+    a.on_window_event(winit::event::WindowEvent::Focused(true));
+    super::library_order_tests::settle(&mut a);
+    let row = &a.ui.library.rows[row_of(&a, "Plan")];
+    assert_eq!(
+        crate::library_pane::row_side(row, &a.docs.library_times, SystemTime::now()).as_deref(),
+        Some("3 d")
+    );
+}
+
 // ---- F20: a library.ini that is not UTF-8 text, read on the event loop ------------------------
 
 #[test]

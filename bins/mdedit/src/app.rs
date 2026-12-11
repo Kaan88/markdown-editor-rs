@@ -102,6 +102,7 @@ mod library_drag_tests;
 mod library_keys_tests;
 #[cfg(test)]
 mod library_leak_tests;
+mod library_opens;
 mod library_order_demo;
 #[cfg(test)]
 mod library_order_tests;
@@ -533,8 +534,9 @@ struct App {
     library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
     /// The notes' times read on a thread after a read on the event loop, which takes none
     /// (`library_times_start`): the folder they are of, and the times.
-    library_times_job:
-        Option<mdshared_app::job::Job<Option<(PathBuf, mdshared_app::library::times::Times)>>>,
+    library_times_job: Option<mdshared_app::job::Job<Option<library::TimesRead>>>,
+    /// The writer of the library's log of opens, and the opens waiting for its first read.
+    library_opens: library_opens::OpenLog,
     /// `--type-steps`: keystrokes left and typed, each one's time from keystroke to pixels (ms),
     /// and the part of it spent in the edit itself.
     type_steps: Option<u32>,
@@ -732,6 +734,7 @@ impl App {
             import_dir: None,
             library_job: None,
             library_times_job: None,
+            library_opens: Default::default(),
             settled: false,
             load_traced: false,
             colours_traced: false,
@@ -3978,6 +3981,10 @@ impl ApplicationHandler<Wake> for App {
                 self.save_size();
             }
             self.finish_session();
+            if first {
+                // The opens of the library's notes not written yet are written before the end.
+                self.library_opens_drain();
+            }
             self.trace.cpu("exit");
             event_loop.exit();
             if first {

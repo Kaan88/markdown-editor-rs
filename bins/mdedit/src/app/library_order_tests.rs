@@ -404,6 +404,8 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
         "nothing for an unlisted file"
     );
     a.library_row(row_of(&a, "Cherry"));
+    // The log is written by its own thread: what it was handed is written before it is read.
+    a.library_opens_drain();
     let log = read(&l.lib.join(OPENED_FILE));
     assert!(log.contains("cherry.md"), "{log}");
     assert!(
