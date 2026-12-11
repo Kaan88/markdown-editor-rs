@@ -548,3 +548,40 @@ fn a_kept_review_applied_after_a_switch_of_task_sends_nothing() {
     assert!(a.ai.panel.is_none());
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
 }
+
+#[test]
+fn an_unchanged_answer_for_a_file_changed_since_it_was_sent_is_not_passed_over() {
+    // Review of #54, 3: the AI changed nothing in what was sent, but the file changed on disk
+    // after its request ahead. It is not marked done: the run stops at it and says so, and the
+    // next press asks for it as it is now.
+    let (mut a, _dir, paths) = edit_each(
+        "ahead-same-changed",
+        &[("a.md", PASTA), ("b.md", "# Done\n"), ("c.md", SOUP)],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    let edited = "# Done\n\nEdited meanwhile.\n";
+    std::fs::write(&paths[1], edited).expect("edit");
+    a.task_review_apply();
+    assert!(a.ai.panel.is_none(), "no review: the answer changed nothing");
+    let s = a.task.as_ref().expect("the window: the run stops at it");
+    assert!(!s.files[1].done, "not passed over");
+    assert!(s.asking.is_none() && s.ahead.is_none(), "nothing out");
+    assert_eq!(
+        s.notice,
+        Some(super::task::changed_since_sent("b.md", &s.primary_label()))
+    );
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), edited);
+    // The next press asks for it as it is now.
+    a.task_run();
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1), "asked for again");
+    assert_eq!(ahead(&a).map(|h| h.0), Some(2), "and the next ahead of it");
+    wait(&mut a, |a| reviewed(a) == Some(1));
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("its review");
+    };
+    assert_eq!(rv.original, edited);
+}

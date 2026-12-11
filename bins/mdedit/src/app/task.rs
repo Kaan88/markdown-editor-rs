@@ -3274,6 +3274,18 @@ impl App {
             return;
         }
         if result == original {
+            // The answer is of the text that was sent. A file changed on disk since (its request
+            // went ahead, or it was edited while it was asked for) is not passed over as done:
+            // the run stops at it, and the next press asks for it as it is now (review of #54,
+            // 3).
+            if self.task_file_changed(&path, &original, bom).is_some() {
+                if let Some(s) = self.task.as_mut() {
+                    s.notice = Some(changed_since_sent(&name, &s.primary_label()));
+                    s.tick += 1;
+                }
+                self.redraw();
+                return;
+            }
             self.docs
                 .set_toast(&format!("{name}: the AI changed nothing."));
             self.task_after_answer_skipped(index);
@@ -4249,7 +4261,7 @@ impl App {
         names.sort();
         let kind = match name {
             "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead"
-            | "edit-added-wait" => TaskKind::Rewrite,
+            | "edit-added-wait" | "edit-changed-since-sent" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -4415,6 +4427,18 @@ impl App {
             let name = s.files.get(last).map(|f| f.name.clone()).unwrap_or_default();
             let label = s.primary_label();
             s.notice = Some(added_wait(1, &name, &label));
+        }
+        if name == "edit-changed-since-sent" {
+            // The AI changed nothing in a file that changed on disk after it was sent: the run
+            // stops at it (review of #54, 3). Shots `task-edit-changed-since-sent` and its
+            // 520 px form.
+            if let Some(f) = s.files.first_mut() {
+                f.done = true;
+                f.ticked = false;
+            }
+            let name = s.files.get(1).map(|f| f.name.clone()).unwrap_or_default();
+            let label = s.primary_label();
+            s.notice = Some(changed_since_sent(&name, &label));
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -4826,6 +4850,16 @@ fn walk_stopped_note(folder: &Path, walked: &import::Every) -> Option<String> {
 /// What Stop says when Edit each had a file asked for ahead (D-326): its answer is never read.
 pub(super) fn stopped_ahead(name: &str) -> String {
     format!("Stopped. {name} was asked for ahead: nothing was written to it.")
+}
+
+/// What Edit each says when the AI changed nothing in a file that changed on disk after it
+/// was sent (review of #54, 3): the answer is of the text before, so the run stops at it, and
+/// the button, `label`, asks for it as it is now.
+pub(super) fn changed_since_sent(name: &str, label: &str) -> String {
+    format!(
+        "{name} changed after it was sent: nothing was written to it. “{label}” asks for it as \
+         it is now."
+    )
 }
 
 /// What Edit each says when its run's files are done and `count` files added during the run
