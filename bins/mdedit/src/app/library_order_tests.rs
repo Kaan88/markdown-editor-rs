@@ -16,16 +16,16 @@ use std::time::{Duration, SystemTime};
 /// `a-work.md` is "Work" (Plan), `b-personal.md` is "Personal" (Banana, apple, Cherry, and
 /// Taxes under Money). Rows in the manual sort: Work, Plan, Personal, Banana, apple, Cherry,
 /// Money, Taxes.
-struct Two {
-    dir: PathBuf,
-    lib: PathBuf,
-    work: PathBuf,
-    personal: PathBuf,
-    note: std::collections::HashMap<&'static str, PathBuf>,
+pub(super) struct Two {
+    pub(super) dir: PathBuf,
+    pub(super) lib: PathBuf,
+    pub(super) work: PathBuf,
+    pub(super) personal: PathBuf,
+    pub(super) note: std::collections::HashMap<&'static str, PathBuf>,
 }
 
 impl Two {
-    fn new(tag: &str) -> (App, Two) {
+    pub(super) fn new(tag: &str) -> (App, Two) {
         let dir = scratch(tag);
         let lib = dir.join("library");
         std::fs::create_dir_all(&lib).unwrap();
@@ -70,7 +70,7 @@ impl Two {
     }
 
     /// Sets the note's file's change time `secs` before now.
-    fn changed_ago(&self, name: &str, secs: u64) {
+    pub(super) fn changed_ago(&self, name: &str, secs: u64) {
         let when = SystemTime::now() - Duration::from_secs(secs);
         std::fs::File::options()
             .write(true)
@@ -87,11 +87,11 @@ impl Drop for Two {
     }
 }
 
-fn labels(a: &App) -> Vec<String> {
+pub(super) fn labels(a: &App) -> Vec<String> {
     a.ui.library.rows.iter().map(|r| r.label.clone()).collect()
 }
 
-fn row_of(a: &App, label: &str) -> usize {
+pub(super) fn row_of(a: &App, label: &str) -> usize {
     a.ui.library
         .rows
         .iter()
@@ -113,7 +113,7 @@ pub(super) fn settle(a: &mut App) {
 
 /// The library read again, as the folder watch does once its interval is over, and the
 /// thread's read taken in.
-fn tick_and_wait(a: &mut App) {
+pub(super) fn tick_and_wait(a: &mut App) {
     a.library_tick(Instant::now() + crate::library_pane::RECHECK);
     let end = Instant::now() + Duration::from_secs(10);
     while a.library_job.is_some() {
@@ -302,7 +302,7 @@ fn the_age_is_drawn_at_the_right_of_a_note_row() {
 }
 
 /// The pixels of `r` as drawn now.
-fn region(a: &mut App, r: mdshared_ui::gfx::Rect) -> Vec<u8> {
+pub(super) fn region(a: &mut App, r: mdshared_ui::gfx::Rect) -> Vec<u8> {
     a.compose();
     let s = a.scale;
     let w = a.screen.width as usize;
@@ -428,7 +428,7 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
 // ---- the manual sort's drags ------------------------------------------------------------------
 
 /// Presses row `from` and carries it to `(x, y)`, moving, without letting go.
-fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
+pub(super) fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
     a.compose();
     let from = row_of(a, from);
     let source = a.hit_rect(Hit::LibraryRow(from)).expect("the row");
@@ -443,7 +443,7 @@ fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
 }
 
 /// The top edge of row `i`, inside it: the gap above it.
-fn top_of(a: &App, i: usize) -> (f32, f32) {
+pub(super) fn top_of(a: &App, i: usize) -> (f32, f32) {
     let r = a.hit_rect(Hit::LibraryRow(i)).unwrap();
     (r.cx(), r.y + 2.0)
 }

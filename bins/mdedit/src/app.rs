@@ -108,6 +108,8 @@ mod library_order_tests;
 #[cfg(test)]
 mod library_pane_tests;
 #[cfg(test)]
+mod library_review_tests;
+#[cfg(test)]
 mod library_tests;
 mod library_write;
 #[cfg(test)]

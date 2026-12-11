@@ -585,7 +585,7 @@ impl LibraryPane {
     }
 
     /// The row that is what `id` names, if the rows have it.
-    fn find(&self, id: &RowId) -> Option<usize> {
+    pub fn find(&self, id: &RowId) -> Option<usize> {
         (0..self.rows.len()).find(|&i| self.is(i, id))
     }
 
