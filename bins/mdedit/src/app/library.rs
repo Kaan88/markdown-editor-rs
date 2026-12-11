@@ -587,7 +587,7 @@ impl App {
             return;
         }
         self.docs.library_order_stamp = stamp;
-        let order = library::order::Order::read(&dir);
+        let order = crate::library_pane::read_order(&dir);
         if order == self.docs.library_order {
             return;
         }
@@ -599,22 +599,38 @@ impl App {
 
     /// The sort the pane's menu chose: kept in the library's `library.ini`, so the folder carries
     /// it to another computer and mdview shows the same order, and the rows made again in it.
-    /// A library folder that is not there yet keeps it only until the window closes.
+    /// The groups' order written with it is the one the file holds now, not the one read before:
+    /// another window may have moved a group since (review of #53, F3). A sort that could not be
+    /// written is not taken: the one ticked stays the one the folder has, and choosing it again
+    /// tries again (F27). A library folder that is not there yet keeps it only until the window
+    /// closes.
     pub(super) fn library_set_sort(&mut self, sort: library::order::Sort) {
-        if self.docs.library_order.sort == sort {
-            return;
-        }
-        self.docs.library_order.sort = sort;
         let dir = self.docs.library_stamp.dir.clone();
         if !dir.as_os_str().is_empty() && dir.is_dir() {
-            match self.docs.library_order.write(&dir) {
+            let mut order = crate::library_pane::read_order(&dir);
+            let stamp = crate::library_pane::order_stamp(&dir);
+            if order.sort == sort && self.docs.library_order == order {
+                return;
+            }
+            let was = order.sort;
+            order.sort = sort;
+            match order.write(&dir) {
                 Ok(()) => {
+                    self.docs.library_order = order;
                     self.docs.library_order_stamp = crate::library_pane::order_stamp(&dir);
                 }
-                Err(e) => self
-                    .docs
-                    .fail_toast(&strings::library_failed(&e.to_string())),
+                Err(e) => {
+                    order.sort = was;
+                    self.docs.library_order = order;
+                    self.docs.library_order_stamp = stamp;
+                    self.docs
+                        .fail_toast(&strings::library_failed(&e.to_string()));
+                }
             }
+        } else if self.docs.library_order.sort == sort {
+            return;
+        } else {
+            self.docs.library_order.sort = sort;
         }
         self.docs.rearrange_library();
         self.library_build();

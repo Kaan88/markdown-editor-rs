@@ -324,6 +324,46 @@ fn a_drop_above_a_note_whose_line_another_program_changed_writes_nothing() {
     assert_eq!(read(&l.personal), personal, "apple stays where it was");
 }
 
+// ---- F3: a group dragged while another window chose a sort ------------------------------------
+
+#[test]
+fn a_group_dropped_after_another_window_chose_a_sort_keeps_that_sort() {
+    use super::library_order_tests::{hold_at, top_of};
+    use mdshared_app::library::order::FILE;
+    let (mut a, l) = Two::new("rv-f3");
+    a.compose();
+    let (x, y) = top_of(&a, 0);
+    hold_at(&mut a, "Personal", x, y);
+    assert_eq!(a.ui.library.gap, Some(0));
+    // Another window, or mdview, chooses the sort by name meanwhile.
+    std::fs::write(l.lib.join(FILE), "[library]\nsort=name\n").unwrap();
+    a.left_release();
+    let kept = super::library_write_tests::read(&l.lib.join(FILE));
+    assert!(kept.contains("sort=name"), "its sort is kept: {kept}");
+    assert_eq!(a.docs.library_order.sort, Sort::Name);
+    assert_eq!(labels(&a)[..2], ["Personal", "apple"], "{:?}", labels(&a));
+}
+
+// ---- F27: a sort that could not be kept -------------------------------------------------------
+
+#[test]
+fn a_sort_that_cannot_be_written_is_not_ticked_and_is_tried_again() {
+    use mdshared_app::library::order::FILE;
+    let (mut a, l) = Two::new("rv-f27");
+    // Nothing can be written by that name: a folder holds it.
+    std::fs::create_dir_all(l.lib.join(FILE)).unwrap();
+    for _ in 0..2 {
+        a.docs.clear_toast();
+        a.act(Act::LibrarySort(Sort::Name));
+        assert_eq!(a.docs.library_order.sort, Sort::Manual, "not taken");
+        assert!(
+            !super::library_write_tests::toast(&a).is_empty(),
+            "said, each time it is chosen"
+        );
+        assert_eq!(labels(&a)[0], "Work", "the rows in the sort the folder has");
+    }
+}
+
 // ---- F18: a write that would take a group file past the reader's size -------------------------
 
 #[test]
@@ -364,5 +404,30 @@ fn a_move_that_would_take_a_group_file_past_what_the_reader_reads_is_refused() {
         super::library_write_tests::toast(&a).contains("larger than"),
         "{}",
         super::library_write_tests::toast(&a)
+    );
+}
+
+// ---- F20: a library.ini that is not UTF-8 text, read on the event loop ------------------------
+
+#[test]
+fn a_library_ini_that_is_not_text_is_read_once_on_the_event_loop() {
+    use mdshared_app::library::order::FILE;
+    let (mut a, l) = Two::new("rv-f20");
+    let mut bytes = b"[library]\nsort=name\n".to_vec();
+    bytes.extend_from_slice(&[0xC3, 0x28, b'\n']);
+    std::fs::write(l.lib.join(FILE), &bytes).unwrap();
+    // The pane lists the library again on the event loop (the first list, after a write), three
+    // times: the quickest of them.
+    let mut quickest = std::time::Duration::MAX;
+    for _ in 0..3 {
+        a.docs.forget_library();
+        let t = std::time::Instant::now();
+        a.library_rows();
+        quickest = quickest.min(t.elapsed());
+    }
+    assert_eq!(a.docs.library_order.sort, Sort::Name, "its sort is read");
+    assert!(
+        quickest < std::time::Duration::from_millis(40),
+        "no wait between reads of it: {quickest:?}"
     );
 }

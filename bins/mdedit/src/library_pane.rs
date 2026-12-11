@@ -46,6 +46,27 @@ impl LibraryRead {
     }
 }
 
+/// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
+const ORDER_BYTES: u64 = 256 * 1024;
+
+/// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
+/// event loop, a file that is not UTF-8 text is not read again and again with a wait between
+/// (the toolkit's `Order::read` retries a file caught mid-write, 80 ms in all; review of #53,
+/// F20). Its letters that are not are replaced; no file, one that cannot be read or one too
+/// large is the default order, as there.
+pub fn read_order(dir: &Path) -> Order {
+    use std::io::Read;
+    let path = dir.join(mdshared_app::library::order::FILE);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return Order::default();
+    };
+    let mut bytes = Vec::new();
+    match file.take(ORDER_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(n) if n as u64 <= ORDER_BYTES => Order::parse(&mdshared_app::files::decode(&bytes).0),
+        _ => Order::default(),
+    }
+}
+
 /// The stamp of the library folder's `library.ini`.
 pub fn order_stamp(dir: &Path) -> FileStamp {
     mdshared_app::files::stamp(&dir.join(mdshared_app::library::order::FILE))
@@ -63,7 +84,7 @@ pub fn read_library(dir: &Path) -> LibraryRead {
 /// event loop makes (the first list, after a write), as fast as the library's read alone.
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
-    let order = Order::read(dir);
+    let order = read_order(dir);
     let library = mdshared_app::library::read(dir);
     LibraryRead {
         library,
