@@ -313,4 +313,27 @@ fn high_contrast_is_read_off_the_window_s_thread_when_the_focus_comes_back() {
     crate::ui::set_high_contrast(false);
 }
 
+/// F7: in a comparison, lines stand on later rows where the other file has lines this one has
+/// not. A caret moved alone draws its two lines again where they stand, not where their
+/// numbers would put them without the gap.
+#[test]
+fn in_a_comparison_the_caret_s_lines_are_drawn_again_on_their_rows() {
+    let (mut a, dir, ia, _) = super::files_tests::compared(
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+        "1\n2\n3\nx\ny\nz\n4\n5\n6\n7\n8\n9\n",
+    );
+    a.focused = true;
+    let r = a.docs.tabs[ia].ready_mut().unwrap();
+    assert!(r.row_of_line(5) > 5, "a gap above line 6");
+    r.view.sel = mdedit_core::Selection::at(r.buffer.line_start(5));
+    a.compose();
+    a.full = true;
+    a.compose();
+    a.key_pressed(Key::Name(KeyName::Down), None);
+    let r = a.docs.tabs[ia].ready().unwrap();
+    assert_eq!(r.buffer.line_of(r.view.sel.caret), 6);
+    same_as_whole(&mut a, "the caret moved down a line");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /

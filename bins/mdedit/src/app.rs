@@ -2554,8 +2554,10 @@ impl App {
                 let m = self.view.metrics(self.scale);
                 let top = doc.ready().map_or(0.0, |r| r.view.top);
                 for &line in lines {
+                    // Its row: in a comparison the gaps put lines on later rows (F7).
+                    let row = doc.ready().map_or(line, |r| r.row_of_line(line));
                     let y0 = (area.y * self.scale).round()
-                        + metrics::line_y(line, top, m.line_h).round() as f32;
+                        + metrics::line_y(row, top, m.line_h).round() as f32;
                     let band = Rect::new(
                         area.x,
                         y0 / self.scale,
@@ -3530,8 +3532,9 @@ impl App {
         lines
             .iter()
             .map(|&line| {
+                let row = doc.ready().map_or(line, |r| r.row_of_line(line));
                 let y0 = (area.y * self.scale).round()
-                    + metrics::line_y(line, top, m.line_h).round() as f32;
+                    + metrics::line_y(row, top, m.line_h).round() as f32;
                 Rect::new(
                     area.x,
                     y0 / self.scale,
