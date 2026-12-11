@@ -299,6 +299,9 @@ shot recovered-light --light --goto 5:1 --type "edited " --demo-recovered 2 "$fx
 shot recovered-dark --dark --goto 5:1 --type "edited " --demo-recovered 1 "$fx/sample.rs"
 shot update-available --light --update-bar available "$fx/sample.rs"
 shot update-installing --dark --update-bar installing "$fx/sample.rs"
+# A refusal of the guarded update (`updater::refusal_text`, Busy), as the toast says it.
+shot update-busy-light --light --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
+shot update-busy-dark --dark --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
 shot update-installed --dark --update-bar installed
 shot update-installed-plain --light --update-bar installed-plain
 
