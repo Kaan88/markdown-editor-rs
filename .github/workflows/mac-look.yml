@@ -27,11 +27,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: mac-look
       - name: Check native harness failure paths with mocks
@@ -64,7 +64,7 @@ jobs:
           bash tests/print-pngs.sh \
             target/typing/window.png target/typing/open-panel.png target/typing/full-screen.png target/typing/edited.png target/typing/quit.png target/window/rs/window.png target/window/md-dark/window.png \
             target/shots/rs-light.png target/shots/menu-main.png target/shots/cjk.png
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
           name: mac-look

@@ -3,13 +3,14 @@
 Stable. It changes when a workflow changes. How a release is cut is in `docs/RELEASE.md`; this
 file says what runs.
 
-Four workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
+Five workflows live in `.github/workflows/`. Nothing here needs a secret: the repository, the
 forks of winit and softbuffer and the shared crates are all public, and the release job uses the
 default `GITHUB_TOKEN`.
 
 | Workflow | Runs on | What it is for |
 | --- | --- | --- |
 | `ci` | A push to `main`, every pull request, by hand | fmt, clippy, the tests and the screenshot suite on Linux, Windows and two Macs |
+| `audit` | A push to `main`, every pull request, every Monday, by hand | `cargo audit` on `Cargo.lock` against the RustSec advisory database |
 | `mac-look` | A push to `main`, by hand | Builds on a Mac, runs the updater and native UI checks, and uploads only the named scratch-window captures and headless shots |
 | `preview-test` | By hand only | On Windows: builds mdedit with and without the built-in preview beside a build of the viewer, runs the preview tests, uploads shots; a second job builds `main` beside the branch to compare them |
 | `release` | A pushed tag `v*`, by hand | Builds every package and publishes the release |
@@ -17,6 +18,20 @@ default `GITHUB_TOKEN`.
 The Rust toolchain is pinned in the workflows (`RUST_TOOLCHAIN`, 1.99.1) with
 `dtolnay/rust-toolchain`; there is no `rust-toolchain.toml`, so a local build keeps using
 whatever Rust is installed. `Swatinem/rust-cache` caches the registry and `target`.
+
+## audit.yml and the pinned actions
+
+`audit` runs `cargo audit` (cargo-audit 0.23.0, a prebuilt binary installed by
+`taiki-e/install-action`, itself pinned by commit) on `Cargo.lock` against the RustSec advisory
+database. It runs on a push to `main`, on every pull request and every Monday, and by hand; it is
+a separate workflow so the weekly run does not start the build matrix. An advisory fails the run.
+Do not silence one: update the crate, or, for an advisory that does not apply, ignore it in
+`.cargo/audit.toml` with the reason in a comment. cargo-audit's version is in `audit.yml`; move it
+by hand.
+
+Every `uses:` in every workflow is pinned to a full commit SHA with the tag in a trailing comment
+(`dtolnay/rust-toolchain` to a commit of `master`; the toolchain comes from its `toolchain:` input).
+Dependabot's `github-actions` entry moves the SHAs. When adding an action, pin it the same way.
 
 ## ci.yml: the checks
 
