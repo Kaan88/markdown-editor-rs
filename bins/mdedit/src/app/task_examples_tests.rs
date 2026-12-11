@@ -40,7 +40,9 @@ fn every_task_has_five_one_line_examples_of_its_own() {
                 "{task:?}: {text:?} is one clean line"
             );
         }
+        // Sorted first: `dedup` drops only neighbours.
         let mut seen = list.to_vec();
+        seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), list.len(), "{task:?}: none twice");
     }
@@ -111,6 +113,15 @@ fn an_example_keeps_a_refused_run_refused_until_its_text_changes_like_a_saved_pr
     a.task.as_mut().expect("open").blocked = Some("refused".into());
     a.task_act(Hit::Example(1));
     assert!(a.task.as_ref().expect("open").blocked.is_none());
+    // The same example again, its text already in the box: the refusal stays (review of #47,
+    // 8: the test passed if every click cleared it).
+    a.task.as_mut().expect("open").blocked = Some("refused".into());
+    a.task_act(Hit::Example(1));
+    assert_eq!(
+        a.task.as_ref().expect("open").blocked.as_deref(),
+        Some("refused"),
+        "the same text keeps it"
+    );
 }
 
 /// The window drawn at `w` × `h`, as the screen draws it.
@@ -377,3 +388,50 @@ fn a_disabled_line_of_the_destination_menu_passes_no_click_under_it() {
     assert!(s.dest_open, "the menu stays open");
 }
 
+/// Review of #47, 8: a click on an example runs nothing and saves nothing, seen by a window that
+/// would show both: the AI on, a source chosen so a run could go out, and the prompt history
+/// kept. Run then, the example's text goes out and into the history as any instruction does.
+#[test]
+fn a_click_on_an_example_runs_and_saves_nothing_where_a_run_would_show() {
+    super::ai_tests::engine();
+    let dir = scratch("examples-ai-on");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    a.docs.prefs.ai_connection = mdedit_core::ai::Connection::ClaudeApi;
+    a.docs.prefs.ai_review_preview = false;
+    a.task_open(TaskKind::Parts, Vec::new());
+    let source = dir.join("uncategorized.md");
+    std::fs::write(&source, "# Unfiled\n\nFirst sauce.\n").expect("source");
+    let note = dir.join("pasta.md");
+    std::fs::write(&note, "# Pasta\n\nBoil it.\n").expect("pasta");
+    a.task_add_paths(vec![source, note]);
+    {
+        let s = a.task.as_mut().expect("open");
+        s.parts.select_source(0);
+        s.recount_limit();
+        assert!(
+            s.ai_on && s.history_on,
+            "a run and its history would both show"
+        );
+    }
+    let history = dir.join(mdedit_core::prompt_history::FILE);
+    a.task_act(Hit::Example(2));
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.instruction.text(), examples::of(TaskKind::Parts)[2]);
+    assert!(!s.busy(), "nothing is asked");
+    assert!(!history.exists(), "nothing goes into the history");
+    assert!(
+        !dir.join(mdedit_core::ai::PROMPTS_FILE).exists(),
+        "nor the saved prompts"
+    );
+    // Run: now it goes out, and into the history.
+    a.task_run();
+    let kept = std::fs::read_to_string(&history).unwrap_or_default();
+    assert!(
+        kept.contains(examples::of(TaskKind::Parts)[2]),
+        "a run keeps it: {kept:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -732,12 +732,47 @@ fn the_report_offers_file_its_parts_from_the_first_note_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The other reports offer no such link: only Write them up names its next step.
+/// The other reports offer no such link: only Write them up names its next step. A run of Cut
+/// into notes writes notes and links too, and its report, drawn, has Undo this run and no link
+/// (review of #47, 8: this checked a constructor only).
 #[test]
 fn only_write_them_up_s_report_has_a_next_task() {
     let report = runs::Report::default();
     let outcome = crate::replace_ui::Outcome::run(&report, Path::new("."));
     assert!(outcome.next.is_none());
+    let dir = scratch("nw-next-cut");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    let source = dir.join("Trip.md");
+    std::fs::write(
+        &source,
+        "# Tokyo\n\nintro\n\n## Asakusa\n\nthe river\n\n## Nara\n\nthe deer\n",
+    )
+    .expect("the source");
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active(), "the plan opens");
+    a.compose();
+    a.key_pressed(crate::keys::Key::Name(crate::keys::KeyName::Enter), None);
+    assert!(
+        dir.join("library")
+            .join("Trip")
+            .join("Tokyo")
+            .join("nara.md")
+            .is_file(),
+        "the notes were written"
+    );
+    let outcome =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .expect("the report is there");
+    assert!(outcome.run.is_some() && outcome.next.is_none());
+    a.compose();
+    assert!(a.hit_rect(crate::ui::Hit::ResultsUndoRun).is_some());
+    assert!(a.hit_rect(crate::ui::Hit::ResultsNext).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The link of the report, clicked: the button found on the panel and pressed with the mouse.
