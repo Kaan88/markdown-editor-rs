@@ -3732,7 +3732,58 @@ can only be the one left when the text has none.
 has it).
 **From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
 
-## D-323 — 2026-12-11 — An open menu closes when the window loses the focus or changes size
+## D-323 — 2026-12-11 — Toolkit `2fe67cb`: new notes from File its parts, and library sorts, both opt-in
+
+**Decision.** Replaces D-314's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `ce0a195` to `2fe67cbd8fd5492382b2a7a852de3c214df223a5`, the toolkit's
+`main` after #364 (13 commits: #362, the catalogue's sibling pins; #363, library sorts, ages and
+the manual order; #364, File its parts may make new notes). Its `docs/CHANGES.md` has two
+entries in that span, both opt-in: `parts::parse_new`, `SYSTEM_NEW` and `runs::start_parts_new`
+(taken at once, the next decision), and `library::order`, `library::times` and `fmt::age`
+(not taken here; phase 3's library work takes them). The one behaviour change reaches no record
+mdedit writes today: `Record::from_json` reads a version-2 parts record, and `parts_sentence`
+and the parts undo question say more only for such a record. No item was deprecated; the build
+and clippy (`-D warnings`) gave no warning. `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places, sorted by revision): no third-party
+package is new or moved. All 788 shots are byte-identical to `ce0a195`'s but `dialog-recent`,
+which shows the folder the shots were run from (the after run was taken from a copy of the
+tree). Measured on Windows, seven interleaved runs, `tools/compare-builds.py` on `sample.rs`,
+the PC busy with other agents' builds: first frame 92.8 to 108.4 ms (medians; ranges 82.3 to
+121.1 and 79.8 to 125.1, overlapping: noise, as no launch-path code changed), idle private
+memory 27.4 to 27.6 MiB, keystroke and scroll level within the noise. The exe grows from
+11,367,424 to 11,383,808 bytes (+16 KiB).
+**Why.** The work plan's phase 4, N3: the new notes of File its parts are in the toolkit from
+#364. The library builder of phase 3 pins the same revision.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`.
+
+## D-324 — 2026-12-11 — File its parts makes new notes, each worded by one title line
+
+**Decision.** Extends D-293, as `docs/ai-tasks-next-plan.md` section 3 drafted it (its D-306 and
+D-307, never entered under those numbers). The window asks with the toolkit's `SYSTEM_NEW` and
+reads the answer with `parse_new`: a part may give `new`, a new note's title, where no ticked
+note fits. The model's words reach a file as one cleaned title line, shown and renamable, and,
+cut down by the toolkit, as the file's name; the rest of the note is the source's own lines.
+File its parts runs with no note ticked: only the source is sent, the button reads "Make the
+plan for new notes", and the list's heading says every part goes to a new note (D-308's
+"cutting by topic"). The source's folder is listed once when the plan is made, names only and
+at most 100,000; a name it has gives a row that cannot be ticked, with the reason, and nothing
+is numbered. On the card a new note is a row of its own with its own tick: unticked, its lines
+stay in the source (D-308). Apply counts the parts that move, not the ticks. The write makes
+each note with `files::create_new` beside the source, never over a file, and marks it made in
+the record; a note that cannot be made, or is made and cannot be marked, keeps its lines in the
+source and the report says so. When the library lists the source, the made notes' link lines go
+into the same library file and section, through the window's library gate, before the sent
+notes are written; a refused line leaves the notes made and unlisted, with a warning. Undo of a
+parts run now uses the Recycle Bin, as every other undo does, and keeps a note a tab holds with
+changes not saved; the toolkit removes a made note only after the source is back and only with
+the run's own bytes in it. The undo question names the new notes it removes first.
+**Why.** The owner, on a wiki dump: "Bullets that match no existing file go into a new file named
+for their topic, one per topic"; the owner's go for phase 4 (2026-12-11). Undo through the bin:
+undo now deletes files for this kind too, and every other kind's deletions go to the bin (D-071).
+**Overturned by.** The owner; or new notes that prove to be noise.
+**From.** `docs/ai-tasks-next-plan.md` 3.1 to 3.9; D-030, D-071, D-293, D-297, D-308; toolkit #364.
+## D-325 — 2026-12-11 — An open menu closes when the window loses the focus or changes size
 
 **Decision.** Every popup menu closes when the window loses the focus and when its content size
 changes (a resize that keeps the size keeps it). It is not re-placed from the moved bar button,

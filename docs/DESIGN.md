@@ -46,7 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
-| File its parts: review, write, report and undo | 100 |
+| File its parts: review, write, report and undo, new notes | 100 |
 | The AI task window's prompt history | 101 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
@@ -4625,6 +4625,52 @@ separately. Refused undo returns to the same report with the reason on it. Undo 
 drops an unrelated parked review. The report shots exercise the writer and undo on local
 fixtures. Other run kinds keep their dialog and undo behavior.
 
+**New notes** (`docs/ai-tasks-next-plan.md` section 3, D-308, and D-324, which extends
+D-293; toolkit `2fe67cb`, its `docs/features/parts-new-notes.md`). The window asks with
+`parts::SYSTEM_NEW` and reads the answer with `parts::parse_new`, so a part may name a new note
+by its title's words. With no note ticked to file into, the window no longer refuses: only the
+source is in the request, the button reads "Make the plan for new notes", and the list's
+heading says every part goes to a new note. `PartsInput::parse` lists the source's folder once,
+names only (at most 100,000), when the plan is made; a name it has gives a row that cannot be
+ticked. `parse_in` takes the names, for the demos.
+
+On the card a new note is a row of its own (`RowId::NewNote`, `FileId::New`) after the sent
+notes: its file name and "NEW NOTE · +n lines", then its title line beside "the AI's title" and
+**Rename**. Its parts are indented under it and say "into quick-dinners.md", or "stays in the
+source" while the note is unticked or taken; a taken row says why in the error colour. Its
+tick is its own: unticking it keeps its lines in the source (D-308), ticking it again brings
+back the parts that were ticked. Selecting it shows its whole text as added lines, the title
+line marked as the AI's words. F2 or **Rename** edits the title's words in the same
+`FieldInput` as a heading's; the toolkit refuses a taken name or words that are no title
+(the footer says why), merges two notes with one name, sends the parts to a sent note whose name
+the words give, and ticks a taken note renamed to a free name. "Untick the new notes" sits over
+the list beside "Untick the new headings"; the line over the list says when most parts bring a
+new note, and how many titles were past the 50. Each new note's text is composed and proved by
+the toolkit on every tick, as a sent note's is; the source's preview takes both kinds of receipt.
+The footer counts the new notes that will be made, and Apply counts the parts that move
+(`Plan::part_moves`), not the ticks.
+
+The write keeps the plan's order (3.6). `runs::start_parts_new` records each planned note
+(path beside the source, digest, ranges, the library section and link line) before anything is
+written. Each note is proved again and made with `files::create_new`, never over a file, then
+`Record::mark_note_made`; a note that cannot be made is a failed row and its lines stay in the
+source; one made but not marked keeps its lines in the source too, and the report says undo
+will leave it. When the library lists the source, the made notes' link lines go into the same
+library file and section through the window's gate (`PlanGate::add_links`), before the sent
+notes are written; a refused line is a warning, the notes stay made and unlisted. The source is
+composed last from the receipts of the notes filed and the notes made. The report has a row per
+new note and its title says "(n new)". Undo of a parts run now goes through the Recycle Bin
+like every other undo (`runs::undo_with`, sparing notes open with changes not saved). The
+toolkit removes a made note only after the source is back, only with the run's own bytes in it
+and only when no library line lists it; the question names the notes it removes, the link lines
+it takes out, and the notes it keeps because they changed or are listed.
+
+Nothing of it is on the launch path: all of it is reached from the task window, and the folder
+is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
+interleaved runs on `sample.rs`, the PC busy: first frame 81.2 to 79.4 ms (medians), idle private
+memory 27.3 to 27.4 MiB, keystroke and scroll level; the exe grows by 60 KiB, 16 KiB of it the
+pin's.
+
 ## 101. The AI task window's prompt history (2026-12-01)
 
 D-312, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
@@ -4916,7 +4962,7 @@ completion list, AI edit and the status strip's menus are tied to the active doc
 menu to its tab's document (`show_popup`, `Popup::doc`); after every window event and wake, and
 before a key reaches a menu, one whose document is no longer that one closes
 (`popup_keeps_its_doc`): a press held on a tab's close button and let go there, a file dropped or
-handed over. Every menu closes when the window loses the focus and when its size changes (D-323):
+handed over. Every menu closes when the window loses the focus and when its size changes (D-325):
 a system menu does both, and a menu hangs from what a new size moves (a bar button, a tab, a
 status field, the caret).
 

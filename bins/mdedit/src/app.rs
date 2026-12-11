@@ -3613,7 +3613,7 @@ impl App {
                 let was = self.size;
                 self.size = self.content_size(size.width, size.height);
                 // A menu hangs from what was under it: a bar button, a tab, a status field, the
-                // caret, which a new size moves. It closes, as a system menu does (F9, D-323).
+                // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
                 if self.size != was {
                     self.close_popup();
                 }
@@ -3665,7 +3665,7 @@ impl App {
                     self.end_held();
                     // An open menu closes, as a system menu does when its window loses the
                     // focus: none is left frosted when high contrast came on meanwhile (F10,
-                    // D-323).
+                    // D-325).
                     self.close_popup();
                 }
                 self.redraw();

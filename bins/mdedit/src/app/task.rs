@@ -2142,14 +2142,17 @@ impl App {
             "conn": crate::ai::conn_json(conn, prefs),
             "model": prefs.ai_model(conn),
             "effort": prefs.ai_effort(conn),
-            "system": parts::SYSTEM,
+            "system": parts::SYSTEM_NEW,
             "prompt": prompt,
         });
+        let into = match pending.input.notes.len() {
+            0 => "new notes".to_string(),
+            n => note_count(n),
+        };
         let what = format!(
-            "Asking {} · {} into {}…",
+            "Asking {} · {} into {into}…",
             self.ai_via(),
             pending.input.source.name,
-            note_count(pending.input.notes.len()),
         );
         match self.ai.ask(&self.docs.waker(), Ask::Task, req) {
             Ok(id) => {
@@ -3561,7 +3564,7 @@ impl App {
         if let Some(asking) = s.asking.as_ref().filter(|a| a.task == TaskKind::Parts) {
             return Some(format!(
                 "SYSTEM:\n{}\n\nPROMPT:\n{}",
-                parts::SYSTEM,
+                parts::SYSTEM_NEW,
                 asking.prompt
             ));
         }
@@ -3577,7 +3580,11 @@ impl App {
             return Some(
                 match PartsInput::read(s).and_then(|input| input.request(&instruction)) {
                     Ok(request) => {
-                        format!("SYSTEM:\n{}\n\nPROMPT:\n{}", parts::SYSTEM, request.prompt)
+                        format!(
+                            "SYSTEM:\n{}\n\nPROMPT:\n{}",
+                            parts::SYSTEM_NEW,
+                            request.prompt
+                        )
                     }
                     Err(why) => why,
                 },
@@ -3782,6 +3789,7 @@ impl App {
                 | "parts-history-full"
                 | "parts-examples"
                 | "parts-examples-filled"
+                | "parts-new"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3842,6 +3850,13 @@ impl App {
         }
         let mut review = None;
         match name {
+            // Nothing ticked to file into: every part goes to a new note (3.5).
+            "parts-new" => {
+                for f in s.files.iter_mut().skip(1) {
+                    f.ticked = false;
+                }
+                s.recount_limit();
+            }
             "parts-one" => {
                 s.files.truncate(1);
                 s.recount_limit();
