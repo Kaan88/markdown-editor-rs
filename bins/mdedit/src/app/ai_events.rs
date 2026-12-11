@@ -688,6 +688,9 @@ impl App {
                     }
                 }
                 Event::Ended(why) => {
+                    // Read in its place: what the engine answered before it ended was read
+                    // above as answers (review of #54, 10).
+                    self.ai.ended();
                     if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
                         self.task_failed("ended", &why);
                     }

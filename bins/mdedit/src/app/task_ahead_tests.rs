@@ -625,3 +625,30 @@ fn a_rate_limit_that_comes_after_its_turn_is_asked_again_one_file_at_a_time() {
     assert!(s.ahead.is_none(), "the third is no longer asked ahead");
     assert_eq!(a.task_sent.requests, 4);
 }
+
+#[test]
+fn an_answer_ahead_read_with_the_engines_end_is_kept() {
+    // Review of #54, 10: the answer to the request ahead and the engine's end are read in one
+    // look. The answer came first, so it is kept; the end touches nothing it answered.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-exit",
+        &[("a.md", PASTA), ("b.md", "# Bread\n\nAHEADEXIT\n")],
+    );
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2);
+    // Both answers and the end are in before the window looks.
+    std::thread::sleep(Duration::from_millis(1500));
+    a.ai_wake();
+    assert_eq!(reviewed(&a), Some(0));
+    let kept = a
+        .task
+        .as_ref()
+        .and_then(|s| s.ahead.as_ref())
+        .is_some_and(|h| matches!(&h.answer, Some(Ok(t)) if t == "# Done\n"));
+    assert!(kept, "the answer ahead is kept, not the engine's end");
+    a.task_review_apply();
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("the second file's review: {:?}", a.task.as_ref().and_then(|s| s.blocked.clone()));
+    };
+    assert_eq!(rv.result, "# Done\n");
+}

@@ -794,14 +794,19 @@ impl Ai {
         }
     }
 
+    /// The engine's events, in the order it sent them. They are read in that order: an answer
+    /// that came before the engine ended is read as an answer, and [`Ai::ended`] is called
+    /// where the end comes (review of #54, 10).
     pub fn poll(&mut self) -> Vec<Event> {
-        let events = self.client.as_ref().map(Client::poll).unwrap_or_default();
-        if events.iter().any(|e| matches!(e, Event::Ended(_))) {
-            self.client = None;
-            self.pending.clear();
-            self.fetching = None;
-        }
-        events
+        self.client.as_ref().map(Client::poll).unwrap_or_default()
+    }
+
+    /// The engine ended: nothing it was asked is waited for any more, and the next request
+    /// starts another.
+    pub fn ended(&mut self) {
+        self.client = None;
+        self.pending.clear();
+        self.fetching = None;
     }
 
     pub fn cancel(&mut self) {
