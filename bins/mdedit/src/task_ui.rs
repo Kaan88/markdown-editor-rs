@@ -1763,6 +1763,12 @@ impl TaskScreen {
         for i in 0..self.files.len() {
             let f = &self.files[i];
             let copied = self.copy_note(i).is_some_and(|n| !n.starts_with("linked"));
+            // A file the model placed with no title (an empty one is none) keeps its own name,
+            // and its row says so, as for a title that gives no name.
+            if copied && f.title.is_none() && f.with.is_none() && self.is_placed(i) {
+                names.push(CopyName::NoName);
+                continue;
+            }
             let title = f.title.as_deref().filter(|_| f.title_names && copied);
             let Some(title) = title else {
                 names.push(CopyName::Own);

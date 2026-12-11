@@ -465,3 +465,21 @@ fn the_row_draws_the_copy_s_name() {
     assert_eq!(row_pixels(&a, bread), other);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A model's title of only spaces is no title: the copy keeps the file's own name, and the row
+/// says so.
+#[test]
+fn an_empty_title_leaves_the_copy_its_own_name_and_the_row_says_so() {
+    let (mut a, dir) = planned("names-empty", FilesGo::Copy, "COPYEMPTY");
+    let bread = row(&a, "bread.md");
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.files[bread].title, None);
+    assert_eq!(s.copy_name(bread), &CopyName::NoName);
+    a.task_act(Hit::Primary);
+    assert!(a.task.is_none());
+    assert!(
+        pasta_folder(&dir).join("bread.md").is_file(),
+        "its own name"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
