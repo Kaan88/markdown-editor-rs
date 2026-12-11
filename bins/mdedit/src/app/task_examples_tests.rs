@@ -223,6 +223,84 @@ fn the_saved_prompts_on_disk_are_read_when_the_window_opens_and_on_a_switch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Review of #47, 6: File them records the instruction its plan was made with. An example
+/// clicked once the plan is made fills the box, and the record still keeps the plan's.
+#[test]
+fn file_them_records_the_plans_instruction_not_an_example_clicked_after() {
+    let dir = scratch("examples-file-record");
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let text = dir.join("pasta.md");
+    std::fs::write(&text, "# Pasta\n\nBoil it.\n").expect("pasta");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_open(TaskKind::File, vec![text]);
+    a.docs.prefs.ai_files = mdedit_core::prefs::FilesGo::Link;
+    if let Some(s) = a.task.as_mut() {
+        s.files_go = mdedit_core::prefs::FilesGo::Link;
+        s.dest = crate::task_ui::DestChoice::New("Recipes".to_string());
+        s.new_group = Some(mdshared_ui::textfield::TextField::new());
+        s.new_group.as_mut().expect("field").set_text("Recipes");
+        s.instruction.set_text("By course");
+    }
+    a.task_new_group_commit();
+    a.task_run();
+    assert!(
+        a.task.as_ref().expect("open").planned,
+        "planned with the AI off"
+    );
+    a.task_act(Hit::Example(0));
+    assert_eq!(
+        a.task.as_ref().expect("open").instruction.text(),
+        examples::of(TaskKind::File)[0]
+    );
+    a.task_file_write();
+    assert!(a.task.is_none(), "written");
+    let runs = mdedit_core::runs::list(&dir.join("library"));
+    assert_eq!(runs.len(), 1, "the run's record");
+    assert_eq!(runs[0].record.instruction, "By course");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #47, 6: Write them up records the instruction its plan was made with, not an
+/// example clicked into the box after it.
+#[test]
+fn write_them_up_records_the_plans_instruction_not_an_example_clicked_after() {
+    let dir = scratch("examples-notes-record");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let shot = dir.join("Shot.png");
+    std::fs::write(&shot, b"picture bytes").expect("picture");
+    a.task_open(TaskKind::Notes, vec![shot]);
+    if let Some(s) = a.task.as_mut() {
+        s.dest = crate::task_ui::DestChoice::New("Shots".to_string());
+        s.new_group = Some(mdshared_ui::textfield::TextField::new());
+        s.new_group.as_mut().expect("field").set_text("Shots");
+        s.notes.how_many = mdedit_core::notes_ai::HowMany::PerPicture;
+        s.instruction.set_text("One note per shot");
+    }
+    a.task_new_group_commit();
+    a.task_run();
+    assert!(
+        a.task
+            .as_ref()
+            .and_then(|s| s.notes_run.as_ref())
+            .is_some_and(|r| r.arranged.is_some()),
+        "the plan is made here"
+    );
+    a.task_act(Hit::Example(1));
+    assert_eq!(
+        a.task.as_ref().expect("open").instruction.text(),
+        examples::of(TaskKind::Notes)[1]
+    );
+    a.notes_write();
+    let runs = mdedit_core::runs::list_all(&dir.join("library")).0;
+    assert_eq!(runs.len(), 1, "the run's record");
+    assert_eq!(runs[0].record.instruction, "One note per shot");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn hit_of(a: &App, hit: Hit) -> mdshared_ui::gfx::Rect {
     a.task
         .as_ref()

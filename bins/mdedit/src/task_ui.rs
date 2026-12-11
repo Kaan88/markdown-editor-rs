@@ -979,6 +979,9 @@ pub struct TaskScreen {
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
     pub planned: bool,
+    /// The instruction the plan of File them was made with: the run's record keeps it, not what
+    /// the box says when the plan is applied (review of #47, 6).
+    pub plan_instruction: String,
     /// A request is out: what it is for.
     pub asking: Option<Asking>,
     /// "File them"'s batches still to send, and the answers read so far.
@@ -1109,6 +1112,7 @@ impl TaskScreen {
             hits: Vec::new(),
             via,
             planned: false,
+            plan_instruction: String::new(),
             asking: None,
             batch_queue: Vec::new(),
             answers: Vec::new(),

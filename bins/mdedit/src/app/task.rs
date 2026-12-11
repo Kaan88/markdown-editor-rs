@@ -2251,6 +2251,7 @@ impl App {
             f.sections = section.clone();
         }
         s.planned = true;
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.redraw();
     }
@@ -2268,6 +2269,8 @@ impl App {
             .collect();
         s.answers.clear();
         s.planned = false;
+        // The batches are asked this; the box cannot change while they are out.
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.task_send_batch();
     }
@@ -2443,7 +2446,8 @@ impl App {
                 .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
             return;
         }
-        let instruction = s.instruction.text().trim().to_string();
+        // The instruction the plan was made with, not what the box says now (review of #47, 6).
+        let instruction = s.plan_instruction.clone();
         // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
         // each in the folder its group and section give it, and the lines lead to them. A file
         // inside the library's folder or the group's home is linked where it is.

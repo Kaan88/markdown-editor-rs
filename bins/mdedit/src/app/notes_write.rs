@@ -323,10 +323,12 @@ impl App {
                 })
         };
         let planned = nw::plan(&arranged.notes, &group.home, &of, &naming, &taken_at)?;
-        // The instruction that made the plan: "Arrange again…"'s own, else the window's.
+        // The instruction that made the plan: "Arrange again…"'s own, else the one kept with the
+        // plan, never what the box says now (review of #47, 6).
         let instruction = run
             .arrange_instruction
             .clone()
+            .or_else(|| run.plan_instruction.clone())
             .unwrap_or_else(|| s.instruction.text().trim().to_string());
         // What was sent, when anything was: the AI off sends nothing.
         let sent = (s.ai_on && run.requests > 0).then(|| {
