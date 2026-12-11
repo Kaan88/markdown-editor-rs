@@ -3628,29 +3628,33 @@ opaque; the system's setting is read when the window gains the keyboard, not at 
 A menu takes its blurred copy when it opens, and again only when what is under it, or within the
 blur's reach of it, was drawn anew: a region whose content changed, the caret's lines when they
 are within reach, a whole-window frame, a dialog or Settings under it. A frame that only lights
-a row lays the copy down again. With motion on, the frame a menu arrives on takes the copy again
+a row lays the copy down again. While any menu is open the caret is held still, shown, and does
+not blink (no blink deadline); it blinks again when the menu closes. So no blink frame draws the
+text under a menu again. With motion on, the frame a menu arrives on takes the copy again
 at its place (one more blur per opening), so the menu at rest is the pixels of one that did not
 fade in.
 Measured with `menu_glass_cost` (release, one thread, drawn and not presented, median of 41, the
 PC busy with other builds), the text menu over code at 1280 x 800 logical:
 
-| Scale | Menu | The frame that opens it | A frame of the caret's blink under it | A frame that lights a row |
+| Scale | Menu | The frame that opens it | A frame at the caret's blink time | A frame that lights a row |
 |---|---|---|---|---|
-| 1 | opaque | 1.57 ms | 1.51 ms | 1.50 ms |
-| 1 | frosted | 3.77 ms | 3.87 ms | 1.63 ms |
-| 1.5 | opaque | 3.29 ms | 3.26 ms | 3.27 ms |
-| 1.5 | frosted | 8.18 ms | 8.41 ms | 3.51 ms |
+| 1 | opaque | 1.67 ms | 0.01 ms | 1.61 ms |
+| 1 | frosted | 4.00 ms | 0.03 ms | 1.71 ms |
+| 1.5 | opaque | 3.59 ms | 0.03 ms | 3.57 ms |
+| 1.5 | frosted | 8.82 ms | 0.03 ms | 3.68 ms |
 
-So the frame that opens a menu is at the 4 ms scroll-frame budget at scale 1 and over it, twice,
-at scale 1.5, and so is each blink of a caret within the blur's reach (the text menu opens at the
-caret, so it is within reach), about twice a second while the menu stays open. The scroll frame
+The caret column is a frame composed at the blink's time with the caret held: nothing is drawn
+again (before the hold it was 3.87 ms at scale 1 and 8.41 ms at 1.5, frosted, about twice a
+second while the menu stayed open). The app draws no such frame at all, having no blink deadline
+while a menu is open. So only the frame that opens a menu is at the 4 ms scroll-frame budget at
+scale 1 and over it, twice, at scale 1.5, once per opening. The scroll frame
 itself, the keystroke, the first frame and idle memory are not touched: nothing is blurred while
 no menu is open, and no copy exists then.
 **Why.** The owner asked for frosted menus (2026-12-11). One look for every menu; the completion
 list's cost would fall on typing.
-**Overturned by.** The owner finding the opening frame or the blinking caret's cost too much at
-1.5 (then: no new copy for the caret's blink, or the caret held still while a menu is open), or
-a menu that should stay solid.
+**Overturned by.** The owner finding the opening frame's cost too much at 1.5, or wanting the
+caret to blink under an open menu (then 8.4 ms a blink at 1.5, frosted), or a menu that should
+stay solid.
 **From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
 
 ## D-318 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar

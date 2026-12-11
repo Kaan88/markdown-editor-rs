@@ -4683,7 +4683,7 @@ have a fill of their own.
 **When a menu takes a new copy.** A frosted menu blurs what is under it once, when it opens, and
 lays that copy down on every later frame. `compose` tells it when what is under it was drawn anew
 (`Popup::under_changed`) before the overlays are drawn: when a region whose content changed
-(typing, a scroll, colours arriving, an AI result, the caret's blink, which draws the caret's
+(typing, a scroll, colours arriving, an AI result, the caret moved, which draws the caret's
 lines or the whole text) overlaps the menus' bounds grown by three blur radii and the copy's
 margin (`glass_reach`), on a whole-window frame (a resize, a new scale or theme), and when a
 dialog or Settings under it changed. That frame draws the overlays, and so every region under
@@ -4742,6 +4742,12 @@ tab's menu opens under its tab. The window gives the tab strip no keyboard place
 tab's menu by key is that fallback. The notes pane's own route (Shift+F10 or the Menu key on its
 row) is unchanged.
 
+**The caret is held while a menu is open.** While any popup is open the caret shows and does not
+blink: `compose_frame` sets it on and drops its deadline, and `timers` sets none while a popup is
+open, so no blink frame draws the text under a menu again (a frosted menu would blur it again:
+8.4 ms a blink at scale 1.5). When the menu closes, `timers` gives the caret a new deadline and it
+blinks again.
+
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
-menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at
-scale 1 and 1.5; the figures are in D-317.
+menu, a frame at the caret's blink time (the caret held: nothing drawn again) and a frame that
+lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-317.

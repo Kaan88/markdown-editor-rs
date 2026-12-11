@@ -1599,6 +1599,13 @@ impl App {
         cleanup_theme: Option<ThemeChoice>,
     ) -> (Vec<(i32, i32, i32, i32)>, FrameTimes) {
         self.ai_review_sync();
+        // A menu holds the caret still, shown: no blink frame draws the lines under it again,
+        // which a frosted menu would blur again (8 ms at scale 1.5, D-317). The caret blinks
+        // again when the menu closes (`timers`).
+        if self.ui.popup.is_some() {
+            self.ui.caret_on = true;
+            self.ui.caret_due = None;
+        }
         let mut times = FrameTimes::default();
         let t0 = Instant::now();
         let frame_at = self.motion.now();

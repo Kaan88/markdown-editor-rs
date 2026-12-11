@@ -1,6 +1,7 @@
 //! Frosted menus (`menu::Glass`): which popups are frosted, the one blurred copy a menu takes
 //! when it opens, and the new one it takes when what is under it is drawn anew (text typed or
-//! scrolled under it, the caret's blink, a resize), and not when only its rows light.
+//! scrolled under it, the caret moved near it, a resize), and not when only its rows light. A
+//! menu holds the caret still, so no blink draws the text under it again.
 
 use super::files_tests::{app, open_now, scratch};
 use super::*;
@@ -133,22 +134,62 @@ fn a_scroll_under_a_frosted_menu_shows_through_it() {
     assert_eq!(taken(&a), 2, "a new copy");
 }
 
+/// Moves the caret to the start of `line` (from 0).
+fn caret_to(a: &mut App, line: usize) {
+    let offset = a.docs.active_ready().unwrap().buffer.line_start(line);
+    a.docs.active_ready_mut().unwrap().view.sel = mdedit_core::Selection::at(offset);
+}
+
 #[test]
-fn the_carets_blink_under_a_frosted_menu_takes_a_new_copy() {
+fn the_caret_moved_under_a_frosted_menu_takes_a_new_copy() {
     let mut a = window();
     text_menu(&mut a);
     let before = taken(&a);
-    a.ui.caret_on = !a.ui.caret_on;
+    caret_to(&mut a, 1);
     a.compose();
     assert_eq!(taken(&a), before + 1);
 }
 
 #[test]
-fn the_carets_blink_far_from_a_frosted_menu_takes_no_new_copy() {
+fn a_menu_holds_the_caret_still_and_it_blinks_again_when_the_menu_closes() {
+    let Some(period) = crate::platform::caret_blink_time() else {
+        return; // The system's caret does not blink.
+    };
+    let mut a = window();
+    a.focused = true;
+    let now = Instant::now();
+    a.timers(now);
+    assert!(a.ui.caret_due.is_some(), "the caret blinks");
+    a.ui.caret_on = false;
+    text_menu(&mut a);
+    assert!(a.ui.caret_on, "shown from the frame that opens the menu");
+    let copies = taken(&a);
+    for k in 1..6 {
+        a.wants_frame = false;
+        a.timers(now + period * k);
+        assert_eq!(
+            a.ui.caret_due, None,
+            "no blink deadline while the menu is open"
+        );
+        assert!(a.ui.caret_on && !a.wants_frame, "no blink frame");
+        a.compose();
+    }
+    assert_eq!(taken(&a), copies, "no new copy for the caret");
+    a.ui.popup = None;
+    a.compose();
+    a.timers(now + period * 6);
+    let due =
+        a.ui.caret_due
+            .expect("the caret blinks again once the menu is closed");
+    a.timers(due);
+    assert!(!a.ui.caret_on, "and goes off at its deadline");
+}
+
+#[test]
+fn the_caret_moved_far_from_a_frosted_menu_takes_no_new_copy() {
     let mut a = window();
     // The caret on line 31, far under the tab menu.
-    let offset = a.docs.active_ready().unwrap().buffer.line_start(30);
-    a.docs.active_ready_mut().unwrap().view.sel = mdedit_core::Selection::at(offset);
+    caret_to(&mut a, 30);
     a.compose();
     let tab = a.hit_rect(Hit::Tab(0)).expect("a tab");
     a.pointer_moved(tab.cx(), tab.cy());
@@ -159,12 +200,12 @@ fn the_carets_blink_far_from_a_frosted_menu_takes_no_new_copy() {
         PopupKind::Tab(0)
     ));
     let before = taken(&a);
-    a.ui.caret_on = !a.ui.caret_on;
+    caret_to(&mut a, 31);
     a.compose();
     assert_eq!(
         taken(&a),
         before,
-        "the caret's line is out of the blur's reach"
+        "the caret's lines are out of the blur's reach"
     );
 }
 
@@ -246,9 +287,10 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// What frosting costs a frame, on this thread, drawn and not presented: the frame that opens
-/// the text menu (the menu made, placed and drawn, its copy taken), a frame of the caret's
-/// blink under it (the text drawn again, a new copy), and a frame that lights another row (the
-/// copy laid down again), opaque and frosted, at scale 1 and 1.5. Run with
+/// the text menu (the menu made, placed and drawn, its copy taken), a frame at the caret's
+/// blink time (the caret turned off as a blink would; the menu holds it on, so nothing under
+/// the menu is drawn again: the app draws no such frame, having no blink deadline), and a frame
+/// that lights another row (the copy laid down again), opaque and frosted, at scale 1 and 1.5. Run with
 /// `cargo test --release -p mdedit menu_glass_cost -- --ignored --nocapture --test-threads 1`.
 #[test]
 #[ignore]
@@ -281,7 +323,7 @@ fn menu_glass_cost() {
             }
             let glass = if opaque { "opaque " } else { "frosted" };
             println!(
-                "scale {scale} {glass}: opens {:.2} ms, caret blink {:.2} ms, row lit {:.2} ms",
+                "scale {scale} {glass}: opens {:.2} ms, caret held {:.2} ms, row lit {:.2} ms",
                 median(open),
                 median(blink),
                 median(light)

@@ -2576,8 +2576,10 @@ impl App {
         const AI_TICK: Duration = Duration::from_millis(50);
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
-        // Caret blink, only while the window has focus and the text or the find box has the keys.
+        // Caret blink, only while the window has focus and the text or the find box has the keys,
+        // and no menu is open: a menu holds the caret still, shown (`compose_frame`).
         let blinking = self.focused
+            && self.ui.popup.is_none()
             && if self.parts_review_open() {
                 self.parts_rename_area().is_some()
             } else {
