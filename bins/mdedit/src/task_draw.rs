@@ -23,6 +23,17 @@ use mdshared_ui::theme::Palette;
 
 const PAD: f32 = DIALOG_PAD;
 
+/// A row's second line with "the same as …" after it, when the file's bytes are an earlier
+/// row's (D-332): greyed with the line, and cut first in a narrow window, where the line's own
+/// words stay.
+fn with_same(sub: String, same: Option<&str>) -> String {
+    match same {
+        Some(name) if sub.is_empty() => format!("the same as {name}"),
+        Some(name) => format!("{sub} \u{00B7} the same as {name}"),
+        None => sub,
+    }
+}
+
 fn edit_off_note(p: &mut Painter, room: f32) -> &'static str {
     let full = "The AI connection is off. Edit each and File its parts need it; Write them up, File them and Cut into notes do not.";
     if p.measure(Face::Ui, 11.0, full) <= room {
@@ -700,6 +711,13 @@ pub fn draw(
                         p.rbox(row, 5.0, mix(pal.popup, pal.text, 0.05));
                     }
                     let reason = s.reason_of(*i);
+                    // The same bytes (D-332): on File them, the row of a file whose bytes are an
+                    // earlier row's says so at the foot of its line, greyed with the line.
+                    let same = if s.task == TaskKind::File {
+                        s.same_as_of(*i)
+                    } else {
+                        None
+                    };
                     let enabled = reason.is_none() && !f.done && !busy;
                     let tick_at = Rect::new(row.x + 12.0, row.cy() - 8.0, 16.0, 16.0);
                     draw_tick(
@@ -728,7 +746,7 @@ pub fn draw(
                         (row.w - 260.0).max(80.0),
                     );
                     let sub = if let Some(why) = &reason {
-                        why.clone()
+                        with_same(why.clone(), same)
                     } else if s.task == TaskKind::Parts {
                         task_ui::size_text(f.size)
                     } else if let Some(with) = f.with {
@@ -737,24 +755,39 @@ pub fn draw(
                             .get(with)
                             .map(|t| t.title.clone().unwrap_or_else(|| t.name.clone()))
                             .unwrap_or_default();
-                        format!("with {target}")
+                        with_same(format!("with {target}"), same)
                     } else if !f.sections.is_empty() {
                         match s.copy_note(*i).filter(|_| s.planned && !f.done) {
-                            Some(note) => {
-                                format!("in {} \u{00B7} {note}", f.sections.join(" \u{203A} "))
+                            Some(note) => with_same(
+                                format!("in {} \u{00B7} {note}", f.sections.join(" \u{203A} ")),
+                                same,
+                            ),
+                            None => {
+                                with_same(format!("in {}", f.sections.join(" \u{203A} ")), same)
                             }
-                            None => format!("in {}", f.sections.join(" \u{203A} ")),
                         }
                     } else if s.planned && !s.was_sent(*i) {
-                        s.left_out_note().to_string()
+                        with_same(s.left_out_note().to_string(), same)
                     } else if s.planned {
-                        "not placed".to_string()
+                        with_same("not placed".to_string(), same)
                     } else if f.done {
-                        "written".to_string()
+                        with_same("written".to_string(), same)
                     } else if f.kind == FileKind::Text {
-                        format!("{} \u{00B7} read and sent", task_ui::size_text(f.size))
+                        // The mark takes the place of "read and sent": it says more about the
+                        // same file, and the row keeps its room in a narrow window (D-332).
+                        match same {
+                            Some(name) => {
+                                format!(
+                                    "{} \u{00B7} the same as {name}",
+                                    task_ui::size_text(f.size)
+                                )
+                            }
+                            None => {
+                                format!("{} \u{00B7} read and sent", task_ui::size_text(f.size))
+                            }
+                        }
                     } else {
-                        task_ui::size_text(f.size)
+                        with_same(task_ui::size_text(f.size), same)
                     };
                     p.text(
                         Face::Ui,
