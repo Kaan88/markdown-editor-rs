@@ -40,3 +40,43 @@ fn a_right_click_during_a_rename_opens_the_menu_of_the_row_clicked() {
     );
     press(&mut a, KeyName::Escape);
 }
+
+// ---- F21: the demonstration library's folder --------------------------------------------------
+
+#[test]
+fn the_library_demonstration_keeps_to_a_folder_of_its_own_and_says_when_it_cannot() {
+    let base = super::files_tests::scratch("rv-f21");
+    // Another shots run's folder, by the name the demonstration once swept.
+    let other = base.join("mdedit-library-demo-4242");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("work.md"), "# Work\n").unwrap();
+    let mut a = super::files_tests::app();
+    assert!(a.library_order_demo_in("sort-name", &base));
+    assert!(
+        other.join("work.md").is_file(),
+        "another run's folder is left"
+    );
+    let own: Vec<_> = std::fs::read_dir(&base)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| *p != other)
+        .collect();
+    assert_eq!(own.len(), 1, "one folder of its own: {own:?}");
+    assert!(own[0].join("work.md").is_file());
+    super::library_order_demo::remove_made();
+    assert!(!own[0].exists(), "its own folder goes with the shot");
+    assert!(other.is_dir());
+    // A temporary folder it cannot write in: said, not shown as an empty pane.
+    let file = base.join("not-a-folder");
+    std::fs::write(&file, "x").unwrap();
+    let mut b = super::files_tests::app();
+    assert!(b.library_order_demo_in("sort-name", &file));
+    assert!(
+        super::library_write_tests::toast(&b).contains("could not be made"),
+        "{}",
+        super::library_write_tests::toast(&b)
+    );
+    super::library_order_demo::DEMO_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -50,25 +50,66 @@ const GROUPS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Writes the demonstration's library in a new folder and gives the folder. The seconds are
-/// counted back from `now` with half a minute more, so an age read a moment later is the same.
-fn write_library(now: SystemTime) -> std::io::Result<PathBuf> {
-    let base = std::env::temp_dir();
-    // A folder of an earlier run is let go of: a name used again within seconds would get its
-    // old creation time back on Windows, which "Created" goes by.
-    if let Ok(old) = std::fs::read_dir(&base) {
-        for entry in old.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("mdedit-library-demo-")
-            {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
+/// The folders this process made for the demonstration, removed by [`remove_made`] when its
+/// shot is written. Only this process's own: another shots run beside it keeps its folder.
+static MADE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A folder of the temporary folder that is this run's alone: made, never found, so another run's
+/// is never used or emptied, and a name never used before, so no "Created" time of an earlier
+/// run comes back with it (Windows gives a name made again within seconds its old one).
+fn own_folder(base: &Path) -> std::io::Result<PathBuf> {
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut last = None;
+    for n in 0..64u32 {
+        let dir = base.join(format!(
+            "mdedit-library-demo-{}-{stamp}-{n}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
         }
     }
-    let dir = base.join(format!("mdedit-library-demo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free folder name")))
+}
+
+/// A demonstration could not be made: its shot ends with an error.
+pub(super) static DEMO_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Removes the folders the demonstration made in this process (review of #53, F21).
+pub(super) fn remove_made() {
+    let made = MADE
+        .lock()
+        .map(|mut m| std::mem::take(&mut *m))
+        .unwrap_or_default();
+    for dir in made {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            eprintln!(
+                "mdedit: the library demonstration's folder {} was not removed: {e}",
+                dir.display()
+            );
+        }
+    }
+}
+
+/// Writes the demonstration's library in a new folder of its own and gives the folder. The
+/// seconds are counted back from `now` with half a minute more, so an age read a moment later is
+/// the same. The folder is removed with the shot ([`remove_made`]), written whole or not.
+fn write_library(base: &Path, now: SystemTime) -> std::io::Result<PathBuf> {
+    let dir = own_folder(base)?;
+    if let Ok(mut made) = MADE.lock() {
+        made.push(dir.clone());
+    }
+    fill_library(&dir, now)?;
+    Ok(dir)
+}
+
+/// The demonstration's group files, notes and log of opens, written in `dir`.
+fn fill_library(dir: &Path, now: SystemTime) -> std::io::Result<()> {
     for (file, text) in GROUPS {
         std::fs::write(dir.join(file), text)?;
     }
@@ -95,17 +136,23 @@ fn write_library(now: SystemTime) -> std::io::Result<PathBuf> {
     opened.sort_by_key(|o| std::cmp::Reverse(o.0));
     for (ago, note) in opened {
         let when = now - Duration::from_secs(ago + 30);
-        mdshared_app::library::times::record_open(&dir, &dir.join(note), when)?;
+        mdshared_app::library::times::record_open(dir, &dir.join(note), when)?;
     }
-    Ok(dir)
+    Ok(())
 }
 
 impl App {
     /// `--library-demo sort-menu|sort-<name, changed, opened, created, manual>|manual-drag|
-    /// group-drag|search`: the notes pane over the demonstration's library, with the sort menu
-    /// open, in each sort, with a note or a group held between two rows in the manual sort, or
-    /// the notes library's list searched. False for a name it does not know.
+    /// group-drag|search|head-160`: the notes pane over the demonstration's library, with the
+    /// sort menu open, in each sort, with a note or a group held between two rows in the manual
+    /// sort, the notes library's list searched, or at the narrowest pane. False for a name it
+    /// does not know.
     pub(super) fn library_order_demo(&mut self, name: &str) -> bool {
+        self.library_order_demo_in(name, &std::env::temp_dir())
+    }
+
+    /// [`App::library_order_demo`] with its folder made in `base`.
+    pub(super) fn library_order_demo_in(&mut self, name: &str, base: &Path) -> bool {
         let sort = match name {
             "sort-name" => Sort::Name,
             "sort-changed" => Sort::Changed,
@@ -115,8 +162,17 @@ impl App {
             _ => return false,
         };
         let now = SystemTime::now();
-        let Ok(dir) = write_library(now) else {
-            return true;
+        // A demonstration that could not be made says so, on the error stream and in the
+        // shot, rather than show an empty pane as if it were one (review of #53, F21).
+        let dir = match write_library(base, now) {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("mdedit: the library demonstration could not be made: {e}");
+                self.docs
+                    .fail_toast(&format!("The library demonstration could not be made: {e}"));
+                DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
         };
         self.docs.hold_library_read(read_library(&dir));
         self.docs.library_order.sort = sort;

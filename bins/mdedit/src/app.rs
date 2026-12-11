@@ -4914,13 +4914,19 @@ fn shot(mut app: App, path: &Path) -> i32 {
         .args
         .frame
         .map(|c| frame_of(&app.screen, c, app.scale as f64, app.dark()));
-    match framed.as_ref().unwrap_or(&app.screen).write_png(path) {
+    let written = match framed.as_ref().unwrap_or(&app.screen).write_png(path) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("mdedit: could not write {}: {e}", path.display());
             1
         }
+    };
+    // The library demonstration's folder is this shot's own: gone with it (review of #53, F21).
+    library_order_demo::remove_made();
+    if library_order_demo::DEMO_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        return 1;
     }
+    written
 }
 
 /// `--toast`: confirmations as toasts, the earlier ones at rest and stacked, the last one coming
