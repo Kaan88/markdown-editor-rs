@@ -143,28 +143,34 @@ pub fn fields(docs: &Docs) -> (String, Vec<String>) {
                     Selected::Bytes(range.len())
                 }
             });
-            let left = if doc.is_loading() {
+            // A load or a running AI request owns the left side. Otherwise the crash-copy
+            // notice comes first, then whatever else there is (a kept AI result, a diff summary).
+            let busy = if doc.is_loading() {
                 let (done, total) = doc.progress();
-                loading_text(done, total)
+                Some(loading_text(done, total))
             } else {
-                r.view
-                    .align
-                    .as_ref()
-                    .map(|a| a.summary())
-                    .unwrap_or_default()
+                docs.ai_status.clone()
             };
-            let left = docs
-                .ai_status
-                .clone()
-                .or_else(|| docs.ai_kept.then(|| strings::AI_RESULT_READY.to_string()))
-                .unwrap_or(left);
-            // Nothing else to say on the left: warn that this document has no crash copy.
-            let left =
-                if left.is_empty() && no_crash_copy(doc.has_changes(), doc.restore.is_none(), r) {
-                    strings::NO_CRASH_COPY.to_string()
+            let left = busy.unwrap_or_else(|| {
+                let other = if docs.ai_kept {
+                    strings::AI_RESULT_READY.to_string()
                 } else {
-                    left
+                    r.view
+                        .align
+                        .as_ref()
+                        .map(|a| a.summary())
+                        .unwrap_or_default()
                 };
+                if no_crash_copy(doc.has_changes(), doc.restore.is_none(), r) {
+                    if other.is_empty() {
+                        strings::NO_CRASH_COPY.to_string()
+                    } else {
+                        format!("{} \u{b7} {other}", strings::NO_CRASH_COPY)
+                    }
+                } else {
+                    other
+                }
+            });
             let mut right = Vec::new();
             if docs.recording {
                 right.push("Recording".to_string());
@@ -335,10 +341,11 @@ pub fn draw(c: &mut Ctx, docs: &Docs, r: Rect) {
         x -= w;
     }
     if !left.is_empty() {
-        if left == strings::NO_CRASH_COPY {
+        let room = (x - r.x - 32.0).max(0.0);
+        if left.starts_with(strings::NO_CRASH_COPY) && room > 8.0 {
             let w =
-                c.p.measure(Face::Ui, 12.0, &left)
-                    .min((x - r.x - 32.0).max(0.0));
+                c.p.measure(Face::Ui, 12.0, strings::NO_CRASH_COPY)
+                    .min(room);
             c.hit(
                 Hit::StatusNoCopy,
                 Rect::new(r.x + 8.0, r.y + 3.0, w + 16.0, r.h - 5.0),
@@ -454,7 +461,33 @@ mod tests {
         let big = "0123456789abcdef".repeat(RECOVERY_MAX_BYTES / 16 + 1);
         assert!(d.edit(EditOp::Insert(&big), None));
         assert_eq!(fields(&d).0, strings::NO_CRASH_COPY);
-        // Undone back under the cap (and back to the saved text): it goes away.
+        // It outranks a kept AI result, and says so beside it; a running request wins.
+        d.ai_kept = true;
+        assert_eq!(
+            fields(&d).0,
+            format!(
+                "{} \u{b7} {}",
+                strings::NO_CRASH_COPY,
+                strings::AI_RESULT_READY
+            )
+        );
+        d.ai_status = Some("Working".into());
+        assert_eq!(fields(&d).0, "Working");
+        d.ai_status = None;
+        d.ai_kept = false;
+        // Another, small tab says nothing; back on the big one it returns.
+        let m = d.new_untitled();
+        d.activate(m);
+        assert_eq!(fields(&d).0, "");
+        d.activate(n);
+        assert_eq!(fields(&d).0, strings::NO_CRASH_COPY);
+        // Saved (a real file in a scratch folder): it goes away.
+        let dir = std::env::temp_dir().join(format!("mdedit-nocopy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        d.save_as(n, &dir.join("big.txt"), None, false).unwrap();
+        assert_eq!(fields(&d).0, "", "saved");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Changed again but shrunk under the cap (undo to the small text): nothing said.
         assert!(d.edit(EditOp::Undo, None));
         assert_eq!(fields(&d).0, "");
     }

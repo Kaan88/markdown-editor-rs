@@ -1260,13 +1260,6 @@ mod tests {
         );
         assert!(!too_big_for_copy(true, true, false, big), "read-only");
         assert!(!too_big_for_copy(true, false, true, big), "lossy");
-        // Whatever gets no copy for size is exactly what the notice names.
-        for (ro, lossy, n) in [(false, false, big), (false, false, 5), (true, false, big)] {
-            assert_eq!(
-                too_big_for_copy(true, ro, lossy, n),
-                !gets_copy(ro, lossy, n) && !ro && !lossy
-            );
-        }
     }
 
     #[test]

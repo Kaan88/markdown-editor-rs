@@ -579,6 +579,9 @@ shot status-indent-crowded --light --size 520x400 --zoom 150 --demo-link --selec
 # A changed document over 64 MiB gets no crash copy: the strip's left side says so (tooltip on hover).
 shot recovery-too-big --light --size 720x400 --type "x" --hover 60,387 "$data/100mb.txt"
 shot recovery-too-big-dark --dark --size 720x400 --type "x" --hover 60,387 "$data/100mb.txt"
+# Narrow, with crowded right-hand fields beside the notice: the right fields crowd it (zoom, Previewing).
+shot recovery-too-big-520 --light --size 520x400 --zoom 150 --demo-link --type "x" --hover 60,387 "$data/100mb.txt"
+shot recovery-too-big-520-dark --dark --size 520x400 --zoom 150 --demo-link --type "x" --hover 60,387 "$data/100mb.txt"
 
 # Word completion and snippets: the list under the caret (words of the file, then a Markdown
 # snippet beside its words), the first snippet taken with its stop selected, the list above the caret
