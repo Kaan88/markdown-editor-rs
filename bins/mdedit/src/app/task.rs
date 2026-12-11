@@ -934,6 +934,21 @@ impl App {
         }
     }
 
+    /// The link of a report to File its parts: the window opens on that task with `path` as its
+    /// source, as a note's own menu does (`task_parts_origin`), with the AI task's usual checks
+    /// still to come at Run. Nothing is read or sent until the owner presses the button.
+    pub(super) fn task_open_parts_from(&mut self, path: PathBuf) {
+        self.task_open(TaskKind::Parts, vec![path.clone()]);
+        let Some(s) = self.task.as_mut() else { return };
+        let parts = s.task == TaskKind::Parts;
+        s.parts.origin = Some((path, None));
+        if parts {
+            self.task_parts_origin();
+        } else {
+            self.task_act(Hit::Kind(TaskKind::Parts));
+        }
+    }
+
     /// A one-note window keeps its original task until File its parts is chosen.
     fn task_parts_origin(&mut self) {
         let Some(s) = self.task.as_mut() else { return };

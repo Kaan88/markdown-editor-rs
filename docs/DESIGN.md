@@ -4674,3 +4674,15 @@ click on one then fills nothing. In the stacked window (`source_rows`, 64 px) th
 wheel scrolls the rest, through `prompt_scroll`. English only, like the rest of the window.
 Tests `app/task_examples_tests.rs`; shots `task-examples`, `task-examples-hover`,
 `task-examples-filled`, `task-examples-520`. `prompts_empty` stays for a task that has none.
+
+**A report's link to the next task (4.5, 1).** The report of Write them up (the results panel
+after `notes_write`) carries `Outcome::next`, the first note the run wrote, and draws "File its
+parts from this note…" (`Hit::ResultsNext`) beside "Undo this run", at its left; when the title
+would be left under `TITLE_MIN` the button is not drawn. A click calls `task_open_parts_from`:
+the window opens on File its parts with that note put in and chosen as its source, the same
+`parts.origin` route a note's own menu takes, so the group's other notes are offered as peers.
+It is a link and not a mode: the notes are accepted and written first, and File its parts then
+proves and reviews its own lines (`docs/ai-tasks-next-plan.md` 4.5, 1). Nothing is sent by the
+click. With several notes written the link takes the first, the one opened in front. No other
+report has a next task. English only. Tests in `app/notes_write_tests.rs`; shots
+`task-notes-report` and `task-notes-report-760`.

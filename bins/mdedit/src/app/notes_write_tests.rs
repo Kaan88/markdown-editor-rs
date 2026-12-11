@@ -695,3 +695,47 @@ fn the_record_keeps_the_instruction_that_made_the_plan() {
     a.notes_write();
     assert_eq!(records(&a)[0].record.instruction, "By room");
 }
+
+/// The report of Write them up offers "File its parts from this note…" (4.5, 1): a button beside
+/// "Undo this run", and a click opens the window on File its parts with the note written first
+/// as its source, ticked as the one to take from, and nothing asked of the AI yet.
+#[test]
+fn the_report_offers_file_its_parts_from_the_first_note_written() {
+    let (mut a, dir, _shots) = planned("nw-next-link");
+    a.notes_write();
+    assert!(a.task.is_none());
+    let first = home(&dir).join("shot-0.md");
+    let next =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .and_then(|o| o.next.clone())
+            .expect("the report offers a next task");
+    assert!(mdshared_app::paths::same_path(&next, &first), "{next:?}");
+    a.compose();
+    let r = a
+        .hit_rect(crate::ui::Hit::ResultsNext)
+        .expect("the button is drawn on the report");
+    let undo = a
+        .hit_rect(crate::ui::Hit::ResultsUndoRun)
+        .expect("Undo this run is still there");
+    assert!(r.right() < undo.x, "beside Undo this run, at its left");
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.left_release();
+    let s = a.task.as_ref().expect("the window opens");
+    assert_eq!(s.task, TaskKind::Parts);
+    let i = s.parts.source().expect("the note is the source");
+    assert!(mdshared_app::paths::same_path(&s.files[i].path, &first));
+    assert!(s.asking.is_none(), "nothing is sent by the link");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The other reports offer no such link: only Write them up names its next step.
+#[test]
+fn only_write_them_up_s_report_has_a_next_task() {
+    let report = runs::Report::default();
+    let outcome = crate::replace_ui::Outcome::run(&report, Path::new("."));
+    assert!(outcome.next.is_none());
+}

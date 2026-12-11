@@ -483,7 +483,10 @@ impl App {
         self.library_rows();
         self.docs
             .set_toast(&written_toast(&report, &job.group.name));
-        self.show_outcome(Outcome::run(&report, &library));
+        let mut outcome = Outcome::run(&report, &library);
+        // The next step the plan names: File its parts from a note just written.
+        outcome.next = report.notes_written.first().cloned();
+        self.show_outcome(outcome);
         self.open_notes_of(&report, &job.request());
         if let Some(first) = report.notes_written.first().cloned() {
             self.open_after_run(&first, true);
@@ -938,6 +941,27 @@ fn keep_added(
 }
 
 impl App {
+    /// `--task-demo notes-report`: the report of a Write them up run of three notes, with
+    /// "File its parts from this note…" beside "Undo this run". Nothing is written: the report is
+    /// made in memory and its record path names no file.
+    pub(super) fn notes_report_demo(&mut self) -> bool {
+        let root = PathBuf::from("library");
+        let home = root.join("House");
+        let report = runs::Report {
+            notes_written: ["the-kitchen.md", "the-bathroom.md", "the-hall.md"]
+                .iter()
+                .map(|n| home.join(n))
+                .collect(),
+            record_path: Some(root.join("runs").join("demo-notes.json")),
+            ..Default::default()
+        };
+        let mut outcome = Outcome::run(&report, &root);
+        outcome.next = report.notes_written.first().cloned();
+        self.show_outcome(outcome);
+        self.redraw();
+        true
+    }
+
     /// `--dialog run-undone-pictures`: the report after undoing a run of Write notes whose first
     /// note the owner changed since: it is kept, and so is the copy it shows (plan section 10),
     /// said as kept for that note; the other notes, their copies and their lines went.

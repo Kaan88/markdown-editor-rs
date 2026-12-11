@@ -89,6 +89,9 @@ impl App {
     /// and `notes-sent-off`, "What is sent" on its first look, on the arrange, and with the AI
     /// off; and the plan card, `notes-plan` and `notes-plan-one`.
     pub(super) fn notes_demo(&mut self, name: &str) -> bool {
+        if name == "notes-report" {
+            return self.notes_report_demo();
+        }
         let dir = Path::new("fixtures/notes-demo");
         let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|r| r.flatten().map(|e| e.path()).collect())

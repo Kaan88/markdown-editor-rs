@@ -270,6 +270,8 @@ pub enum Hit {
     ResultsUndo,
     /// "Undo this run" on the report of a plan's write.
     ResultsUndoRun,
+    /// "File its parts from this note…" on the report of Write them up.
+    ResultsNext,
     ResultsCancel,
     /// A row of the function list in the left pane.
     OutlineRow(usize),
@@ -378,6 +380,7 @@ impl Hit {
             | Hit::ResultsReplaceAll
             | Hit::ResultsUndo
             | Hit::ResultsUndoRun
+            | Hit::ResultsNext
             | Hit::ResultsCancel
             | Hit::ScrollBar(Scroller::Results) => Region::Results,
             Hit::FilesRow(_)

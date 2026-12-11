@@ -512,6 +512,10 @@ for t in "" "-dark"; do
         notes-plan notes-plan-one notes-empty notes-failed-all; do
         shot "task-$d$t" $th --size 1280x800 --task-demo "$d"
     done
+    # The report of Write them up, offering File its parts from the first note (4.5, 1), wide
+    # and at 760 px, where the button gives way to keep the title its room.
+    shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
+    shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
