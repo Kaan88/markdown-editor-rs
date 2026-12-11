@@ -613,6 +613,12 @@ pub fn draw(
                         } else if *kind == FileKind::Text && s.task == TaskKind::Parts && !s.ai_on {
                             "FILED INTO · NOT SENT"
                         } else if *kind == FileKind::Text
+                            && s.task == TaskKind::Parts
+                            && s.parts.source().is_some()
+                            && s.count() == 0
+                        {
+                            crate::task_ui::parts_state::NOTHING_TICKED
+                        } else if *kind == FileKind::Text
                             && s.parts
                                 .pending
                                 .as_ref()

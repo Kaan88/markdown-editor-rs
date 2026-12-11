@@ -52,6 +52,8 @@ while IFS= read -r line; do
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"parts\":[{\"from\":3,\"to\":3,\"note\":0,\"confidence\":0.9}]}"}';;
     *'"op":"run"'*PARTSRETRY*'File parts of the source'*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1}"}';;
+    *'"op":"run"'*PARTSNEW*'File parts of the source'*'Only where no numbered note fits'*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"parts\":[{\"from\":3,\"to\":3,\"new\":\"Sauces\",\"confidence\":0.9}]}"}';;
     *'"op":"run"'*'File parts of the source'*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"parts\":[{\"from\":3,\"to\":3,\"note\":0,\"confidence\":0.9}]}"}';;
     *'"op":"run"'*'Sort these files into sections'*IMPORTJUNKSCHEME*)

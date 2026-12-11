@@ -292,8 +292,8 @@ pub fn tip(task: TaskKind, ai_on: bool) -> String {
             "The file is sent whole, and nothing is written until you have gone through its changes; its original is kept in AI runs.",
         ),
         TaskKind::Parts => (
-            "Moves parts of one note into your other notes, under the heading that fits.",
-            "That note is sent whole and the others as headings and paragraph starts; nothing is written until you have ticked the parts.",
+            "Moves parts of one note into your other notes, under the heading that fits, or into new notes beside it.",
+            "That note is sent whole and the others as headings and paragraph starts; with none ticked, every part goes to a new note. Nothing is written until you have ticked the parts.",
         ),
     };
     let second = if ai_on {
@@ -1812,6 +1812,9 @@ impl TaskScreen {
             TaskKind::Rewrite if n == 0 => "Edit".to_string(),
             TaskKind::Rewrite => format!("Edit {}", files(n)),
             TaskKind::Parts if self.parts_ready_for_setup() => "Review the plan".into(),
+            TaskKind::Parts if n == 0 && self.parts.source().is_some() => {
+                "Make the plan for new notes".into()
+            }
             TaskKind::Parts if n == 0 => "Make the plan".into(),
             TaskKind::Parts => format!("Make the plan for {}", parts_state::note_count(n)),
         }

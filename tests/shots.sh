@@ -42,11 +42,20 @@ parts_review_shots() {
         shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
         shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
         shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        # File its parts makes new notes (ai-tasks-next-plan 3.5): a new note selected, a name the
+        # folder has refused on its row, a new note unticked, F2 renaming one, a rename to a taken
+        # name refused, and the 520 px form.
+        for name in parts-review-new parts-review-new-clash parts-review-new-off \
+            parts-review-new-rename parts-review-new-taken; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-new-520-$th" "--$th" --size 520x600 --task-demo parts-review-new-520
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
             for name in parts-review-changed parts-report parts-report-failed parts-report-none \
-                parts-report-record-failed parts-undone parts-undo-refused; do
+                parts-report-record-failed parts-undone parts-undo-refused parts-report-new \
+                parts-undo-new parts-undone-new; do
                 shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
             done
             for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
@@ -495,7 +504,7 @@ for t in "" "-dark"; do
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
-        parts-keep parts-stale parts-unblocked parts-sent-retry; do
+        parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
