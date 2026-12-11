@@ -3370,23 +3370,54 @@ network. A name that resolves to a public address is refused. The AI keeps its o
 `Cargo.toml` moves from `7613c96` to `025115840dfb3050946cc5b34efef3e86595a197`, the toolkit's
 `main` on 2026-12-11 (925 commits, its pull requests #118 to #355). The move only moves the pin:
 the build gave no deprecation warning and no break, and none of the new pieces is taken here
-(they are phase 1, item 2 of `docs/work-plan-2026-12.md`). `mdedit-ai`'s `image-webp` moves from
-`=0.2.4` to `=0.2.5` with it, to stay the renderer's copy. The other packages new or moved in
-`Cargo.lock` are the toolkit's own exact pins: `notify` 9.0.0 (with `xxhash-rust`),
-`notify-types` 2.3.1, `regex-syntax` 0.8.12 (past D-284's 0.8.11), `unicode-normalization`
-0.1.26 (with `tinyvec`). The test-only pin `mdshared-app-106` at `49de4ec` stays: the release
-still publishes the format-1 manifest that copies up to 1.0.6 read, and that test reads it with
-their reader (it keeps `notify` 8.2.1 in the lock for the tests only).
-What reaches mdedit without opting in, and so ships with this pin: run records are signed
-(the toolkit's I14) and a record without a signature, every one 1.7.1 wrote, is undone only
-inside the library folder, and an unsigned library move is not undone at all; the Windows
-updater swaps the exe in one rename, Linux AppImages and macOS bundles in one exchange where the
-system can; a
-cargo-built exe is never offered an update; "Split into notes" and "File its parts" no longer
-open a code block on three backticks with a backtick after them, and file a tight list item by
-item; the fetcher refuses a local address even through a proxy (Linux, macOS). Every one of the
-724 shots is byte-identical but the nine that draw the clock or the checkout path.
+(they are phase 1, item 2 of `docs/work-plan-2026-12.md`); in particular `updater::Guarded`
+(#309) is not, so the updater's writes stay unlocked until then. `mdedit-ai`'s `image-webp`
+moves from `=0.2.4` to `=0.2.5` with it, to stay the renderer's copy. The other packages new or
+moved in `Cargo.lock` follow from the toolkit's exact pins: `notify` 9.0.0 (with `xxhash-rust`),
+`notify-types` 2.3.1, `regex-syntax` 0.8.12 (past D-284's 0.8.11), and `mdshared-ui`'s new
+direct dependency `unicode-normalization` 0.1.26 (with `tinyvec`): two packages, their exe cost
+not isolated, part of the exe's +345 KiB. `mdshared-ui` also names `icu_properties` directly
+(already in the lock through `parley_data`), and `objc2-app-kit` gains an edge to
+`objc2-core-foundation` (macOS, no new package). The test-only pin `mdshared-app-106` at
+`49de4ec` stays: the release still publishes the format-1 manifest that copies up to 1.0.6 read,
+and that test reads it with their reader (it keeps `notify` 8.2.1 in the lock for the tests
+only).
+
+What reaches mdedit without opting in, and so ships with this pin:
+
+- **Undo of AI runs trusts only records signed by this account on this computer** (toolkit
+  I14). The signing key is `%LOCALAPPDATA%\mdshared\runs.key` (with `runs.key.lock` and
+  `runs.key.failures` beside it; on macOS and Linux in the user's config folder), made the
+  first time a record is signed or checked, whatever `MDEDIT_SETTINGS` says. A record signed
+  with another key, made on another PC or under another account (a library in OneDrive used
+  from two PCs), is refused whole, every kind of run, Split included. A record without a
+  signature, which is every run 1.7.1 and earlier recorded, is undone only where everything
+  undo would create or replace lies inside the library folder. So 1.7.1-era runs lose undo of:
+  "Move the notes…" and "Move the library" (a move without a signature is never undone),
+  "Move them in" whose originals were outside the library, and a Rewrite or File its parts of
+  files outside it. The owner learns it only on pressing Undo (`app/plan_write.rs` around
+  1076, `app/moving.rs` around 223, 276, 292): "AI runs…" does not mark such runs beforehand.
+- **A focused text row in Settings** (the paged form: Font, Library folder, the AI rows and the
+  API key) draws an accent border all round with a 2 px inner glow, in place of the grey
+  border and the accent bar along its foot (#169). Shots `settings-field-focus`, `-dark`.
+- **Updates**: the Windows updater swaps the exe in one rename (#310); a Linux AppImage is
+  swapped in one exchange (#311); a macOS bundle is checked, locked and swapped in one step,
+  refusing a translocated or read-only copy, and a manifest's stated size is checked before
+  the hash (#120); a cargo-built exe is never offered an update (#168, #197).
+- **Split into notes and File its parts** no longer open a code block on three backticks with
+  a backtick after them (#167), and file a tight list item by item (#142).
+- **Linux AppImage**: its desktop entry gains `TryExec=` and is rewritten once at the first
+  launch after the update (#339).
+- The fetcher refuses a local address even through a proxy (Linux, macOS; #147); the field edit
+  menu's wheel turns the right way when the menu overflows (#291); the Settings API key row,
+  a secret row, wipes the text it lets go of (#294).
+- Italic text in a face without an italic now slants (#238). The preview's italic drew the same
+  on this PC before and after (its faces have an italic); not checked on Linux or macOS.
+
+Every one of the 724 shots before this pin is byte-identical but the nine that draw the clock
+or the checkout path.
 **Why.** Phase 1, item 1 of the work plan (the owner, 2026-12-11): the list-item fix (#142), the
 security, tray and updater fixes, and the toolkit's new pieces to adopt next.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
-**From.** The toolkit's `docs/CHANGES.md` from `7613c96` to `0251158`; this pull request's table.
+**From.** The toolkit's `docs/CHANGES.md` from `7613c96` to `0251158`; pull request #32's table
+and Fable's review of it.

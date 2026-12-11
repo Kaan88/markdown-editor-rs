@@ -71,6 +71,8 @@ can read from Nextcloud's web page or a phone.
   account on one PC, so another PC cannot undo it anyway (`i14-signed-run-records.md:17`). Undo
   stays on the PC that ran the task; what it removes there is removed elsewhere by the next
   syncs. (In a OneDrive library the records do travel, `docs/ai-library-plan.md:394`.)
+  A run made on another PC cannot be undone here: its record's signature is not this PC's key,
+  and undo refuses it whole, whatever its kind (D-310).
 - Any name starting with a dot, `*.part` and `*.tmp` files, links to other folders, and a file
   over 50 MiB. Each skipped file is named in the report.
 

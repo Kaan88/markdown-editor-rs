@@ -168,6 +168,13 @@ macros, `ai-prompts.md` and the `library` folder sit beside that file.
 - `--no-session`: the window reads and writes no session. Every shot uses it.
 - `MDEDIT_SETTINGS=<scratch>\settings.ini`: a settings file of your own, with everything else
   beside it. Use a fresh folder per run when measuring.
+- One file lies outside both: the key that signs AI run records (D-310),
+  `%LOCALAPPDATA%\mdshared\runs.key` with `runs.key.lock` and `runs.key.failures` (on macOS and
+  Linux under the user's config folder). It is the owner's, and a build makes or reads it on any
+  AI run or "AI runs…", whatever `MDEDIT_SETTINGS` says. Run a build by hand through
+  `bash tests/isolated.sh …`, which gives it scratch `LOCALAPPDATA` and XDG folders as well, or
+  set `LOCALAPPDATA` to a scratch folder yourself. The tests and `tests/shots.sh` already run
+  through it.
 - `MDEDIT_AI_ENGINE` names another engine binary; `MDEDIT_UPDATE_MANIFEST` another update
   manifest (a release build reads it, and `MDV_ENGINE`, because `main` calls
   `allow_manifest_env()` and `allow_engine_env()`, D-304).

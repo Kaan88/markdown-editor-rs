@@ -1,6 +1,7 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
+Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release; the toolkit pin
+corrected 2026-12-11 (D-310).
 
 ## Released
 
