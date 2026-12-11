@@ -460,6 +460,11 @@ impl App {
         if matches!(self.ui.drag, Some(Drag::LibraryNote { moving: true, .. })) {
             return;
         }
+        // A listed note was saved: its age and its place in a sort by time changed.
+        if std::mem::take(&mut self.docs.library_rearranged) && self.ui.library.on {
+            self.library_build();
+            self.redraw();
+        }
         // A finished read is taken first, whatever else this pass does.
         self.library_read_take();
         if !(self.ui.panes.files && self.ui.library.on) || !self.ui.library.due(now) {

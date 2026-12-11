@@ -1,9 +1,10 @@
-//! The library's sorts (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
+//! The library's sorts, the age beside a note (D-307) (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
 
-use super::files_tests::{app, scratch};
-use super::library_write_tests::{read, slash};
+use super::files_tests::{app, open_now, scratch, type_text};
+use super::library_write_tests::{press, read, slash};
 use super::*;
 use crate::commands::CommandId as C;
+use crate::keys::KeyName;
 use crate::ui::{Act, Hit, PopupKind};
 use mdshared_app::library::order::{FILE, Sort};
 use std::time::{Duration, SystemTime};
@@ -15,6 +16,7 @@ use std::time::{Duration, SystemTime};
 struct Two {
     dir: PathBuf,
     lib: PathBuf,
+    work: PathBuf,
     personal: PathBuf,
     note: std::collections::HashMap<&'static str, PathBuf>,
 }
@@ -56,6 +58,7 @@ impl Two {
             Two {
                 dir,
                 lib,
+                work,
                 personal,
                 note,
             },
@@ -82,6 +85,14 @@ impl Drop for Two {
 
 fn labels(a: &App) -> Vec<String> {
     a.ui.library.rows.iter().map(|r| r.label.clone()).collect()
+}
+
+fn row_of(a: &App, label: &str) -> usize {
+    a.ui.library
+        .rows
+        .iter()
+        .position(|r| r.label == label)
+        .unwrap_or_else(|| panic!("no row called {label} in {:?}", labels(a)))
 }
 
 /// The library read again, as the folder watch does once its interval is over, and the
@@ -181,6 +192,44 @@ fn a_sort_chosen_in_another_window_is_read_when_library_ini_changes() {
 }
 
 #[test]
+fn the_notes_list_follows_the_sort_and_a_search_names_each_notes_group() {
+    let (mut a, _l) = Two::new("lord-search");
+    a.act(Act::LibrarySort(Sort::Name));
+    a.library_open();
+    let titles = |a: &App| -> Vec<String> {
+        let open = &a.palette.open.as_ref().unwrap().palette;
+        open.listed_ids()
+            .into_iter()
+            .filter_map(|id| open.label_of(id).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(titles(&a), ["apple", "Banana", "Cherry", "Taxes", "Plan"]);
+    assert!(!a.palette.open.as_ref().unwrap().library_search());
+    // A query: the headers go, and the entries are made again with hints naming the group.
+    type_text(&mut a, "a");
+    assert!(a.palette.open.as_ref().unwrap().library_search());
+    press(&mut a, KeyName::Backspace);
+    assert!(!a.palette.open.as_ref().unwrap().library_search());
+    // What those entries say.
+    let hints = |searching: bool| -> Vec<(String, String)> {
+        crate::palette::library(&a.docs.library, searching)
+            .0
+            .into_iter()
+            .map(|e| (e.label, e.hint))
+            .collect()
+    };
+    let listed = hints(false);
+    assert_eq!(listed[3], ("Taxes".to_string(), "Money".to_string()));
+    assert_eq!(listed[4], ("Plan".to_string(), String::new()));
+    let found = hints(true);
+    assert_eq!(
+        found[3],
+        ("Taxes".to_string(), "Personal \u{203a} Money".to_string())
+    );
+    assert_eq!(found[4], ("Plan".to_string(), "Work".to_string()));
+}
+
+#[test]
 fn arranging_again_from_another_sort_gives_the_order_the_files_are_read_in() {
     let (mut a, _l) = Two::new("lord-arrange");
     let read_order = a.docs.library.clone();
@@ -190,4 +239,111 @@ fn arranging_again_from_another_sort_gives_the_order_the_files_are_read_in() {
     a.docs.library_order.sort = Sort::Manual;
     a.docs.rearrange_library();
     assert_eq!(a.docs.library, read_order);
+}
+
+// ---- the age ----------------------------------------------------------------------------------
+
+#[test]
+fn a_note_shows_how_long_ago_its_file_changed_and_a_group_its_folder() {
+    let (mut a, l) = Two::new("lord-age");
+    l.changed_ago("banana", 2 * 3_600 + 30);
+    l.changed_ago("plan", 3 * 86_400 + 30);
+    a.docs.forget_library();
+    a.library_rows();
+    let now = SystemTime::now();
+    let side = |a: &App, label: &str| {
+        let row = &a.ui.library.rows[row_of(a, label)];
+        crate::library_pane::row_side(row, &a.docs.library_times, now)
+    };
+    assert_eq!(side(&a, "Banana").as_deref(), Some("2 h"));
+    assert_eq!(side(&a, "Plan").as_deref(), Some("3 d"));
+    assert_eq!(side(&a, "Money"), None, "a section shows nothing");
+    // A note that is not on disk shows no age.
+    std::fs::remove_file(&l.note["cherry"]).unwrap();
+    a.docs.forget_library();
+    a.library_rows();
+    assert_eq!(side(&a, "Cherry"), None);
+}
+
+#[test]
+fn the_age_is_drawn_at_the_right_of_a_note_row() {
+    let (mut a, l) = Two::new("lord-age-px");
+    l.changed_ago("banana", 3 * 86_400);
+    a.docs.forget_library();
+    a.library_rows();
+    a.compose();
+    let row = a.hit_rect(Hit::LibraryRow(row_of(&a, "Banana"))).unwrap();
+    let right = mdshared_ui::gfx::Rect::new(row.right() - 50.0, row.y, 44.0, row.h);
+    let drawn = region(&mut a, right);
+    // The same row with no times known: nothing at its right.
+    a.docs.library_times = Default::default();
+    let bare = region(&mut a, right);
+    assert_ne!(drawn, bare, "the age is drawn");
+}
+
+/// The pixels of `r` as drawn now.
+fn region(a: &mut App, r: mdshared_ui::gfx::Rect) -> Vec<u8> {
+    a.compose();
+    let s = a.scale;
+    let w = a.screen.width as usize;
+    let (x0, x1) = ((r.x * s) as usize, (r.right() * s) as usize);
+    let mut out = Vec::new();
+    for y in (r.y * s) as usize..(r.bottom() * s) as usize {
+        out.extend_from_slice(&a.screen.pixels[(y * w + x0) * 4..(y * w + x1) * 4]);
+    }
+    out
+}
+
+#[test]
+fn saving_a_listed_note_makes_its_age_now_and_moves_it_up_a_sort_by_change() {
+    let (mut a, l) = Two::new("lord-save");
+    for (name, days) in [
+        ("plan", 1),
+        ("banana", 2),
+        ("apple", 3),
+        ("cherry", 4),
+        ("taxes", 5),
+    ] {
+        l.changed_ago(name, days * 86_400);
+    }
+    a.docs.forget_library();
+    a.library_rows();
+    a.act(Act::LibrarySort(Sort::Changed));
+    assert_eq!(labels(&a)[..2], ["Work", "Plan"]);
+    open_now(&mut a, &l.note["taxes"]);
+    type_text(&mut a, "x");
+    a.command(C::Save);
+    assert!(!a.docs.active_doc().unwrap().modified(), "saved");
+    // The next pass of the loop makes the rows again; no read of the library.
+    a.library_tick(Instant::now());
+    let now = SystemTime::now();
+    let row = &a.ui.library.rows[row_of(&a, "Taxes")];
+    assert_eq!(
+        crate::library_pane::row_side(row, &a.docs.library_times, now).as_deref(),
+        Some("now")
+    );
+    assert_eq!(
+        labels(&a)[0],
+        "Personal",
+        "its group is the newest now: {:?}",
+        labels(&a)
+    );
+}
+
+#[test]
+fn the_times_come_with_a_read_on_the_worker() {
+    let (mut a, l) = Two::new("lord-worker");
+    l.changed_ago("plan", 4 * 86_400 + 30);
+    // A library file saved: the folder watch reads the library again on its thread.
+    std::fs::write(
+        &l.work,
+        format!("# Work\n\n- [Plan]({})\n\n", slash(&l.note["plan"])),
+    )
+    .unwrap();
+    tick_and_wait(&mut a);
+    let row = &a.ui.library.rows[row_of(&a, "Plan")];
+    assert_eq!(
+        crate::library_pane::row_side(row, &a.docs.library_times, SystemTime::now()).as_deref(),
+        Some("4 d")
+    );
 }

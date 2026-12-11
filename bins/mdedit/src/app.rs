@@ -1402,6 +1402,10 @@ impl App {
                         self.docs.library.omitted,
                         self.docs.library_stamp.groups.len(),
                     ),
+                    // The ages beside the notes in sight (D-307): they move with the clock and
+                    // with a save, not with the rows.
+                    ui.library
+                        .shown_ages(&self.docs.library_times, std::time::SystemTime::now()),
                 ))
             }
             Region::Files => {

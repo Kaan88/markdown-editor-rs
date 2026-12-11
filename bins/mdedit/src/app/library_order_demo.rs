@@ -101,15 +101,15 @@ fn write_library(now: SystemTime) -> std::io::Result<PathBuf> {
 }
 
 impl App {
-    /// `--library-demo sort-menu|sort-<name, changed, opened, created, manual>`: the notes pane over the demonstration's library, with the sort menu
-    /// open, in each sort. False for a name it does not know.
+    /// `--library-demo sort-menu|sort-<name, changed, opened, created, manual>|search`: the notes pane over the demonstration's library, with the sort menu
+    /// open, in each sort, or the notes library's list searched. False for a name it does not know.
     pub(super) fn library_order_demo(&mut self, name: &str) -> bool {
         let sort = match name {
             "sort-name" => Sort::Name,
             "sort-changed" => Sort::Changed,
             "sort-opened" => Sort::Opened,
             "sort-created" => Sort::Created,
-            "sort-menu" | "sort-manual" => Sort::Manual,
+            "sort-menu" | "sort-manual" | "search" => Sort::Manual,
             _ => return false,
         };
         let now = SystemTime::now();
@@ -124,11 +124,23 @@ impl App {
         self.ui.library.checked = Some(Instant::now());
         self.library_build();
         self.compose();
-        if name == "sort-menu"
-            && let Some(r) = self.hit_rect(Hit::LibrarySort)
-        {
-            self.ui.mouse = (r.cx(), r.cy());
-            self.library_sort_menu(r.right(), r.bottom() + 4.0, false);
+        match name {
+            "sort-menu" => {
+                if let Some(r) = self.hit_rect(Hit::LibrarySort) {
+                    self.ui.mouse = (r.cx(), r.cy());
+                    self.library_sort_menu(r.right(), r.bottom() + 4.0, false);
+                }
+            }
+            "search" => {
+                self.palette
+                    .open_library(&self.docs, &self.ui, &mut self.macros);
+                if let Some(open) = self.palette.open.as_mut() {
+                    open.palette.set_query("t");
+                }
+                self.palette
+                    .sync(&self.docs, &self.ui, &mut self.macros, false);
+            }
+            _ => {}
         }
         true
     }

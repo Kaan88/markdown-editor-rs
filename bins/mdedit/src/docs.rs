@@ -1536,6 +1536,9 @@ pub struct Docs {
     /// time sorts go by and what the pane writes beside a note ("2 h"). No disk is read for them
     /// in a frame.
     pub library_times: mdshared_app::library::times::Times,
+    /// A listed note was saved and the library put in order again: the pane's rows are made
+    /// again on the next pass of the loop.
+    pub library_rearranged: bool,
     /// What a running AI rewrite has done so far, shown at the left of the status strip.
     pub ai_status: Option<String>,
     /// A result of the AI is kept (Escape closed its review): the status strip says so, and the
@@ -1681,6 +1684,20 @@ impl Docs {
         self.library = crate::library_pane::arrange(held, &self.library_order, &self.library_times);
     }
 
+    /// A file was saved: when the library lists it, its times are looked at again (one look at
+    /// the disk) and the library is put in order again, for the age beside it and the sorts by
+    /// time. A file the library does not list costs a walk over the notes' paths, no disk.
+    pub fn library_note_saved(&mut self, path: &Path) {
+        let Some(listed) =
+            crate::library_pane::listing(&self.library, path).map(|(_, entry)| entry.path.clone())
+        else {
+            return;
+        };
+        self.library_times.refresh(&listed);
+        self.rearrange_library();
+        self.library_rearranged = true;
+    }
+
     pub fn new(code_page: u32, waker: Waker) -> Docs {
         Docs {
             tabs: Vec::new(),
@@ -1729,6 +1746,7 @@ impl Docs {
             library_order: Default::default(),
             library_order_stamp: FileStamp::Missing,
             library_times: Default::default(),
+            library_rearranged: false,
             ai_status: None,
             ai_kept: false,
             ai_phase: 0,
@@ -3348,6 +3366,7 @@ impl Docs {
         doc.changed_on_disk = false;
         doc.discard = false;
         doc.encoding_changed = false;
+        self.library_note_saved(&path);
         Ok(())
     }
 
@@ -3428,6 +3447,7 @@ impl Docs {
         doc.discard = false;
         doc.encoding_changed = false;
         mdshared_ui::platform::note_recent_document(&path);
+        self.library_note_saved(&path);
         self.recents.add(path);
         self.watch_changed = true;
         Ok(())

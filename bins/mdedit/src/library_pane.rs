@@ -21,7 +21,7 @@ use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
 use mdshared_ui::textfield::{FieldColors, TextField};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a library is used before the folder is looked at again, while the pane shows.
 pub const RECHECK: Duration = Duration::from_millis(800);
@@ -78,6 +78,38 @@ pub fn arrange(mut library: Library, order: &Order, times: &Times) -> Library {
     mdshared_app::library::order::arranged(&library, order, times)
 }
 
+/// The note rows of `rows` whose title another note row of the same group has.
+fn twins(rows: &[Row]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        match row.kind {
+            Kind::Group => seen.clear(),
+            Kind::Note { .. } => {
+                if let Some(first) = seen.insert(row.label.as_str(), i) {
+                    out.insert(first);
+                    out.insert(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the pane writes at the right of `row`: for a note, how long ago its file changed ("2 h",
+/// D-307), in place of the folder it used to show, which was most often its group's own; for a
+/// group, the folder its new notes go in. Nothing for a section, a note not on disk, or a note
+/// the times do not know.
+pub fn row_side(row: &Row, times: &Times, now: SystemTime) -> Option<String> {
+    match &row.kind {
+        Kind::Note { path, .. } => times.age(path, now),
+        Kind::Group => row.home.clone(),
+        _ => None,
+    }
+}
+
+/// What the box over the pane is typing a name for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     RenameGroup,
@@ -209,6 +241,9 @@ pub struct LibraryPane {
     /// That note's row in the rows as they are now; `None` while nothing is held, and when the
     /// note held is no longer in the rows, so a release then moves and opens nothing.
     pub held_at: Option<usize>,
+    /// The note rows whose title another note of the same group has: they show their folder,
+    /// which tells them apart, in place of their age (D-321).
+    twins: HashSet<usize>,
 }
 
 /// Whether two places in a library are the same one: the same file, and the same heading path
@@ -283,6 +318,23 @@ impl LibraryPane {
             _ if notes == 1 => format!("The one note of {place}, from the Notes pane."),
             _ => format!("The {notes} notes of {place}, from the Notes pane."),
         }
+    }
+
+    /// The ages written beside the rows in sight at `now`, for the frame's check of what
+    /// changed: a few hash look-ups, no disk.
+    pub fn shown_ages(&self, times: &Times, now: SystemTime) -> Vec<Option<String>> {
+        let first = (self.scroll / ROW).floor().max(0.0) as usize;
+        let count = (self.view / ROW).ceil() as usize + 2;
+        self.rows
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(count)
+            .map(|(i, row)| match row.kind {
+                Kind::Note { .. } if !self.twins.contains(&i) => row_side(row, times, now),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Scrolls so that row `at` shows.
@@ -626,6 +678,7 @@ impl LibraryPane {
                 },
             );
         }
+        self.twins = twins(&self.rows);
         self.restore_cur();
         // A note held while the rows were made again is found again by what it is; when it is
         // gone, nothing is held any more and nothing is marked.
@@ -701,9 +754,9 @@ pub fn folder_fit(
     (shown, w)
 }
 
-/// The folder shown at the right of `row`, and the room it takes: a note's own folder, or the
-/// folder a group's new notes go in. Nothing at all on a pane narrower than
-/// [`FOLDER_MIN_PANE`], where the titles need the room.
+/// The folder shown at the right of a group's row, and the room it takes: the folder its new
+/// notes go in. Nothing for any other row (a note shows its age, [`row_side`]), and nothing at
+/// all on a pane narrower than [`FOLDER_MIN_PANE`], where the titles need the room.
 fn row_folder(
     p: &mut mdshared_ui::gfx::Painter,
     row: &Row,
@@ -715,8 +768,8 @@ fn row_folder(
         return (String::new(), 0.0);
     }
     let folder = match &row.kind {
-        Kind::Note { path, .. } => folder_of(path),
-        _ => row.home.clone(),
+        Kind::Group => row.home.clone(),
+        _ => None,
     };
     let Some(folder) = folder else {
         return (String::new(), 0.0);
@@ -811,6 +864,9 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         _ => None,
     };
     let target = dragged.and(ui.library.drop);
+    // One clock for every row's age in this frame; the ages are looked up, never read from disk.
+    let now = SystemTime::now();
+    let times = &docs.library_times;
     let lib = &mut ui.library;
     lib.content = lib.rows.len() as f32 * ROW + 8.0;
     lib.view = area.h;
@@ -950,9 +1006,25 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         } else {
             let right = rr.right() - 12.0;
             let mut max = (right - x).max(0.0);
-            // A note's folder, or where a group's new notes go, dimmed at the right: which
-            // taxes.md is this one, and where the next note of this group lands.
-            let (shown, w) = row_folder(c.p, row, face, r.w, max);
+            // A note's age (D-307), or where a group's new notes go, dimmed at the right: how
+            // fresh this note is, and where the next note of this group lands.
+            // A narrow pane leaves both out, as it always left the folder: the titles need
+            // the room. Two notes of one title in a group keep their folders (D-321).
+            let (shown, w) = match &row.kind {
+                Kind::Note { .. } if r.w < FOLDER_MIN_PANE => (String::new(), 0.0),
+                Kind::Note { path, .. } if lib.twins.contains(&i) => match folder_of(path) {
+                    Some(folder) => {
+                        let title = c.p.measure(face, 12.5, &row.label);
+                        folder_fit(c.p, &folder, max, title)
+                    }
+                    None => (String::new(), 0.0),
+                },
+                Kind::Note { .. } => row_side(row, times, now)
+                    .map(|age| (c.p.measure(Face::Ui, 11.5, &age), age))
+                    .filter(|(w, _)| *w <= max * 0.5)
+                    .map_or((String::new(), 0.0), |(w, age)| (age, w)),
+                _ => row_folder(c.p, row, face, r.w, max),
+            };
             if w > 0.0 {
                 c.p.text_right(Face::Ui, 11.5, right, cy, &shown, pal.faint);
                 max = (max - w - FOLDER_GAP).max(0.0);
