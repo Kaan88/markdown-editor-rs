@@ -2583,12 +2583,19 @@ re-exported as `mdedit_core::runs` (shared since phase S3, D-081; no window, no 
   tab read it. Reload it first: the notes are made from the file on disk." (`app/plan.rs`, D-155).
 - **The Notes pane's foot** draws "Plan ready: N notes · Show · Drop" while a plan is parked; the
   count and the parked flag are in the Files region's signature.
-- Shots: `--dialog runs|run-undo|run-undo-recycled|run-undo-original|run-undo-later|run-undone-later|runs-newer`, and `--plan-demo split --plan-parked`.
+- Shots: `--dialog runs|run-undo|run-undo-recycled|run-undo-original|run-undo-later|run-undone-later|runs-newer|runs-standing`, and `--plan-demo split --plan-parked`.
 - Tests: `mdshared_app::runs` (24 in the module, in the shared repo) and `crates/mdedit-core/tests/undo_rules.rs` (28: each
   of D-069 to D-072 forced on disk, and each one fails with its fix reverted; a finished run under
   a section undone with its heading), `app::plan_write_tests` and `app::undo_rules_tests` (5: the
   window's gate, the flat undo, the refusal when the original is gone, the list of unreadable
-  records). The links-pending test stands the group's file there beforehand and blocks every
+  records). `app::run_standing_tests` (12: the mark of each standing and kind, signed, unsigned inside,
+  unsigned outside, an unsigned move, a foreign signature, a library file leading out, an undone
+  run, a path that climbs or is relative, and the opened list of three records with each row's
+  mark and undo question; on Windows also a path in another letter case, another drive letter,
+  and a directory junction leading out; each compared with the toolkit's `runs::prepare` and
+  `runs::undo`). Opening the list with 300 records (half unsigned) took a median of about
+  40 ms (release, 7 runs, three times over: 37 to 42 ms) on this PC, with the toolkit's own
+  `list_all` read included; nothing is done per frame. The links-pending test stands the group's file there beforehand and blocks every
   temporary name `files::replace` would take, so the write of step 6 is the one thing that fails;
   it then checks Finish once the names are free. Links pending with a group file the run made
   is staged by a switch compiled into the tests only (`plan_write::REFUSE_LINKS`): the file
