@@ -83,6 +83,9 @@ impl App {
         }
         self.task_history_sync();
         self.task_read_again(before);
+        // The AI turned off, or another connection, model or effort: what was asked ahead is
+        // cancelled (D-326).
+        self.task_ahead_still();
         self.task_finish_open();
     }
 
@@ -134,6 +137,10 @@ impl App {
         } else {
             DestChoice::Decide
         };
+        // The saved prompts as the file holds them now: only the AI menu and the palette read
+        // it otherwise, and a window opened first from a tab's menu would show the examples
+        // over prompts the file has (review of #47, 3). Read again only when it changed.
+        self.ai_load_prompts();
         let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
@@ -939,6 +946,23 @@ impl App {
     /// source, as a note's own menu does (`task_parts_origin`), with the AI task's usual checks
     /// still to come at Run. Nothing is read or sent until the owner presses the button.
     pub(super) fn task_open_parts_from(&mut self, path: PathBuf) {
+        // A window parked by "Show what is sent" comes back as it was, as the Notes pane's route
+        // brings it back (audit 4, B7): the note is not put into it, nor its task changed.
+        if self.task_parked.is_some() {
+            self.task_open(TaskKind::Parts, Vec::new());
+            self.docs.set_toast(
+                "The AI task window you left is back as it was. Close it to start File its parts \
+                 from this note.",
+            );
+            self.redraw();
+            return;
+        }
+        // The report may be old: the note is checked now, and refused plainly when it is gone.
+        if let Err(why) = self.parts_from_check(&path) {
+            self.docs.fail_toast(&why);
+            self.redraw();
+            return;
+        }
         self.task_open(TaskKind::Parts, vec![path.clone()]);
         let Some(s) = self.task.as_mut() else { return };
         let parts = s.task == TaskKind::Parts;
@@ -948,6 +972,41 @@ impl App {
         } else {
             self.task_act(Hit::Kind(TaskKind::Parts));
         }
+    }
+
+    /// Whether the note a report names may still be File its parts' source: a file that reads,
+    /// that the library as it is now lists (wherever its group keeps it, inside the library's
+    /// folder or not). Deleted, moved, a folder in its place, unreadable, or a library switched
+    /// since: why not, in words (review of #47, 5).
+    fn parts_from_check(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let gone = || format!("\u{201c}{name}\u{201d} is not there any more.");
+        let meta = std::fs::metadata(path).map_err(|_| gone())?;
+        if meta.is_dir() {
+            return Err(format!(
+                "\u{201c}{name}\u{201d} is a folder now, not the note the run wrote."
+            ));
+        }
+        if !meta.is_file() {
+            return Err(gone());
+        }
+        std::fs::File::open(path)
+            .map_err(|e| format!("\u{201c}{name}\u{201d} could not be read: {e}"))?;
+        self.library_load();
+        let listed = self
+            .docs
+            .library
+            .entries()
+            .any(|(_, e)| crate::library_pane::same_note(&e.path, path));
+        if !listed {
+            return Err(format!(
+                "\u{201c}{name}\u{201d} is not a note of the library any more."
+            ));
+        }
+        Ok(())
     }
 
     /// A one-note window keeps its original task until File its parts is chosen.
@@ -1676,6 +1735,7 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
+                self.ai_load_prompts();
                 let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
                     if k == s.task {
@@ -1694,6 +1754,8 @@ impl App {
                     s.focus = Focus::Instruction;
                 }
                 self.parts_drop_review();
+                // Edit each's request asked ahead is for the task left (D-326).
+                self.task_drop_ahead();
                 if k == TaskKind::Parts {
                     self.task_parts_origin();
                 }
@@ -1895,6 +1957,7 @@ impl App {
         );
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
+            s.drop_list_hover();
         } else {
             s.list.scroll_by(dy);
         }
@@ -2085,14 +2148,17 @@ impl App {
             "conn": crate::ai::conn_json(conn, prefs),
             "model": prefs.ai_model(conn),
             "effort": prefs.ai_effort(conn),
-            "system": parts::SYSTEM,
+            "system": parts::SYSTEM_NEW,
             "prompt": prompt,
         });
+        let into = match pending.input.notes.len() {
+            0 => "new notes".to_string(),
+            n => note_count(n),
+        };
         let what = format!(
-            "Asking {} · {} into {}…",
+            "Asking {} · {} into {into}…",
             self.ai_via(),
             pending.input.source.name,
-            note_count(pending.input.notes.len()),
         );
         match self.ai.ask(&self.docs.waker(), Ask::Task, req) {
             Ok(id) => {
@@ -2194,6 +2260,7 @@ impl App {
             f.sections = section.clone();
         }
         s.planned = true;
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.redraw();
     }
@@ -2211,6 +2278,8 @@ impl App {
             .collect();
         s.answers.clear();
         s.planned = false;
+        // The batches are asked this; the box cannot change while they are out.
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.task_send_batch();
     }
@@ -2386,7 +2455,8 @@ impl App {
                 .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
             return;
         }
-        let instruction = s.instruction.text().trim().to_string();
+        // The instruction the plan was made with, not what the box says now (review of #47, 6).
+        let instruction = s.plan_instruction.clone();
         // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
         // each in the folder its group and section give it, and the lines lead to them. A file
         // inside the library's folder or the group's home is linked where it is.
@@ -2855,6 +2925,9 @@ impl App {
             self.task_rewrite_finish();
             return;
         };
+        if self.task_ahead_take(index) {
+            return;
+        }
         self.task_rewrite_begin(index);
     }
 
@@ -2875,15 +2948,7 @@ impl App {
         let Some(f) = s.files.get_mut(index) else {
             return;
         };
-        f.size = fresh.size;
-        f.kind = fresh.kind;
-        f.why = fresh.why;
-        f.text = fresh.text;
-        f.bom = fresh.bom;
-        f.sample = fresh.sample;
-        f.heading = fresh.heading;
-        f.eol = fresh.eol;
-        f.modified = fresh.modified;
+        take_fresh(f, &fresh);
         if let Some(why) = f.reason_for(TaskKind::Rewrite) {
             s.blocked = Some(format!("{}: {why}. Nothing was sent.", f.name));
             f.ticked = false;
@@ -2892,11 +2957,32 @@ impl App {
             self.redraw();
             return;
         }
-        let Some(s) = self.task.as_ref() else { return };
-        let Some(f) = s.files.get(index) else { return };
-        let Some(text) = f.text.clone() else { return };
-        let instruction = s.instruction.text().trim().to_string();
-        let prompt = core_ai::prompt(&instruction, &text);
+        let f = f.clone();
+        let sent = self.task_rewrite_send(index, &f);
+        if let Some(s) = self.task.as_mut() {
+            match sent {
+                Ok(asking) => {
+                    s.asking = Some(asking);
+                    s.blocked = None;
+                }
+                Err(why) => s.blocked = Some(why),
+            }
+            s.tick += 1;
+        }
+        self.task_ask_ahead();
+        self.redraw();
+    }
+
+    /// Sends the rewrite of the file at `index`, its text as `f` holds it, with the window's
+    /// instruction: the request as the window shows it, or why it could not be sent.
+    fn task_rewrite_send(&mut self, index: usize, f: &FileEntry) -> Result<Asking, String> {
+        let text = f.text.as_deref().unwrap_or_default();
+        let instruction = self
+            .task
+            .as_ref()
+            .map(|s| s.instruction.text().trim().to_string())
+            .unwrap_or_default();
+        let prompt = core_ai::prompt(&instruction, text);
         let p = &self.docs.prefs;
         let c = p.ai_connection;
         let req = json!({
@@ -2908,34 +2994,228 @@ impl App {
             "prompt": prompt,
         });
         let wake = self.docs.waker();
-        let name = f.name.clone();
-        let what = format!("Asking {} \u{00B7} {name}\u{2026}", self.ai_via());
-        match self.ai.ask(&wake, Ask::Task, req) {
-            Ok(id) => {
-                self.task_sent.bytes += prompt.len() as u64;
-                self.task_sent.requests += 1;
-                if let Some(s) = self.task.as_mut() {
-                    s.asking = Some(Asking {
-                        task: TaskKind::Rewrite,
-                        request: id,
-                        what,
-                        chars: 0,
-                        index,
-                        prompt,
-                        batch: vec![index],
-                    });
-                    s.blocked = None;
-                    s.tick += 1;
-                }
+        let what = format!("Asking {} \u{00B7} {}\u{2026}", self.ai_via(), f.name);
+        let id = self.ai.ask(&wake, Ask::Task, req)?;
+        self.task_sent.bytes += prompt.len() as u64;
+        self.task_sent.requests += 1;
+        Ok(Asking {
+            task: TaskKind::Rewrite,
+            request: id,
+            what,
+            chars: 0,
+            index,
+            prompt,
+            batch: vec![index],
+        })
+    }
+
+    /// What a rewrite is asked with besides its file: the connection, the model, the effort
+    /// and the instruction. A request asked ahead with something else is not used (D-326).
+    fn task_rewrite_with(&self) -> String {
+        let p = &self.docs.prefs;
+        let c = p.ai_connection;
+        let instruction = self
+            .task
+            .as_ref()
+            .map(|s| s.instruction.text().trim().to_string())
+            .unwrap_or_default();
+        json!([
+            crate::ai::conn_json(c, p),
+            p.ai_model(c),
+            p.ai_effort(c),
+            instruction
+        ])
+        .to_string()
+    }
+
+    /// The file Edit each has in front: the one asked for, or the one whose review is open or
+    /// kept by Escape, when it is this window's.
+    fn task_front(&self) -> Option<usize> {
+        let s = self.task.as_ref()?;
+        if let Some(a) = s.asking.as_ref() {
+            return (a.task == TaskKind::Rewrite).then_some(a.index);
+        }
+        let review = match self.ai.panel.as_ref() {
+            Some(Panel::Review(rv)) => Some(rv),
+            _ => self.ai.kept.as_ref(),
+        };
+        let fr = review?.file.as_ref()?;
+        (fr.window == s.id && s.files.get(fr.index).is_some_and(|f| f.path == fr.path))
+            .then_some(fr.index)
+    }
+
+    /// Edit each asks for the next file while the one in front is asked for or reviewed
+    /// (D-326): one request ahead, never more, and always for the file whose turn is next, so
+    /// the requests go out in the window's order. One asked ahead for another file, or with
+    /// another instruction or connection, is cancelled first. The next file is read now and its
+    /// row is left as it is until its turn; a file that cannot be sent is not asked for here,
+    /// and its turn says why, as before.
+    fn task_ask_ahead(&mut self) {
+        let on = self.ai_conn() != Connection::Off;
+        let front = self.task_front();
+        let with = self.task_rewrite_with();
+        let Some(s) = self.task.as_ref() else { return };
+        let next = front
+            .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off)
+            .and_then(|front| {
+                s.taking_part()
+                    .into_iter()
+                    .find(|&i| i != front && !s.files[i].done && s.files[i].text.is_some())
+            });
+        if s.ahead
+            .as_ref()
+            .is_some_and(|a| Some(a.asking.index) == next && a.with == with)
+        {
+            return;
+        }
+        self.task_drop_ahead();
+        let Some(next) = next else { return };
+        let Some(mut fresh) = self.task.as_ref().and_then(|s| s.files.get(next)).cloned() else {
+            return;
+        };
+        let probed = self.task_probe(&fresh.path);
+        take_fresh(&mut fresh, &probed);
+        if fresh.text.is_none() || fresh.reason_for(TaskKind::Rewrite).is_some() {
+            return;
+        }
+        // A request that cannot be sent now is not said now: the file's turn asks again.
+        if let Ok(asking) = self.task_rewrite_send(next, &fresh)
+            && let Some(s) = self.task.as_mut()
+        {
+            s.ahead = Some(task_ui::Ahead {
+                asking,
+                fresh,
+                with,
+                answer: None,
+            });
+        }
+    }
+
+    /// The file at `index` has its turn, and was asked for ahead (D-326): that request becomes
+    /// the window's. The file's row takes what was read for it, so its review is checked
+    /// against the bytes that were sent. An answer that came opens now, an error that came is
+    /// said now, and one still out is waited for as any request. Asked with another instruction
+    /// or connection, the request is cancelled; rate-limited, it is not shown and this window
+    /// asks one file at a time from then on. `false` when the file is to be asked for.
+    fn task_ahead_take(&mut self, index: usize) -> bool {
+        let with = self.task_rewrite_with();
+        let Some(s) = self.task.as_mut() else {
+            return false;
+        };
+        let Some(ahead) = s.ahead.take_if(|a| a.asking.index == index) else {
+            return false;
+        };
+        let rate = matches!(&ahead.answer, Some(Err((kind, _))) if kind == "rate");
+        if rate {
+            s.ahead_off = true;
+        }
+        if rate || ahead.with != with || s.task != TaskKind::Rewrite {
+            if ahead.answer.is_none() {
+                self.ai.cancel_task(ahead.asking.request);
             }
-            Err(why) => {
-                if let Some(s) = self.task.as_mut() {
-                    s.blocked = Some(why);
-                    s.tick += 1;
-                }
+            return false;
+        }
+        let Some(f) = s.files.get_mut(index) else {
+            return false;
+        };
+        take_fresh(f, &ahead.fresh);
+        s.asking = Some(ahead.asking);
+        s.blocked = None;
+        s.tick += 1;
+        match ahead.answer {
+            None => {
+                self.task_ask_ahead();
+                self.redraw();
+            }
+            Some(Ok(text)) => self.task_rewrite_answer(&text),
+            Some(Err((kind, message))) => self.task_failed(&kind, &message),
+        }
+        true
+    }
+
+    /// The request asked ahead, if there is one, is cancelled through the engine and forgotten:
+    /// its answer, if it still comes, is never read, shown or written (D-326). The name of its
+    /// file, for what the window says.
+    fn task_drop_ahead(&mut self) -> Option<String> {
+        let ahead = self
+            .task
+            .as_mut()
+            .and_then(|s| s.ahead.take())
+            .or_else(|| self.task_parked.as_mut().and_then(|s| s.ahead.take()))?;
+        if ahead.answer.is_none() {
+            self.ai.cancel_task(ahead.asking.request);
+        }
+        Some(ahead.fresh.name)
+    }
+
+    /// The request asked ahead after Settings closed: cancelled when the AI is off now, or the
+    /// connection, the model or the effort changed (D-326). The file's turn asks anew.
+    fn task_ahead_still(&mut self) {
+        let off = self.ai_conn() == Connection::Off;
+        let with = self.task_rewrite_with();
+        if self
+            .task
+            .as_ref()
+            .and_then(|s| s.ahead.as_ref())
+            .is_some_and(|a| off || a.with != with)
+        {
+            self.task_drop_ahead();
+        }
+    }
+
+    /// The request asked ahead that is waited for as `id`, in the window open or parked.
+    pub(super) fn task_ahead_of(&mut self, id: u64) -> Option<&mut task_ui::Ahead> {
+        [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.ahead.as_mut())
+            .find(|a| a.asking.request == id && a.answer.is_none())
+    }
+
+    /// The engine answered request `id`: when it was asked ahead, the answer, or the error's
+    /// kind and message, is held for the file's turn, and `true` (D-326). Nothing is shown.
+    pub(super) fn task_ahead_answered(
+        &mut self,
+        id: u64,
+        answer: Result<String, (String, String)>,
+    ) -> bool {
+        // A cancel the window did not make leaves nothing to show: the file's turn asks anew.
+        if matches!(&answer, Err((kind, _)) if kind == "cancelled") {
+            let ours = |s: &mut TaskScreen| {
+                s.ahead
+                    .take_if(|a| a.asking.request == id && a.answer.is_none())
+                    .is_some()
+            };
+            let a = self.task.as_mut().is_some_and(ours);
+            return a || self.task_parked.as_mut().is_some_and(ours);
+        }
+        let Some(a) = self.task_ahead_of(id) else {
+            return false;
+        };
+        a.answer = Some(answer);
+        true
+    }
+
+    /// Request `id` has a delta: counted on a request asked ahead, so its turn shows how far it
+    /// got. `true` when it was one.
+    pub(super) fn task_ahead_delta(&mut self, id: u64, chars: usize) -> bool {
+        let Some(a) = self.task_ahead_of(id) else {
+            return false;
+        };
+        a.asking.chars = chars;
+        true
+    }
+
+    /// The engine ended: a request asked ahead and still out says so at its turn.
+    pub(super) fn task_ahead_ended(&mut self, why: &str) {
+        for s in [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(a) = s.ahead.as_mut().filter(|a| a.answer.is_none()) {
+                a.answer = Some(Err(("ended".to_string(), why.to_string())));
             }
         }
-        self.redraw();
     }
 
     /// A rewrite's answer: 5.5's review over the file, its Apply writing in place.
@@ -3012,6 +3292,8 @@ impl App {
             self.ai_open_panes();
         }
         self.ai.tick += 1;
+        // While this one is reviewed, the next file's request is out (D-326).
+        self.task_ask_ahead();
         self.redraw();
     }
 
@@ -3308,6 +3590,7 @@ impl App {
 
     /// The run is over: its record says done, and the window says what happened.
     pub(super) fn task_rewrite_finish(&mut self) {
+        self.task_drop_ahead();
         let written = self.task_rewritten
             + self
                 .task_record
@@ -3408,12 +3691,17 @@ impl App {
             && let Some(asking) = s.asking.take()
         {
             self.ai.cancel_task(asking.request);
+            // The request asked ahead stops with it, its answer never read (D-326).
+            let ahead = self.task_drop_ahead();
             if let Some(s) = self.task.as_mut() {
                 s.parts.pending = None;
                 s.blocked = None;
                 s.tick += 1;
             }
-            self.task_say("Stopped.");
+            match ahead {
+                Some(name) => self.task_say(&stopped_ahead(&name)),
+                None => self.task_say("Stopped."),
+            }
             self.redraw();
         }
     }
@@ -3500,7 +3788,7 @@ impl App {
         if let Some(asking) = s.asking.as_ref().filter(|a| a.task == TaskKind::Parts) {
             return Some(format!(
                 "SYSTEM:\n{}\n\nPROMPT:\n{}",
-                parts::SYSTEM,
+                parts::SYSTEM_NEW,
                 asking.prompt
             ));
         }
@@ -3516,7 +3804,11 @@ impl App {
             return Some(
                 match PartsInput::read(s).and_then(|input| input.request(&instruction)) {
                     Ok(request) => {
-                        format!("SYSTEM:\n{}\n\nPROMPT:\n{}", parts::SYSTEM, request.prompt)
+                        format!(
+                            "SYSTEM:\n{}\n\nPROMPT:\n{}",
+                            parts::SYSTEM_NEW,
+                            request.prompt
+                        )
                     }
                     Err(why) => why,
                 },
@@ -3649,6 +3941,7 @@ impl App {
         if let Some(asking) = asking {
             self.ai.cancel_task(asking.request);
         }
+        self.task_drop_ahead();
         if let Some((path, mut record)) = self.task_record.take() {
             if record.originals.is_empty() {
                 let _ = std::fs::remove_file(&path);
@@ -3722,6 +4015,7 @@ impl App {
                 | "parts-history-full"
                 | "parts-examples"
                 | "parts-examples-filled"
+                | "parts-new"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3787,6 +4081,13 @@ impl App {
         }
         let mut review = None;
         match name {
+            // Nothing ticked to file into: every part goes to a new note (3.5).
+            "parts-new" => {
+                for f in s.files.iter_mut().skip(1) {
+                    f.ticked = false;
+                }
+                s.recount_limit();
+            }
             "parts-one" => {
                 s.files.truncate(1);
                 s.recount_limit();
@@ -3919,7 +4220,9 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" | "files-other-off" | "edit-asking" => TaskKind::Rewrite,
+            "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead" => {
+                TaskKind::Rewrite
+            }
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -4073,6 +4376,11 @@ impl App {
                 "Stopped at {} files; the rest of Photos was left out.",
                 import::group_digits(task_ui::FILES_MAX)
             ));
+        }
+        if name == "edit-stopped-ahead" {
+            // Stop on Edit each with the next file asked for ahead (D-326): the window says that
+            // file was not written. Shots `task-edit-stopped-ahead` and its 520 px form.
+            s.notice = Some(stopped_ahead("bread.md"));
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -4487,6 +4795,25 @@ fn walk_stopped_note(folder: &Path, walked: &import::Every) -> Option<String> {
             import::MAX_DEPTH
         )),
     }
+}
+
+/// What Stop says when Edit each had a file asked for ahead (D-326): its answer is never read.
+pub(super) fn stopped_ahead(name: &str) -> String {
+    format!("Stopped. {name} was asked for ahead: nothing was written to it.")
+}
+
+/// A row takes what was read again for its file's rewrite request: its text and what is told
+/// from it. Its tick, its place and the window's limits stay the row's.
+fn take_fresh(f: &mut FileEntry, fresh: &FileEntry) {
+    f.size = fresh.size;
+    f.kind = fresh.kind;
+    f.why.clone_from(&fresh.why);
+    f.text.clone_from(&fresh.text);
+    f.bom = fresh.bom;
+    f.sample.clone_from(&fresh.sample);
+    f.heading.clone_from(&fresh.heading);
+    f.eol.clone_from(&fresh.eol);
+    f.modified.clone_from(&fresh.modified);
 }
 
 /// A folder as the window names it: its own name, or its whole path when it has none.

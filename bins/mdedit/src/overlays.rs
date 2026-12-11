@@ -8,6 +8,7 @@ use crate::library_pane::Kind;
 use crate::session::ThemeChoice;
 use crate::ui::{Act, Dialog, DialogKind, EditAct, FindOpt, Hit, Scroller, Ui};
 use mdedit_core::find::FindOptions;
+use mdshared_app::library::order::Sort;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 use mdshared_ui::menu::{Item, MarkedItem, Menu, escape_access};
 pub use mdshared_ui::overlay::Bubble;
@@ -416,6 +417,29 @@ pub fn library_empty_menu(has_file: bool, x: f32, y: f32, align_right: bool) -> 
             .sep(),
     ];
     Menu::new(items, x, y, align_right).access_keys(true)
+}
+
+/// The Notes head's sort menu: the library's sorts, the one in use ticked. In the manual sort
+/// notes and groups are dragged into place.
+pub fn library_sort_menu(current: Sort, x: f32, y: f32) -> Menu<Act> {
+    let items = Sort::ALL
+        .into_iter()
+        .map(|sort| Item::new(Act::LibrarySort(sort), sort_label(sort)).checked(sort == current))
+        .collect();
+    Menu::new(items, x, y, true).access_keys(true)
+}
+
+/// A sort's name in the sort menu, with its access key.
+pub fn sort_label(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Name => "&Name",
+        Sort::Changed => "Last &changed",
+        Sort::Opened => "Last &opened",
+        Sort::Created => "C&reated",
+        Sort::Manual => "&Manual",
+        // A sort added to the toolkit later: its own English name, until it is given words here.
+        other => other.label(),
+    }
 }
 
 /// "Preview in mdview" (checked while the file is previewed) and "Preview side by side" for the

@@ -8,7 +8,12 @@ use mdshared_ui::dropdown::Dropdown;
 use std::path::PathBuf;
 
 pub const CHOOSE_SOURCE: &str = "Choose the note to take from first.";
-pub const CHOOSE_DESTINATIONS: &str = "Tick a note to file into, or add one with Add…";
+/// The list's heading over the notes to file into when none is ticked: the run still goes, and
+/// the AI names new notes for every part (`docs/ai-tasks-next-plan.md` 3.5).
+pub const NOTHING_TICKED: &str = "NOTHING TICKED TO FILE INTO · EVERY PART GOES TO A NEW NOTE";
+/// The most names of the source's folder a plan compares new notes with. A folder of more is
+/// compared with these; the write's `create_new` still refuses any name that is taken.
+const FOLDER_NAMES: usize = 100_000;
 
 pub struct PartsState {
     pub picker: Dropdown<Option<usize>>,
@@ -109,7 +114,20 @@ impl Ready {
         let parts = crate::import_ui::count(kept, "part", "parts");
         let headings =
             crate::import_ui::count(plan.headings().count(), "new heading", "new headings");
-        let summary = if plan.parts().iter().all(|p| p.note.is_none()) {
+        let new_notes = plan.new_notes().count();
+        let headings = if new_notes == 0 {
+            headings
+        } else {
+            format!(
+                "{headings} · {}",
+                crate::import_ui::count(new_notes, "new note", "new notes")
+            )
+        };
+        let summary = if plan
+            .parts()
+            .iter()
+            .all(|p| p.note.is_none() && p.new_note().is_none())
+        {
             format!(
                 "Nothing to file: the AI placed no line of {}.",
                 input.source.name
@@ -199,10 +217,9 @@ impl PartsInput {
             .source()
             .and_then(|i| s.files.get(i))
             .ok_or(CHOOSE_SOURCE)?;
+        // No note ticked is a run too: only the source is sent, and every part goes to a new
+        // note (D-308's plan, 3.1).
         let ids = s.taking_part();
-        if ids.is_empty() {
-            return Err(CHOOSE_DESTINATIONS.into());
-        }
         let limit = s.limits.rewrite_bytes;
         let source = Snapshot::read(source, limit)?;
         let notes: Vec<_> = ids
@@ -237,10 +254,33 @@ impl PartsInput {
         ))
     }
 
+    /// The answer read with new notes, against the names in the source's folder as they are
+    /// now: the plan is made once, and the folder is listed once for it.
     pub fn parse(&self, answer: &str) -> Result<parts::Plan, parts::Fault> {
-        let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
-        parts::parse(answer.as_bytes(), self.source.note(), &notes)
+        self.parse_in(answer, &folder_names(&self.source.path))
     }
+
+    /// [`PartsInput::parse`] against the names given, for a demo whose files are not on disk.
+    pub fn parse_in(&self, answer: &str, folder: &[String]) -> Result<parts::Plan, parts::Fault> {
+        let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
+        parts::parse_new(answer.as_bytes(), self.source.note(), &notes, folder)
+    }
+}
+
+/// The names of the files and folders beside `source`, names only, at most [`FOLDER_NAMES`].
+/// A folder that cannot be listed gives none: the write refuses a taken name all the same.
+pub fn folder_names(source: &std::path::Path) -> Vec<String> {
+    let Some(dir) = source.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .take(FOLDER_NAMES)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 pub fn note_count(n: usize) -> String {
@@ -252,10 +292,7 @@ impl TaskScreen {
         if self.parts_ready_for_setup() {
             return None;
         }
-        if self.parts.source().is_none() {
-            return Some(CHOOSE_SOURCE.into());
-        }
-        (self.count() == 0).then(|| CHOOSE_DESTINATIONS.into())
+        self.parts.source().is_none().then(|| CHOOSE_SOURCE.into())
     }
 
     pub fn parts_ready_for_setup(&self) -> bool {
@@ -288,10 +325,11 @@ impl TaskScreen {
             return "One source, filed into the notes you tick.".into();
         };
         let ids = self.taking_part();
-        if ids.is_empty() {
-            return format!("{} · choose notes to file into", f.name);
-        }
-        let notes = note_count(ids.len());
+        let notes = if ids.is_empty() {
+            "new notes".to_string()
+        } else {
+            note_count(ids.len())
+        };
         let bytes = self.asking.as_ref().map_or_else(
             || {
                 f.size as usize

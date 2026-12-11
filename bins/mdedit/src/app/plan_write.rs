@@ -865,6 +865,20 @@ impl App {
                     note.path = PathBuf::from(format!("D:/Notes/Recipes/{name}"));
                     note.ranges.push((40, 42));
                 }
+                // As a real record of parts has: the source's original, then each note's. Since
+                // toolkit `2fe67cb` a note with no original is counted as one the run made.
+                let original = |path: &Path| runs::Original {
+                    path: path.to_path_buf(),
+                    sha256: String::new(),
+                    written: String::new(),
+                    len: 0,
+                    bom: false,
+                    text: String::new(),
+                };
+                run.record.originals = std::iter::once(src.as_path())
+                    .chain(run.record.notes.iter().map(|n| n.path.as_path()))
+                    .map(original)
+                    .collect();
                 if which == Some(ShotDialog::RunsParts) {
                     let mut rewrite = make(&now.1, now.0, State::Done, "Recipes", 0, false);
                     rewrite.record.kind = runs::Kind::Rewrite;
@@ -1101,7 +1115,17 @@ impl App {
             self.docs.set_toast(why);
         }
         let sentence = if parts {
-            parts_undo_sentence(&record, &plan)
+            let mut sentence = parts_undo_sentence(&record, &plan);
+            // The new notes it made go where every undo's notes go (4.5, rule 3).
+            if plan.refusal.is_none()
+                && plan
+                    .notes
+                    .first()
+                    .is_some_and(|p| self.recycle.refusal(p).is_none())
+            {
+                sentence.push_str("\nThe new notes go to the Recycle Bin.");
+            }
+            sentence
         } else {
             self.undo_sentence(&plan, &record.group_name())
         };
@@ -1164,11 +1188,34 @@ impl App {
                     ..Default::default()
                 }
             } else {
-                let mut gate = PlanGate {
-                    app: self,
-                    library: library.clone(),
+                // A new note the run made goes to the Recycle Bin, as every undo's notes do;
+                // one a tab holds with changes not saved is kept (D-307's plan, 3.6).
+                let mut bin = std::mem::replace(&mut self.recycle, Box::new(crate::recycle::Taken));
+                let unsaved: Vec<PathBuf> = self
+                    .docs
+                    .tabs
+                    .iter()
+                    .filter(|d| d.modified())
+                    .filter_map(|d| d.path.clone())
+                    .collect();
+                let report = {
+                    let mut gate = PlanGate {
+                        app: self,
+                        library: library.clone(),
+                    };
+                    runs::undo_with(
+                        &path,
+                        &record,
+                        &library,
+                        &mut gate,
+                        &mut crate::recycle::SparingUnsaved {
+                            unsaved: &unsaved,
+                            bin: &mut crate::recycle::ForUndo(&mut *bin),
+                        },
+                    )
                 };
-                runs::undo(&path, &record, &library, &mut gate)
+                self.recycle = bin;
+                report
             };
             self.ui.dialog = None;
             self.ui.runs.undo = None;
@@ -1188,6 +1235,9 @@ impl App {
                 }
             }
             self.parts_refresh_tabs(&undone.restored);
+            if undone.removed_links > 0 || !undone.removed_notes.is_empty() {
+                self.library_rows();
+            }
             self.show_outcome(Outcome::parts_undone(&undone, &library));
             self.redraw();
             return false;
@@ -1318,6 +1368,20 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
             .join(", ")
     };
     let mut words = Vec::new();
+    // The new notes the run made (toolkit `start_parts_new`): each goes only with the bytes
+    // the run wrote, and only once the source is back. Said first: they are
+    // what this undo deletes.
+    if !plan.notes.is_empty() {
+        words.push(format!(
+            "Removes the {} this run made: {}.",
+            if plan.notes.len() == 1 {
+                "new note"
+            } else {
+                "new notes"
+            },
+            paths(&plan.notes)
+        ));
+    }
     if !plan.restore.is_empty() {
         words.push(format!(
             "Puts back the originals of: {}.",
@@ -1391,6 +1455,32 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         words.push(format!(
             "Kept because the saved originals could not be read: {}.",
             paths(&plan.notes_kept)
+        ));
+    }
+    let lines: usize = plan.links.iter().map(|(_, l)| l.len()).sum();
+    if lines > 0 {
+        let files: Vec<String> = plan
+            .links
+            .iter()
+            .filter_map(|(f, _)| f.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        words.push(format!(
+            "Takes {} out of {}.",
+            crate::import_ui::count(lines, "link line", "link lines"),
+            files.join(", ")
+        ));
+    }
+    if !plan.kept.is_empty() {
+        words.push(format!(
+            "New notes changed since, kept with their lines: {}.",
+            paths(&plan.kept)
+        ));
+    }
+    if !plan.held.is_empty() {
+        words.push(format!(
+            "New notes kept because a line in the library lists them: {}.",
+            paths(&plan.held)
         ));
     }
     words.join("\n")

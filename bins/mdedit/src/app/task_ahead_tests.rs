@@ -1,0 +1,420 @@
+//! Edit each asks one file ahead (D-326): while one file is asked for or reviewed, the next
+//! file's request is out, and its answer is held until its turn. Run against the AI tests'
+//! engine (`ai_tests`): AHEADSLOW is answered a second late, AHEADHANG never, AHEADRATE with a
+//! rate limit, FAILPLEASE with a refused key.
+
+use super::ai_tests::{engine, wait};
+use super::files_tests::{app, scratch};
+use super::*;
+use crate::ai::Panel;
+use crate::task_ui::TaskKind;
+use mdedit_core::ai::Connection;
+use mdedit_core::runs;
+
+/// Edit each over `files` (name, text) in a scratch folder with a library, the AI on and the
+/// instruction typed: the app, the folder and the files' paths.
+fn edit_each(tag: &str, files: &[(&str, &str)]) -> (App, PathBuf, Vec<PathBuf>) {
+    engine();
+    let dir = scratch(tag);
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let paths: Vec<PathBuf> = files
+        .iter()
+        .map(|(name, text)| {
+            let p = dir.join(name);
+            std::fs::write(&p, text).expect("file");
+            p
+        })
+        .collect();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_open(TaskKind::Rewrite, paths.clone());
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    a.docs.prefs.ai_review_preview = false;
+    let s = a.task.as_mut().expect("the window");
+    assert_eq!(s.files.len(), files.len(), "every file is in the window");
+    s.ai_on = true;
+    s.instruction.set_text("Tidy them");
+    (a, dir, paths)
+}
+
+/// The file the open review is about, by its place in the window.
+fn reviewed(a: &App) -> Option<usize> {
+    match a.ai.panel.as_ref() {
+        Some(Panel::Review(rv)) => rv.file.as_ref().map(|f| f.index),
+        _ => None,
+    }
+}
+
+/// The place of the file asked for ahead, and whether its answer came.
+fn ahead(a: &App) -> Option<(usize, bool)> {
+    let s = a.task.as_ref()?;
+    s.ahead
+        .as_ref()
+        .map(|h| (h.asking.index, h.answer.is_some()))
+}
+
+/// Takes the engine's events for `ms` milliseconds.
+fn pump(a: &mut App, ms: u64) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        a.ai_wake();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+const PASTA: &str = "# Pasta\n\nBoil it.\n";
+const BREAD: &str = "# Bread\n\nBake it.\n";
+const SOUP: &str = "# Soup\n\nStir it.\n";
+
+#[test]
+fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
+    let (mut a, dir, paths) = edit_each(
+        "ahead-next",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", SOUP)],
+    );
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2, "the first file and the one ahead");
+    assert_eq!(ahead(&a).map(|h| h.0), Some(1), "the second file is ahead");
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "nothing more while the first is reviewed"
+    );
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
+    a.task_review_apply();
+    // Its answer came while the first was reviewed: its review is open at once.
+    assert_eq!(
+        reviewed(&a),
+        Some(1),
+        "the second file's review, without a wait"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&paths[1]).expect("b"),
+        BREAD,
+        "reviewed before it is written"
+    );
+    assert_eq!(a.task_sent.requests, 3, "and the third is asked for ahead");
+    assert_eq!(ahead(&a).map(|h| h.0), Some(2));
+    wait(&mut a, |a| ahead(a).is_some_and(|h| h.1));
+    a.task_review_apply();
+    assert_eq!(reviewed(&a), Some(2));
+    assert_eq!(a.task_sent.requests, 3, "no file is left to ask for");
+    assert!(ahead(&a).is_none());
+    a.task_review_apply();
+    assert!(a.task.is_none(), "the run is over");
+    for p in &paths {
+        assert_eq!(std::fs::read_to_string(p).expect("written"), "# Done\n");
+    }
+    let runs = runs::list(&dir.join("library"));
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].record.originals.len(), 3);
+}
+
+#[test]
+fn never_more_than_one_file_is_asked_for_ahead() {
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-one",
+        &[
+            ("a.md", PASTA),
+            ("b.md", BREAD),
+            ("c.md", SOUP),
+            ("d.md", "# D\n"),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    pump(&mut a, 200);
+    assert_eq!(a.task_sent.requests, 2, "one ahead, not three");
+    let first = a
+        .task
+        .as_ref()
+        .and_then(|s| s.ahead.as_ref())
+        .map(|h| h.asking.request);
+    // Run again asks for the file in front once more; the one ahead stays as it was.
+    a.task_review_again();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    pump(&mut a, 200);
+    assert_eq!(
+        a.task_sent.requests, 3,
+        "the file in front again, and nothing ahead of it"
+    );
+    assert_eq!(
+        a.task
+            .as_ref()
+            .and_then(|s| s.ahead.as_ref())
+            .map(|h| h.asking.request),
+        first,
+        "the same request ahead"
+    );
+    a.task_review_apply();
+    assert_eq!(reviewed(&a), Some(1));
+    assert_eq!(
+        a.task_sent.requests, 4,
+        "the third, now one ahead of the second"
+    );
+    assert_eq!(ahead(&a).map(|h| h.0), Some(2));
+    assert!(a.ai.waiting() <= 1, "at most the one ahead is out");
+}
+
+#[test]
+fn an_answer_that_comes_back_first_waits_for_the_files_before_it() {
+    let (mut a, _dir, paths) = edit_each(
+        "ahead-order",
+        &[("a.md", "# Pasta\n\nAHEADSLOW\n"), ("b.md", BREAD)],
+    );
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2);
+    // The second file's answer comes first; nothing of it is shown.
+    wait(&mut a, |a| ahead(a).is_some_and(|h| h.1));
+    assert!(a.ai.panel.is_none(), "no review before the first file's");
+    assert!(
+        a.task
+            .as_ref()
+            .is_some_and(|s| s.asking.as_ref().is_some_and(|q| q.index == 0))
+    );
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("a review");
+    };
+    assert_eq!(rv.result, "# Slow\n", "the first file's own answer");
+    a.task_review_apply();
+    assert_eq!(reviewed(&a), Some(1), "then the second's, at once");
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("a review");
+    };
+    assert_eq!(rv.result, "# Done\n");
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
+}
+
+#[test]
+fn stop_cancels_the_request_ahead_and_its_answer_is_never_read() {
+    let (mut a, dir, paths) = edit_each(
+        "ahead-stop",
+        &[
+            ("a.md", "# Pasta\n\nAHEADHANG\n"),
+            ("b.md", "# Bread\n\nAHEADSLOW\n"),
+        ],
+    );
+    a.task_run();
+    assert_eq!(
+        a.ai.waiting(),
+        2,
+        "the first file and the one ahead are out"
+    );
+    a.task_cancel_request();
+    assert_eq!(a.ai.waiting(), 0, "both are cancelled through the engine");
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.asking.is_none() && s.ahead.is_none());
+    assert_eq!(
+        s.notice.as_deref(),
+        Some("Stopped. b.md was asked for ahead: nothing was written to it.")
+    );
+    // The second file's answer still comes from the engine; it is dropped.
+    pump(&mut a, 1500);
+    assert!(a.ai.panel.is_none(), "never shown");
+    assert!(
+        a.task
+            .as_ref()
+            .is_some_and(|s| s.ahead.is_none() && s.asking.is_none())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&paths[1]).expect("b"),
+        "# Bread\n\nAHEADSLOW\n",
+        "never written"
+    );
+    a.task_close();
+    assert!(runs::list(&dir.join("library")).is_empty(), "no record");
+}
+
+#[test]
+fn closing_the_window_cancels_the_request_ahead_and_the_record_holds_only_what_was_written() {
+    let (mut a, dir, paths) = edit_each(
+        "ahead-close",
+        &[
+            ("a.md", PASTA),
+            ("b.md", BREAD),
+            ("c.md", "# Soup\n\nAHEADSLOW\n"),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_apply();
+    assert_eq!(reviewed(&a), Some(1));
+    assert_eq!(ahead(&a), Some((2, false)), "the third is out");
+    a.task_close();
+    assert_eq!(a.ai.waiting(), 0, "cancelled through the engine");
+    pump(&mut a, 1500);
+    assert_eq!(
+        std::fs::read_to_string(&paths[2]).expect("c"),
+        "# Soup\n\nAHEADSLOW\n",
+        "never written"
+    );
+    let runs = runs::list(&dir.join("library"));
+    assert_eq!(runs.len(), 1);
+    let originals: Vec<&str> = runs[0]
+        .record
+        .originals
+        .iter()
+        .map(|o| o.text.as_str())
+        .collect();
+    assert_eq!(originals, [PASTA], "only the file written");
+}
+
+#[test]
+fn the_ai_turned_off_or_another_connection_in_settings_cancels_the_request_ahead() {
+    for (tag, conn) in [
+        ("ahead-off", Connection::Off),
+        ("ahead-conn", Connection::OpenAi),
+    ] {
+        let (mut a, _dir, _paths) =
+            edit_each(tag, &[("a.md", PASTA), ("b.md", "# Bread\n\nAHEADSLOW\n")]);
+        a.task_run();
+        wait(&mut a, |a| reviewed(a) == Some(0));
+        assert_eq!(ahead(&a), Some((1, false)));
+        let id = a
+            .task
+            .as_ref()
+            .and_then(|s| s.ahead.as_ref())
+            .map(|h| h.asking.request)
+            .expect("out");
+        a.ai_open_settings();
+        a.docs.prefs.ai_connection = conn;
+        a.close_settings();
+        assert!(ahead(&a).is_none(), "{tag}: dropped");
+        // Settings asks the engine things of its own; the request ahead is no longer waited for.
+        assert!(
+            a.ai.answered(id, false).is_none(),
+            "{tag}: cancelled through the engine"
+        );
+        assert_eq!(reviewed(&a), Some(0), "{tag}: the review is kept");
+    }
+    // Settings closed with nothing changed keeps it.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-same",
+        &[("a.md", PASTA), ("b.md", "# Bread\n\nAHEADSLOW\n")],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    a.ai_open_settings();
+    a.close_settings();
+    assert_eq!(ahead(&a), Some((1, false)), "kept");
+}
+
+#[test]
+fn a_file_changed_after_its_request_ahead_is_refused_at_its_review() {
+    let (mut a, _dir, paths) = edit_each("ahead-changed", &[("a.md", PASTA), ("b.md", BREAD)]);
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    let edited = "# Bread\n\nSomeone else edited this.\n";
+    std::fs::write(&paths[1], edited).expect("edit");
+    a.task_review_apply();
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("the second file's review");
+    };
+    assert_eq!(rv.original, BREAD, "the review is of what was sent");
+    assert_eq!(
+        rv.blocked.as_deref(),
+        Some(mdedit_core::ai::BLOCKED_CHANGED),
+        "and refuses the file as it is now"
+    );
+    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), edited);
+    // Run again asks for it as it is now.
+    let sent = a.task_sent.requests;
+    a.task_review_again();
+    assert_eq!(a.task_sent.requests, sent + 1);
+    wait(&mut a, |a| reviewed(a) == Some(1));
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("a review");
+    };
+    assert_eq!(rv.original, edited);
+    assert!(rv.blocked.is_none());
+}
+
+#[test]
+fn a_file_edited_before_its_request_ahead_is_reviewed_as_it_was_sent() {
+    let (mut a, _dir, paths) = edit_each("ahead-fresh", &[("a.md", PASTA), ("b.md", BREAD)]);
+    // Edited after it was added to the window, before the run: the request ahead reads it
+    // again, as the file in front is (audit 4, B12).
+    let edited = "# Bread\n\nKnead it first.\n";
+    std::fs::write(&paths[1], edited).expect("edit");
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_apply();
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("the second file's review");
+    };
+    assert_eq!(rv.original, edited);
+    assert!(rv.blocked.is_none(), "{:?}", rv.blocked);
+    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), "# Done\n");
+}
+
+#[test]
+fn an_error_on_the_request_ahead_is_said_at_its_turn_not_before() {
+    let (mut a, _dir, paths) = edit_each(
+        "ahead-error",
+        &[("a.md", PASTA), ("b.md", "# Bread\n\nFAILPLEASE\n")],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.blocked.is_none(), "nothing said yet: {:?}", s.blocked);
+    let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+        panic!("the first file's review");
+    };
+    assert!(rv.blocked.is_none());
+    a.task_review_apply();
+    assert!(a.ai.panel.is_none());
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(
+        s.blocked.as_deref(),
+        Some("Claude API refused the key (401). Check Settings \u{203A} AI.")
+    );
+    assert!(s.asking.is_none() && s.ahead.is_none());
+    assert_eq!(a.task_sent.requests, 2, "not asked again");
+    assert_eq!(
+        std::fs::read_to_string(&paths[1]).expect("b"),
+        "# Bread\n\nFAILPLEASE\n"
+    );
+}
+
+#[test]
+fn a_rate_limited_request_ahead_is_asked_again_at_its_turn_one_file_at_a_time() {
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-rate",
+        &[
+            ("a.md", PASTA),
+            ("b.md", "# Bread\n\nAHEADRATE\n"),
+            ("c.md", SOUP),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_apply();
+    // Its turn asks again, and nothing is asked ahead of it: a rate-limited key is asked one
+    // file at a time from then on.
+    assert_eq!(a.task_sent.requests, 3, "asked again");
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.ahead_off && s.ahead.is_none());
+    wait(&mut a, |a| {
+        a.task.as_ref().is_some_and(|s| s.blocked.is_some())
+    });
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.blocked.as_deref(), Some("Too many requests."));
+    assert_eq!(a.task_sent.requests, 3);
+}

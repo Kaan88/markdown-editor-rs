@@ -339,6 +339,7 @@ impl App {
     /// The notes made here, with no request: one per picture, or (with the AI off) all in one.
     fn notes_made_here(&mut self, pictures: &[usize], how: HowMany) {
         let Some(s) = self.task.as_mut() else { return };
+        let instruction = s.instruction.text().trim().to_string();
         let names: Vec<(usize, String)> = s
             .files
             .iter()
@@ -364,6 +365,7 @@ impl App {
             arranged = notes_ai::joined(arranged);
         }
         run.arranged = Some(arranged);
+        run.plan_instruction = Some(instruction);
         s.tick += 1;
         self.notes_planned();
     }
@@ -434,6 +436,7 @@ impl App {
                 self.task_sent.requests += 1;
                 if let Some(run) = self.task.as_mut().and_then(|s| s.notes_run.as_mut()) {
                     run.arrange = Some(id);
+                    run.arrange_asked = instruction;
                     run.requests += 1;
                     run.bytes += bytes;
                 }
@@ -584,6 +587,7 @@ impl App {
         match notes_ai::read_arrange(text, &sent) {
             Ok(a) if !a.notes.is_empty() => {
                 run.previous = None;
+                run.plan_instruction = Some(run.arrange_asked.clone());
                 run.arranged = Some(if how_many == HowMany::One {
                     notes_ai::joined(a)
                 } else {

@@ -4,9 +4,9 @@ use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
     files, moves,
-    parts::{NoteEdit, PlacedParts, Plan},
+    parts::{NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
-    runs::{self, PartsNote, RewriteFile},
+    runs::{self, PartsNewNote, PartsNote, RewriteFile},
     update::sha256_hex,
 };
 
@@ -17,6 +17,10 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Start,
+    /// A new note, by its row, just before it is made.
+    NewNote(usize),
+    /// The new notes' link lines, just before they go into the library file.
+    Links,
     Note(usize),
     SaveOutcome,
     Source,
@@ -27,6 +31,15 @@ struct Destination {
     index: usize,
     edit: NoteEdit,
     parts: usize,
+}
+
+/// A new note the run makes: its proved text, where it goes and its link line.
+struct Making {
+    row: usize,
+    edit: NewNoteEdit,
+    path: PathBuf,
+    parts: usize,
+    link: Option<runs::Link>,
 }
 
 struct Refusal(String);
@@ -119,28 +132,158 @@ impl App {
                 });
             }
         }
-        let all: Vec<_> = destinations.iter().map(|d| d.edit.placed.clone()).collect();
+        // The new notes: beside the source, listed where the library lists the source (3.4).
+        let (making, listed_in) = self.parts_new_notes(plan, source, &library)?;
+        let new_records: Vec<PartsNewNote> = making
+            .iter()
+            .map(|m| PartsNewNote {
+                path: m.path.clone(),
+                text: m.edit.text.clone(),
+                ranges: ranges_of(plan, &m.edit.placed),
+                title_added: m.edit.title_added,
+                sections: m
+                    .link
+                    .as_ref()
+                    .map(|l| l.sections.clone())
+                    .unwrap_or_default(),
+                line: m.link.as_ref().map(|l| l.line.clone()).unwrap_or_default(),
+            })
+            .collect();
+        let all: Vec<_> = destinations
+            .iter()
+            .map(|d| d.edit.placed.clone())
+            .chain(making.iter().map(|m| m.edit.placed.clone()))
+            .collect();
         let preview = source_edit(plan, source, input.take, &all)?;
         if preview.is_some() {
             check_writable(source)?;
         }
         let source_record = original(source, &source.text);
         before(Step::Start)?;
-        let (run, mut record) = runs::start_parts(
+        let (run, mut record) = runs::start_parts_new(
             &library,
             &input.instruction,
             card.sent.clone(),
             &source_record,
             &note_records,
+            &new_records,
+            listed_in
+                .as_deref()
+                .filter(|_| making.iter().any(|m| m.link.is_some())),
         )
         .map_err(|e| format!("Could not start the run: {e}"))?;
         drop(note_records);
+        drop(new_records);
 
         let mut receipts: Vec<PlacedParts> = Vec::new();
         let mut failed = Vec::new();
         let mut rows = Vec::new();
         let mut written = Vec::new();
-        let mut counts = (0, 0, 0); // parts, destinations, headings
+        let mut warnings = Vec::new();
+        let mut counts = (0, 0, 0, 0); // parts, notes, headings, new notes
+        // Step 2: each new note whole, never over a file, then marked made in the record.
+        let mut links = Vec::new();
+        let mut not_made = 0;
+        for m in making {
+            let name = m.edit.file_name.clone();
+            let attempt = before(Step::NewNote(m.row)).and_then(|()| {
+                plan.prove_new_note(m.row, &m.edit.file_name, &m.edit.text)
+                    .map_err(|_| format!("{name} did not pass the check of its proposed text"))?;
+                files::create_new(&m.path, m.edit.text.as_bytes()).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        format!("there is now a {name} in the folder")
+                    } else {
+                        format!("{name} could not be made: {e}")
+                    }
+                })
+            });
+            let lines = line_count(&m.edit.text);
+            let (status, detail) = match attempt {
+                Ok(()) => match record.mark_note_made(&run, &library, &m.path) {
+                    Ok(()) => {
+                        receipts.push(m.edit.placed.clone());
+                        counts.0 += m.parts;
+                        counts.1 += 1;
+                        counts.3 += 1;
+                        links.extend(m.link);
+                        (
+                            Status::Written,
+                            format!(
+                                "New note · {} · made",
+                                crate::import_ui::count(lines, "line", "lines")
+                            ),
+                        )
+                    }
+                    Err(why) => {
+                        // The note is whole, but undo does not know it: its lines stay in the
+                        // source too, so they are in both places, never in neither.
+                        warnings.push(format!(
+                            "{name} was made, but the record could not mark it ({}): undo will leave it, and its lines stay in {}.",
+                            why.to_string().trim_end_matches('.'),
+                            source.name
+                        ));
+                        (
+                            Status::Kept,
+                            "New note made · not in the record, its lines kept in the source"
+                                .into(),
+                        )
+                    }
+                },
+                Err(why) => {
+                    // Not one of the record's originals: `save_parts_outcome` drops a new note
+                    // that was not marked made by itself.
+                    not_made += 1;
+                    (
+                        Status::Failed,
+                        format!(
+                            "Not made: {}. {} kept in {}.",
+                            why.trim_end_matches('.'),
+                            crate::import_ui::count(m.parts, "part", "parts"),
+                            source.name
+                        ),
+                    )
+                }
+            };
+            rows.push(ReportRow {
+                name,
+                status,
+                detail,
+            });
+        }
+        let made_rows = rows.len();
+        // Step 3: the made notes' link lines, through the window's library writer.
+        if let Some(file) = listed_in.as_deref()
+            && !links.is_empty()
+        {
+            let added = before(Step::Links).and_then(|()| {
+                let mut gate = crate::app::plan_write::PlanGate {
+                    app: self,
+                    library: library.clone(),
+                };
+                runs::Gate::add_links(&mut gate, file, &links)
+            });
+            match added {
+                Ok(()) => {
+                    self.library_rows();
+                    let group = file.file_stem().unwrap_or_default().to_string_lossy();
+                    let listed: Vec<&str> = links
+                        .iter()
+                        .filter_map(|l| l.path.file_name()?.to_str())
+                        .collect();
+                    for row in rows[..made_rows]
+                        .iter_mut()
+                        .filter(|r| listed.contains(&r.name.as_str()))
+                    {
+                        row.detail.push_str(&format!(" · listed in {group}"));
+                    }
+                }
+                Err(why) => warnings.push(format!(
+                    "The new notes are made but not listed in {}: {}.",
+                    file.file_stem().unwrap_or_default().to_string_lossy(),
+                    why.trim_end_matches('.')
+                )),
+            }
+        }
         for d in destinations {
             let note = &input.notes[d.index];
             let unchanged = note.text == d.edit.text;
@@ -222,7 +365,14 @@ impl App {
                 )
                 .map_err(|e| record_update_error(e, &failed))
         });
-        let mut warnings = Vec::new();
+        if not_made > 0 {
+            warnings.push(format!(
+                "{} not made; {} lines stay in {}.",
+                crate::import_ui::count(not_made, "new note", "new notes"),
+                if not_made == 1 { "its" } else { "their" },
+                source.name,
+            ));
+        }
         if !failed.is_empty() {
             warnings.push(format!(
                 "{} not written; the lines meant for {} stay in {}.",
@@ -296,6 +446,55 @@ impl App {
             run,
             undo_refusal: None,
         })
+    }
+
+    /// The plan's new notes that will be made, each proved, with its path beside the source,
+    /// and the library file that lists the source, where their link lines go (3.4). A source
+    /// the library does not list gets notes beside it and no line.
+    fn parts_new_notes(
+        &self,
+        plan: &Plan,
+        source: &File,
+        library: &Path,
+    ) -> Result<(Vec<Making>, Option<PathBuf>), Refusal> {
+        let folder = source.path.parent().map(Path::to_path_buf);
+        let listing = self
+            .docs
+            .library
+            .entries()
+            .find(|(_, e)| crate::library_pane::same_note(&e.path, &source.path))
+            .map(|(g, e)| (g.file.clone(), e.sections.clone()));
+        let mut making = Vec::new();
+        for (row, note) in plan.new_notes() {
+            let failed = || failed_proof_named(&note.file_name);
+            let Some(edit) = plan.compose_new_note(row).map_err(|_| failed())? else {
+                continue;
+            };
+            plan.prove_new_note(row, &edit.file_name, &edit.text)
+                .map_err(|_| failed())?;
+            let folder = folder
+                .as_ref()
+                .ok_or_else(|| format!("{} has no folder to make notes in", source.name))?;
+            let path = folder.join(&edit.file_name);
+            let link = listing.as_ref().map(|(_, sections)| {
+                let link = crate::library_pane::link_path(library, &path);
+                let title = note.words.trim().replace(['[', ']'], "");
+                runs::Link {
+                    line: mdshared_app::library::link_line(&title, &link),
+                    path: link,
+                    title,
+                    sections: sections.clone(),
+                }
+            });
+            making.push(Making {
+                row,
+                parts: edit.placed.parts().len(),
+                edit,
+                path,
+                link,
+            });
+        }
+        Ok((making, listing.map(|(file, _)| file)))
     }
 
     pub(in crate::app) fn parts_file_free(&self, path: &Path) -> Result<(), String> {
@@ -390,7 +589,21 @@ fn checked_write(file: &File, after: &str) -> Result<(), String> {
 }
 
 fn failed_proof(file: &File) -> String {
-    format!("{} did not pass the check of its proposed text.", file.name)
+    failed_proof_named(&file.name)
+}
+
+fn failed_proof_named(name: &str) -> String {
+    format!("{name} did not pass the check of its proposed text.")
+}
+
+/// The source lines of a receipt's parts, one-based and inclusive, for the record.
+fn ranges_of(plan: &Plan, placed: &PlacedParts) -> Vec<(usize, usize)> {
+    placed
+        .parts()
+        .iter()
+        .filter_map(|&i| plan.parts().get(i))
+        .map(|p| (p.range.start + 1, p.range.end))
+        .collect()
 }
 
 fn source_edit(
@@ -424,7 +637,7 @@ fn line_count(text: &str) -> usize {
     line_count(&Text::new(body(text)))
 }
 
-fn report_title((parts, notes, heads): (usize, usize, usize)) -> String {
+fn report_title((parts, notes, heads, new): (usize, usize, usize, usize)) -> String {
     use crate::import_ui::count;
     if parts == 0 {
         return "No parts filed".into();
@@ -434,6 +647,9 @@ fn report_title((parts, notes, heads): (usize, usize, usize)) -> String {
         count(parts, "part", "parts"),
         count(notes, "note", "notes")
     );
+    if new > 0 {
+        title.push_str(&format!(" ({new} new)"));
+    }
     if heads > 0 {
         title.push_str(&format!(
             ", with {}",
@@ -456,9 +672,29 @@ impl App {
             std::fs::create_dir(&dir).ok()?;
             let library = dir.join("library");
             std::fs::create_dir(&library).ok()?;
-            let (plan, mut input) = crate::parts_ui::demo("parts-review")?;
+            let new = name.ends_with("-new");
+            // New notes are made beside the source, in a folder of notes the group lists.
+            let notes = if new {
+                library.join("notes")
+            } else {
+                library.clone()
+            };
+            if new {
+                std::fs::create_dir(&notes).ok()?;
+                std::fs::write(notes.join("shopping.md"), "# Shopping\n").ok()?;
+                std::fs::write(
+                    library.join("Recipes.md"),
+                    "# Recipes\n\n- [Uncategorized](notes/uncategorized.md)\n- [Pasta](notes/pasta.md)\n",
+                )
+                .ok()?;
+            }
+            let (plan, mut input) = crate::parts_ui::demo(if new {
+                "parts-report-new"
+            } else {
+                "parts-review"
+            })?;
             for file in std::iter::once(&mut input.source).chain(&mut input.notes) {
-                file.path = library.join(&file.name);
+                file.path = notes.join(&file.name);
                 std::fs::write(&file.path, &file.text).ok()?;
             }
             Some((dir, plan, input))
@@ -472,6 +708,9 @@ impl App {
         let library_pref = std::mem::take(&mut self.docs.prefs.library_dir);
         let records = dir.join("library").join(".runs");
         let parked = records.with_extension("parked");
+        if name.ends_with("-new") {
+            self.library_rows();
+        }
         self.parts_open_review(plan, input);
         self.parts_apply_with(|step| {
             match step {
@@ -495,12 +734,23 @@ impl App {
             let _ = std::fs::remove_file(&records);
             let _ = std::fs::rename(&parked, &records);
         }
-        if matches!(name, "parts-undone" | "parts-undo-refused")
+        if name == "parts-undo-new"
             && let Some(path) = self
                 .parts_review
                 .as_ref()
                 .and_then(|c| c.report.as_ref())
                 .map(|r| r.run.clone())
+        {
+            self.run_undo_ask(path);
+        }
+        if matches!(
+            name,
+            "parts-undone" | "parts-undo-refused" | "parts-undone-new"
+        ) && let Some(path) = self
+            .parts_review
+            .as_ref()
+            .and_then(|c| c.report.as_ref())
+            .map(|r| r.run.clone())
         {
             self.run_undo_ask(path.clone());
             if name == "parts-undo-refused" {

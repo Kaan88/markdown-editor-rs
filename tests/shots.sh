@@ -42,11 +42,20 @@ parts_review_shots() {
         shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
         shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
         shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        # File its parts makes new notes (ai-tasks-next-plan 3.5): a new note selected, a name the
+        # folder has refused on its row, a new note unticked, F2 renaming one, a rename to a taken
+        # name refused, and the 520 px form.
+        for name in parts-review-new parts-review-new-clash parts-review-new-off \
+            parts-review-new-rename parts-review-new-taken; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-new-520-$th" "--$th" --size 520x600 --task-demo parts-review-new-520
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
             for name in parts-review-changed parts-report parts-report-failed parts-report-none \
-                parts-report-record-failed parts-undone parts-undo-refused; do
+                parts-report-record-failed parts-undone parts-undo-refused parts-report-new \
+                parts-undo-new parts-undone-new; do
                 shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
             done
             for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
@@ -497,9 +506,12 @@ for t in "" "-dark"; do
     shot "task-files-unreadable$t" $th --size 1280x800 --task-demo files-unreadable
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
+    # Stop on Edit each with the next file asked for ahead says it was not written (D-326).
+    shot "task-edit-stopped-ahead$t" $th --size 1280x800 --task-demo edit-stopped-ahead
+    shot "task-edit-stopped-ahead-520$t" $th --size 520x600 --task-demo edit-stopped-ahead
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
-        parts-keep parts-stale parts-unblocked parts-sent-retry; do
+        parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
@@ -548,6 +560,10 @@ for t in "" "-dark"; do
     # and at 760 px, where the button gives way to keep the title its room.
     shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
     shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
+    # Its link clicked after the note was taken out of the library: the toast says why and no
+    # window opens (review of #47, 5).
+    shot "task-notes-report-gone$t" $th --size 1280x800 --task-demo notes-report \
+        --toast "!“the-kitchen.md” is not a note of the library any more."
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
@@ -899,6 +915,18 @@ for t in "" "-dark"; do
     shot "library-group-menu$t" $th --library-demo group-menu
     # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
     shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
+done
+# The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
+# the temporary folder: the sort menu open; the pane in each sort, each note's age at its right
+# (D-307); a note and a group held between two rows in the manual sort; and the notes list
+# searched for "t", each hint naming its group.
+for t in "" "-dark"; do
+    th=--light
+    [ -n "$t" ] && th=--dark
+    for kind in sort-menu sort-name sort-changed sort-opened sort-created sort-manual \
+        manual-drag group-drag search; do
+        shot "library-$kind$t" $th --library-demo "$kind"
+    done
 done
 
 ls "$out" | wc -l

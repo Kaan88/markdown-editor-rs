@@ -44,6 +44,16 @@ pub fn draw_pane_head(c: &mut Ctx, ui: &Ui, r: Rect) {
     }
     c.p.icon(icon, 14.0, b.cx(), b.cy(), pal.muted);
     c.hit(hit, b);
+    // The notes' sort, left of the plus, lit while its menu is open.
+    if face == PaneFace::Notes {
+        let s = Rect::new(b.x - 30.0, b.y, 28.0, 28.0);
+        let open = ui.popup_kind() == Some(crate::ui::PopupKind::LibrarySort);
+        if let Some(fill) = c.fill_for(Hit::LibrarySort, open, false) {
+            c.p.rbox(s, 5.0, fill);
+        }
+        c.p.icon(glyph::SORT, 14.0, s.cx(), s.cy(), pal.muted);
+        c.hit(Hit::LibrarySort, s);
+    }
 }
 
 pub fn draw_files(

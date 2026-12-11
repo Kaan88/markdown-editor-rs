@@ -292,8 +292,8 @@ pub fn tip(task: TaskKind, ai_on: bool) -> String {
             "The file is sent whole, and nothing is written until you have gone through its changes; its original is kept in AI runs.",
         ),
         TaskKind::Parts => (
-            "Moves parts of one note into your other notes, under the heading that fits.",
-            "That note is sent whole and the others as headings and paragraph starts; nothing is written until you have ticked the parts.",
+            "Moves parts of one note into your other notes, under the heading that fits, or into new notes beside it.",
+            "That note is sent whole and the others as headings and paragraph starts; with none ticked, every part goes to a new note. Nothing is written until you have ticked the parts.",
         ),
     };
     let second = if ai_on {
@@ -785,7 +785,8 @@ pub enum Hit {
     /// A look request failed: send the failed ones again, or go on without them.
     TryAgain,
     GoOn,
-    /// The Options popover's own ground: a click there does nothing, and keeps it open.
+    /// The ground of the Options popover and of the destination menu: a click there does
+    /// nothing, keeps it open, and reaches nothing under it (a disabled line of the menu).
     Popover,
     /// The prompt history's button at the right end of the instruction box (D-312).
     HistoryButton,
@@ -982,8 +983,17 @@ pub struct TaskScreen {
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
     pub planned: bool,
+    /// The instruction the plan of File them was made with: the run's record keeps it, not what
+    /// the box says when the plan is applied (review of #47, 6).
+    pub plan_instruction: String,
     /// A request is out: what it is for.
     pub asking: Option<Asking>,
+    /// Edit each's request for the file after the one in front, out while that one is asked
+    /// for or reviewed (D-326).
+    pub ahead: Option<Ahead>,
+    /// A request asked ahead came back rate-limited: this window asks one file at a time from
+    /// then on, as it did before D-326.
+    pub ahead_off: bool,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1058,6 +1068,23 @@ pub struct TaskScreen {
     pub history_now: (i64, i32),
 }
 
+/// Edit each's request for the next file, sent while the file in front is asked for or
+/// reviewed (D-326). Its answer is held until its turn: never shown, never written before it.
+#[derive(Clone, Debug)]
+pub struct Ahead {
+    /// The request, as the window shows it once its turn comes.
+    pub asking: Asking,
+    /// The file as it was read for the request. Its row takes it at its turn, and its review is
+    /// checked against these bytes: a file changed on disk since is refused as any other.
+    pub fresh: FileEntry,
+    /// What it was asked with besides the file: the connection, the model, the effort and the
+    /// instruction. When these differ at its turn, the answer is dropped and the file asked
+    /// again.
+    pub with: String,
+    /// The engine's answer once it came: the text, or the error's kind and message.
+    pub answer: Option<Result<String, (String, String)>>,
+}
+
 /// A request in flight from the window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asking {
@@ -1112,7 +1139,10 @@ impl TaskScreen {
             hits: Vec::new(),
             via,
             planned: false,
+            plan_instruction: String::new(),
             asking: None,
+            ahead: None,
+            ahead_off: false,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,
@@ -1607,12 +1637,24 @@ impl TaskScreen {
             .copied()
     }
 
+    /// Takes the light off a saved prompt or an example: the list under a still pointer has
+    /// changed (a switch of task, a scroll), and the row lit is no longer the one under it. The
+    /// next move lights the row that is (review of #47, 7).
+    pub fn drop_list_hover(&mut self) {
+        if matches!(self.hover, Some(Hit::Example(_) | Hit::Prompt(_))) {
+            self.hover = None;
+            self.tick += 1;
+        }
+    }
+
     /// The task changes: what takes part changes with it, and the prompts are of its kind.
     pub fn set_task(&mut self, task: TaskKind) {
         if self.task == task {
             return;
         }
         self.task = task;
+        // A saved prompt or an example lit under a still pointer is the old task's row.
+        self.drop_list_hover();
         self.cancel_fields();
         for f in &mut self.files {
             if f.limited {
@@ -1812,6 +1854,9 @@ impl TaskScreen {
             TaskKind::Rewrite if n == 0 => "Edit".to_string(),
             TaskKind::Rewrite => format!("Edit {}", files(n)),
             TaskKind::Parts if self.parts_ready_for_setup() => "Review the plan".into(),
+            TaskKind::Parts if n == 0 && self.parts.source().is_some() => {
+                "Make the plan for new notes".into()
+            }
             TaskKind::Parts if n == 0 => "Make the plan".into(),
             TaskKind::Parts => format!("Make the plan for {}", parts_state::note_count(n)),
         }
