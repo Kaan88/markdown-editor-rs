@@ -4679,3 +4679,12 @@ a rewrite that changed nothing), Warning (a busy service, an empty answer), Erro
 Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
 it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
 toolkit puts the action on a second row, which the strip clips.
+
+## Tooltips with a shortcut (2026-12-11)
+
+`chrome.rs` (`tooltip`, `TIP_KEY`), `format_bar.rs` (`tooltip`), `app.rs` (`compose`). A tooltip
+that has a command's shortcut is one string with the label and the key apart, cut at `TIP_KEY`
+(a tab, never in a label), because `tooltip::Over` carries one text. `compose` splits it and draws
+it with `Bubble::tip_shortcut`: the label in the text colour, the key greyed and right of it, as
+the menus draw their shortcuts, in the words and the platform spelling of `hint` ("Ctrl+O",
+"⌘O"). A tooltip with no shortcut stays a `Bubble::tip`; the wrapped task-segment tip is as it was.

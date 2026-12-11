@@ -289,6 +289,9 @@ shot tab-hover-light --light --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/s
 shot tab-hover-dark --dark --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/sample.rs"
 # A tooltip part way into its fade (--tip-ms, on the shot's clock), in both themes: the Open
 # button's tip, over a document.
+# The same tip at rest: the label, then its shortcut greyed after it (Bubble::tip_shortcut).
+shot tip-key-light --light --hover 46,63 "$fx/sample.rs"
+shot tip-key-dark --dark --hover 46,63 "$fx/sample.rs"
 shot tip-rising-light --light --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot tip-rising-dark --dark --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot scale-150 --light --scale 1.5 "$fx/sample.rs"

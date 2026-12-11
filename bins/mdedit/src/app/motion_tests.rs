@@ -3150,3 +3150,35 @@ fn a_status_is_plain_a_confirmation_has_a_tick_and_a_failure_a_warning() {
     let (old, new) = width(&mut failed);
     assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
 }
+
+/// A tooltip with a shortcut keeps the label and the key apart and draws them as the toolkit's
+/// shortcut tip does: the key greyed after the label, not glued on as "(Ctrl+O)".
+#[test]
+fn a_tooltip_with_a_shortcut_draws_the_key_apart_from_the_label() {
+    let mut a = still();
+    a.compose();
+    let hit = Hit::Bar(crate::ui::BarItem::Open);
+    let text = crate::chrome::tooltip(hit, &a.docs, false).unwrap();
+    let (label, key) = text.split_once(crate::chrome::TIP_KEY).expect("a shortcut");
+    assert_eq!(label, "Open files");
+    assert!(!key.is_empty() && !text.contains('('), "{text:?}");
+    let r = a.hit_rect(hit).unwrap();
+    a.pointer_moved(r.cx(), r.cy());
+    let due = a.ui.tip.deadline().expect("the tooltip waits");
+    a.timers(due);
+    a.compose();
+    assert_eq!(a.ui.tip.shown().unwrap().key, hit);
+    let (w, h) = a.logical();
+    let want = {
+        let mut p = Painter::new(&mut a.screen, &mut a.gfx, a.scale);
+        Bubble::tip_shortcut(&mut p, label, key, r, w, h).presence_bounds()
+    };
+    assert!(
+        a.overlay_bounds.contains(&want),
+        "{want:?} is not in {:?}",
+        a.overlay_bounds
+    );
+    // A tooltip with no shortcut stays a plain tip.
+    let none = crate::chrome::tooltip(Hit::WinClose, &a.docs, false).unwrap();
+    assert!(!none.contains(crate::chrome::TIP_KEY), "{none:?}");
+}

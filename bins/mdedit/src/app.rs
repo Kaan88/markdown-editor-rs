@@ -37,7 +37,7 @@ use mdshared_app::watch::FileWatcher;
 use mdshared_text::Bitmap;
 use mdshared_ui::corners::Corners;
 use mdshared_ui::gfx::{Gfx, Painter, Rect};
-use mdshared_ui::overlay::{RichToast, Toast};
+use mdshared_ui::overlay::{RichToast, ShortcutTip, Toast};
 use mdshared_ui::theme::{self, Palette};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
@@ -1725,6 +1725,8 @@ impl App {
         // The toasts, as the toolkit places them, each with its presence.
         let mut toasts: Vec<(RichToast, f32, String, bool, f32)> = Vec::new();
         let mut task_tip = None;
+        // A tooltip with a shortcut: the label, then the key drawn apart from it.
+        let mut key_tip: Option<(ShortcutTip, f32)> = None;
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
             let page = self.areas.text;
@@ -1759,6 +1761,11 @@ impl App {
                         Bubble::tip_wrapped(&mut p, &o.text, o.anchor, w, h, 340.0),
                         tip_t,
                         sig((o.key, &o.text)),
+                    ));
+                } else if let Some((label, key)) = o.text.split_once(chrome::TIP_KEY) {
+                    key_tip = Some((
+                        Bubble::tip_shortcut(&mut p, label, key, o.anchor, w, h),
+                        tip_t,
                     ));
                 } else {
                     bubbles.push((Bubble::tip(&mut p, &o.text, o.anchor, w, h), tip_t));
@@ -1803,6 +1810,9 @@ impl App {
             })
             .collect();
         bounds.extend(bubbles.iter().map(|(b, _)| b.bounds()));
+        if let Some((tip, _)) = &key_tip {
+            bounds.push(tip.presence_bounds());
+        }
         if let Some((tip, _, _)) = &task_tip {
             bounds.push(tip.presence_bounds());
         }
@@ -1869,6 +1879,16 @@ impl App {
                         )
                     })
                     .collect::<Vec<_>>(),
+                key_tip.as_ref().map(|(tip, t)| {
+                    let r = tip.rect();
+                    (
+                        tip.label(),
+                        tip.shortcut(),
+                        r.x.to_bits(),
+                        r.y.to_bits(),
+                        t.to_bits(),
+                    )
+                }),
                 task_tip.as_ref().map(|(tip, t, id)| {
                     let r = tip.rect();
                     (id, r.x.to_bits(), r.y.to_bits(), t.to_bits())
@@ -2007,6 +2027,7 @@ impl App {
             && h >= 400.0
             && bubbles.is_empty()
             && toasts.is_empty()
+            && key_tip.is_none()
             && self.ui.popup.is_none()
             && self.ui.dialog.is_none()
             && !self.ai_panel_open()
@@ -2037,6 +2058,7 @@ impl App {
         // A menu on its way in: drawn alone over what was under it, or with everything else.
         let others = !bubbles.is_empty()
             || !toasts.is_empty()
+            || key_tip.is_some()
             || self.ui.dialog.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
@@ -2549,6 +2571,13 @@ impl App {
                         b.draw_presence(c.p, &pal, *t, None);
                     }
                     c.p.restore_offset(at);
+                }
+                if let Some((tip, t)) = &key_tip {
+                    if *t >= 1.0 {
+                        tip.draw(c.p, &pal);
+                    } else {
+                        tip.draw_presence(c.p, &pal, *t);
+                    }
                 }
                 for (b, t) in &bubbles {
                     if *t >= 1.0 {

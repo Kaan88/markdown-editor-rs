@@ -253,6 +253,11 @@ pub fn theme_label(choice: ThemeChoice) -> &'static str {
     }
 }
 
+/// What a tooltip's text is cut at: the label before it, the command's shortcut after it, which
+/// the window draws as a key apart from the label (`Bubble::tip_shortcut`). A tooltip without
+/// a shortcut has no mark and is only the label.
+pub const TIP_KEY: char = '\t';
+
 /// The tooltip for a chrome hit, if it has one.
 pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
     let with = |text: &str, id: CommandId| {
@@ -260,7 +265,7 @@ pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
         if k.is_empty() {
             text.to_string()
         } else {
-            format!("{text} ({k})")
+            format!("{text}{TIP_KEY}{k}")
         }
     };
     Some(match hit {
