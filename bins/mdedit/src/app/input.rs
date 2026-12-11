@@ -1827,10 +1827,18 @@ impl App {
                     .with_pane(0, |doc| view.point_of(doc, area, scale, caret))
                     .flatten()
             });
-            // Under the caret's line; a caret scrolled out of sight puts it at the text's corner.
+            // What of the text shows: in visual editing the open block's box can lie partly or
+            // wholly above or below the page it is on (F4).
+            let page = self
+                .areas
+                .preview
+                .filter(|_| self.visual_on())
+                .unwrap_or(area);
+            let seen = clipped(area, page).unwrap_or(page);
+            // Under the caret's line; a caret out of sight puts it at the corner of what shows.
             let (x, y) = at
-                .filter(|&(x, y, _)| area.contains(x, y))
-                .map_or((area.x + 8.0, area.y + 8.0), |(x, y, lh)| (x, y + lh + 2.0));
+                .filter(|&(x, y, _)| seen.contains(x, y))
+                .map_or((seen.x + 8.0, seen.y + 8.0), |(x, y, lh)| (x, y + lh + 2.0));
             let popup = self.make_popup(PopupKind::Text, overlays::text_menu(&self.docs, x, y));
             self.show_popup(popup);
             self.ui.hide_tip();
@@ -2285,6 +2293,13 @@ enum TitlePress {
 /// The character an open menu reads as an access key: a printable one typed without Ctrl or Alt
 /// (the text the key produced, else the bare key). Space, Enter, Tab and the other named keys are
 /// not letters.
+/// The part of `a` inside `b`, if any.
+fn clipped(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (a.right().min(b.right()), a.bottom().min(b.bottom()));
+    (x0 < x1 && y0 < y1).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
 fn access_char(name: &Option<KeyName>, typed: Option<&str>, mods: Mods) -> Option<char> {
     if mods.ctrl || mods.alt {
         return None;

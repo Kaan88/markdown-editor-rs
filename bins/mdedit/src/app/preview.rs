@@ -1130,6 +1130,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The review of #49, F4: with the open block scrolled above the page, the Menu key opens
+    /// the text's menu on the page, at the corner of what shows, not from the box's place.
+    #[test]
+    fn the_key_menu_of_a_block_scrolled_off_the_page_opens_on_the_page() {
+        let viewer = test_viewer();
+        let dir = scratch("visual-key-menu");
+        let md = dir.join("a.md");
+        let text: String = (0..80).map(|i| format!("Paragraph {i}.\n\n")).collect();
+        std::fs::write(&md, text).unwrap();
+        let mut a = app();
+        open_now(&mut a, &md);
+        a.viewer_path = Some(viewer);
+        a.compose();
+        a.command(C::VisualEdit);
+        a.compose();
+        pump(&mut a, |a| generation(a) > 0);
+        if let Some(v) = a.visual.as_mut() {
+            v.pending = Some(super::super::visual::Ask::Line(21));
+        }
+        let boxed = |a: &App| a.areas.preview.and_then(|p| a.visual_box(p));
+        pump(&mut a, |a| boxed(a).is_some());
+        let page = a.areas.preview.expect("the page");
+        let top = a.preview.as_ref().unwrap().top;
+        a.ui.mouse = (page.cx(), page.cy());
+        a.wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -15.0));
+        pump(&mut a, |a| {
+            a.preview.as_ref().unwrap().top != top
+                && a.areas
+                    .preview
+                    .and_then(|p| a.visual_box(p))
+                    .is_some_and(|b| b.bottom() < p_top(a))
+        });
+        let b = boxed(&a).expect("the box");
+        assert!(
+            b.bottom() < page.y,
+            "the box is above the page: {b:?} {page:?}"
+        );
+        assert!(a.visual_block().is_some() && a.text_focused());
+        a.key_pressed(crate::keys::Key::Menu, None);
+        let popup = a.ui.popup.as_ref().expect("the text's menu");
+        assert_eq!(popup.kind, crate::ui::PopupKind::Text);
+        a.compose();
+        let menu = a.ui.popup.as_ref().unwrap().root().rect();
+        assert!(
+            (menu.x - (page.x + 8.0)).abs() < 1.0 && (menu.y - (page.y + 8.0)).abs() < 1.0,
+            "at the page's corner: {menu:?} {page:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn p_top(a: &App) -> f32 {
+        a.areas.preview.map_or(0.0, |p| p.y)
+    }
+
     #[test]
     fn visual_editing_keeps_the_hidden_text_safe_and_follows_edits_around_the_block() {
         use crate::docs::EditOp;
