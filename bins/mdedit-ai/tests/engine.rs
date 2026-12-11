@@ -495,6 +495,109 @@ fn an_unreachable_server_is_a_network_failure() {
     assert_eq!(a["kind"], "network", "{a}");
 }
 
+/// A port that counts the connections made to it, and closes each at once.
+fn counter() -> (u16, mpsc::Receiver<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            drop(s);
+            if tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// No connection came, or comes within a moment.
+fn untouched(rx: &mpsc::Receiver<()>) {
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "a connection was made"
+    );
+}
+
+/// Audit S-06: a key is not sent over plain HTTP to another machine: the run and the model list,
+/// of the Claude API and of an OpenAI-compatible server, are refused before anything is sent.
+/// `127.1` is not an address the check takes, but the system's resolver reads it as 127.0.0.1,
+/// so a request sent before the check would reach the listening port.
+#[test]
+fn http_to_another_machine_is_refused_before_anything_is_sent() {
+    fn refused(a: &Value) {
+        assert_eq!(a["ev"], "error", "{a}");
+        assert_eq!(a["kind"], "bad_request", "{a}");
+        let m = a["message"].as_str().unwrap_or("");
+        assert!(m.contains("https://"), "{a}");
+        assert!(!m.contains("test-key"), "{a}");
+    }
+    let (port, hits) = counter();
+    let far = format!("http://127.1:{port}");
+    let mut e = Engine::start(&[("ANTHROPIC_BASE_URL", &far)]);
+    e.send(run(json!({"kind": "claude-api"}), "", ""));
+    refused(&e.answer());
+    e.send(json!({"op": "models", "id": 8, "conn": {"kind": "claude-api"}}));
+    refused(&e.answer());
+    let conn = json!({"kind": "openai", "base_url": format!("{far}/v1"), "slot": "openai:x"});
+    e.send(run(conn.clone(), "m", ""));
+    refused(&e.answer());
+    e.send(json!({"op": "models", "id": 9, "conn": conn}));
+    refused(&e.answer());
+    untouched(&hits);
+}
+
+/// Fable's review of S-06, 1: a redirect is not followed, so a key goes only to the address that
+/// was checked; the answer says the server moved, and the other address hears nothing.
+#[test]
+fn a_redirect_is_not_followed() {
+    let (port, hits) = counter();
+    let (base, _seen) = stub(move |path| {
+        (
+            302,
+            vec![("location", format!("http://127.0.0.1:{port}{path}"))],
+            String::new(),
+        )
+    });
+    let mut e = Engine::start(&[("ANTHROPIC_BASE_URL", &base)]);
+    let moved = |a: &Value| {
+        assert_eq!(a["ev"], "error", "{a}");
+        assert_eq!(a["kind"], "http", "{a}");
+        let m = a["message"].as_str().unwrap_or("");
+        assert!(m.contains("302") && m.contains("moved"), "{a}");
+        assert!(!m.contains("test-key"), "{a}");
+    };
+    e.send(json!({"op": "models", "id": 8, "conn": {"kind": "claude-api"}}));
+    moved(&e.answer());
+    e.send(run(json!({"kind": "claude-api"}), "", ""));
+    moved(&e.answer());
+    let conn = json!({"kind": "openai", "base_url": format!("{base}/v1"), "slot": "openai:x"});
+    e.send(run(conn, "m", ""));
+    moved(&e.answer());
+    untouched(&hits);
+}
+
+/// Fable's review of S-06, 2: a server on this computer is asked directly, never through a proxy
+/// from the environment, which may be another machine.
+#[test]
+fn a_local_server_is_asked_without_the_proxy() {
+    let (proxy, hits) = counter();
+    let (base, seen) = stub(|_| (200, vec![], r#"{"data":[{"id":"llama-4"}]}"#.into()));
+    let proxy = format!("http://127.0.0.1:{proxy}");
+    let mut e = Engine::start(&[
+        ("HTTP_PROXY", &proxy),
+        ("http_proxy", &proxy),
+        ("ALL_PROXY", &proxy),
+        ("NO_PROXY", ""),
+    ]);
+    let conn = json!({"kind": "openai", "base_url": format!("{base}/v1"), "slot": "openai:x"});
+    e.send(json!({"op": "models", "id": 2, "conn": conn}));
+    let m = e.answer();
+    assert_eq!(m["ev"], "models", "{m}");
+    assert_eq!(seen.recv().unwrap().path, "/v1/models");
+    untouched(&hits);
+}
+
 #[test]
 fn a_bad_line_is_answered_and_the_engine_goes_on() {
     let mut e = Engine::start(&[]);
