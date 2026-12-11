@@ -636,6 +636,11 @@ impl App {
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
         let (x, y) = self.ui.mouse;
+        // A bar still held: its release was lost (winit sends none when the window loses the
+        // mouse), so it lets go before this press acts, as the toolkit's press elsewhere does.
+        if self.ui.bar_hold.is_some() {
+            self.bar_cancel();
+        }
         // A press hides the tip, and the control under the pointer shows none until the
         // pointer has left it (`Tooltip::press`).
         let pressed = self.ui.hover;

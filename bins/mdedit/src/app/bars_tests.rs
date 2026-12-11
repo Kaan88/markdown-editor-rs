@@ -4,6 +4,8 @@
 
 use super::files_tests::{app, open_now, scratch};
 use super::*;
+use crate::keys::{Key, KeyName};
+use mdedit_highlight::DocId;
 use std::time::Duration;
 use winit::event::WindowEvent;
 
@@ -489,5 +491,134 @@ fn losing_focus_lets_go_of_a_held_track_on_every_card() {
             &max,
             "the parts diff",
         );
+    }
+}
+
+/// The top row of the tab `id`.
+fn top_of(a: &App, id: DocId) -> f64 {
+    let i = a.docs.index_of_id(id).expect("the tab is open");
+    a.docs.tabs[i].ready().expect("read").view.top
+}
+
+/// A key with Ctrl held, as the window gets it.
+fn ctrl_key(a: &mut App, key: KeyName) {
+    a.mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    a.key_pressed(Key::Name(key), None);
+    a.mods = Mods::default();
+}
+
+/// Review of #46, 1: a held bar kept the pane it was on, not the document, so once another
+/// document was shown there (Ctrl+Tab, a tab clicked or closed, a file opened, the other pane
+/// given the keyboard) the next move or repeat scrolled that one. Each route, with the thumb
+/// held and dragged a little, and with the track held and its repeat waiting: after it, a move
+/// and a due repeat scroll nothing, and the hold is gone.
+#[test]
+fn a_held_bar_never_scrolls_the_document_shown_after_it() {
+    type Route = fn(&mut App, DocId);
+    let routes: [(&str, Route); 5] = [
+        ("Ctrl+Tab", |a, _| ctrl_key(a, KeyName::Tab)),
+        // The pointer went to the tab with the bar held (which dragged the thumb, as it should),
+        // and a press came with no release before it (winit lost it); the release comes last.
+        ("a tab clicked", |a, _| a.left_press()),
+        ("the tab closed", |a, _| ctrl_key(a, KeyName::Char('w'))),
+        ("a file dropped", |a, to| {
+            let i = a.docs.index_of_id(to).unwrap();
+            let path = a.docs.tabs[i].path.clone().unwrap();
+            a.on_window_event(WindowEvent::DroppedFile(path));
+        }),
+        ("the other pane given the keyboard", |a, _| {
+            a.key_pressed(Key::Name(KeyName::F(8)), None)
+        }),
+    ];
+    for (what, route) in routes {
+        for thumb in [true, false] {
+            let what = format!("{what}, {}", if thumb { "thumb" } else { "track" });
+            let dir = scratch("bars-doc");
+            let text: String = (0..6000).map(|i| format!("line {i}\n")).collect();
+            for name in ["b.txt", "c.txt", "a.txt"] {
+                std::fs::write(dir.join(name), &text).unwrap();
+            }
+            let mut a = app();
+            for name in ["b.txt", "c.txt", "a.txt"] {
+                open_now(&mut a, &dir.join(name));
+            }
+            let id = |a: &App, i: usize| a.docs.tabs[i].id;
+            let (held_on, to) = (id(&a, 2), id(&a, 0));
+            if what.starts_with("the other pane") {
+                // Shift+F8: the tab after the active one (the first) in the second pane.
+                a.mods = Mods {
+                    shift: true,
+                    ..Mods::default()
+                };
+                a.key_pressed(Key::Name(KeyName::F(8)), None);
+                a.mods = Mods::default();
+                assert_eq!(a.docs.other, Some(to), "{what}: split");
+            }
+            a.compose();
+            assert_eq!(a.docs.active_doc().unwrap().id, held_on, "{what}");
+            let (track, bar_thumb) = a.text_bars(0).unwrap().0.unwrap();
+            let (x, y) = if thumb {
+                (bar_thumb.cx(), bar_thumb.cy())
+            } else {
+                (track.cx(), track.bottom() - 4.0)
+            };
+            press_at(&mut a, x, y);
+            if thumb {
+                a.pointer_moved(x, y + 40.0);
+            }
+            assert!(
+                top_of(&a, held_on) > 0.0,
+                "{what}: the held bar scrolled its document"
+            );
+            if what.starts_with("a tab clicked") {
+                let i = a.docs.index_of_id(to).unwrap();
+                let r = a.hit_rect(Hit::Tab(i)).expect("the tab is drawn");
+                a.pointer_moved(r.cx(), r.cy());
+            }
+            let held_top = top_of(&a, held_on);
+            let due = a.ui.bars.deadline();
+            assert_eq!(due.is_some(), !thumb, "{what}");
+
+            route(&mut a, to);
+            a.compose();
+            let shown = a.docs.active_doc().unwrap().id;
+            assert_ne!(shown, held_on, "{what}: another document has the pane");
+            let shown_top = top_of(&a, shown);
+
+            a.pointer_moved(x, y + 300.0);
+            if let Some(due) = due {
+                a.timers(due + Duration::from_millis(500));
+            }
+            near(
+                top_of(&a, shown),
+                shown_top,
+                &format!("{what}: the shown one"),
+            );
+            if a.docs.index_of_id(held_on).is_some() {
+                near(
+                    top_of(&a, held_on),
+                    held_top,
+                    &format!("{what}: the held one"),
+                );
+            }
+            assert!(
+                a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none(),
+                "{what}: the hold is gone"
+            );
+            assert!(
+                !matches!(a.ui.drag, Some(Drag::Thumb { .. })) && a.ui.bar_hold.is_none(),
+                "{what}: the drag is gone"
+            );
+            a.left_release();
+            near(
+                top_of(&a, shown),
+                shown_top,
+                &format!("{what}: after the release"),
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
