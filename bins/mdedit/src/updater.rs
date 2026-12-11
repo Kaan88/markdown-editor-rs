@@ -362,6 +362,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     /// A newer release that no fetch can reach: every refusal below comes before a download.
     fn offer_nobody_can_fetch() -> shared::Offer {
         use mdshared_app::update::{Download, Version};
@@ -374,10 +375,12 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn no_network(_: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
         Err("no network in a test".into())
     }
 
+    #[cfg(windows)]
     fn scratch_install(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("mdedit-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -387,9 +390,12 @@ mod tests {
     }
 
     /// Every URL the test's own transport was asked for.
+    #[cfg(windows)]
     static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    #[cfg(windows)]
     const ENGINE_BYTES: &[u8] = b"engine";
 
+    #[cfg(windows)]
     /// A transport that serves, from memory, the manifest of this version listing the engine, and
     /// the engine itself, and records every URL it is asked for.
     fn serve_manifest_and_engine(url: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
