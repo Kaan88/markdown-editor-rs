@@ -286,7 +286,23 @@ impl App {
         self.ui.drop_library_field_focus();
         self.library_build();
         self.redraw();
+        self.library_listed_trace();
         true
+    }
+
+    /// When a read's rows reached the pane, and how many, for a measure with a library to check
+    /// that it measured one (`tools/compare-builds.py`, `MDEDIT_NOTES`; review of #53, F19).
+    fn library_listed_trace(&self) {
+        if !self.trace.on {
+            return;
+        }
+        self.trace.line(&format!(
+            "notes pane listed after {:.1} ms: {} rows, {} notes in {} groups",
+            self.trace.since(),
+            self.ui.library.rows.len(),
+            self.docs.library.entries().count(),
+            self.docs.library.groups.len()
+        ));
     }
 
     /// The pane's rows made again from the library as it is held now. A row's menu left open
@@ -601,6 +617,7 @@ impl App {
                 self.library_build();
                 self.redraw();
             }
+            self.library_listed_trace();
             return;
         }
         self.library_order_check();

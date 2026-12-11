@@ -2996,8 +2996,9 @@ impl App {
             self.present(&[whole]);
             self.trace
                 .line(&format!("first frame after {:.1} ms", self.trace.since()));
-            // What the notes pane held in that frame, for a measure with a library to check
-            // that it measured one (`tools/compare-builds.py`, `MDEDIT_NOTES`; F19).
+            // That the notes pane showed in that frame, and what it held: on a launch the
+            // library is first read on the first tick after it, and "notes pane listed" says
+            // when its rows came (`tools/compare-builds.py`, `MDEDIT_NOTES`; F19).
             if self.ui.panes.files && self.ui.library.on {
                 self.trace.line(&format!(
                     "notes pane at first frame: {} rows, {} notes in {} groups",

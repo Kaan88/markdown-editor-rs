@@ -5115,8 +5115,10 @@ for the age.
   a name with the process and the time) and removed when its shot is written; another run's
   folder is never touched, and a failure is said on stderr, in a toast and in the shot's exit
   code (F21). `--notes` opens the notes pane on any launch (`restore_pane`), and `--trace` says
-  what the pane held at the first frame; `tools/compare-builds.py` with `MDEDIT_NOTES=N` stops
-  when a start did not show N notes (F19).
+  what the pane held at the first frame (nothing yet: the library is first read on the tick after
+  it) and when a read's rows reached it, with how many (`notes pane listed after`);
+  `tools/compare-builds.py` with `MDEDIT_NOTES=N` stops when a start did not list N notes, and
+  gives that time as `notes listed ms` (F19).
 
 Not changed: a times thread that cannot be started still reads the times on the event loop
 (F20's second half): no test can make a thread fail to start.

@@ -8,8 +8,8 @@ until it settles (first frame, idle memory), with --type-steps 300 (keystroke to
 --scroll-steps 300 (scroll frame). Prints the median over the runs of each figure. Extra mdedit
 arguments for every start can be given in MDEDIT_ARGS (split on spaces). With MDEDIT_NOTES=N (and
 --notes in MDEDIT_ARGS, MDEDIT_SETTINGS naming a scratch library), every settled start must say
-its notes pane held N notes at the first frame, or the run stops: a figure "with a library" is
-one measured with it.
+its notes pane listed N notes (the library is first read after the first frame), or the run
+stops: a figure "with a library" is one measured with it. "notes listed ms" is when they came.
 """
 import os
 import re
@@ -25,6 +25,7 @@ notes = os.environ.get("MDEDIT_NOTES")
 
 PATTERNS = {
     "first frame ms": r"first frame after ([\d.]+) ms",
+    "notes listed ms": r"notes pane listed after ([\d.]+) ms",
     "idle private MiB": r"memory idle: private ([\d.]+) MiB",
     "keystroke p50 ms": r"keystrokes .*? p50 ([\d.]+) ms",
     "keystroke p95 ms": r"keystrokes .*? p95 ([\d.]+) ms",
@@ -47,11 +48,11 @@ for run in range(runs):
             big = os.path.getsize(path) > 10_000_000
             out = start(exes[i], ["--exit-after-ms", "6000" if big else "1500"], path)
             if notes is not None:
-                m = re.search(r"notes pane at first frame: \d+ rows, (\d+) notes", out)
+                m = re.search(r"notes pane listed after [\d.]+ ms: \d+ rows, (\d+) notes", out)
                 if not m or m.group(1) != notes:
                     sys.exit(
-                        f"{exes[i]}: the notes pane did not hold {notes} notes at the first "
-                        f"frame ({m.group(0) if m else 'no notes pane'})"
+                        f"{exes[i]}: the notes pane did not list {notes} notes "
+                        f"({m.group(0) if m else 'no notes listed'})"
                     )
             out += start(exes[i], ["--type-steps", "300"], path)
             out += start(exes[i], ["--scroll-steps", "300"], path)
