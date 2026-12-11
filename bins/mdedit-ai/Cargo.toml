@@ -29,7 +29,7 @@ jpeg-encoder = { version = "=0.7.1", default-features = false }
 # the system proxy from the registry), Security.framework on macOS. Linux has rustls with the
 # system's certificates. Plain HTTP for the local servers (Ollama, LM Studio).
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
