@@ -2991,6 +2991,16 @@ impl App {
             self.present(&[whole]);
             self.trace
                 .line(&format!("first frame after {:.1} ms", self.trace.since()));
+            // What the notes pane held in that frame, for a measure with a library to check
+            // that it measured one (`tools/compare-builds.py`, `MDEDIT_NOTES`; F19).
+            if self.ui.panes.files && self.ui.library.on {
+                self.trace.line(&format!(
+                    "notes pane at first frame: {} rows, {} notes in {} groups",
+                    self.ui.library.rows.len(),
+                    self.docs.library.entries().count(),
+                    self.docs.library.groups.len()
+                ));
+            }
             self.trace.memory("first frame");
             #[cfg(windows)]
             if self.trace.on
@@ -5373,6 +5383,12 @@ fn restore_pane(ui: &mut Ui, session: &Session, a: &Args) {
     if let Some(w) = session.files_w {
         ui.panes.files_w = (w as f32).clamp(PANE_MIN, PANE_MAX);
     }
+    // `--notes`: the notes pane at start, on any launch, not only one with a position to go to
+    // (review of #53, F19): the first frame measured with a library is one with its rows.
+    if a.notes {
+        ui.panes.files = true;
+        ui.set_pane_face(crate::ui::PaneFace::Notes);
+    }
 }
 
 fn logical_size((w, h): (u32, u32), scale: f64) -> (u32, u32) {
@@ -6795,6 +6811,17 @@ mod tests {
         };
         assert_eq!(restored(&notes, &folder), (true, PaneFace::Files));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #53, F19: `--notes` opens the notes pane on a plain launch, with no session
+    /// and no position to go to; its rows are read on the first tick, as a pane that came back.
+    #[test]
+    fn notes_on_the_command_line_opens_the_notes_pane_at_start() {
+        let args = Args::parse(["--no-session".to_string(), "--notes".to_string()]);
+        let mut ui = Ui::new();
+        restore_pane(&mut ui, &Session::default(), &args);
+        assert!(ui.panes.files, "the left pane is open");
+        assert!(ui.library.on, "on the notes");
     }
 
     /// The library is not read at start: a pane that comes back showing it reads it on the

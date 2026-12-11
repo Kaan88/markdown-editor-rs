@@ -6,7 +6,10 @@
 For every run and file, each exe (in alternating order) is started three times with --trace:
 until it settles (first frame, idle memory), with --type-steps 300 (keystroke to pixels) and with
 --scroll-steps 300 (scroll frame). Prints the median over the runs of each figure. Extra mdedit
-arguments for every start can be given in MDEDIT_ARGS (split on spaces).
+arguments for every start can be given in MDEDIT_ARGS (split on spaces). With MDEDIT_NOTES=N (and
+--notes in MDEDIT_ARGS, MDEDIT_SETTINGS naming a scratch library), every settled start must say
+its notes pane held N notes at the first frame, or the run stops: a figure "with a library" is
+one measured with it.
 """
 import os
 import re
@@ -18,6 +21,7 @@ exes = sys.argv[1:3]
 runs = int(sys.argv[3])
 files = sys.argv[4:]
 extra = os.environ.get("MDEDIT_ARGS", "").split()
+notes = os.environ.get("MDEDIT_NOTES")
 
 PATTERNS = {
     "first frame ms": r"first frame after ([\d.]+) ms",
@@ -42,6 +46,13 @@ for run in range(runs):
         for i in order:
             big = os.path.getsize(path) > 10_000_000
             out = start(exes[i], ["--exit-after-ms", "6000" if big else "1500"], path)
+            if notes is not None:
+                m = re.search(r"notes pane at first frame: \d+ rows, (\d+) notes", out)
+                if not m or m.group(1) != notes:
+                    sys.exit(
+                        f"{exes[i]}: the notes pane did not hold {notes} notes at the first "
+                        f"frame ({m.group(0) if m else 'no notes pane'})"
+                    )
             out += start(exes[i], ["--type-steps", "300"], path)
             out += start(exes[i], ["--scroll-steps", "300"], path)
             for name, pat in PATTERNS.items():
