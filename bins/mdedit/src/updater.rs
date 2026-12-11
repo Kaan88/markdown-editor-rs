@@ -484,21 +484,38 @@ mod tests {
         _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Each typed refusal reads in the app's words, its own: not another's, not a generic line,
+    /// and each says what to do next.
     #[test]
     fn each_refusal_has_the_apps_own_words() {
-        for e in [
-            InstallError::Busy,
-            InstallError::InstallerRequired,
-            InstallError::InstallationChanged,
-        ] {
-            assert!(refusal_text(&e).is_some_and(|t| t.ends_with('.')), "{e:?}");
-        }
+        let text = |e: InstallError| refusal_text(&e).expect("a refusal has words");
+        let busy = text(InstallError::Busy);
+        let installer = text(InstallError::InstallerRequired);
+        let changed = text(InstallError::InstallationChanged);
+        assert_eq!(
+            busy,
+            "Another copy of mdedit is installing an update. Wait for it to finish, then try again."
+        );
+        assert_eq!(
+            installer,
+            "mdedit cannot write its update lock here. Run the mdedit installer to update this copy."
+        );
+        assert!(
+            changed.starts_with("The installed mdedit was replaced"),
+            "{changed}"
+        );
+        assert!(changed.contains("open mdedit again"), "{changed}");
+        assert!(changed.ends_with("then check for updates."), "{changed}");
+        assert!(busy != installer && busy != changed && installer != changed);
         assert_eq!(refusal_text(&InstallError::Failed("x".into())), None);
         // macOS `exchange-required`: a volume that cannot swap the bundle in one step.
         let refused = InstallError::Failed(
             "this volume cannot exchange application bundles atomically: Operation not supported"
                 .into(),
         );
-        assert!(refusal_text(&refused).is_some_and(|t| t.contains("unchanged")));
+        let exchange = refusal_text(&refused).unwrap();
+        assert!(exchange.contains("was not updated and your mdedit is unchanged"));
+        assert!(exchange.contains("Move mdedit to a Mac-formatted disk"));
+        assert!(![busy, installer, changed].contains(&exchange));
     }
 }
