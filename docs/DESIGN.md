@@ -799,6 +799,13 @@ mdedit updates itself with the code mdview uses, all of it in `markdown-shared-r
 | `overlays.rs` (About) | "Check for updates" (or "Update to x") and "Check at launch: on/off" |
 | `app/commands.rs` ("updates") | `updates_at_launch`, `check_for_updates`, `install_update`: each starts a shared thread that posts `Wake::Update` |
 
+The session is opened on the launch path (`start_session`, before the event loop, also with
+`--no-session`): `Guarded::new` canonicalizes the executable and reads its metadata and file
+identity. Measured 2026-12-11 on this PC (Windows 11, release build of the test binary): 41 calls
+of `Guarded::new` on fresh scratch installs in the temp folder, each timed with `Instant` around
+the call alone; median 84 us, minimum 75 us, maximum 232 us. Far under 1 ms, so it stays on the
+launch path.
+
 The look at launch runs only with a session file and for a copy outside a cargo output folder
 (`release`, `debug`, `deps`). `--update-bar available|installing|installed|installed-plain` shows the bar with a
 made-up version for a shot.
