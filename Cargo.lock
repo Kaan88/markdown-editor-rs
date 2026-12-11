@@ -1625,6 +1625,7 @@ dependencies = [
  "rfd",
  "ropey",
  "serde_json",
+ "sha2",
  "softbuffer",
  "unicode-segmentation",
  "windows-sys 0.61.2",

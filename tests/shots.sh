@@ -477,6 +477,10 @@ for t in "" "-dark"; do
     shot "task-esc$t" $th --size 1280x800 --task-demo files-esc
     shot "task-empty$t" $th --size 1280x800 --task-demo files-empty
     shot "task-files-520$t" $th --size 520x600 --task-demo files
+    # Files of the same bytes (phase 5, item 4): the copy's row says "the same as pasta.md",
+    # at both widths; the mark takes the place of "read and sent" in a narrow window.
+    shot "task-files-same$t" $th --size 1280x800 --task-demo files-same
+    shot "task-files-same-520$t" $th --size 520x600 --task-demo files-same
     # Fable's review of the task fixes: Settings opened from the window, in front of it.
     shot "task-settings$t" $th --size 1280x800 --task-demo files-settings
     # Fable's second review: the Add menu open in a narrow window, over the line under the title.
