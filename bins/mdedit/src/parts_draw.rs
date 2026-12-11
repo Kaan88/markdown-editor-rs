@@ -900,38 +900,9 @@ fn draw_footer(
             plural(headings, "heading", "headings")
         )
     };
-    let (detail, ink) = if let Some(notice) = c.notice {
-        (notice, pal.accent)
-    } else if c.proof_failed() {
-        (
-            "The proposed text did not pass its check. Nothing was written.",
-            pal.accent,
-        )
-    } else if ticked > 0 && primary.is_none() {
-        (
-            "The ticked lines are already filed and the source stays whole.",
-            pal.muted,
-        )
-    } else if made > 0 && headings > 0 {
-        (
-            "The added text is yours, except the headings and titles marked NEW.",
-            pal.muted,
-        )
-    } else if made > 0 {
-        (
-            "The added text is yours, except the titles marked NEW.",
-            pal.muted,
-        )
-    } else if headings > 0 {
-        (
-            "The added text is yours, except the headings marked NEW.",
-            pal.muted,
-        )
-    } else if ticked > 0 {
-        ("The added text comes from the source.", pal.muted)
-    } else {
-        ("Tick a part to see what will change.", pal.muted)
-    };
+    // One sentence for the card and its tests (review of #51, 18).
+    let (detail, warn) = c.footer_note();
+    let ink = if warn { pal.accent } else { pal.muted };
     p.text(
         Face::Semibold,
         12.5,

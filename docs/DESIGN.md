@@ -4672,6 +4672,30 @@ toolkit removes a made note only after the source is back, only with the run's o
 and only when no library line lists it; the question names the notes it removes, the link lines
 it takes out, and the notes it keeps because they changed or are listed.
 
+**The review of #51** (D-336; toolkit `05d7f45`, its `docs/features/parts-new-notes.md`,
+"The review of mdedit #51"). The made notes' link lines go in through `Record::link_made_notes`
+and the window's gate, so the record keeps what the add really did: undo gives the library file
+back byte for byte, and a refused add leaves the record without those lines, so undo takes out
+no owner's line that reads the same. Just before the source write `Record::parts_receipts_changed`
+is asked again; a made or written note that changed since leaves the source whole, and its row
+says which. A library file that is also the source or a sent note is not written by the link
+step (the notes are made, not listed, and the report says so). A source listed in more than one
+place lists its notes in the group of the library row the window was opened from
+(`PartsState::group`, carried to the card), and in none when it was opened elsewhere. The new
+notes' folder is the source's own, resolved (`..` and links). The gate refuses a group file the
+lines would push past the 1 MiB the library's reader takes. Undo: `recycle::ForUndo` keeps the
+typed `BinRefusal`; on a drive with no bin it answers `removes_for_good_at` and undo removes the
+file itself through the handle it checked, and any other refusal keeps the file and the run
+pending, never a delete by path; `SparingUnsaved` passes that answer through and matches tabs
+by the file they hold (`recycle::same_file`). A made note a tab holds unsaved refuses the parts
+undo before anything changes. The question remembers what it said undo removes
+(`RunsDialog::asked`); a plan made at the answer that would remove another file asks again.
+A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
+the report will (`Review::filing`: under "Leave it whole" a note that already holds its lines is
+not counted), the footer's sentence is `Review::footer_note` (ticked lines kept for unticked or
+taken new notes say so), and with only the source in the window the list still says every part
+goes to a new note.
+
 Nothing of it is on the launch path: all of it is reached from the task window, and the folder
 is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
 interleaved runs on `sample.rs`, the PC busy: first frame 81.2 to 79.4 ms (medians), idle private

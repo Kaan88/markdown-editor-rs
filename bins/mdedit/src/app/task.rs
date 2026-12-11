@@ -1031,6 +1031,7 @@ impl App {
         let Some((source, group)) = s.parts.origin.take() else {
             return;
         };
+        s.parts.group = group.clone().map(|g| (source.clone(), g));
         let same = |p: &Path| crate::library_pane::same_note(&source, p);
         let Some(i) = s.files.iter().position(|f| same(&f.path)) else {
             return;
@@ -2265,9 +2266,18 @@ impl App {
         s.parts.ready = Some(Box::new(Ready::new(&plan, &input)));
         s.notice = None;
         s.tick += 1;
+        // The row the window was opened from names where the new notes are listed, while the
+        // source is still the note it was opened on.
+        let group = s
+            .parts
+            .group
+            .as_ref()
+            .filter(|(source, _)| crate::library_pane::same_note(source, &input.source.path))
+            .map(|(_, group)| group.clone());
         self.parts_open_review(plan, input);
         if let Some(card) = self.parts_review.as_mut() {
             card.sent = sent;
+            card.group = group;
         }
     }
 

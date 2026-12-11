@@ -133,7 +133,25 @@ impl App {
             }
         }
         // The new notes: beside the source, listed where the library lists the source (3.4).
-        let (making, listed_in) = self.parts_new_notes(plan, source, &library)?;
+        let (mut making, mut listed_in, mut unlisted) =
+            self.parts_new_notes(plan, source, &library, card.group.as_deref())?;
+        // A library file that is also the source or a sent note is not written by the link
+        // step: it would be written under "Leave it whole", or under a note's own write
+        // (review of #51, 15). The notes are made, not listed, and the report says so.
+        if let Some(file) = listed_in.as_deref()
+            && std::iter::once(source)
+                .chain(&input.notes)
+                .any(|f| crate::recycle::same_file(&f.path, file))
+        {
+            unlisted = Some(format!(
+                "The new notes are made but not listed: {} is also a file this run files from or into.",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            listed_in = None;
+            for m in &mut making {
+                m.link = None;
+            }
+        }
         let new_records: Vec<PartsNewNote> = making
             .iter()
             .map(|m| PartsNewNote {
@@ -180,9 +198,14 @@ impl App {
         let mut rows = Vec::new();
         let mut written = Vec::new();
         let mut warnings = Vec::new();
+        if !making.is_empty()
+            && let Some(why) = unlisted
+        {
+            warnings.push(why);
+        }
         let mut counts = (0, 0, 0, 0); // parts, notes, headings, new notes
         // Step 2: each new note whole, never over a file, then marked made in the record.
-        let mut links = Vec::new();
+        let mut linked_any = false;
         let mut not_made = 0;
         for m in making {
             let name = m.edit.file_name.clone();
@@ -205,7 +228,7 @@ impl App {
                         counts.0 += m.parts;
                         counts.1 += 1;
                         counts.3 += 1;
-                        links.extend(m.link);
+                        linked_any |= m.link.is_some();
                         (
                             Status::Written,
                             format!(
@@ -251,24 +274,28 @@ impl App {
             });
         }
         let made_rows = rows.len();
-        // Step 3: the made notes' link lines, through the window's library writer.
+        // Step 3: the made notes' link lines, through the window's library writer, and what the
+        // add really did, in the record (review of #51, 7): undo gives the file back as it was,
+        // and takes out no line a refused add did not write.
         if let Some(file) = listed_in.as_deref()
-            && !links.is_empty()
+            && linked_any
         {
             let added = before(Step::Links).and_then(|()| {
                 let mut gate = crate::app::plan_write::PlanGate {
                     app: self,
                     library: library.clone(),
                 };
-                runs::Gate::add_links(&mut gate, file, &links)
+                record
+                    .link_made_notes(&run, &library, &mut gate)
+                    .map_err(|e| e.to_string())
             });
             match added {
-                Ok(()) => {
+                Ok(linked) => {
                     self.library_rows();
                     let group = file.file_stem().unwrap_or_default().to_string_lossy();
-                    let listed: Vec<&str> = links
+                    let listed: Vec<&str> = linked
                         .iter()
-                        .filter_map(|l| l.path.file_name()?.to_str())
+                        .filter_map(|l| l.file_name()?.to_str())
                         .collect();
                     for row in rows[..made_rows]
                         .iter_mut()
@@ -396,6 +423,17 @@ impl App {
             (Ok(()), Ok(None)) => (Status::Kept, "Left whole · no lines removed".into()),
             (Ok(()), Ok(Some(text))) => {
                 let attempt = before(Step::Source).and_then(|()| {
+                    // A note this run made or wrote that changed since (a sync client put
+                    // another copy there): its lines would be in no file once the source is
+                    // cut, so the source stays whole (review of #51, 6).
+                    let changed = record.parts_receipts_changed();
+                    if !changed.is_empty() {
+                        return Err(format!(
+                            "{} changed since this run wrote {}, so no lines were taken out.",
+                            names_of(&changed),
+                            if changed.len() == 1 { "it" } else { "them" }
+                        ));
+                    }
                     plan.prove_source(&receipts, &text)
                         .map_err(|_| failed_proof(source))?;
                     checked_write(source, &text)
@@ -450,20 +488,41 @@ impl App {
 
     /// The plan's new notes that will be made, each proved, with its path beside the source,
     /// and the library file that lists the source, where their link lines go (3.4). A source
-    /// the library does not list gets notes beside it and no line.
+    /// the library does not list gets notes beside it and no line; so does one listed in more
+    /// than one place when the window was not opened from one of them (`group`, the library
+    /// file of the row it was opened from), and then the third value says so (review of #51,
+    /// 14). The folder is the source's own, resolved: a source reached through `..` or a link
+    /// gets its notes in the folder it is in (review of #51, 13).
     fn parts_new_notes(
         &self,
         plan: &Plan,
         source: &File,
         library: &Path,
-    ) -> Result<(Vec<Making>, Option<PathBuf>), Refusal> {
-        let folder = source.path.parent().map(Path::to_path_buf);
-        let listing = self
-            .docs
-            .library
-            .entries()
-            .find(|(_, e)| crate::library_pane::same_note(&e.path, &source.path))
-            .map(|(g, e)| (g.file.clone(), e.sections.clone()));
+        group: Option<&Path>,
+    ) -> Result<(Vec<Making>, Option<PathBuf>, Option<String>), Refusal> {
+        let folder = source.path.parent().map(canonical_or_absolute);
+        let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for (g, e) in self.docs.library.entries() {
+            let place = (g.file.clone(), e.sections.clone());
+            if crate::library_pane::same_note(&e.path, &source.path)
+                && group.is_none_or(|f| same_path(f, &g.file))
+                && !places
+                    .iter()
+                    .any(|(f, s)| same_path(f, &place.0) && *s == place.1)
+            {
+                places.push(place);
+            }
+        }
+        let (listing, unlisted) = match places.len() {
+            0 | 1 => (places.pop(), None),
+            _ => (
+                None,
+                Some(format!(
+                    "The new notes are made but not listed: {} is listed in more than one place in the library. Add them where you want them.",
+                    source.name
+                )),
+            ),
+        };
         let mut making = Vec::new();
         for (row, note) in plan.new_notes() {
             let failed = || failed_proof_named(&note.file_name);
@@ -494,7 +553,7 @@ impl App {
                 link,
             });
         }
-        Ok((making, listing.map(|(file, _)| file)))
+        Ok((making, listing.map(|(file, _)| file), unlisted))
     }
 
     pub(in crate::app) fn parts_file_free(&self, path: &Path) -> Result<(), String> {
@@ -586,6 +645,24 @@ fn checked_write(file: &File, after: &str) -> Result<(), String> {
         return Err(format!("{} could not be replaced.", file.name));
     }
     Ok(())
+}
+
+/// File names, for a sentence: "a.md", "a.md and b.md", "a.md, b.md and c.md".
+fn names_of(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 fn failed_proof(file: &File) -> String {

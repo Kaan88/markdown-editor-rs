@@ -40,8 +40,10 @@ impl Gate for PlanGate<'_> {
             return Err("a test refused the write".to_string());
         }
         let base = self.library.clone();
-        // Refused when the group would pass the library's own limit (4.1).
-        if let Ok((text, _)) = super::library_write::library_text(file) {
+        // Refused when the group would pass the library's own limits (4.1): its count of notes,
+        // and the bytes its reader takes, past which the file would read as empty next time
+        // (review of #51, 16).
+        if let Ok((text, bom)) = super::library_write::library_text(file) {
             let before = library::parse(&text, &base);
             if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
                 return Err(format!(
@@ -49,11 +51,15 @@ impl Gate for PlanGate<'_> {
                     library::MAX_ENTRIES
                 ));
             }
+            if !fits(&runs::with_links_added(&text, links), bom) {
+                return Err(too_large());
+            }
         }
         match self.app.library_attempt_at(
             file,
             &base,
-            |text| Some(runs::with_links_added(text, links)),
+            // Read again for the write: a file grown since is not written past the limit either.
+            |text| Some(runs::with_links_added(text, links)).filter(|new| fits(new, true)),
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
             Wrote::Done => Ok(()),
@@ -1134,6 +1140,7 @@ impl App {
         } else {
             plan.refusal.is_none()
         };
+        self.ui.runs.asked = Some((path.clone(), removals(&plan)));
         self.ui.runs.undo = Some((path, sentence, can));
         // A run that put its original in the Recycle Bin waits for it to be back: the question
         // offers to open the bin, where the system can (5.4).
@@ -1180,8 +1187,34 @@ impl App {
             self.move_undo(path, &record, &library);
             return true;
         }
+        // The question named what undo removes. A plan made now that would remove a file it did
+        // not name (a library line that kept a note was taken out meanwhile) is asked again,
+        // with nothing changed (review of #51, 12).
+        let fresh = if record.kind == runs::Kind::Parts {
+            self.parts_undo_plan(&record, &library)
+        } else {
+            runs::prepare(&record, &library)
+        };
+        let asked = self
+            .ui
+            .runs
+            .asked
+            .take()
+            .filter(|(run, _)| same_path(run, &path));
+        if let Some((_, asked)) = asked
+            && fresh.refusal.is_none()
+            && removals(&fresh)
+                .iter()
+                .any(|p| !asked.iter().any(|a| same_path(a, p)))
+        {
+            self.run_undo_ask(path);
+            self.docs.set_toast(
+                "The run's files changed while the question was open. Undo now removes what it says.",
+            );
+            return false;
+        }
         if record.kind == runs::Kind::Parts {
-            let plan = self.parts_undo_plan(&record, &library);
+            let plan = fresh;
             let undone = if let Some(why) = plan.refusal {
                 runs::UndoReport {
                     refusal: Some(why),
@@ -1286,6 +1319,17 @@ impl App {
 
     fn parts_undo_plan(&self, record: &runs::Record, library: &Path) -> runs::UndoPlan {
         let mut plan = runs::prepare(record, library);
+        // A new note this run made that a tab holds with changes not saved: undo would take its
+        // link line out and then keep the note, listed nowhere. Refused before anything changes
+        // (review of #51, 11).
+        if plan.refusal.is_none()
+            && let Some(why) = plan
+                .notes
+                .iter()
+                .find_map(|note| self.parts_file_free(note).err())
+        {
+            plan.refusal = Some(format!("{why} Nothing was put back."));
+        }
         // At this pin the toolkit's parts undo does not call the gate for replacements.
         // Refuse before asking and again before executing; do not let a later tab save undo.
         if plan.refusal.is_none()
@@ -1484,4 +1528,22 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         ));
     }
     words.join("\n")
+}
+
+/// Whether a library file's `text` (with a byte order mark, when `bom`) is within the bytes
+/// the library's reader takes.
+fn fits(text: &str, bom: bool) -> bool {
+    text.len() + if bom { 3 } else { 0 } <= library::MAX_FILE_BYTES
+}
+
+fn too_large() -> String {
+    format!(
+        "the group's file would pass the {} KiB a library file may hold",
+        library::MAX_FILE_BYTES / 1024
+    )
+}
+
+/// The files an undo plan removes: its notes and its pictures.
+fn removals(plan: &runs::UndoPlan) -> Vec<PathBuf> {
+    plan.notes.iter().chain(&plan.pictures).cloned().collect()
 }

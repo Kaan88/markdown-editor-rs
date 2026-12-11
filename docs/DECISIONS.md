@@ -4026,3 +4026,27 @@ room between items and is not what was written.
 **Overturned by.** The owner.
 **From.** D-324; the toolkit's #367 and its `docs/features/parts-new-notes.md` (check 7).
 
+## D-336 — 2026-12-12 — File its parts after the review of #51: mdedit's items
+
+**Decision.** Amends D-324. The items of the review of #51 that are mdedit's (2, 3, 10 to 16, 18),
+each shown by a test that failed first: undo deletes nothing by path in its bin, only a drive with
+no bin has its files removed by undo itself, and any other refusal keeps the file and the run
+pending (2); a parts undo with a file kept by the bin says it is not wholly undone (3); a tab is
+matched to a note through any path to it (10); a made note held unsaved refuses the parts undo
+before anything changes (11); undo removes no file its question did not say it removes, and asks
+again instead (12); new notes go in the source's resolved folder (13). Three choices: a source
+listed in more than one place lists its new notes in the group of the library row the window was
+opened from, and, opened from no row of the library, in none, with a warning, rather than in the
+first found (14); a library file that is also the source or a sent note is not written by the link
+step, the notes are made and not listed, with a warning, rather than refusing the run (15); a group
+file the lines would push past the library reader's 1 MiB is refused by the gate, for every kind
+of run (16). On the card, Apply, the footer and the report count from one rule (18). And the
+toolkit's opt-ins for the same review: `Record::link_made_notes` in place of the window's own add,
+`Record::parts_receipts_changed` just before the source write (a changed note leaves the source
+whole), and `Bin::removes_for_good_at`.
+**Why.** The review of #51 (its sorted comment). Listing the notes nowhere, or not at all, is
+undone by hand in a line; listing them in the wrong group, or writing a file under "Leave it
+whole", is what the review found.
+**Overturned by.** The owner wanting the run refused for 14 or 15 instead.
+**From.** The review of #51; the toolkit's #369.
+

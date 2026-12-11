@@ -1034,3 +1034,265 @@ fn a_tight_source_list_stays_tight_in_the_new_note() {
     assert_eq!(text(&note), "# Baking\n\n- Flour\n- Water\n- Pepper\n");
     assert_eq!(text(&c.src), "# Loose\n\n- Salt\n\nKeep this.\n");
 }
+
+// ---- The review of #51: mdedit's items ----
+
+impl Case {
+    /// A group file `name` in the library that lists the source, with `extra` lines after it.
+    fn group_listing_source(&self, name: &str, extra: &str) -> PathBuf {
+        let group = self.library.join(name);
+        let line = mdshared_app::library::link_line("Loose", &self.src);
+        let title = name.trim_end_matches(".md");
+        fs::write(&group, format!("# {title}\n\n{line}\n{extra}")).unwrap();
+        group
+    }
+
+    /// The line the window writes for the new note of [`NEW_ANSWER`].
+    fn new_note_line(&self) -> String {
+        let link = crate::library_pane::link_path(&self.library, &self.new_note());
+        mdshared_app::library::link_line("Bread baking", &link)
+    }
+
+    fn undo_now(&mut self) {
+        let run = self.report().run.clone();
+        self.a.run_undo_ask(run.clone());
+        self.a.run_undo(run);
+    }
+}
+
+/// Review of #51, 6: a note this run made that changed after it was marked (a sync client put
+/// another copy there) leaves the source whole: its lines are not cut out to be in no file.
+#[test]
+fn a_made_note_changed_before_the_source_write_leaves_the_source_whole() {
+    let mut c = Case::new("parts-new-receipt");
+    c.review_new();
+    let note = c.new_note();
+    c.a.parts_apply_with(|step| {
+        if step == Step::Source {
+            fs::write(&note, "# Bread baking\r\n\r\nSomeone else's copy.\r\n").unwrap();
+        }
+        Ok(())
+    });
+    assert!(
+        text(&c.src).contains("A sourdough loaf."),
+        "the source stays whole"
+    );
+    assert!(text(&c.src).contains("A tomato sauce."));
+    let row = c.report().rows.last().unwrap();
+    assert!(row.status == Status::Failed, "{:?}", row.detail);
+    assert!(
+        row.detail.contains("bread-baking.md changed since"),
+        "{}",
+        row.detail
+    );
+}
+
+/// Review of #51, 7: when the gate refuses the made notes' lines, the record forgets them, so
+/// undo takes out no line of the owner's that reads the same.
+#[test]
+fn a_refused_link_leaves_the_owners_line_that_reads_the_same_at_undo() {
+    let mut c = Case::new("parts-new-refused-link");
+    let owners = c.new_note_line();
+    let group = c.group_listing_source("Recipes.md", &format!("{owners}\n"));
+    c.a.library_rows();
+    let listed = text(&group);
+    c.review_new();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(true));
+    c.a.parts_apply();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(false));
+    assert!(
+        c.report().warning.contains("not listed"),
+        "{}",
+        c.report().warning
+    );
+    assert_eq!(text(&group), listed);
+    c.undo_now();
+    assert_eq!(text(&group), listed, "the owner's line stays");
+}
+
+/// Review of #51, 11: a made note a tab holds with changes not saved refuses the undo before
+/// anything changes: its line is not taken out of the library to leave it listed nowhere.
+#[test]
+fn undo_refuses_while_a_made_note_has_changes_not_saved_and_changes_nothing() {
+    let mut c = Case::new("parts-new-undo-dirty");
+    let group = c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let listed = text(&group);
+    let filed = text(&c.src);
+    let note = c.new_note();
+    let tab = open_now(&mut c.a, &note);
+    assert!(
+        c.a.docs
+            .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
+    );
+    let run = c.report().run.clone();
+    c.a.run_undo_ask(run.clone());
+    assert!(!c.a.ui.runs.undo.as_ref().unwrap().2, "refused");
+    c.a.run_undo(run);
+    assert_eq!(text(&group), listed, "its line stays");
+    assert_eq!(text(&c.src), filed);
+    assert_eq!(text(&note), NEW_NOTE);
+}
+
+/// Review of #51, 12: the question said a note stays (another line lists it); that line is
+/// taken out while the question is open. Undo does not remove the note: it asks again.
+#[test]
+fn undo_asks_again_when_a_note_it_said_it_keeps_would_now_go() {
+    let mut c = Case::new("parts-new-undo-asked");
+    c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let other = c.library.join("Other.md");
+    fs::write(&other, format!("# Other\n\n{}\n", c.new_note_line())).unwrap();
+    c.a.library_rows();
+    let run = c.report().run.clone();
+    c.a.run_undo_ask(run.clone());
+    let (_, asked, _) = c.a.ui.runs.undo.clone().unwrap();
+    assert!(!asked.contains("Removes the new note"), "{asked}");
+    fs::write(&other, "# Other\n").unwrap();
+    c.a.library_rows();
+    c.a.run_undo(run);
+    assert!(c.new_note().is_file(), "kept: the question said so");
+    let (_, again, can) = c.a.ui.runs.undo.clone().expect("asked again");
+    assert!(can && again.contains("Removes the new note"), "{again}");
+    assert_eq!(
+        c.a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::RunUndo)
+    );
+}
+
+/// Review of #51, 13: a source reached through `..` gets its new notes beside it, not refused
+/// after the request was paid for.
+#[test]
+fn a_source_reached_through_dot_dot_gets_its_new_notes() {
+    let mut c = Case::new("parts-new-dotdot");
+    let through = c.library.join("..").join("uncategorized.md");
+    let files = Files {
+        source: snapshot(&through, SOURCE),
+        notes: vec![snapshot(&c.pasta, PASTA)],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, NEW_ANSWER);
+    c.a.parts_apply();
+    assert!(c.a.parts_review.as_ref().unwrap().write_error.is_none());
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert!(!text(&c.src).contains("A sourdough loaf."));
+}
+
+/// Review of #51, 14: a source listed in two groups lists its new notes in the group the window
+/// was opened from; opened from neither, in none, and the report says so.
+#[test]
+fn a_source_in_two_groups_lists_its_notes_where_the_window_was_opened_from() {
+    for from in [Some("Recipes.md"), None] {
+        let mut c = Case::new(&format!("parts-new-two-groups-{}", from.is_some()));
+        let baking = c.group_listing_source("Baking.md", "");
+        let recipes = c.group_listing_source("Recipes.md", "");
+        c.a.library_rows();
+        c.review_new();
+        c.a.parts_review.as_mut().unwrap().group = from.map(|f| c.library.join(f));
+        c.a.parts_apply();
+        assert_eq!(text(&c.new_note()), NEW_NOTE);
+        assert!(!text(&baking).contains("bread-baking.md"), "{from:?}");
+        assert_eq!(
+            text(&recipes).contains("bread-baking.md"),
+            from.is_some(),
+            "{from:?}"
+        );
+        assert_eq!(
+            c.report().warning.contains("listed in more than one place"),
+            from.is_none(),
+            "{}",
+            c.report().warning
+        );
+    }
+}
+
+/// Review of #51, 15: the library file that lists the source is also a note the run files
+/// into: the link step does not write it, so the note's own write is not refused for it.
+#[test]
+fn a_library_file_that_is_a_sent_note_is_not_written_by_the_link_step() {
+    let mut c = Case::new("parts-new-group-is-note");
+    let group = c.group_listing_source("Recipes.md", "");
+    c.a.library_rows();
+    let listed = text(&group);
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![snapshot(&group, &listed)],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, NEW_ANSWER);
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    let written = text(&group);
+    assert!(written.contains("A tomato sauce."), "{written}");
+    assert!(!written.contains("bread-baking.md"), "{written}");
+    assert!(!text(&c.src).contains("A tomato sauce."));
+    assert!(
+        c.report().warning.contains("not listed"),
+        "{}",
+        c.report().warning
+    );
+}
+
+/// Review of #51, 16: a group file the made notes' lines would push past what the library's
+/// reader takes is not written: it would read as empty next time.
+#[test]
+fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
+    let mut c = Case::new("parts-new-group-full");
+    let line = "Words the owner keeps under the notes, a long line of them.\n";
+    let group = c.group_listing_source("Recipes.md", "\n");
+    // Filled to 20 bytes short of the limit: the note's line is longer than that.
+    let head = text(&group);
+    let room = mdshared_app::library::MAX_FILE_BYTES - 20 - head.len();
+    let mut pad = line.repeat(room / line.len());
+    pad.push_str(&"x".repeat(room - pad.len() - 1));
+    pad.push('\n');
+    fs::write(&group, format!("{head}{pad}")).unwrap();
+    c.a.library_rows();
+    let listed = text(&group);
+    assert_eq!(listed.len(), mdshared_app::library::MAX_FILE_BYTES - 20);
+    assert!(c.new_note_line().len() > 20);
+    c.review_new();
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert_eq!(text(&group), listed, "not written past the limit");
+    assert!(c.report().warning.contains("KiB"), "{}", c.report().warning);
+}
+
+/// Review of #51, 18: Apply says the number the report will: under "Leave it whole" a note
+/// that already holds its lines is not written and its part is not counted.
+#[test]
+fn apply_counts_what_the_report_counts_under_leave_it_whole() {
+    let mut c = Case::new("parts-run-leave-count");
+    c.review(false, "# Bread\n\nA sourdough loaf.\n");
+    assert_eq!(
+        c.a.parts_review.as_ref().unwrap().apply_label().as_deref(),
+        Some("File 1 part")
+    );
+    c.a.parts_apply();
+    assert_eq!(c.report().title, "1 part filed into 1 note");
+}
+
+/// Review of #51, 18: with every new note unticked, the footer says the ticked lines stay in
+/// the source, not that they are already filed.
+#[test]
+fn unticked_new_notes_say_their_lines_stay_in_the_source() {
+    let mut c = Case::new("parts-new-footer");
+    let answer = r#"{"parts":[{"from":7,"to":7,"new":"Bread baking","confidence":1}]}"#;
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: Vec::new(),
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, answer);
+    let card = c.a.parts_review.as_mut().unwrap();
+    card.untick_new_notes();
+    assert_eq!(card.apply_label(), None);
+    let (said, _) = card.footer_note();
+    assert!(said.contains("stay in the source"), "{said}");
+    assert!(!said.contains("already filed"), "{said}");
+}

@@ -74,7 +74,7 @@ fn rows(a: &App) -> Vec<String> {
 #[test]
 fn the_card_asks_the_windows_bin_about_the_sources_drive() {
     let (a, _, _, dir, _) = planned("bin-card-none", |b| {
-        b.refusal = Some(crate::plan_ui::RECYCLE_NO_BIN.to_string());
+        b.refusal = Some(crate::platform::BinRefusal::NoBin);
     });
     let p = a.plan.as_ref().expect("open");
     assert!(p.recycle.is_some(), "the box is on the card");
@@ -179,7 +179,7 @@ fn a_drive_that_lost_its_bin_since_the_card_opened_is_asked_again_before_step_ei
     // The card's answer is a while old: the drive is asked again at the write.
     let mut bin = FolderBin::new(&dir.join("bin"));
     bin.calls = calls.clone();
-    bin.refusal = Some(crate::plan_ui::RECYCLE_NO_BIN.to_string());
+    bin.refusal = Some(crate::platform::BinRefusal::NoBin);
     a.recycle = Box::new(bin);
     press(&mut a, KeyName::Enter);
     assert!(calls.borrow().is_empty(), "nothing was handed to the bin");
@@ -308,7 +308,7 @@ fn undo_on_a_drive_without_a_bin_removes_the_notes_as_before() {
             .expect("the record");
     let mut bin = FolderBin::new(&dir.join("bin"));
     bin.calls = calls.clone();
-    bin.refusal = Some(crate::plan_ui::RECYCLE_NO_BIN.to_string());
+    bin.refusal = Some(crate::platform::BinRefusal::NoBin);
     a.recycle = Box::new(bin);
     a.run_undo_ask(record_path.clone());
     let (_, question, _) = a.ui.runs.undo.clone().expect("the question");
@@ -431,4 +431,132 @@ fn the_report_demos_draw_in_both_themes() {
             a.compose();
         }
     }
+}
+
+/// Review of #51, 2: a bin that is only not available now (not a drive without one) keeps the
+/// note at undo: it is not deleted for good, the report says why, and the run waits to be
+/// undone again. Undo used to take every refusal for a drive with no bin and delete by path.
+#[test]
+fn undo_keeps_a_note_when_the_bin_is_only_not_available_now() {
+    let (mut a, library, _, dir, calls) = planned("bin-undo-unavailable", |_| {});
+    a.plan.as_mut().expect("open").keep_the_rest();
+    press(&mut a, KeyName::Enter);
+    let record_path =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .and_then(|o| o.run.clone())
+            .expect("the record");
+    let mut bin = FolderBin::new(&dir.join("bin"));
+    bin.calls = calls.clone();
+    bin.refusal = Some(crate::platform::BinRefusal::Unavailable(
+        "the service is stopped".to_string(),
+    ));
+    a.recycle = Box::new(bin);
+    a.run_undo_ask(record_path.clone());
+    a.run_undo(record_path.clone());
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    assert!(note.is_file(), "kept, not deleted for good");
+    let rows = rows(&a);
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("# Not put in the Recycle Bin, kept (")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("the service is stopped")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        mdedit_core::runs::load(&record_path, &library).map(|r| r.state),
+        Some(mdedit_core::runs::State::UndoPending)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #51, 2: undo's bin says a drive with no bin removes for good, and only that; the
+/// bin that spares unsaved notes passes the answer through.
+#[test]
+fn only_a_drive_with_no_bin_is_said_to_remove_for_good_through_both_bins() {
+    use mdedit_core::runs::Bin;
+    let dir = scratch("bin-for-good");
+    let file = dir.join("note.md");
+    std::fs::write(&file, "# Note\n").unwrap();
+    for (refusal, for_good) in [
+        (Some(crate::platform::BinRefusal::NoBin), true),
+        (
+            Some(crate::platform::BinRefusal::Unavailable("busy".into())),
+            false,
+        ),
+        (None, false),
+    ] {
+        let mut bin = FolderBin::new(&dir.join("bin"));
+        bin.refusal = refusal.clone();
+        let mut undo = crate::recycle::ForUndo(&mut bin);
+        assert_eq!(undo.removes_for_good_at(&file), for_good, "{refusal:?}");
+        let spare = crate::recycle::SparingUnsaved {
+            unsaved: &[],
+            bin: &mut undo,
+        };
+        assert_eq!(spare.removes_for_good_at(&file), for_good, "{refusal:?}");
+    }
+    // A refused file is never deleted by undo's bin, whatever the refusal.
+    let mut bin = FolderBin::new(&dir.join("bin"));
+    bin.refusal = Some(crate::platform::BinRefusal::NoBin);
+    assert!(crate::recycle::ForUndo(&mut bin).recycle(&file).is_err());
+    assert!(file.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A second path to the same folder: a junction on Windows, a symbolic link elsewhere. `None`
+/// when this system will not make one.
+pub(super) fn folder_alias(target: &Path, alias: &Path) -> Option<()> {
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(alias)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(target, alias).is_ok();
+    made.then_some(())
+}
+
+/// Review of #51, 10: a note a tab holds with changes not saved is spared by undo however the
+/// tab's path is spelled, here through a junction (a link elsewhere) to its folder.
+#[test]
+fn a_tab_holding_a_note_through_another_path_is_spared() {
+    use mdedit_core::runs::Bin;
+    let dir = scratch("bin-spare-alias");
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let note = real.join("note.md");
+    std::fs::write(&note, "# Note\n").unwrap();
+    let alias = dir.join("via");
+    if folder_alias(&real, &alias).is_none() {
+        eprintln!("skipped: no folder alias could be made here");
+        return;
+    }
+    let unsaved = vec![alias.join("note.md")];
+    let mut bin = FolderBin::new(&dir.join("bin"));
+    let calls = bin.calls.clone();
+    let mut undo = crate::recycle::ForUndo(&mut bin);
+    let mut spare = crate::recycle::SparingUnsaved {
+        unsaved: &unsaved,
+        bin: &mut undo,
+    };
+    assert_eq!(
+        spare.recycle(&note),
+        Err(crate::recycle::UNSAVED.to_string())
+    );
+    assert_eq!(
+        spare.may_write(&note),
+        Err(crate::recycle::UNSAVED.to_string())
+    );
+    assert!(calls.borrow().is_empty(), "the bin was not handed it");
+    assert!(note.is_file());
+    let _ = std::fs::remove_dir(&alias);
+    let _ = std::fs::remove_dir_all(&dir);
 }

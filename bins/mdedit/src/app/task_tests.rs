@@ -5082,3 +5082,21 @@ fn the_row_of_the_same_bytes_draws_the_same_as_the_earlier_one() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// Review of #51, 18: File its parts with only its source in the window still shows the text
+/// heading that says every part goes to a new note.
+#[test]
+fn parts_with_only_the_source_shows_that_every_part_goes_to_a_new_note() {
+    let (mut a, dir) = ai_open("parts-source-alone", TaskKind::Parts, Vec::new());
+    let source = dir.join("uncategorized.md");
+    std::fs::write(&source, "# Unfiled\n\nFirst sauce.\n").unwrap();
+    a.task_add_paths(vec![source]);
+    choose_parts_source(&mut a);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.count(), 0);
+    let rows = crate::task_ui::rows(s);
+    assert!(
+        rows.contains(&crate::task_ui::ListRow::Heading(FileKind::Text)),
+        "{rows:?}"
+    );
+}

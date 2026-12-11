@@ -496,7 +496,14 @@ impl Outcome {
     /// The report of an undo of a plan's run.
     pub fn parts_undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let mut outcome = Self::undone(done, library);
-        if done.refusal.is_none() && done.failures.is_empty() {
+        // A file the bin would not take is kept, and the run stays to be undone again: not a
+        // success (review of #51, 3).
+        if done.refusal.is_none() && done.failures.is_empty() && !done.bin_failures.is_empty() {
+            outcome.title = format!(
+                "The filing is not wholly undone \u{00B7} {} kept, not put in the Recycle Bin. Undo again once the reason is gone.",
+                plural(done.bin_failures.len(), "file", "files")
+            );
+        } else if done.refusal.is_none() && done.failures.is_empty() {
             outcome.title = if let Some(why) = &done.mark_error {
                 format!("The record could not be marked undone: {why}")
             } else {
@@ -1673,6 +1680,44 @@ pub fn is_confirm(kind: DialogKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of #51, 3: a parts undo whose bin kept a file is not a success: the headline
+    /// says the filing is not wholly undone and to undo again, and the kept file is listed.
+    #[test]
+    fn a_parts_undo_with_a_file_the_bin_kept_does_not_read_as_done() {
+        let lib = Path::new("library");
+        let note = lib.join("bread-baking.md");
+        let done = mdedit_core::runs::UndoReport {
+            restored: vec![lib.join("uncategorized.md")],
+            kept: vec![note.clone()],
+            bin_failures: vec![mdedit_core::runs::Failure {
+                path: note,
+                why: "the item is too large for the Recycle Bin".into(),
+            }],
+            ..Default::default()
+        };
+        let out = Outcome::parts_undone(&done, lib);
+        assert!(!out.title.starts_with("Undid"), "{}", out.title);
+        assert!(out.title.contains("not wholly undone"), "{}", out.title);
+        assert!(out.title.contains("Undo again"), "{}", out.title);
+        assert!(
+            out.rows.contains(&OutRow::Heading(
+                "Not put in the Recycle Bin, kept (1)".into()
+            )),
+            "{:?}",
+            out.rows
+        );
+        // With nothing kept it reads as done, as before.
+        let done = mdedit_core::runs::UndoReport {
+            restored: vec![lib.join("uncategorized.md")],
+            ..Default::default()
+        };
+        assert!(
+            Outcome::parts_undone(&done, lib)
+                .title
+                .starts_with("Undid the filing")
+        );
+    }
 
     /// Review of the audit 4 fixes, S2: the notes a later run wrote under this run's names are
     /// shown as kept, each with why, and are not counted as removed.
