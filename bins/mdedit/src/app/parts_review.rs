@@ -4,7 +4,7 @@ use super::*;
 use crate::hunks_ui;
 use crate::keys::{Key, KeyName};
 use crate::parts_ui::{self, Bar, FileId, Files, Hit, Review, RowId};
-use mdshared_app::parts::Plan;
+use mdshared_app::parts::{Plan, Target};
 use mdshared_ui::scroll::offset_for_thumb;
 use mdshared_ui::textfield::{FieldOutcome, Preedit};
 
@@ -162,7 +162,52 @@ impl App {
         }
     }
 
+    /// The keys of a part's row menu or its list of places: Up and Down light a line, Enter
+    /// and Space choose it, and any other key (Escape, the menu key) closes it.
+    fn parts_menu_key(&mut self, key: &Key) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        let Some(m) = c.menu.as_mut() else {
+            return;
+        };
+        let mut field = false;
+        match key {
+            Key::Name(KeyName::Up) => m.menu.step(false),
+            Key::Name(KeyName::Down) => m.menu.step(true),
+            Key::Name(KeyName::Enter | KeyName::Space) => {
+                if let Some(act) = m.menu.chosen() {
+                    field = c.choose(act, true);
+                }
+            }
+            _ => c.menu = None,
+        }
+        if field {
+            self.caret_reset();
+        }
+        self.parts_bump();
+    }
+
+    /// The menu key or Shift+F10 on a part's row: its row menu, under the row, its first line
+    /// lit.
+    fn parts_menu_from_keys(&mut self) {
+        let Some(c) = self.parts_review.as_mut() else {
+            return;
+        };
+        if let RowId::Part(i) = c.selected
+            && (!c.narrow || !c.changes)
+            && let Some((x, y)) = c.row_menu_at(c.selected)
+        {
+            c.open_part_menu(i, x, y, true);
+            self.parts_bump();
+        }
+    }
+
     pub(super) fn parts_key(&mut self, key: Key, typed: Option<&str>) {
+        if self.parts_review.as_ref().is_some_and(|c| c.menu.is_some()) {
+            self.parts_menu_key(&key);
+            return;
+        }
         let Some(c) = self.parts_review.as_mut() else {
             return;
         };
@@ -186,6 +231,10 @@ impl App {
                     );
                     self.parts_field_changed(out);
                 }
+                return;
+            }
+            Key::Menu if c.report.is_none() => {
+                self.parts_menu_from_keys();
                 return;
             }
             _ => return,
@@ -242,6 +291,10 @@ impl App {
                 }
                 self.caret_reset();
             }
+            KeyName::F(10) if self.mods.shift => {
+                self.parts_menu_from_keys();
+                return;
+            }
             KeyName::F(7) => c.step(self.mods.shift),
             KeyName::Left | KeyName::Backspace if c.narrow && c.changes => c.changes = false,
             KeyName::Right if c.narrow => c.changes = true,
@@ -255,6 +308,13 @@ impl App {
             return;
         };
         let at = (x, y);
+        if let Some(m) = c.menu.as_mut() {
+            if m.menu.pointer(x, y) {
+                self.parts_bump();
+            }
+            self.set_cursor(CursorIcon::Default);
+            return;
+        }
         let mut cursor = CursorIcon::Default;
         if let Some(e) = &mut c.rename
             && let Some(area) = e.area
@@ -300,6 +360,18 @@ impl App {
             return;
         };
         let at = self.ui.mouse;
+        // An open menu: a press on it is chosen at the release; one elsewhere closes it, and
+        // only a right press goes on, to open a part's menu where it is.
+        if let Some(m) = c.menu.as_ref() {
+            if m.menu.contains(at.0, at.1) {
+                return;
+            }
+            c.menu = None;
+            if button != MouseButton::Right {
+                self.parts_bump();
+                return;
+            }
+        }
         if let Some(e) = &mut c.rename {
             let now = Instant::now();
             let out = match (button, e.area) {
@@ -317,6 +389,18 @@ impl App {
                 self.parts_field_changed(out);
                 return;
             }
+        }
+        if button == MouseButton::Right {
+            // A part's row, or its tick: the row is selected and its menu opens at the pointer.
+            if let Some(Hit::Row(RowId::Part(i)) | Hit::Tick(RowId::Part(i))) = c.hit(at)
+                && c.report.is_none()
+            {
+                c.cancel_rename();
+                c.pick(RowId::Part(i));
+                c.open_part_menu(i, at.0, at.1, false);
+            }
+            self.parts_bump();
+            return;
         }
         if button != MouseButton::Left {
             return;
@@ -347,6 +431,16 @@ impl App {
             return;
         };
         let at = self.ui.mouse;
+        if let Some(m) = c.menu.as_ref() {
+            if m.menu.contains(at.0, at.1)
+                && let Some(act) = m.menu.chosen()
+                && c.choose(act, false)
+            {
+                self.caret_reset();
+            }
+            self.parts_bump();
+            return;
+        }
         if let Some(e) = &mut c.rename
             && let Some(area) = e.area
         {
@@ -420,6 +514,12 @@ impl App {
             return;
         };
         let (x, y) = self.ui.mouse;
+        if let Some(m) = c.menu.as_mut() {
+            if m.menu.scroll_by(dy) {
+                self.parts_bump();
+            }
+            return;
+        }
         if let Some(e) = &mut c.rename {
             let out = e.input.wheel((x, y), dy);
             if out.taken() {
@@ -475,6 +575,13 @@ impl App {
                 | "parts-review-new-rename"
                 | "parts-review-new-taken"
                 | "parts-review-new-520"
+                | "parts-review-new-put-menu"
+                | "parts-review-new-put-list"
+                | "parts-review-new-put-list-520"
+                | "parts-review-new-put-field"
+                | "parts-review-new-put-taken"
+                | "parts-review-new-put-moved"
+                | "parts-review-new-put-moved-520"
         ) {
             return false;
         }
@@ -524,6 +631,27 @@ impl App {
                         }
                     }
                 }
+                // "Put in…" on line 3–4 (pasta.md): its row menu and list are opened by the
+                // keys below, once the list is laid out.
+                "parts-review-new-put-menu"
+                | "parts-review-new-put-list"
+                | "parts-review-new-put-list-520" => c.pick(RowId::Part(0)),
+                "parts-review-new-put-field" | "parts-review-new-put-taken" => {
+                    c.start_put_named(0);
+                    if let Some(e) = c.rename.as_mut() {
+                        e.field.set_text(if name == "parts-review-new-put-taken" {
+                            "Shopping"
+                        } else {
+                            "Tomato sauces"
+                        });
+                    }
+                    if name == "parts-review-new-put-taken" {
+                        c.commit_rename();
+                    }
+                }
+                "parts-review-new-put-moved" | "parts-review-new-put-moved-520" => {
+                    let _ = c.put(0, Target::Note(1));
+                }
                 "parts-review-heading-off" => c.toggle(heading),
                 "parts-review-rename" | "parts-review-rename-menu" => {
                     if let RowId::Heading(i) = heading {
@@ -547,6 +675,16 @@ impl App {
                 && c.change_count() > 1
             {
                 c.diff.go_to(1);
+            }
+        }
+        if name.starts_with("parts-review-new-put-menu")
+            || name.starts_with("parts-review-new-put-list")
+        {
+            // Lay the list out, then the menu key opens the row menu, Enter its "Put in…".
+            self.compose();
+            self.parts_key(Key::Menu, None);
+            if name.starts_with("parts-review-new-put-list") {
+                self.parts_key(Key::Name(KeyName::Enter), None);
             }
         }
         if name == "parts-review-rename-menu" {
@@ -613,3 +751,7 @@ fn scroll_to(c: &mut Review, bar: Bar, y: f32) {
 #[cfg(test)]
 #[path = "parts_review_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parts_put_tests.rs"]
+mod put_tests;

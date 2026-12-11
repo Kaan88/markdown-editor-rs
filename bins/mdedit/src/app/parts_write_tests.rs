@@ -1012,3 +1012,73 @@ impl Case {
         assert_eq!(text(&self.pasta), PASTA);
     }
 }
+
+impl Case {
+    /// A right press on part `part`'s row, then the lines named, each clicked in turn.
+    fn put_by_mouse(&mut self, part: usize, lines: &[&str]) {
+        self.a.size = (1280, 800);
+        self.a.compose();
+        let (_, row) = *self
+            .a
+            .parts_review
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|(h, _)| *h == Hit::Row(crate::parts_ui::RowId::Part(part)))
+            .expect("the part's row");
+        self.a.pointer_moved(row.x + 200.0, row.cy());
+        self.a.right_press();
+        for label in lines {
+            self.a.compose();
+            let m = &self
+                .a
+                .parts_review
+                .as_ref()
+                .unwrap()
+                .menu
+                .as_ref()
+                .unwrap()
+                .menu;
+            let i = m.items.iter().position(|it| it.label == *label).unwrap();
+            let r = m.row_rect(i);
+            self.a.pointer_moved(r.cx(), r.cy());
+            self.a.left_press();
+            self.a.left_release();
+        }
+        self.a.compose();
+    }
+}
+
+/// "Put in…" before the write: a part moved by hand to another sent note and one to a new note
+/// named on the card are written, recorded and undone as the AI's placements are.
+#[test]
+fn parts_put_in_by_hand_are_written_and_undone_with_the_run_as_the_ais() {
+    let mut c = Case::new("parts-put-undo");
+    c.review(true, BREAD);
+    // Line 3 from pasta.md to bread.md; line 7 from bread.md to a new note, "Loaves".
+    c.put_by_mouse(0, &["Put in\u{2026}", "bread.md"]);
+    c.put_by_mouse(1, &["Put in\u{2026}", "New note\u{2026}"]);
+    crate::app::files_tests::type_text(&mut c.a, "Loaves");
+    c.a.key_pressed(Key::Name(KeyName::Enter), None);
+    let card = c.a.parts_review.as_ref().unwrap();
+    assert!(card.rename.is_none());
+    assert_eq!(card.apply_label().as_deref(), Some("File 2 parts"));
+    let loaves = c.dir.join("loaves.md");
+    c.undo_enter(); // Enter on the review applies.
+    assert_eq!(text(&c.pasta), PASTA, "pasta.md gets nothing now");
+    assert_eq!(
+        text(&c.bread),
+        "# Bread\n\nRest the dough.\n\nA tomato sauce.\n"
+    );
+    assert_eq!(text(&loaves), "# Loaves\r\n\r\nA sourdough loaf.\r\n");
+    assert_eq!(text(&c.src), "\u{feff}# Loose\r\n\r\nKeep this.\r\n");
+    assert_eq!(c.report().title, "2 parts filed into 2 notes (1 new)");
+    let rec = record(&c.library).record;
+    assert!(rec.notes.iter().any(|n| n.path == loaves && n.created));
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    c.all_original();
+    assert!(!loaves.exists(), "the note named on the card is taken away");
+    assert_eq!(record(&c.library).record.state, runs::State::Undone);
+}
