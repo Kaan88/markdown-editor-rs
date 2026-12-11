@@ -33,7 +33,9 @@ const VIEW_SLICE_MAX: Duration = Duration::from_secs(2);
 /// How long one step of the background parse runs before the commands are looked at again.
 const ADVANCE_SLICE: Duration = Duration::from_millis(2);
 /// The longest the first answer of a newly opened document, with its long lines left plain, is
-/// tried for; past it the full answer is made at once (the first frame waits 80 ms at most).
+/// tried for. The first frame waits 80 ms at most: a first answer that comes between 80 and 100 ms
+/// arrives after it, and that frame draws plain and takes the colours at the next wake. Past
+/// this the full answer is made at once, which takes seconds on long lines, so it is not lower.
 const QUICK_SLICE: Duration = Duration::from_millis(100);
 
 /// [`Lines`] over a rope: line text without its LF, CRLF or CR.
