@@ -557,7 +557,7 @@ impl App {
                         self.task_done(&text);
                     } else if ask == Some(Ask::Task) && self.task_ahead_of(id).is_some() {
                         // Asked ahead (D-326): held for its file's turn.
-                        self.task_ahead_answered(id, Ok(text));
+                        self.task_ahead_answered(id, Ok(text), None);
                     } else if self.ai.split.as_ref().is_some_and(|r| r.id == id) {
                         self.split_done(&text);
                     } else if self.ai.run.as_ref().is_some_and(|r| r.id == id) {
@@ -609,10 +609,14 @@ impl App {
                             .and_then(|t| t.asking.as_ref())
                             .is_some_and(|a| a.request == id)
                         {
-                            self.task_failed(&kind, &message);
+                            // One asked ahead keeps its fallback after its turn came (review
+                            // of #54, 8).
+                            if kind != "rate" || !self.task_rate_again(id, retry_after) {
+                                self.task_failed(&kind, &message);
+                            }
                         } else {
                             // Asked ahead (D-326): said at its file's turn, not before.
-                            self.task_ahead_answered(id, Err((kind, message)));
+                            self.task_ahead_answered(id, Err((kind, message)), retry_after);
                         }
                     }
                     Some(Ask::Note) => {
@@ -686,6 +690,9 @@ impl App {
                     }
                 }
                 Event::Ended(why) => {
+                    // Read in its place: what the engine answered before it ended was read
+                    // above as answers (review of #54, 10).
+                    self.ai.ended();
                     if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
                         self.task_failed("ended", &why);
                     }
@@ -1366,6 +1373,11 @@ impl App {
                 }
             },
             Some(Panel::Review(rv)) => match name {
+                // A held key's auto-repeat acts on no review: Edit each opens the next file's
+                // review at once, and it is applied only by a press made while it is shown
+                // (review of #54, 7).
+                KeyName::Enter if self.key_repeat => {}
+                KeyName::Char('c') if mods.ctrl && self.key_repeat => {}
                 KeyName::Escape => self.ai_keep_review(),
                 KeyName::Enter => {
                     let hit = if rv.blocked.is_some() {

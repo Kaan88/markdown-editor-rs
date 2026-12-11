@@ -65,6 +65,9 @@ impl App {
     pub(super) fn task_settings_closed(&mut self) {
         let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
         else {
+            // A window parked behind "Show what is sent" drops a request asked ahead that no
+            // longer fits now; it reads the rest when it comes back (review of #54, 5).
+            self.task_ahead_still();
             return;
         };
         self.ai_load_prompts();
@@ -89,6 +92,15 @@ impl App {
         // cancelled (D-326).
         self.task_ahead_still();
         self.task_finish_open();
+        // A run held while Settings was open goes on now, with the connection settled on
+        // (review of #54, 2).
+        if self
+            .task
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.settings_held))
+        {
+            self.task_rewrite_next();
+        }
     }
 
     /// ""AI task…" and a tab's "AI task on this file…": the window, with `add` in it.
@@ -101,9 +113,13 @@ impl App {
             let before = t.limits.rewrite_bytes;
             t.limits = task_ui::Limits::of(&self.docs.prefs);
             t.recount_limit();
+            // Settings may have changed while the window was parked: it says the connection as
+            // it is now, and a request asked ahead of another is dropped (review of #54, 5).
+            t.ai_on = self.ai_conn() != Connection::Off;
+            t.via = self.ai_via();
             t.tick += 1;
             self.task = Some(t);
-            // Settings may have changed while the window was parked.
+            self.task_ahead_still();
             self.task_history_sync();
             self.task_read_again(before);
             self.task_add_paths(add);
@@ -2089,7 +2105,17 @@ impl App {
             TaskKind::File => self.task_file_plan_now(),
             TaskKind::Split => self.task_split_start(),
             TaskKind::Rewrite if !on => self.ai_open_settings(),
-            TaskKind::Rewrite => self.task_rewrite_next(),
+            TaskKind::Rewrite => {
+                // The run covers the files in the window now; one added later waits for the
+                // next press (review of #54, 1).
+                if let Some(s) = self.task.as_mut() {
+                    s.run_len = Some(s.files.len());
+                    // Each press may spend one request ahead for nothing (review of #54, 16).
+                    s.ahead_spent = false;
+                    s.settings_held = false;
+                }
+                self.task_rewrite_next();
+            }
             TaskKind::Parts => {}
         }
         self.task_history_after_run(task, &instruction);
@@ -2945,24 +2971,82 @@ impl App {
         self.redraw();
     }
 
-    /// "Edit each": the next file's request.
+    /// "Edit each": the next file's request. The run takes the files the window held when its
+    /// button was pressed; when those are done and files added since wait, the window stays and
+    /// says so, and the next press sends them (review of #54, 1).
     fn task_rewrite_next(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
-        let next = s
+        let part: Vec<usize> = s
             .taking_part()
             .into_iter()
-            .find(|&i| !s.files[i].done && s.files[i].text.is_some());
+            .filter(|&i| !s.files[i].done && s.files[i].text.is_some())
+            .collect();
+        let next = part.iter().copied().find(|&i| s.in_run(i));
         let Some(index) = next else {
+            if let Some(&first) = part.first() {
+                let notice = added_wait(part.len(), &s.files[first].name, &s.primary_label());
+                self.task_drop_ahead();
+                if let Some(s) = self.task.as_mut() {
+                    s.run_len = None;
+                    s.notice = Some(notice);
+                    s.tick += 1;
+                }
+                self.redraw();
+                return;
+            }
             self.task_rewrite_finish();
             return;
         };
+        if self.task_settings_hold() {
+            return;
+        }
+        if self.task_ai_gone() {
+            return;
+        }
         if self.task_ahead_take(index) {
             return;
         }
         self.task_rewrite_begin(index);
     }
 
+    /// The AI was turned off since the run began (in Settings, over a review): the run sends
+    /// nothing more, and the window says the AI is off, its button with it; `true` then
+    /// (review of #54, 13). Turned on again, the button goes on from the next file.
+    fn task_ai_gone(&mut self) -> bool {
+        if self.ai_conn() != Connection::Off {
+            return false;
+        }
+        self.task_drop_ahead();
+        if let Some(s) = self.task.as_mut() {
+            s.ai_on = false;
+            s.tick += 1;
+        }
+        self.redraw();
+        true
+    }
+
+    /// Settings is open: Edit each sends nothing now, as it asks nothing ahead, so no request
+    /// goes to a connection only passed through on the way to another. The run goes on when
+    /// Settings closes; `true` then (review of #54, 2).
+    fn task_settings_hold(&mut self) -> bool {
+        if self.ui.settings.is_none() {
+            return false;
+        }
+        if let Some(s) = self.task.as_mut() {
+            s.settings_held = true;
+        }
+        true
+    }
+
     fn task_rewrite_begin(&mut self, index: usize) {
+        // From the run's next file, or a rate limit on a request promoted to its turn: with
+        // Settings open, the file is asked for when it closes (review of #54, 2).
+        if self.task_settings_hold() {
+            return;
+        }
+        if self.task_ai_gone() {
+            return;
+        }
         // The file is read again: the request is made from what is on disk now, not from what
         // was read when it was added, so a file edited since can still be rewritten (audit 4,
         // B12).
@@ -3029,6 +3113,11 @@ impl App {
         let id = self.ai.ask(&wake, Ask::Task, req)?;
         self.task_sent.bytes += prompt.len() as u64;
         self.task_sent.requests += 1;
+        // The record names the connection the requests went to, as they went (review of #54,
+        // 15).
+        let p = &self.docs.prefs;
+        self.task_sent.connection = c.key().to_string();
+        self.task_sent.model = p.ai_model(c).to_string();
         Ok(Asking {
             task: TaskKind::Rewrite,
             request: id,
@@ -3043,11 +3132,14 @@ impl App {
     /// What a rewrite is asked with besides its file: the connection, the model, the effort
     /// and the instruction. A request asked ahead with something else is not used (D-326).
     fn task_rewrite_with(&self) -> String {
+        self.task_rewrite_with_of(self.task.as_ref())
+    }
+
+    /// [`Self::task_rewrite_with`] for the window `s`, open or parked.
+    fn task_rewrite_with_of(&self, s: Option<&TaskScreen>) -> String {
         let p = &self.docs.prefs;
         let c = p.ai_connection;
-        let instruction = self
-            .task
-            .as_ref()
+        let instruction = s
             .map(|s| s.instruction.text().trim().to_string())
             .unwrap_or_default();
         json!([
@@ -3078,20 +3170,29 @@ impl App {
     /// Edit each asks for the next file while the one in front is asked for or reviewed
     /// (D-326): one request ahead, never more, and always for the file whose turn is next, so
     /// the requests go out in the window's order. One asked ahead for another file, or with
-    /// another instruction or connection, is cancelled first. The next file is read now and its
-    /// row is left as it is until its turn; a file that cannot be sent is not asked for here,
-    /// and its turn says why, as before.
+    /// another instruction or connection, is cancelled, and nothing more is asked ahead until
+    /// the button is pressed again (review of #54, 16). Only files the run was started with are
+    /// asked for (review of #54, 1). The next file is read now and its row is left as it is
+    /// until its turn; a file that cannot be sent is not asked for here, and its turn says why,
+    /// as before.
     fn task_ask_ahead(&mut self) {
+        // Settings applies each change as it is made: nothing is asked ahead while it is open,
+        // so no request goes to a connection passed through on the way to another. Closed, it
+        // drops a request ahead that no longer fits, and that file is asked for at its turn
+        // (`task_ahead_still`; review of #54, 2).
+        if self.ui.settings.is_some() {
+            return;
+        }
         let on = self.ai_conn() != Connection::Off;
         let front = self.task_front();
         let with = self.task_rewrite_with();
         let Some(s) = self.task.as_ref() else { return };
         let next = front
-            .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off)
+            .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off && !s.ahead_spent)
             .and_then(|front| {
-                s.taking_part()
-                    .into_iter()
-                    .find(|&i| i != front && !s.files[i].done && s.files[i].text.is_some())
+                s.taking_part().into_iter().find(|&i| {
+                    i != front && s.in_run(i) && !s.files[i].done && s.files[i].text.is_some()
+                })
             });
         if s.ahead
             .as_ref()
@@ -3099,7 +3200,13 @@ impl App {
         {
             return;
         }
-        self.task_drop_ahead();
+        // One asked for another file, or with another instruction or connection, is dropped,
+        // and nothing more is asked ahead until the button is pressed again: its file is asked
+        // for at its turn (review of #54, 16).
+        if self.task_drop_ahead().is_some() {
+            self.task_ahead_spent();
+            return;
+        }
         let Some(next) = next else { return };
         let Some(mut fresh) = self.task.as_ref().and_then(|s| s.files.get(next)).cloned() else {
             return;
@@ -3118,6 +3225,7 @@ impl App {
                 fresh,
                 with,
                 answer: None,
+                retry_at: None,
             });
         }
     }
@@ -3140,7 +3248,14 @@ impl App {
         if rate {
             s.ahead_off = true;
         }
-        if rate || ahead.with != with || s.task != TaskKind::Rewrite {
+        // A rate limit whose wait has not passed is said at its turn, as an error ahead is: the
+        // file is not asked again into the same limit (review of #54, 9).
+        let waits = rate && ahead.retry_at.is_some_and(|t| t > Instant::now());
+        if (rate && !waits) || ahead.with != with || s.task != TaskKind::Rewrite {
+            if !rate {
+                // Spent for nothing: nothing more ahead until the next press (review of #54, 16).
+                s.ahead_spent = true;
+            }
             if ahead.answer.is_none() {
                 self.ai.cancel_task(ahead.asking.request);
             }
@@ -3150,6 +3265,7 @@ impl App {
             return false;
         };
         take_fresh(f, &ahead.fresh);
+        s.promoted = ahead.answer.is_none().then_some(ahead.asking.request);
         s.asking = Some(ahead.asking);
         s.blocked = None;
         s.tick += 1;
@@ -3161,6 +3277,42 @@ impl App {
             Some(Ok(text)) => self.task_rewrite_answer(&text),
             Some(Err((kind, message))) => self.task_failed(&kind, &message),
         }
+        true
+    }
+
+    /// Request `id`, the window's own, came back rate-limited. When it was asked ahead and
+    /// became the window's at its turn, the file is asked for again now and the window asks one
+    /// file at a time from then on, as for a rate limit that came before its turn; `true` then
+    /// (review of #54, 8). Any other is said as an error is.
+    ///
+    /// With a wait from the provider (`retry_after`, in seconds) the file is not asked again into
+    /// the same limit: `false`, and the limit is said (review of #54, 9).
+    pub(super) fn task_rate_again(&mut self, id: u64, retry_after: Option<u64>) -> bool {
+        let Some(s) = self.task.as_mut() else {
+            return false;
+        };
+        if s.promoted != Some(id) {
+            return false;
+        }
+        let Some(index) = s
+            .asking
+            .as_ref()
+            .filter(|q| q.request == id && q.task == TaskKind::Rewrite)
+            .map(|q| q.index)
+        else {
+            return false;
+        };
+        s.promoted = None;
+        s.ahead_off = true;
+        s.tick += 1;
+        self.task_drop_ahead();
+        if retry_after.is_some_and(|n| n > 0) {
+            return false;
+        }
+        if let Some(s) = self.task.as_mut() {
+            s.asking = None;
+        }
+        self.task_rewrite_begin(index);
         true
     }
 
@@ -3183,14 +3335,27 @@ impl App {
     /// connection, the model or the effort changed (D-326). The file's turn asks anew.
     fn task_ahead_still(&mut self) {
         let off = self.ai_conn() == Connection::Off;
-        let with = self.task_rewrite_with();
+        let with = self.task_rewrite_with_of(self.task.as_ref().or(self.task_parked.as_ref()));
         if self
             .task
             .as_ref()
+            .or(self.task_parked.as_ref())
             .and_then(|s| s.ahead.as_ref())
             .is_some_and(|a| off || a.with != with)
         {
             self.task_drop_ahead();
+            self.task_ahead_spent();
+        }
+    }
+
+    /// A request asked ahead was dropped for nothing: nothing more is asked ahead, in the window
+    /// open or parked, until its button is pressed again (review of #54, 16).
+    fn task_ahead_spent(&mut self) {
+        for s in [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            s.ahead_spent = true;
         }
     }
 
@@ -3209,6 +3374,7 @@ impl App {
         &mut self,
         id: u64,
         answer: Result<String, (String, String)>,
+        retry_after: Option<u64>,
     ) -> bool {
         // A cancel the window did not make leaves nothing to show: the file's turn asks anew.
         if matches!(&answer, Err((kind, _)) if kind == "cancelled") {
@@ -3223,6 +3389,9 @@ impl App {
         let Some(a) = self.task_ahead_of(id) else {
             return false;
         };
+        a.retry_at = retry_after
+            .filter(|&n| n > 0)
+            .map(|n| Instant::now() + Duration::from_secs(n.min(24 * 60 * 60)));
         a.answer = Some(answer);
         true
     }
@@ -3277,6 +3446,18 @@ impl App {
             return;
         }
         if result == original {
+            // The answer is of the text that was sent. A file changed on disk since (its request
+            // went ahead, or it was edited while it was asked for) is not passed over as done:
+            // the run stops at it, and the next press asks for it as it is now (review of #54,
+            // 3).
+            if self.task_file_changed(&path, &original, bom).is_some() {
+                if let Some(s) = self.task.as_mut() {
+                    s.notice = Some(changed_since_sent(&name, &s.primary_label()));
+                    s.tick += 1;
+                }
+                self.redraw();
+                return;
+            }
             self.docs
                 .set_toast(&format!("{name}: the AI changed nothing."));
             self.task_after_answer_skipped(index);
@@ -3327,14 +3508,21 @@ impl App {
         self.redraw();
     }
 
-    /// Why the file the review is about cannot be written now: it changed, or it is gone.
+    /// Why the file the review is about cannot be written now: it changed, or it is gone. A
+    /// file that cannot be read, or is no longer UTF-8 text, is not the text the review is of:
+    /// it is refused as changed, never taken for unchanged (review of #54, 4).
     fn task_file_changed(&self, path: &Path, original: &str, bom: bool) -> Option<String> {
-        let bytes = std::fs::read(path).ok()?;
+        let changed = || Some(core_ai::BLOCKED_CHANGED.to_string());
+        let Ok(bytes) = std::fs::read(path) else {
+            return changed();
+        };
         let (has, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
             Some(rest) => (true, rest),
             None => (false, &bytes[..]),
         };
-        let text = std::str::from_utf8(body).ok()?;
+        let Ok(text) = std::str::from_utf8(body) else {
+            return changed();
+        };
         if has != bom || text != original {
             return Some(core_ai::BLOCKED_CHANGED.to_string());
         }
@@ -3437,10 +3625,16 @@ impl App {
         })
     }
 
-    /// The run goes on with its next file when the review was the open window's; a review kept
-    /// from a window since closed, or another one, touches no window and sends nothing.
+    /// The run goes on with its next file when the review was the open window's and that
+    /// window is still on Edit each; a review kept from a window since closed, or another one,
+    /// or kept from before the window switched to another task, touches no window and sends
+    /// nothing (review of #54, 6).
     fn task_review_goes_on(&mut self, fr: &FileReview) {
-        if self.task_owns(fr) {
+        let rewrite = self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.task == TaskKind::Rewrite);
+        if rewrite && self.task_owns(fr) {
             self.task_rewrite_next();
         } else {
             self.redraw();
@@ -3628,12 +3822,16 @@ impl App {
                 .map(|(_, r)| r.originals.len())
                 .unwrap_or(0);
         let library = self.library_dir();
+        let sent = self.task_sent_now();
         if let Some((path, mut record)) = self.task_record.take() {
             // A record that took no file's original is removed, as Cancel does (audit 4, B6).
             if record.originals.is_empty() {
                 let _ = std::fs::remove_file(&path);
             } else {
                 record.state = runs::State::Done;
+                // Every request the run made, the one asked ahead after the last file written
+                // included (review of #54, 15).
+                record.sent = Some(sent);
                 if let Some(library) = library {
                     let _ = record.close(&path, &library);
                 }
@@ -3661,12 +3859,22 @@ impl App {
         self.redraw();
     }
 
+    /// What the window has sent: its bytes and requests, and the connection and model the last
+    /// of Edit each's requests went to (the ones chosen now before any did; review of #54, 15).
     fn task_sent_now(&self) -> Sent {
         let p = &self.docs.prefs;
         let c = p.ai_connection;
+        let (connection, model) = if self.task_sent.connection.is_empty() {
+            (c.key().to_string(), p.ai_model(c).to_string())
+        } else {
+            (
+                self.task_sent.connection.clone(),
+                self.task_sent.model.clone(),
+            )
+        };
         Sent {
-            connection: c.key().to_string(),
-            model: p.ai_model(c).to_string(),
+            connection,
+            model,
             bytes: self.task_sent.bytes,
             requests: self.task_sent.requests,
         }
@@ -3882,6 +4090,10 @@ impl App {
                 }
             }
             TaskKind::Rewrite => {
+                // A file asked for ahead, with what is chosen now, is shown as its request went:
+                // the file read when it was asked, not when it was added (review of #54, 14).
+                let with = self.task_rewrite_with();
+                let ahead = s.ahead.as_ref().filter(|a| a.with == with);
                 for (k, &i) in ids.iter().enumerate() {
                     let f = &s.files[i];
                     out.push_str(&format!(
@@ -3891,10 +4103,13 @@ impl App {
                         f.name,
                         core_ai::SYSTEM
                     ));
-                    out.push_str(&core_ai::prompt(
-                        &instruction,
-                        f.text.as_deref().unwrap_or(""),
-                    ));
+                    match ahead.filter(|a| a.asking.index == i) {
+                        Some(a) => out.push_str(&a.asking.prompt),
+                        None => out.push_str(&core_ai::prompt(
+                            &instruction,
+                            f.text.as_deref().unwrap_or(""),
+                        )),
+                    }
                     out.push('\n');
                 }
             }
@@ -3972,11 +4187,15 @@ impl App {
             self.ai.cancel_task(asking.request);
         }
         self.task_drop_ahead();
+        let sent = self.task_sent_now();
         if let Some((path, mut record)) = self.task_record.take() {
             if record.originals.is_empty() {
                 let _ = std::fs::remove_file(&path);
             } else {
                 record.state = runs::State::Done;
+                // Every request the run made, the one asked ahead after the last file written
+                // included (review of #54, 15).
+                record.sent = Some(sent);
                 if let Some(library) = self.library_dir() {
                     let _ = record.close(&path, &library);
                 }
@@ -4250,9 +4469,12 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead" => {
-                TaskKind::Rewrite
-            }
+            "files-other"
+            | "files-other-off"
+            | "edit-asking"
+            | "edit-stopped-ahead"
+            | "edit-added-wait"
+            | "edit-changed-since-sent" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -4410,7 +4632,52 @@ impl App {
         if name == "edit-stopped-ahead" {
             // Stop on Edit each with the next file asked for ahead (D-326): the window says that
             // file was not written. Shots `task-edit-stopped-ahead` and its 520 px form.
-            s.notice = Some(stopped_ahead("bread.md"));
+            // The file ahead is the one after the file in front: the second that holds text.
+            let ahead = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .nth(1)
+                .and_then(|i| s.files.get(i))
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            s.notice = Some(stopped_ahead(&ahead));
+        }
+        if name == "edit-added-wait" {
+            // Edit each's run is done with its files, and one dropped in during it waits for the
+            // next press (review of #54, 1). Shots `task-edit-added-wait` and its 520 px form.
+            let texts: Vec<usize> = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .collect();
+            let (&last, done) = texts.split_last().unwrap_or((&0, &[]));
+            for &i in done {
+                s.files[i].done = true;
+                s.files[i].ticked = false;
+            }
+            let name = s
+                .files
+                .get(last)
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            let label = s.primary_label();
+            s.notice = Some(added_wait(1, &name, &label));
+        }
+        if name == "edit-changed-since-sent" {
+            // The AI changed nothing in a file that changed on disk after it was sent: the run
+            // stops at it (review of #54, 3). Shots `task-edit-changed-since-sent` and its
+            // 520 px form.
+            let texts: Vec<usize> = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .collect();
+            if let Some(f) = texts.first().and_then(|&i| s.files.get_mut(i)) {
+                f.done = true;
+                f.ticked = false;
+            }
+            let name = texts
+                .get(1)
+                .and_then(|&i| s.files.get(i))
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            let label = s.primary_label();
+            s.notice = Some(changed_since_sent(&name, &label));
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -4829,6 +5096,30 @@ fn walk_stopped_note(folder: &Path, walked: &import::Every) -> Option<String> {
 /// What Stop says when Edit each had a file asked for ahead (D-326): its answer is never read.
 pub(super) fn stopped_ahead(name: &str) -> String {
     format!("Stopped. {name} was asked for ahead: nothing was written to it.")
+}
+
+/// What Edit each says when the AI changed nothing in a file that changed on disk after it
+/// was sent (review of #54, 3): the answer is of the text before, so the run stops at it, and
+/// the button, `label`, asks for it as it is now.
+pub(super) fn changed_since_sent(name: &str, label: &str) -> String {
+    format!(
+        "{name} changed after it was sent: nothing was written to it. “{label}” asks for it as \
+         it is now."
+    )
+}
+
+/// What Edit each says when its run's files are done and `count` files added during the run
+/// wait, the first of them `first` (review of #54, 1): nothing was sent for them, and the
+/// button, `label`, sends them.
+pub(super) fn added_wait(count: usize, first: &str, label: &str) -> String {
+    if count == 1 {
+        format!("{first} was added during the run, so it was not sent. “{label}” sends it.")
+    } else {
+        format!(
+            "{count} files were added during the run, so they were not sent. “{label}” sends \
+             them."
+        )
+    }
 }
 
 /// A row takes what was read again for its file's rewrite request: its text and what is told

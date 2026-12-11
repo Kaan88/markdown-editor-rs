@@ -3,6 +3,7 @@
 
 use super::ai_tests::{engine, wait};
 use super::files_tests::{app, open_now, scratch};
+use super::task::{added_wait, changed_since_sent, stopped_ahead};
 use super::*;
 use crate::ai::Panel;
 use crate::keys::KeyName;
@@ -84,6 +85,115 @@ fn both_ai_off_file_demos_use_the_connections_own_label() {
         assert_eq!(s.task, kind, "{name}");
         assert_eq!(s.via, a.ai_via(), "{name}");
     }
+}
+
+#[test]
+fn the_edit_each_demos_mark_and_name_only_text_files() {
+    // The shots' folder sorts a picture and a PDF among the text files: the demos behind
+    // `task-edit-added-wait` and `task-edit-changed-since-sent` must mark done, and name, only
+    // files Edit each would send.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    for (name, named) in [
+        ("edit-added-wait", "pasta.md"),
+        ("edit-changed-since-sent", "notes.md"),
+    ] {
+        let mut a = app();
+        assert!(a.task_demo_files(name, &dir), "{name}");
+        let s = a.task.as_ref().expect("demo window");
+        for f in &s.files {
+            assert!(
+                !f.done || f.text.is_some(),
+                "{name}: {} marked done",
+                f.name
+            );
+        }
+        let notice = s.notice.clone().unwrap_or_default();
+        assert!(notice.starts_with(named), "{name}: {notice}");
+        let f = s.files.iter().find(|f| f.name == named).expect("named");
+        assert!(!f.done, "{name}");
+    }
+}
+
+#[test]
+fn the_stopped_ahead_demo_names_the_file_after_the_one_in_front() {
+    // The file asked for ahead is the one after the file in front: in the shots' folder, the
+    // second that holds text, never the first.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    let mut a = app();
+    assert!(a.task_demo_files("edit-stopped-ahead", &dir));
+    let s = a.task.as_ref().expect("demo window");
+    assert_eq!(
+        s.notice.as_deref(),
+        Some(stopped_ahead("notes.md").as_str())
+    );
+}
+
+/// Draws the open task window in a `w` by `h` window, as the app does.
+fn draw_task(a: &mut App, w: u32, h: u32) {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::{Gfx, Painter};
+    let mut bm = Bitmap::new(w, h);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+    let s = a.task.as_mut().expect("the window");
+    crate::task_draw::draw(
+        &mut p,
+        &mdshared_ui::theme::LIGHT,
+        s,
+        w as f32,
+        h as f32,
+        false,
+        false,
+    );
+}
+
+#[test]
+fn every_edit_each_notice_is_drawn_whole_and_the_list_ends_above_it() {
+    // At the narrowest window the shots use, a notice of Edit each is wrapped to the lines its
+    // words need, inside the card, and the list's rows end above it (the list scrolls): no
+    // row's second line is drawn under it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    let long = "a recipe with a long name from my grandmother's kitchen.md";
+    let extra = [
+        added_wait(12, long, "Edit 3 files"),
+        changed_since_sent(long, "Edit 3 files"),
+        stopped_ahead(long),
+    ];
+    let mut wrapped = false;
+    for (w, h) in [(520, 600), (640, 600), (800, 700), (1280, 800)] {
+        for demo in [
+            "edit-stopped-ahead",
+            "edit-added-wait",
+            "edit-changed-since-sent",
+        ] {
+            for k in 0..=extra.len() {
+                let mut a = app();
+                assert!(a.task_demo_files(demo, &dir));
+                if let Some(text) = k.checked_sub(1).and_then(|k| extra.get(k)) {
+                    a.task.as_mut().expect("the window").notice = Some(text.clone());
+                }
+                draw_task(&mut a, w, h);
+                let s = a.task.as_ref().expect("the window");
+                let (bar, lines) = s.foot.expect("a notice is drawn");
+                let card = crate::task_ui::card(w as f32, h as f32);
+                let at = format!("{demo} {k} at {w}x{h}");
+                assert!(bar.x >= card.x && bar.right() <= card.right(), "{at}");
+                assert!(bar.y >= card.y && bar.bottom() <= card.bottom(), "{at}");
+                assert!(lines >= 1, "{at}");
+                assert!(
+                    bar.h >= 32.0 + (lines - 1) as f32 * 16.0,
+                    "{at}: {lines} lines in {} px",
+                    bar.h
+                );
+                assert!(
+                    s.list.area.bottom() <= bar.y + 0.01,
+                    "{at}: the list under it"
+                );
+                wrapped |= w == 520 && lines > 1;
+            }
+        }
+    }
+    assert!(wrapped, "at 520 px a long notice takes more than one line");
 }
 
 #[test]
