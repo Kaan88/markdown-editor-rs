@@ -139,6 +139,8 @@ mod recycle_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod run_standing_tests;
+#[cfg(test)]
 mod theme_tests;
 #[cfg(test)]
 mod toolkit_routes_tests;
@@ -4437,6 +4439,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             | ShotDialog::RunUndo
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer
+            | ShotDialog::RunsStanding
             | ShotDialog::RunUndoOriginal
             | ShotDialog::RunUndoLater
             | ShotDialog::RunUndoneLater

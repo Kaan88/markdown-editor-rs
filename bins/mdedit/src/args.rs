@@ -89,6 +89,9 @@ pub enum ShotDialog {
     RunUndoRecycled,
     /// "AI runs…" with record files a later version wrote, listed with nothing to press.
     RunsNewer,
+    /// "AI runs…" with a run whose signature is not this account's, an unsigned run that reaches
+    /// outside the library, and one that is unsigned and inside it (`run_standing`).
+    RunsStanding,
     /// The question when the original the notes were cut from is gone: what undo says instead.
     RunUndoOriginal,
     /// The question for a run that died before its notes, some of which a later run wrote: they
@@ -667,6 +670,7 @@ impl Args {
                         "run-undo" => Some(ShotDialog::RunUndo),
                         "run-undo-recycled" => Some(ShotDialog::RunUndoRecycled),
                         "runs-newer" => Some(ShotDialog::RunsNewer),
+                        "runs-standing" => Some(ShotDialog::RunsStanding),
                         "run-undo-original" => Some(ShotDialog::RunUndoOriginal),
                         "run-undo-later" => Some(ShotDialog::RunUndoLater),
                         "run-undone-later" => Some(ShotDialog::RunUndoneLater),
@@ -811,6 +815,10 @@ mod tests {
         assert_eq!(
             parse("--dialog runs-newer").dialog,
             Some(ShotDialog::RunsNewer)
+        );
+        assert_eq!(
+            parse("--dialog runs-standing").dialog,
+            Some(ShotDialog::RunsStanding)
         );
         assert_eq!(
             parse("--dialog run-undo-original").dialog,
