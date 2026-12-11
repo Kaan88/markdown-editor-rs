@@ -598,6 +598,21 @@ impl Compare {
     /// The panes scroll together by row: whichever moved since the last frame leads, the active
     /// document if both did.
     pub fn sync_scroll(&mut self, docs: &mut Docs) {
+        // The panes share one scroll limit: when either shows the horizontal bar, both take its
+        // height off the view, or the shorter one would pull the other back from the end.
+        let own = |docs: &Docs, id| {
+            docs.index_of_id(id)
+                .and_then(|i| docs.tabs[i].ready())
+                .is_some_and(|r| r.view.bar_own)
+        };
+        let (oa, ob) = (own(docs, self.a), own(docs, self.b));
+        for (id, peer) in [(self.a, ob), (self.b, oa)] {
+            if let Some(i) = docs.index_of_id(id)
+                && let Some(r) = docs.tabs[i].ready_mut()
+            {
+                r.view.bar_peer = peer;
+            }
+        }
         let top = |id| {
             let i = docs.index_of_id(id)?;
             Some(docs.tabs[i].ready()?.view.top)

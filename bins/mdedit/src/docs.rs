@@ -299,6 +299,13 @@ pub struct ViewState {
     pub view_w: f32,
     pub advance: f32,
     pub wide_advance: f32,
+    /// The horizontal bar's height in lines when it takes room from `view_lines` (0 without it):
+    /// what drawing and colours add back, since a row may start inside the bar's band.
+    pub bar_lines: f64,
+    /// This document's own text needs the horizontal bar, as of the last layout; and in compare
+    /// mode, the other side's does (both panes then scroll to the same limit).
+    pub bar_own: bool,
+    pub bar_peer: bool,
     /// Compare mode: how this document's lines sit in the aligned rows of the comparison, with
     /// filler rows opposite the other side's extra lines. `None` otherwise (nearly always).
     pub align: Option<crate::compare::Align>,
@@ -449,6 +456,9 @@ impl ViewState {
             view_w: 800.0,
             advance: 7.7,
             wide_advance: 14.0,
+            bar_lines: 0.0,
+            bar_own: false,
+            bar_peer: false,
             align: None,
         }
     }

@@ -144,6 +144,9 @@ pub struct Geom {
     /// Lines in the buffer.
     pub lines: usize,
     pub view_lines: f64,
+    /// `view_lines` and the horizontal bar's band: the rows to draw (one may start inside the
+    /// band, as it always could under the idle bar).
+    pub draw_lines: f64,
     /// Text width (gutter excluded), logical px.
     pub view_w: f32,
     pub extent: f32,
@@ -307,18 +310,18 @@ pub fn shown_lines_in(buffer: &mdedit_core::Buffer, v: &crate::docs::ViewState) 
     let lines = buffer.len_lines();
     if let Some(al) = &v.align {
         // Compare mode: the top is a row, and fillers have no line.
-        let rows = visible(v.top, v.view_lines, al.rows(lines));
+        let rows = visible(v.top, v.view_lines + v.bar_lines, al.rows(lines));
         if rows.is_empty() {
             return 0..0;
         }
         let last = al.line_near(rows.end - 1, lines);
         return al.line_near(rows.start, lines)..(last + 1).min(lines);
     }
-    let vis = visible(v.top, v.view_lines, lines);
+    let vis = visible(v.top, v.view_lines + v.bar_lines, lines);
     if v.folds.is_empty() {
         return vis;
     }
-    let rows = v.view_lines.ceil().max(1.0) as usize + 1;
+    let rows = (v.view_lines + v.bar_lines).ceil().max(1.0) as usize + 1;
     let end = v.folds.line_at_row(v.folds.row_of(vis.start) + rows);
     vis.start..end.clamp(vis.start, lines.min(vis.start + SHOWN_LINES_MAX))
 }
@@ -1069,7 +1072,7 @@ impl View {
                 };
             }
         } else {
-            for row in visible(g.top, g.view_lines, g.rows) {
+            for row in visible(g.top, g.draw_lines, g.rows) {
                 let y = y0 + line_y(row, g.top, lh).round() as i32;
                 if bands.is_none()
                     && let Some(h) = align.as_ref().and_then(|al| al.hunk_starting_at(row))
@@ -1673,12 +1676,15 @@ fn geom(r: &mut Ready, area: Rect, m: &Metrics) -> Geom {
     };
     // The horizontal bar covers the view's bottom edge: the lines end above it, so the last
     // line can be scrolled clear of it.
-    let bar = if !wrapped && hbar_shown(area, gutter_w, extent, view_w) {
+    let own = !wrapped && hbar_shown(area, gutter_w, extent, view_w);
+    r.view.bar_own = own;
+    let bar = if own || (r.view.align.is_some() && r.view.bar_peer) {
         (HBAR_H * scale).round()
     } else {
         0.0
     };
     let vl = view_lines(y1 - y0 - bar, m.line_h);
+    r.view.bar_lines = view_lines(bar, m.line_h);
     r.view.view_lines = vl;
     r.view.view_w = view_w;
     r.view.advance = adv_l;
@@ -1703,6 +1709,7 @@ fn geom(r: &mut Ready, area: Rect, m: &Metrics) -> Geom {
         gutter_w,
         lines,
         view_lines: vl,
+        draw_lines: vl + r.view.bar_lines,
         view_w,
         extent,
         wrapped,
