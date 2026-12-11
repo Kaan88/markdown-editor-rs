@@ -756,6 +756,17 @@ for t in "" "-dark"; do
     shot "import-folder-ai-asking$t" $th --plan-demo folder-ai-asking
     shot "import-folder-ai-off$t" $th --plan-demo folder-ai-off
     shot "import-folder-ai-failed$t" $th --plan-demo folder-ai-failed
+    # D-311: Settings opened over the card (its "Settings" link, with the AI off) is in front of
+    # it, the card hidden until Settings closes, and the library folder held while the card's
+    # plan is open.
+    shot "import-folder-settings$t" $th --plan-demo folder-ai-off --dialog settings \
+        --settings-section notes-library
+    # The same over File its parts' review: the review hidden, the folder held.
+    shot "settings-library-held$t" $th --size 1280x800 --task-demo parts-review \
+        --dialog settings --settings-section notes-library
+    # Edit… for the saved prompts held while its tab would open under a plan screen.
+    shot "settings-prompts-held$t" $th --size 1280x800 --pref ai_connection=claude-api \
+        --plan-demo split --dialog settings --settings-section ai-rewrite
 done
 
 # "Move the notes…" (5.12), from a plan made in the program: the card with ready rows (notes that

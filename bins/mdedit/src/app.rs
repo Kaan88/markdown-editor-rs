@@ -153,6 +153,8 @@ mod replace_files;
 mod sent_card;
 #[cfg(test)]
 mod sent_card_tests;
+#[cfg(test)]
+mod settings_review_tests;
 mod split_ai;
 #[cfg(test)]
 mod split_ai_tests;
@@ -442,6 +444,9 @@ struct App {
     plan_parked: Option<crate::plan_ui::PlanScreen>,
     /// The plan screen while the split panel ("Ask the AI…") is in front of it (5.2).
     plan_behind: Option<crate::plan_ui::PlanScreen>,
+    /// What Settings' pages were made with (D-311): the library folder held, and Edit… for the
+    /// saved prompts held (`settings_holds`).
+    settings_held: (bool, bool),
     /// The last split asked of the AI, for "Run again".
     split_last: Option<crate::ai::Spec>,
     /// The AI task window over files (5.6), and the copy "Show what is sent" parked.
@@ -660,6 +665,7 @@ impl App {
             plan: None,
             plan_parked: None,
             plan_behind: None,
+            settings_held: (false, false),
             split_last: None,
             task: None,
             task_parked: None,
@@ -1801,6 +1807,7 @@ impl App {
             }
             bounds.push(p.palette.presence_bounds());
         }
+        let cards_live = self.ui.settings.is_none();
         let osig = sig((
             (
                 bubbles
@@ -1881,16 +1888,19 @@ impl App {
                 self.ai.pressed,
                 self.ui.caret_on,
             )),
+            // Behind Settings the cards and the task window draw nothing (D-311): their ticks
+            // and carets would repaint Settings for nothing.
             // The plan screen raises its tick for every change of what it shows, and the
             // pointer's place is in its signature; the caret's blink matters only while a name
             // is being typed.
             self.plan
                 .as_ref()
+                .filter(|_| cards_live)
                 .map(|s| (s.sig(), s.edit.is_some() && self.ui.caret_on)),
             // The move card raises its tick for every change, as the plan screen does.
-            self.mover.as_ref().map(|m| m.sig()),
+            self.mover.as_ref().filter(|_| cards_live).map(|m| m.sig()),
             // The AI task window over files raises its tick for every change too.
-            self.task.as_ref().map(|s| {
+            self.task.as_ref().filter(|_| cards_live).map(|s| {
                 (
                     (s.tick, s.hover, s.pressed, self.ui.caret_on),
                     self.notes_plan
@@ -1899,9 +1909,12 @@ impl App {
                 )
             }),
             // The Markdown note card does too.
-            self.note.as_ref().map(|n| n.sig()),
+            self.note.as_ref().filter(|_| cards_live).map(|n| n.sig()),
             // So does the import card; the caret blinks in a scheme name being typed.
-            self.importer.as_ref().map(|c| c.sig(self.ui.caret_on)),
+            self.importer
+                .as_ref()
+                .filter(|_| cards_live)
+                .map(|c| c.sig(self.ui.caret_on)),
         ));
         // A menu's hovered row fading is a change inside the popup: its bounds are drawn again
         // at each of the group's deadlines, as a region is.
@@ -2487,7 +2500,10 @@ impl App {
                         b.draw_presence(c.p, &pal, *t);
                     }
                 }
-                if let Some(plan) = self.plan.as_mut() {
+                // Settings opened over a card or a review hides it until Settings closes, as the
+                // task window and the filing review are hidden (`plan_is_open`, `ai_panel_open`).
+                let cards_shown = self.ui.settings.is_none();
+                if let Some(plan) = self.plan.as_mut().filter(|_| cards_shown) {
                     plan.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
                 if let Some(card) = self.parts_review.as_mut().filter(|_| parts_shown) {
@@ -2510,17 +2526,17 @@ impl App {
                         }
                     }
                 }
-                if let Some(card) = self.mover.as_mut() {
+                if let Some(card) = self.mover.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h);
                 }
-                if let Some(card) = self.importer.as_mut() {
+                if let Some(card) = self.importer.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
-                if let Some(card) = self.note.as_mut() {
+                if let Some(card) = self.note.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h);
                 }
                 // Last, over everything.
-                if self.ai.panel.is_some() {
+                if self.ai.panel.is_some() && cards_shown {
                     let split = matches!(
                         &self.ai.panel,
                         Some(crate::ai::Panel::Instruction(i)) if i.split.is_some()
@@ -4516,6 +4532,8 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.library_demo.clone() {
         app.library_demo(&kind);
     }
+    // Settings was opened before the demonstrations: its library row as they leave it (D-311).
+    app.settings_sync_held();
     // A plan a demonstration opened, ticked and left: the Notes pane's "Plan ready" row (5.3).
     if app.args.plan_parked && app.plan_is_open() {
         use crate::keys::{Key, KeyName};

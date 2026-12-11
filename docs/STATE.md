@@ -104,7 +104,8 @@ Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
      look at the shots `task-history-*`; not tried by hand, nor on Linux or macOS, 3.
    - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
      go; see the open questions.
-   - Opening Settings during a review discards the result: find the cause and fix it, about 1.
+   - Settings during a review: built, PR #34 (D-311), waiting for a review. The review now waits
+     behind Settings and comes back as it was.
    - Example prompts where a task has no saved prompt, 0.75.
    - "Put in…" on a part, 1.5.
    - A link from a task's report to the next task, 0.75.
@@ -143,6 +144,7 @@ Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
 - **The 512-file limit.** Past 512 `.md` files in the library folder, those that sort last drop
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
 - Opening Settings during an AI review discards the result.
+- **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
 - **A long line loses its colours**: past a point on a very long line, wrapped or not, the
   rest of it is drawn in the plain text colour (seen after an image link; the owner,
   2026-12-07).

@@ -71,7 +71,16 @@ impl App {
     }
 
     /// Sets the library folder preference (empty: the default) and starts reading from it.
+    /// Refused, with a toast, while something holds a plan for the folder it is now
+    /// (`library_plan_held`, D-311): Settings' row is off then, and this also turns away a
+    /// folder picker's answer that comes after the row was pressed.
     pub(super) fn set_library_dir(&mut self, dir: &str) {
+        if self.library_plan_held() {
+            self.docs.set_toast(crate::app::modal::LIBRARY_REFUSED);
+            self.ai_settings_refresh();
+            self.redraw();
+            return;
+        }
         let mut p = self.docs.prefs.clone();
         p.library_dir = dir.to_string();
         p.clamp();
