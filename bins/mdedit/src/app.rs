@@ -102,11 +102,14 @@ mod library_drag_tests;
 mod library_keys_tests;
 #[cfg(test)]
 mod library_leak_tests;
+mod library_opens;
 mod library_order_demo;
 #[cfg(test)]
 mod library_order_tests;
 #[cfg(test)]
 mod library_pane_tests;
+#[cfg(test)]
+mod library_review_tests;
 #[cfg(test)]
 mod library_tests;
 mod library_write;
@@ -534,8 +537,9 @@ struct App {
     library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
     /// The notes' times read on a thread after a read on the event loop, which takes none
     /// (`library_times_start`): the folder they are of, and the times.
-    library_times_job:
-        Option<mdshared_app::job::Job<Option<(PathBuf, mdshared_app::library::times::Times)>>>,
+    library_times_job: Option<mdshared_app::job::Job<Option<library::TimesRead>>>,
+    /// The writer of the library's log of opens, and the opens waiting for its first read.
+    library_opens: library_opens::OpenLog,
     /// `--type-steps`: keystrokes left and typed, each one's time from keystroke to pixels (ms),
     /// and the part of it spent in the edit itself.
     type_steps: Option<u32>,
@@ -734,6 +738,7 @@ impl App {
             import_dir: None,
             library_job: None,
             library_times_job: None,
+            library_opens: Default::default(),
             settled: false,
             load_traced: false,
             colours_traced: false,
@@ -1396,11 +1401,22 @@ impl App {
                     )),
                     _ => None,
                 };
-                let rows: Vec<(u16, &str, Option<&str>)> = ui
+                // A note row is its file too: two notes of one title that swap places show
+                // their folders, and are drawn again (review of #53, F24). The file's bytes, not
+                // its `Path`: a `Path` hashes component by component, a cost on every frame.
+                let rows: Vec<_> = ui
                     .library
                     .rows
                     .iter()
-                    .map(|r| (r.depth, r.label.as_str(), r.home.as_deref()))
+                    .map(|r| {
+                        let note = match &r.kind {
+                            crate::library_pane::Kind::Note { path, missing, .. } => {
+                                Some((path.as_os_str(), *missing))
+                            }
+                            _ => None,
+                        };
+                        (r.depth, r.label.as_str(), r.home.as_deref(), note)
+                    })
                     .collect();
                 // The name box and the cursor are drawn in the pane: what is typed, where its
                 // caret and selection are, whether it blinks, and the keyboard's row.
@@ -2980,6 +2996,17 @@ impl App {
             self.present(&[whole]);
             self.trace
                 .line(&format!("first frame after {:.1} ms", self.trace.since()));
+            // That the notes pane showed in that frame, and what it held: on a launch the
+            // library is first read on the first tick after it, and "notes pane listed" says
+            // when its rows came (`tools/compare-builds.py`, `MDEDIT_NOTES`; F19).
+            if self.ui.panes.files && self.ui.library.on {
+                self.trace.line(&format!(
+                    "notes pane at first frame: {} rows, {} notes in {} groups",
+                    self.ui.library.rows.len(),
+                    self.docs.library.entries().count(),
+                    self.docs.library.groups.len()
+                ));
+            }
             self.trace.memory("first frame");
             #[cfg(windows)]
             if self.trace.on
@@ -3634,6 +3661,8 @@ impl App {
                 // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
                 if self.size != was {
                     self.close_popup();
+                    // The rows moved under a note pressed in the notes pane: it is let go of.
+                    self.library_drag_cancel();
                 }
                 if self.motion.theme_fade.is_some() {
                     self.resize_theme_fade(
@@ -3978,6 +4007,10 @@ impl ApplicationHandler<Wake> for App {
                 self.save_size();
             }
             self.finish_session();
+            if first {
+                // The opens of the library's notes not written yet are written before the end.
+                self.library_opens_drain();
+            }
             self.trace.cpu("exit");
             event_loop.exit();
             if first {
@@ -4916,13 +4949,19 @@ fn shot(mut app: App, path: &Path) -> i32 {
         .args
         .frame
         .map(|c| frame_of(&app.screen, c, app.scale as f64, app.dark()));
-    match framed.as_ref().unwrap_or(&app.screen).write_png(path) {
+    let written = match framed.as_ref().unwrap_or(&app.screen).write_png(path) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("mdedit: could not write {}: {e}", path.display());
             1
         }
+    };
+    // The library demonstration's folder is this shot's own: gone with it (review of #53, F21).
+    library_order_demo::remove_made();
+    if library_order_demo::DEMO_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        return 1;
     }
+    written
 }
 
 /// `--toast`: confirmations as toasts, the earlier ones at rest and stacked, the last one coming
@@ -5349,6 +5388,12 @@ fn restore_pane(ui: &mut Ui, session: &Session, a: &Args) {
     }
     if let Some(w) = session.files_w {
         ui.panes.files_w = (w as f32).clamp(PANE_MIN, PANE_MAX);
+    }
+    // `--notes`: the notes pane at start, on any launch, not only one with a position to go to
+    // (review of #53, F19): the first frame measured with a library is one with its rows.
+    if a.notes {
+        ui.panes.files = true;
+        ui.set_pane_face(crate::ui::PaneFace::Notes);
     }
 }
 
@@ -6772,6 +6817,17 @@ mod tests {
         };
         assert_eq!(restored(&notes, &folder), (true, PaneFace::Files));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #53, F19: `--notes` opens the notes pane on a plain launch, with no session
+    /// and no position to go to; its rows are read on the first tick, as a pane that came back.
+    #[test]
+    fn notes_on_the_command_line_opens_the_notes_pane_at_start() {
+        let args = Args::parse(["--no-session".to_string(), "--notes".to_string()]);
+        let mut ui = Ui::new();
+        restore_pane(&mut ui, &Session::default(), &args);
+        assert!(ui.panes.files, "the left pane is open");
+        assert!(ui.library.on, "on the notes");
     }
 
     /// The library is not read at start: a pane that comes back showing it reads it on the

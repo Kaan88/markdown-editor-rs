@@ -617,7 +617,7 @@ pub struct Popup {
     /// The Notes pane's row the keyboard was on when the click that opened this menu took the
     /// keyboard away: "AI task…" chosen here works on it. It goes with the menu, however the
     /// menu closes (Fable's second review of C1).
-    pub library_row: Option<usize>,
+    pub library_row: Option<crate::library_pane::RowId>,
     /// This popup's own number, new for every popup made: what names its fade as it opens.
     pub serial: u64,
     sub_serial: u64,
@@ -1316,6 +1316,7 @@ impl Ui {
         self.outline.on = face == PaneFace::Functions;
         self.library.on = face == PaneFace::Notes;
         if face != PaneFace::Notes {
+            self.drop_library_press();
             self.library.cursor = None;
             self.library.focused = false;
             self.library.stop_edit();
@@ -1331,6 +1332,18 @@ impl Ui {
         }
     }
 
+    /// Lets go of a note or group pressed in the notes pane, whether it moved yet or not: the
+    /// release that comes after acts on nothing (review of #53, F9). True when one was held.
+    pub fn drop_library_press(&mut self) -> bool {
+        let held = matches!(self.drag, Some(Drag::LibraryNote { .. }));
+        if held {
+            self.drag = None;
+            self.autoscroll_due = None;
+            self.library.let_go();
+        }
+        held
+    }
+
     /// Shuts the left pane, whatever it shows.
     pub fn hide_pane(&mut self) {
         self.pane_focus.blur();
@@ -1338,6 +1351,7 @@ impl Ui {
         self.panes.files = false;
         self.outline.on = false;
         self.library.on = false;
+        self.drop_library_press();
         self.library.cursor = None;
         self.library.focused = false;
         self.library.stop_edit();

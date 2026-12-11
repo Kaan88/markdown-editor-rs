@@ -53,6 +53,19 @@ impl App {
         });
     }
 
+    /// The notes pane's list as the last frame painted it, its foot rows left out (F7); the
+    /// pane's whole list before any frame painted it.
+    pub(super) fn library_list_area(&self) -> Option<Rect> {
+        let area = self.areas.files.map(library_pane::list)?;
+        Some(
+            self.ui
+                .library
+                .painted
+                .filter(|p| p.x == area.x && p.y == area.y && p.w == area.w)
+                .unwrap_or(area),
+        )
+    }
+
     /// The pointer moved while a note is held: the heading it would go into is marked, and a
     /// pointer at the pane's edge starts the scroll.
     pub(super) fn library_drag(&mut self, x: f32, y: f32) {
@@ -65,7 +78,7 @@ impl App {
     /// Marks where the held note or group would go if let go at `(x, y)`.
     fn library_drag_aim(&mut self, x: f32, y: f32) {
         let manual = self.library_manual();
-        match self.areas.files.map(library_pane::list) {
+        match self.library_list_area() {
             Some(area) => self.ui.library.aim(x, y, area, manual),
             None => (self.ui.library.drop, self.ui.library.gap) = (None, None),
         }
@@ -75,7 +88,7 @@ impl App {
     /// note can go to a heading that was out of sight when the drag began. Only over the pane:
     /// a pointer carried over the editor at that height scrolls nothing.
     fn library_drag_arm(&mut self, x: f32, y: f32) {
-        let Some(area) = self.areas.files.map(library_pane::list) else {
+        let Some(area) = self.library_list_area() else {
             return;
         };
         let over = x >= area.x && x < area.right();
@@ -85,7 +98,7 @@ impl App {
 
     /// One step of that scroll, and the pointer's place looked at again.
     pub(super) fn library_drag_scroll(&mut self) {
-        let Some(area) = self.areas.files.map(library_pane::list) else {
+        let Some(area) = self.library_list_area() else {
             return;
         };
         let (x, y) = self.ui.mouse;
@@ -110,18 +123,41 @@ impl App {
     /// A key while a note is held and moving: `Esc` puts it back where it was, and every other
     /// key is kept from the pane and the text, so nothing rebuilds the rows or acts on a row
     /// mid-drag (audit 4, C2). True when the key was taken here.
+    /// A press that has not moved yet is let go of by `Esc` too, which then goes on to do what it
+    /// does (close the palette, leave the pane): nothing showed that a note was held.
     pub(super) fn library_drag_key(&mut self, name: Option<&KeyName>) -> bool {
-        if !matches!(self.ui.drag, Some(Drag::LibraryNote { moving: true, .. })) {
+        let Some(Drag::LibraryNote { moving, .. }) = self.ui.drag else {
             return false;
-        }
+        };
         if name == Some(&KeyName::Escape) {
-            self.ui.drag = None;
-            self.ui.library.let_go();
-            self.ui.autoscroll_due = None;
+            self.library_drag_cancel();
+            return moving;
+        }
+        moving
+    }
+
+    /// Whether a screen is over the notes pane, or the pane no longer shows the notes: a note
+    /// pressed there is let go of ([`App::library_drag_cancel`]).
+    pub(super) fn library_press_lost(&self) -> bool {
+        !(self.ui.panes.files && self.ui.library.on)
+            || self.ui.settings.is_some()
+            || self.plan_is_open()
+            || self.ai_panel_open()
+            || self.parts_review_open()
+            || self.notes_plan_open()
+            || self.task_is_open()
+            || self.palette_open()
+    }
+
+    /// The one way a held note or group is let go of without a drop, moving or not yet: `Esc`,
+    /// the pane switched or shut, the window's size changed, the palette or another screen over
+    /// the pane, the library's folder changed (review of #53, F9). The release that follows does
+    /// nothing.
+    pub(super) fn library_drag_cancel(&mut self) {
+        if self.ui.drop_library_press() {
             self.set_cursor(CursorIcon::Default);
             self.redraw();
         }
-        true
     }
 
     /// The button came up on a press that held a note: without a move it is the click a note row
@@ -176,7 +212,7 @@ impl App {
             self.library_rows();
             self.ui
                 .library
-                .follow(RowId::Note(library_pane::key_of(&file, &section), path));
+                .follow(RowId::note(library_pane::key_of(&file, &section), path));
             self.redraw();
         }
     }
@@ -206,6 +242,20 @@ impl App {
                 ) else {
                     return;
                 };
+                // The note the drop is above, as the rows have it, for the write to find again.
+                let above = match self.ui.library.rows.get(at).map(|r| &r.kind) {
+                    Some(Kind::Note { path, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                let before = match (place.before, above.as_deref()) {
+                    (Some(line), Some(note)) => Some(super::library_write::Before {
+                        line,
+                        note,
+                        section: &place.section,
+                    }),
+                    (Some(_), None) => return,
+                    (None, _) => None,
+                };
                 if self.library_move_before(
                     &from,
                     line,
@@ -213,11 +263,11 @@ impl App {
                     &path,
                     &file,
                     &place.section,
-                    place.before,
+                    before,
                 ) {
                     self.ui.library.unfold_to(&file, &place.section);
                     self.library_rows();
-                    self.ui.library.follow(RowId::Note(
+                    self.ui.library.follow(RowId::note(
                         library_pane::key_of(&file, &place.section),
                         path,
                     ));
@@ -229,26 +279,36 @@ impl App {
     }
 
     /// Moves the group whose file is `held` above the group whose file is `before` (to the end
-    /// for `None`) in the library's manual order, and keeps the order in its `library.ini`.
+    /// for `None`) in the library's manual order, and keeps the order in its `library.ini`. The
+    /// move is made on the order the file holds now, not on the one read before the press:
+    /// another window may have chosen a sort or moved a group since, and that is kept. A sort
+    /// that is no longer the manual one moves nothing (review of #53, F3).
     pub(super) fn library_move_group(&mut self, held: &Path, before: Option<&Path>) {
-        if !self
-            .docs
-            .library_order
-            .move_group(&self.docs.library, held, before)
-        {
-            return;
-        }
         let dir = self.docs.library.dir.clone();
-        match self.docs.library_order.write(&dir) {
-            Ok(()) => {
-                self.docs.library_order_stamp = library_pane::order_stamp(&dir);
+        let mut order = library_pane::read_order(&dir);
+        let stamp = library_pane::order_stamp(&dir);
+        if order.sort != mdshared_app::library::order::Sort::Manual {
+            self.docs.library_order = order;
+            self.docs.library_order_stamp = stamp;
+            self.docs
+                .fail_toast(crate::commands::strings::LIBRARY_SORT_CHANGED);
+        } else if order.move_group(&self.docs.library, held, before) {
+            match order.write(&dir) {
+                Ok(()) => {
+                    self.docs.library_order = order;
+                    self.docs.library_order_stamp = library_pane::order_stamp(&dir);
+                }
+                Err(e) => {
+                    // Not kept: the order shown is the one the folder has.
+                    self.docs.library_order = library_pane::read_order(&dir);
+                    self.docs.library_order_stamp = stamp;
+                    self.docs
+                        .fail_toast(&crate::commands::strings::library_failed(&e.to_string()));
+                }
             }
-            Err(e) => {
-                // Not kept: the order shown goes back to the one the folder has.
-                self.docs.library_order = mdshared_app::library::order::Order::read(&dir);
-                self.docs
-                    .fail_toast(&crate::commands::strings::library_failed(&e.to_string()));
-            }
+        } else {
+            self.docs.library_order = order;
+            self.docs.library_order_stamp = stamp;
         }
         self.docs.rearrange_library();
         self.library_build();

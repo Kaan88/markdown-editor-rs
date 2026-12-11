@@ -633,7 +633,7 @@ impl App {
         self.library_build();
         self.ui
             .library
-            .follow(RowId::Note(key_of(&request.group.file, &section), first));
+            .follow(RowId::note(key_of(&request.group.file, &section), first));
     }
 }
 
@@ -1351,7 +1351,7 @@ impl App {
         self.library_build();
         self.ui
             .library
-            .follow(RowId::Note(key_of(&file, &sections), path));
+            .follow(RowId::note(key_of(&file, &sections), path));
         self.redraw();
     }
 }

@@ -88,9 +88,16 @@ impl App {
             // A read of the notes the pane no longer shows is not wanted.
             self.library_read_abandon();
         }
+        let shown = self.ui.panes.files && self.ui.library.on;
         self.ui.set_pane_face(face);
         if face == PaneFace::Notes {
+            let loaded = !self.docs.library_stamp.dir.as_os_str().is_empty();
             self.library_rows();
+            // Shown again: the notes' times read anew, the notes edited elsewhere meanwhile
+            // (review of #53, F13). A first read starts its own.
+            if loaded && !shown {
+                self.library_times_refresh();
+            }
         }
     }
 
@@ -1657,7 +1664,13 @@ impl App {
         }
         // "AI task…" chosen from the menu a press on the bar opened works on the row the Notes
         // pane's keyboard was on before that press; any other choice forgets the row.
-        let row = self.ui.popup.as_ref().and_then(|p| p.library_row);
+        // The row is found by what it is: the rows may have been made again since (F25).
+        let row = self
+            .ui
+            .popup
+            .as_ref()
+            .and_then(|p| p.library_row.as_ref())
+            .and_then(|id| self.ui.library.find(id));
         self.ui.library.menu_row = None;
         self.ui.popup = None;
         if matches!(act, Act::Cmd(C::AiTaskFiles))

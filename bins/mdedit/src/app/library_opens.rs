@@ -1,0 +1,111 @@
+//! The record of opens of the library's notes, `opened.ini` in the library folder: written by one
+//! thread of its own, in the order the opens came, so two opens close together never read the
+//! log at once and lose each other's line (review of #53, F11). The thread is started at the
+//! first open and drained when the window closes, so the last open is written before the
+//! process ends.
+//!
+//! A file opened before the library was ever read (the pane hidden, a file from the command
+//! line) cannot be looked up yet: it waits here, and is written when the library is first read,
+//! or, when that never happens, by the thread at the close, which reads the library to look it
+//! up (F12). Nothing is read on the launch path for it.
+
+use mdshared_app::library;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+/// The most opens kept waiting for the library's first read; older ones are dropped.
+const UNLISTED_MAX: usize = 64;
+
+/// How long the close waits for the thread to write what it was handed.
+const DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+enum Job {
+    /// The note at this path, as the library lists it, opened at this time.
+    Record(PathBuf, PathBuf, SystemTime),
+    /// Files opened before the library was read: the thread reads it and writes the opens of
+    /// those it lists.
+    Resolve(PathBuf, Vec<(PathBuf, SystemTime)>),
+}
+
+/// The writer of the log of opens, and the opens waiting for the library's first read.
+#[derive(Default)]
+pub(super) struct OpenLog {
+    jobs: Option<mpsc::Sender<Job>>,
+    done: Option<mpsc::Receiver<()>>,
+    /// Files opened before the library was read, with when.
+    pub(super) unlisted: Vec<(PathBuf, SystemTime)>,
+}
+
+impl OpenLog {
+    /// Hands the open of `note` (as the library lists it) in the library folder `dir` to the
+    /// writer, started now if it is not running. No thread to be had: the open is lost, as it
+    /// always was, rather than stall the window.
+    pub(super) fn record(&mut self, dir: PathBuf, note: PathBuf, when: SystemTime) {
+        self.send(Job::Record(dir, note, when));
+    }
+
+    /// Keeps the open of `file` until the library is read.
+    pub(super) fn wait_for_library(&mut self, file: &Path, when: SystemTime) {
+        if self.unlisted.len() >= UNLISTED_MAX {
+            self.unlisted.remove(0);
+        }
+        self.unlisted.push((file.to_path_buf(), when));
+    }
+
+    fn send(&mut self, job: Job) {
+        if self.jobs.is_none() {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            let started = std::thread::Builder::new()
+                .name("library-opens".into())
+                .spawn(move || {
+                    for job in rx {
+                        write(job);
+                    }
+                    let _ = done_tx.send(());
+                });
+            if started.is_err() {
+                return;
+            }
+            self.jobs = Some(tx);
+            self.done = Some(done_rx);
+        }
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(job);
+        }
+    }
+
+    /// Writes what is waiting and lets the thread end: the opens waiting for a read of the
+    /// library `dir` are handed to it to look up, and the close waits for it, at most
+    /// [`DRAIN_WAIT`].
+    pub(super) fn drain(&mut self, dir: Option<PathBuf>) {
+        let unlisted = std::mem::take(&mut self.unlisted);
+        if let Some(dir) = dir
+            && !unlisted.is_empty()
+        {
+            self.send(Job::Resolve(dir, unlisted));
+        }
+        self.jobs = None;
+        if let Some(done) = self.done.take() {
+            let _ = done.recv_timeout(DRAIN_WAIT);
+        }
+    }
+}
+
+/// One job of the writer. A log that cannot be written loses its opens and nothing else.
+fn write(job: Job) {
+    match job {
+        Job::Record(dir, note, when) => {
+            let _ = library::times::record_open(&dir, &note, when);
+        }
+        Job::Resolve(dir, files) => {
+            let read = library::read(&dir);
+            for (file, when) in files {
+                if let Some((_, entry)) = library::tree::listing(&read, &file) {
+                    let _ = library::times::record_open(&dir, &entry.path, when);
+                }
+            }
+        }
+    }
+}
