@@ -102,7 +102,8 @@ Nothing.
      setting to turn it off). Waits for an Opus review and the owner's look, 3.
    - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
      go; see the open questions.
-   - Settings during a review: built, PR #34 (D-311), waiting for a review. The review now waits behind Settings and comes back as it was.
+   - Settings during a review: built, PR #34 (D-311), waiting for a review. The review now waits
+     behind Settings and comes back as it was.
    - Example prompts where a task has no saved prompt, 0.75.
    - "Put in…" on a part, 1.5.
    - A link from a task's report to the next task, 0.75.
