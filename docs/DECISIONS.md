@@ -3658,3 +3658,28 @@ open design stop, and it would have added a third network use and a stored passw
 **Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
 program resolves by losing the library list).
 **From.** The owner's answer of 2026-12-11 on speeding up the work plan.
+
+## D-320 — 2026-12-11 — Toolkit `2fe67cb`: new notes from File its parts, and library sorts, both opt-in
+
+**Decision.** Replaces D-314's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `ce0a195` to `2fe67cbd8fd5492382b2a7a852de3c214df223a5`, the toolkit's
+`main` after #364 (13 commits: #362, the catalogue's sibling pins; #363, library sorts, ages and
+the manual order; #364, File its parts may make new notes). Its `docs/CHANGES.md` has two
+entries in that span, both opt-in: `parts::parse_new`, `SYSTEM_NEW` and `runs::start_parts_new`
+(taken at once, the next decision), and `library::order`, `library::times` and `fmt::age`
+(not taken here; phase 3's library work takes them). The one behaviour change reaches no record
+mdedit writes today: `Record::from_json` reads a version-2 parts record, and `parts_sentence`
+and the parts undo question say more only for such a record. No item was deprecated; the build
+and clippy (`-D warnings`) gave no warning. `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places, sorted by revision): no third-party
+package is new or moved. All 788 shots are byte-identical to `ce0a195`'s but `dialog-recent`,
+which shows the folder the shots were run from (the after run was taken from a copy of the
+tree). Measured on Windows, seven interleaved runs, `tools/compare-builds.py` on `sample.rs`,
+the PC busy with other agents' builds: first frame 92.8 to 108.4 ms (medians; ranges 82.3 to
+121.1 and 79.8 to 125.1, overlapping: noise, as no launch-path code changed), idle private
+memory 27.4 to 27.6 MiB, keystroke and scroll level within the noise. The exe grows from
+11,367,424 to 11,383,808 bytes (+16 KiB).
+**Why.** The work plan's phase 4, N3: the new notes of File its parts are in the toolkit from
+#364. The library builder of phase 3 pins the same revision.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`.
