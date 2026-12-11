@@ -178,15 +178,22 @@ pub struct Removal {
 pub enum RowId {
     /// A group or a section, by its folding key.
     Fold(String),
-    /// A note, by the folding key of the heading (or group) it is under, and its file.
-    Note(String, PathBuf),
+    /// A note, by the folding key of the heading (or group) it is under, its file, and which
+    /// listing of that file under that heading it is (0 for the first): a heading can list one
+    /// file twice, and each is a line of its own (review of #53, F4).
+    Note(String, PathBuf, usize),
 }
 
 impl RowId {
+    /// The first listing of the note `path` under the heading or group whose key is `under`.
+    pub fn note(under: String, path: PathBuf) -> RowId {
+        RowId::Note(under, path, 0)
+    }
+
     /// The heading or group this row is under.
     fn parent(&self) -> Option<RowId> {
         match self {
-            RowId::Note(under, _) => Some(RowId::Fold(under.clone())),
+            RowId::Note(under, _, _) => Some(RowId::Fold(under.clone())),
             RowId::Fold(key) => key
                 .rfind('\u{1}')
                 .map(|at| RowId::Fold(key[..at].to_string())),
@@ -421,14 +428,29 @@ impl LibraryPane {
         };
         match (id, &row.kind) {
             (RowId::Fold(key), Kind::Group | Kind::Section) => row.key == *key,
-            (RowId::Note(under, path), Kind::Note { path: p, .. }) => {
+            (RowId::Note(under, path, n), Kind::Note { path: p, .. }) => {
                 p == path
-                    && self
-                        .parent_of(i)
-                        .is_some_and(|at| self.rows[at].key == *under)
+                    && self.parent_of(i).is_some_and(|at| {
+                        self.rows[at].key == *under && self.listing_of(at, i) == *n
+                    })
             }
             _ => false,
         }
+    }
+
+    /// Which listing of its file note row `i` is among the notes right under row `parent`: how
+    /// many rows before it under that heading name the same file.
+    fn listing_of(&self, parent: usize, i: usize) -> usize {
+        let Some(Kind::Note { path, .. }) = self.rows.get(i).map(|r| &r.kind) else {
+            return 0;
+        };
+        let depth = self.rows[i].depth;
+        self.rows[parent + 1..i]
+            .iter()
+            .filter(|r| {
+                r.depth == depth && matches!(&r.kind, Kind::Note { path: p, .. } if p == path)
+            })
+            .count()
     }
 
     /// What row `i` is, or `None` for the row a name is typed in.
@@ -436,10 +458,14 @@ impl LibraryPane {
         let row = self.rows.get(i)?;
         match &row.kind {
             Kind::Group | Kind::Section => Some(RowId::Fold(row.key.clone())),
-            Kind::Note { path, .. } => Some(RowId::Note(
-                self.rows[self.parent_of(i)?].key.clone(),
-                path.clone(),
-            )),
+            Kind::Note { path, .. } => {
+                let parent = self.parent_of(i)?;
+                Some(RowId::Note(
+                    self.rows[parent].key.clone(),
+                    path.clone(),
+                    self.listing_of(parent, i),
+                ))
+            }
             Kind::Editing => None,
         }
     }

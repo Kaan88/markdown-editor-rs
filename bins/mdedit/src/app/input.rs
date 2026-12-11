@@ -927,6 +927,12 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        // A note pressed in the notes pane before a screen came over it (the palette, Settings,
+        // a plan, the task window) is let go of: the release is that screen's (review of #53,
+        // F9).
+        if self.library_press_lost() {
+            self.library_drag_cancel();
+        }
         if self.ui.settings.is_some() {
             self.settings_release();
             return;

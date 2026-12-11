@@ -1316,6 +1316,7 @@ impl Ui {
         self.outline.on = face == PaneFace::Functions;
         self.library.on = face == PaneFace::Notes;
         if face != PaneFace::Notes {
+            self.drop_library_press();
             self.library.cursor = None;
             self.library.focused = false;
             self.library.stop_edit();
@@ -1331,6 +1332,18 @@ impl Ui {
         }
     }
 
+    /// Lets go of a note or group pressed in the notes pane, whether it moved yet or not: the
+    /// release that comes after acts on nothing (review of #53, F9). True when one was held.
+    pub fn drop_library_press(&mut self) -> bool {
+        let held = matches!(self.drag, Some(Drag::LibraryNote { .. }));
+        if held {
+            self.drag = None;
+            self.autoscroll_due = None;
+            self.library.let_go();
+        }
+        held
+    }
+
     /// Shuts the left pane, whatever it shows.
     pub fn hide_pane(&mut self) {
         self.pane_focus.blur();
@@ -1338,6 +1351,7 @@ impl Ui {
         self.panes.files = false;
         self.outline.on = false;
         self.library.on = false;
+        self.drop_library_press();
         self.library.cursor = None;
         self.library.focused = false;
         self.library.stop_edit();

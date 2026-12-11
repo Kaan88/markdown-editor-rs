@@ -32,6 +32,7 @@ impl App {
     /// The preference changed: what was read from the old folder and what the pane held of it
     /// go, and the new folder is read when it is next listed (at once, if the pane shows).
     pub(super) fn library_dir_changed(&mut self) {
+        self.library_drag_cancel();
         self.library_read_abandon();
         self.docs.forget_library();
         self.ui.library.cursor = None;
@@ -207,6 +208,12 @@ impl App {
     /// Takes a read that has finished, on every pass of the loop: the wake that says it is done
     /// can arrive after the pane was hidden or pointed at another folder.
     pub(super) fn library_read_take(&mut self) {
+        // Not while a note or group is pressed in the pane, moving or not: the rows must not
+        // move under it. The result waits, and the first pass after the release takes it
+        // (review of #53, F4).
+        if matches!(self.ui.drag, Some(Drag::LibraryNote { .. })) {
+            return;
+        }
         self.library_times_take();
         let Some(job) = self.library_job.as_ref() else {
             return;
@@ -506,7 +513,7 @@ impl App {
         let under = crate::library_pane::key_of(&file, &sections);
         self.ui
             .library
-            .follow(crate::library_pane::RowId::Note(under, note));
+            .follow(crate::library_pane::RowId::note(under, note));
         self.redraw();
     }
 
@@ -515,9 +522,15 @@ impl App {
     /// list of names and stamps; a read it finds worth starting runs on a thread, so a save in
     /// another window no longer stalls the event loop for the whole library's read.
     pub(super) fn library_tick(&mut self, now: Instant) {
-        // Rows must not move under a held note: the drag's row and its target are indices into
-        // them, so a re-read waits until the button is up.
-        if matches!(self.ui.drag, Some(Drag::LibraryNote { moving: true, .. })) {
+        // A screen opened over the pane since the press (the palette by its keys, Settings): the
+        // note pressed is let go of, before the screen closes and a move carries it on.
+        if self.library_press_lost() {
+            self.library_drag_cancel();
+        }
+        // Rows must not move under a held note, moving or not yet: the drag's row and its
+        // target are indices into them, so a re-read waits until the button is up (review of
+        // #53, F4).
+        if matches!(self.ui.drag, Some(Drag::LibraryNote { .. })) {
             return;
         }
         // A listed note was saved: its age and its place in a sort by time changed.

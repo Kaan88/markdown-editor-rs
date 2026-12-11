@@ -110,18 +110,41 @@ impl App {
     /// A key while a note is held and moving: `Esc` puts it back where it was, and every other
     /// key is kept from the pane and the text, so nothing rebuilds the rows or acts on a row
     /// mid-drag (audit 4, C2). True when the key was taken here.
+    /// A press that has not moved yet is let go of by `Esc` too, which then goes on to do what it
+    /// does (close the palette, leave the pane): nothing showed that a note was held.
     pub(super) fn library_drag_key(&mut self, name: Option<&KeyName>) -> bool {
-        if !matches!(self.ui.drag, Some(Drag::LibraryNote { moving: true, .. })) {
+        let Some(Drag::LibraryNote { moving, .. }) = self.ui.drag else {
             return false;
-        }
+        };
         if name == Some(&KeyName::Escape) {
-            self.ui.drag = None;
-            self.ui.library.let_go();
-            self.ui.autoscroll_due = None;
+            self.library_drag_cancel();
+            return moving;
+        }
+        moving
+    }
+
+    /// Whether a screen is over the notes pane, or the pane no longer shows the notes: a note
+    /// pressed there is let go of ([`App::library_drag_cancel`]).
+    pub(super) fn library_press_lost(&self) -> bool {
+        !(self.ui.panes.files && self.ui.library.on)
+            || self.ui.settings.is_some()
+            || self.plan_is_open()
+            || self.ai_panel_open()
+            || self.parts_review_open()
+            || self.notes_plan_open()
+            || self.task_is_open()
+            || self.palette_open()
+    }
+
+    /// The one way a held note or group is let go of without a drop, moving or not yet: `Esc`,
+    /// the pane switched or shut, the window's size changed, the palette or another screen over
+    /// the pane, the library's folder changed (review of #53, F9). The release that follows does
+    /// nothing.
+    pub(super) fn library_drag_cancel(&mut self) {
+        if self.ui.drop_library_press() {
             self.set_cursor(CursorIcon::Default);
             self.redraw();
         }
-        true
     }
 
     /// The button came up on a press that held a note: without a move it is the click a note row
@@ -176,7 +199,7 @@ impl App {
             self.library_rows();
             self.ui
                 .library
-                .follow(RowId::Note(library_pane::key_of(&file, &section), path));
+                .follow(RowId::note(library_pane::key_of(&file, &section), path));
             self.redraw();
         }
     }
@@ -217,7 +240,7 @@ impl App {
                 ) {
                     self.ui.library.unfold_to(&file, &place.section);
                     self.library_rows();
-                    self.ui.library.follow(RowId::Note(
+                    self.ui.library.follow(RowId::note(
                         library_pane::key_of(&file, &place.section),
                         path,
                     ));

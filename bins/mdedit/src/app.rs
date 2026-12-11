@@ -3632,6 +3632,8 @@ impl App {
                 // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
                 if self.size != was {
                     self.close_popup();
+                    // The rows moved under a note pressed in the notes pane: it is let go of.
+                    self.library_drag_cancel();
                 }
                 if self.motion.theme_fade.is_some() {
                     self.resize_theme_fade(

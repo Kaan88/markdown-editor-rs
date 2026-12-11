@@ -109,6 +109,167 @@ fn a_library_file_changed_between_its_read_and_its_write_is_not_written_over() {
     );
 }
 
+// ---- F9: a press that has not moved yet is let go of as a moving one is ----------------------
+
+/// Presses the middle of row `label`, without moving: the press waits to become a drag.
+fn press_row(a: &mut App, label: &str) {
+    a.compose();
+    let r = a
+        .hit_rect(Hit::LibraryRow(row_of(a, label)))
+        .expect("the row");
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    assert!(
+        matches!(
+            a.ui.drag,
+            Some(crate::ui::Drag::LibraryNote { moving: false, .. })
+        ),
+        "a press waiting to move"
+    );
+}
+
+#[test]
+fn a_press_not_yet_moved_is_let_go_of_by_escape_a_pane_switch_the_palette_a_resize_and_a_new_folder()
+ {
+    use crate::commands::CommandId as C;
+    use winit::dpi::PhysicalSize;
+    use winit::event::WindowEvent;
+    for (n, what) in ["escape", "files", "palette", "resize", "folder"]
+        .into_iter()
+        .enumerate()
+    {
+        let (mut a, l) = Two::new(&format!("rv-f9-{n}"));
+        let before = super::library_write_tests::read(&l.personal);
+        a.compose();
+        let money = a
+            .hit_rect(Hit::LibraryRow(row_of(&a, "Money")))
+            .expect("Money");
+        press_row(&mut a, "Banana");
+        match what {
+            "escape" => press(&mut a, KeyName::Escape),
+            "files" => a.command(C::ToggleFiles),
+            "palette" => {
+                a.command(C::CommandPalette);
+                a.library_tick(std::time::Instant::now());
+                press(&mut a, KeyName::Escape);
+                assert!(!a.palette_open(), "the palette closed by its Escape");
+            }
+            "resize" => {
+                a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1100, 760)));
+            }
+            _ => {
+                let other = l.dir.join("other-library");
+                std::fs::create_dir_all(&other).unwrap();
+                a.set_library_dir(&other.to_string_lossy());
+                a.set_library_dir("");
+                a.library_tick(std::time::Instant::now());
+            }
+        }
+        // The pointer carried well past the 4 px to another heading, and let go.
+        a.pointer_moved(money.cx(), money.cy());
+        a.left_release();
+        assert!(a.ui.drag.is_none(), "{what}: nothing held");
+        assert_eq!(
+            super::library_write_tests::read(&l.personal),
+            before,
+            "{what}: nothing moved"
+        );
+        assert!(
+            a.docs.active_doc().and_then(|d| d.path.clone()).is_none(),
+            "{what}: nothing opened"
+        );
+    }
+}
+
+// ---- F4: what lands while a note is held ------------------------------------------------------
+
+/// Waits for the library's read on its thread to be done, without taking it.
+fn read_done(a: &App) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while a.library_job.as_ref().is_some_and(|j| j.running()) {
+        assert!(std::time::Instant::now() < end, "the read did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_read_that_lands_while_a_note_is_held_waits_for_the_release() {
+    let (mut a, l) = Two::new("rv-f4-read");
+    // Another program adds a note at the top of Personal, and the folder watch reads it.
+    let text = super::library_write_tests::read(&l.personal).replace(
+        "# Personal\n\n",
+        &format!(
+            "# Personal\n\n- [Avocado]({})\n",
+            super::library_write_tests::slash(&l.note["plan"])
+        ),
+    );
+    std::fs::write(&l.personal, text).unwrap();
+    a.library_tick(std::time::Instant::now() + crate::library_pane::RECHECK);
+    assert!(a.library_job.is_some(), "a read is under way");
+    // Cherry pressed, then carried, while the read finishes and its wake comes in.
+    let shown = labels(&a);
+    for moving in [false, true] {
+        press_row(&mut a, "Cherry");
+        if moving {
+            a.compose();
+            let money = a.hit_rect(Hit::LibraryRow(row_of(&a, "Money"))).unwrap();
+            a.pointer_moved(money.cx(), money.cy());
+            assert!(matches!(
+                a.ui.drag,
+                Some(crate::ui::Drag::LibraryNote { moving: true, .. })
+            ));
+        }
+        read_done(&a);
+        a.woken(Wake::Library);
+        a.library_tick(std::time::Instant::now());
+        assert_eq!(labels(&a), shown, "the rows wait while it is held");
+        if moving {
+            assert_eq!(
+                a.ui.library.drop,
+                Some(row_of(&a, "Money")),
+                "the heading under the pointer is still the one marked"
+            );
+        }
+        a.end_held();
+        a.left_release();
+    }
+    // Let go: the next pass takes the read.
+    a.library_tick(std::time::Instant::now());
+    assert_eq!(labels(&a)[3], "Avocado", "{:?}", labels(&a));
+}
+
+#[test]
+fn the_cursor_on_the_second_listing_of_a_file_stays_on_it_through_a_new_read() {
+    let (mut a, l) = Two::new("rv-f4-twice");
+    // Banana listed twice under Personal, under two titles.
+    let text = super::library_write_tests::read(&l.personal).replace(
+        "- [Cherry]",
+        &format!(
+            "- [Banana again]({})\n- [Cherry]",
+            super::library_write_tests::slash(&l.note["banana"])
+        ),
+    );
+    std::fs::write(&l.personal, &text).unwrap();
+    a.library_changed();
+    super::library_order_tests::settle(&mut a);
+    let again = row_of(&a, "Banana again");
+    a.library_focus();
+    a.ui.library.set_cur(again);
+    // A save in another program: the library is read again and the rows made anew.
+    std::fs::write(&l.personal, format!("{text}\n")).unwrap();
+    super::library_order_tests::tick_and_wait(&mut a);
+    assert_eq!(
+        a.ui.library.cur.map(|c| a.ui.library.rows[c].label.clone()),
+        Some("Banana again".to_string()),
+        "the cursor stays on the listing it was on"
+    );
+    // Delete takes out that line, not the first listing of the file.
+    press(&mut a, KeyName::Delete);
+    let now = super::library_write_tests::read(&l.personal);
+    assert!(now.contains("[Banana]("), "{now}");
+    assert!(!now.contains("[Banana again]"), "{now}");
+}
+
 // ---- F18: a write that would take a group file past the reader's size -------------------------
 
 #[test]
