@@ -3671,3 +3671,17 @@ look for the bar's buttons.
 **From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
 `app/menu_join_tests.rs`.
 
+## D-319 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
+
+**Decision.** The Menu key, or Shift+F10 with no Ctrl and no Alt (the toolkit's
+`keys::opens_context_menu`), pressed where no box, pane, list or the preview page takes it, opens
+the text's menu under the caret's line while the text has the keyboard, and otherwise (a tab not
+read yet, visual editing with no block open) the active tab's menu under its tab, both with their
+access-key underlines. The menu's first row is not lit, as the notes pane's menu by key is not.
+**Why.** The toolkit survey of 2026-12-02: a keyboard user could not reach Cut, Copy, Paste, the
+AI items or Close tab. The window has no keyboard place on the tab strip, so the tab's menu by key
+can only be the one left when the text has none.
+**Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
+has it).
+**From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
+

@@ -4732,6 +4732,16 @@ The main menu's submenus are made from `MarkedNode`s (`make_popup`, `Popup::casc
 the Macro menu beside it keeps its danger row; a submenu listed again (`with_popup_transition`)
 keeps its rows' kinds by their place.
 
+**The Menu key and Shift+F10** (`keys::opens_menu`: the toolkit's `keys::opens_context_menu`, the
+Menu key, or Shift+F10 with no Ctrl and no Alt; `key_of` names the Menu key by the toolkit's
+`is_menu_key`). Where no box, pane, list or the preview page took the key (`key_menu`, in
+`key_pressed` before the shortcuts): with the text holding the keyboard, the text's menu opens
+under the caret's line (at the text's corner when the caret is out of sight), with its access-key
+underlines; otherwise (no text read yet in the tab, visual editing with no block open) the active
+tab's menu opens under its tab. The window gives the tab strip no keyboard place of its own, so the
+tab's menu by key is that fallback. The notes pane's own route (Shift+F10 or the Menu key on its
+row) is unchanged.
+
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at
 scale 1 and 1.5; the figures are in D-317.

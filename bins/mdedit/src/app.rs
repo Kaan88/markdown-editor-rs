@@ -110,6 +110,8 @@ mod menu_glass_tests;
 #[cfg(test)]
 mod menu_join_tests;
 #[cfg(test)]
+mod menu_key_tests;
+#[cfg(test)]
 mod menu_rows_tests;
 pub(crate) mod modal;
 #[cfg(test)]
@@ -4384,6 +4386,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
                 app.right_press();
             }
         }
+        Some(ShotMenu::TextKey) => app.key_pressed(crate::keys::Key::Menu, None),
         Some(ShotMenu::Text) => {
             app.ui.mouse = (
                 text.x + text.w * app.args.menu_at.unwrap_or(0.3),

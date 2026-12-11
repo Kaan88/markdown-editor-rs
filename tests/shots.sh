@@ -861,6 +861,8 @@ for t in "" "-dark"; do
     # A group's menu, its "Delete this library file…" a danger row (the section's "Remove this
     # section…" is in library-ai-menu).
     shot "library-group-menu$t" $th --library-demo group-menu
+    # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
+    shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
 done
 
 ls "$out" | wc -l

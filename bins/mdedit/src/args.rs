@@ -24,6 +24,8 @@ pub enum ShotMenu {
     Tab,
     /// The text area's right-click menu.
     Text,
+    /// The same menu opened by the Menu key, at the caret.
+    TextKey,
     Find,
     /// The minimap's right-click menu (needs `--minimap`).
     Minimap,
@@ -623,6 +625,7 @@ impl Args {
                         "encoding" => Some(ShotMenu::Encoding),
                         "tab" => Some(ShotMenu::Tab),
                         "text" => Some(ShotMenu::Text),
+                        "text-key" => Some(ShotMenu::TextKey),
                         "find" => Some(ShotMenu::Find),
                         "minimap" => Some(ShotMenu::Minimap),
                         "macro-rec" => Some(ShotMenu::MacroRec),
@@ -793,6 +796,7 @@ mod tests {
             ("main-macro", ShotMenu::MainMacro),
             ("tab", ShotMenu::Tab),
             ("text", ShotMenu::Text),
+            ("text-key", ShotMenu::TextKey),
             ("find", ShotMenu::Find),
             ("minimap", ShotMenu::Minimap),
             ("macro-rec", ShotMenu::MacroRec),
