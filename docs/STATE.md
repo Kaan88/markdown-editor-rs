@@ -83,7 +83,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - From `docs/ai-tasks-next-plan.md` (the owner, 2026-12-01, "ok to most"): File its parts makes
   new notes (built, D-324, but for its one real run on a copy of the owner's wiki), example
   prompts, "Put in…", a report's link
-  to the next task, "keep it in the source too", Edit each asking ahead, File them naming and
+  to the next task, "keep it in the source too", Edit each asking ahead, File them
   marking copies. Phase 2 of the work plan takes the small ones.
 - **Dependabot**: mdview #3 (`windows-sys`) and toolkit #320 to #323 are not handled; mdedit's
   #36: `regex-automata` 0.4.19 and `sha2` 0.11.3 are taken; `ureq` 3.6.0 waits for the owner,
@@ -124,7 +124,8 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `2fe67cb` (D-323), `ce0a195` (D-314) before it; 1.7.1
+- Shared crates and embedded preview: `14e579d` on the toolkit's branch `feat/copy-names`, one
+  commit over `2fe67cb` (D-334, not yet merged there), `2fe67cb` (D-323), `ce0a195` (D-314) before it; 1.7.1
   shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
   colours (D-315), File its parts' new notes (D-324) and the library's sorts, ages and manual
   order (D-327 to D-331) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,

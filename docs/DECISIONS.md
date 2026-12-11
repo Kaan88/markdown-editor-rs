@@ -3981,3 +3981,27 @@ changes mid-way goes one file at a time until the next press.
 **Overturned by.** The owner; or a run that goes one file at a time after a change of Settings
 being slower than the owner will have.
 **From.** D-326; the review of #54.
+
+## D-334 — 2026-12-12 — File them names a copy from its title; a taken name is refused, not numbered
+
+**Decision.** On "Copy them in" and "Move them in", a copy is named from the title the model gave
+(or the owner typed with F2), never on "Link them" and never from the AI-off plan's own titles.
+The name is the toolkit's new-note file name of the words with the source's extension, at most
+255 bytes (`copy_in::name_from_title`, shared). A title that gives no name leaves the copy its
+own, and the row says so. A name a file in the folder has, whatever its bytes, or one an earlier
+row's copy takes, is refused on its row and that row is not written: no `-2`, and no link to a
+file of the same bytes there, both of which C1 keeps for a copy under its own name (D-215). A
+name taken between the plan and the press stops the whole write. The owner goes back to the
+file's own name by giving the title no words: the title, the line's label, and the name are one
+thing. The toolkit change is additive (`plan_named`, `Refused`, `NameFault`, `name_from_title`,
+`NAME_MAX_BYTES`), on its branch `feat/copy-names` from `2fe67cb`, the commit this app pins,
+so this branch does not take the pin move another branch makes.
+**Why.** The plan (4.3, 1) and the brief: a name the model chose that is taken is more likely
+another note than this file again, and telling them apart on the plan would mean reading both
+files whenever anything changes; a refusal with "F2 renames it" is what File its parts does for
+a new note's taken name (D-324). An empty title as the way back needs no menu on rows that have
+none, and keeps label and name from drifting apart. Refusing a late-taken name whole, rather
+than writing the rest, leaves no row out of the run unseen.
+**Overturned by.** The owner, by looking at the shots `task-files-names`, `task-files-names-taken`,
+`task-files-names-edit` and `task-files-names-renamed`.
+**From.** `docs/ai-tasks-next-plan.md` 4.3 and 9, row 9; the work plan's phase 5, item 3.
