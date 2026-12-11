@@ -1053,10 +1053,10 @@ impl App {
         }
         // The scrollbar thumbs, and the sent card's text selection, of the cards over the window.
         if let Some(rv) = self.ai.review() {
-            rv.grab = None;
+            rv.list.bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
-            s.list.grab = None;
+            s.list.bar.cancel();
             s.pressed = None;
             s.cancel_fields();
             // The prompt history closes, as a menu does when the window loses the focus.
@@ -1065,12 +1065,13 @@ impl App {
                 s.tick += 1;
             }
             if let Some(c) = s.sent.as_mut() {
-                c.grab = None;
+                c.bar.cancel();
                 c.selecting = false;
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
         }
         if let Some(c) = self.parts_review.as_mut() {
             c.let_go();

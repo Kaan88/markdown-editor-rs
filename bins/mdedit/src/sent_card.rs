@@ -11,6 +11,7 @@
 use crate::task_ui::{FileEntry, TaskKind, TaskScreen};
 use mdedit_core::notes_ai;
 use mdshared_ui::gfx::Rect;
+use mdshared_ui::scroll::BarPointer;
 use std::collections::HashMap;
 
 pub const CARD_W: f32 = 980.0;
@@ -97,8 +98,9 @@ pub struct SentCard {
     /// The selection: where it started, and where it is now (byte offsets in `text`).
     pub sel: Option<(usize, usize)>,
     pub selecting: bool,
-    /// The scrollbar's thumb is held, this far under its top.
-    pub grab: Option<f32>,
+    /// The mouse on the card's scroll bar, the toolkit's `BarPointer`: a thumb taken, a track
+    /// that pages once and, held, repeats.
+    pub bar: BarPointer,
     pub hover: Option<CardHit>,
     pub pressed: Option<CardHit>,
     pub hits: Vec<(CardHit, Rect)>,
