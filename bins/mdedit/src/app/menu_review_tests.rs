@@ -192,3 +192,67 @@ fn a_menu_put_in_the_place_of_one_like_it_is_drawn_where_it_is() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+fn typed(a: &mut App, text: &str) {
+    for c in text.chars() {
+        let s = c.to_string();
+        a.key_pressed(Key::Name(KeyName::Char(c)), Some(&s));
+    }
+}
+
+fn all_text(a: &App) -> String {
+    let r = a.docs.active_ready().unwrap();
+    let mut s = String::new();
+    r.buffer.text(0..r.buffer.len_bytes(), &mut s);
+    s
+}
+
+/// F5: Shift+F10 and the Menu key, pressed while a macro is recorded, open their menu but are
+/// not recorded (the Escape that closes the menu is the menu's), so the macro plays to its
+/// end; one recorded before holds the key, and playback passes it over.
+#[test]
+fn a_key_that_opens_a_menu_is_left_out_of_a_macro_and_passed_over_in_an_older_one() {
+    let mut a = app();
+    let k = a.docs.new_untitled();
+    a.docs.activate(k);
+    a.compose();
+    a.macros.recording = Some(Vec::new());
+    typed(&mut a, ".");
+    shift_f10(&mut a);
+    assert!(a.ui.popup.is_some(), "the menu opened while recording");
+    a.key_pressed(Key::Name(KeyName::Escape), None);
+    a.key_pressed(Key::Menu, None);
+    a.key_pressed(Key::Name(KeyName::Escape), None);
+    assert!(a.ui.popup.is_none());
+    typed(&mut a, ",");
+    a.macros.finish();
+    let steps = a.macros.steps.clone();
+    assert_eq!(steps.len(), 2, "the two marks: {steps:?}");
+    a.play_macro(false);
+    assert_eq!(all_text(&a), ".,.,", "played to its end");
+    assert!(a.ui.popup.is_none());
+    // An older macro, with Shift+F10 between the letters.
+    let step = |key: Key, mods: Mods, typed: Option<&str>| crate::macros::Step {
+        key,
+        mods,
+        typed: typed.map(str::to_string),
+    };
+    a.macros.steps = vec![
+        step(Key::Name(KeyName::Char(';')), Mods::default(), Some(";")),
+        step(
+            Key::Name(KeyName::F(10)),
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            None,
+        ),
+        step(Key::Menu, Mods::default(), None),
+        step(Key::Name(KeyName::Char(':')), Mods::default(), Some(":")),
+    ];
+    a.play_macro(false);
+    assert_eq!(all_text(&a), ".,.,;:", "the openers passed over");
+    assert!(a.ui.popup.is_none());
+}
+
+/

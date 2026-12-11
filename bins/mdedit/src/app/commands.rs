@@ -2390,7 +2390,12 @@ impl App {
         let mut runs = 0;
         'runs: loop {
             let before = line(self);
-            for step in &steps {
+            // A macro recorded before the Menu key and Shift+F10 were left out may hold one: it
+            // is passed over, as it would have opened a menu and stopped the run (F5).
+            for step in steps
+                .iter()
+                .filter(|s| !crate::keys::opens_menu(&s.key, s.mods))
+            {
                 self.mods = step.mods;
                 self.key_pressed(step.key.clone(), step.typed.as_deref());
                 if self.ui.dialog.is_some() || self.ui.popup.is_some() {

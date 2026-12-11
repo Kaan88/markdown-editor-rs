@@ -1714,7 +1714,9 @@ impl App {
         if keys::opens_menu(&key, mods) && (self.ui.pressed.is_some() || self.ui.drag.is_some()) {
             return;
         }
-        if self.macros.recording.is_some() {
+        // A key that opens a menu is left out of a macro: the menu would stop its playback,
+        // and the Escape that closed it went to the menu, unrecorded (F5).
+        if self.macros.recording.is_some() && !keys::opens_menu(&key, mods) {
             let command = keys::command_for(&key, mods);
             self.macros.note(&key, mods, typed, command);
         }
