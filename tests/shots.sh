@@ -915,12 +915,13 @@ done
 # The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
 # the temporary folder: the sort menu open; the pane in each sort, each note's age at its right
 # (D-307); a note and a group held between two rows in the manual sort; and the notes list
-# searched for "t", each hint naming its group.
+# searched for "t", each hint naming its group; the notes head at the narrowest pane, its two
+# buttons beside the icon switches (review of #53, F26).
 for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     for kind in sort-menu sort-name sort-changed sort-opened sort-created sort-manual \
-        manual-drag group-drag search; do
+        manual-drag group-drag search head-160; do
         shot "library-$kind$t" $th --library-demo "$kind"
     done
 done

@@ -595,6 +595,34 @@ fn two_notes_of_one_title_that_swap_places_are_drawn_again() {
     );
 }
 
+// ---- F26: the notes head's buttons on a narrow pane -------------------------------------------
+
+#[test]
+fn the_sort_button_lies_over_no_switch_at_any_pane_width() {
+    use crate::ui::PaneFace;
+    let (mut a, _l) = Two::new("rv-f26");
+    let overlap = |p: mdshared_ui::gfx::Rect, q: mdshared_ui::gfx::Rect| {
+        p.x < q.right() && q.x < p.right() && p.y < q.bottom() && q.y < p.bottom()
+    };
+    for w in (crate::ui::PANE_MIN as u32)..=420 {
+        a.ui.panes.files_w = w as f32;
+        a.compose();
+        let pane = a.areas.files.expect("the pane");
+        let sort = a.hit_rect(Hit::LibrarySort).expect("the sort button");
+        let plus = a.hit_rect(Hit::LibraryAdd).expect("the plus");
+        assert!(!overlap(sort, plus), "{w}: sort and plus");
+        assert!(
+            plus.right() <= pane.right(),
+            "{w}: the plus inside the pane"
+        );
+        for f in PaneFace::ALL {
+            let switch = a.hit_rect(Hit::PaneFace(f)).expect("a switch");
+            assert!(!overlap(sort, switch), "{w}: the sort over {f:?}");
+            assert!(!overlap(plus, switch), "{w}: the plus over {f:?}");
+        }
+    }
+}
+
 // ---- F25: the row a click on the bar remembered, the rows made again meanwhile ----------------
 
 #[test]

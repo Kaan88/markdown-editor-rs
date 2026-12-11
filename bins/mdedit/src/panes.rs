@@ -20,6 +20,30 @@ pub fn files_list(r: Rect) -> Rect {
 /// The head of the left pane, whatever it shows: a switch for each face, the lit one being the
 /// face shown, and at the right the button that belongs to that face (Files: pick a folder;
 /// Functions: none; Notes: add the open file).
+/// What the sort button takes of the head beside the plus: itself and its gap.
+const SORT_ROOM: f32 = 30.0;
+
+/// The head's button at the right of `r` and, for the notes, the sort's left of it. They are
+/// 28 px square where there is room, and share what the icon switches (ending at `after`) leave
+/// on a pane too narrow for that, so that neither lies over the switch beside it (F26).
+fn head_buttons(r: Rect, after: f32, sort: bool) -> (Rect, Option<Rect>) {
+    let plus = Rect::new(r.right() - 38.0, r.y + 6.0, 28.0, 28.0);
+    if !sort {
+        return (plus, None);
+    }
+    let s = Rect::new(plus.x - SORT_ROOM, plus.y, 28.0, 28.0);
+    if s.x >= after + 2.0 {
+        return (plus, Some(s));
+    }
+    // Two buttons of the same width, 2 px apart, between the switches and a 4 px margin.
+    let w = ((r.right() - 4.0 - (after + 2.0) - 2.0) / 2.0)
+        .floor()
+        .clamp(20.0, 28.0);
+    let plus = Rect::new(r.right() - 4.0 - w, plus.y + (28.0 - w) / 2.0, w, w);
+    let s = Rect::new(plus.x - 2.0 - w, plus.y, w, w);
+    (plus, Some(s))
+}
+
 pub fn draw_pane_head(c: &mut Ctx, ui: &Ui, r: Rect) {
     let pal = *c.pal;
     let face = ui.pane_face();
@@ -29,7 +53,15 @@ pub fn draw_pane_head(c: &mut Ctx, ui: &Ui, r: Rect) {
         lit: f == face,
         fill: c.fill_for(Hit::PaneFace(f), false, false),
     });
-    let rects = draw_head_switches(c.p, &pal, r, &switches);
+    // The notes' head has two buttons, the sort beside the plus: the switches take their names
+    // only where they fit beside both (review of #53, F26).
+    let room = if face == PaneFace::Notes {
+        Rect::new(r.x, r.y, (r.w - SORT_ROOM).max(0.0), r.h)
+    } else {
+        r
+    };
+    let rects = draw_head_switches(c.p, &pal, room, &switches);
+    let switches_end = rects.iter().map(|b| b.right()).fold(r.x, f32::max);
     for (f, b) in PaneFace::ALL.into_iter().zip(rects) {
         c.hit(Hit::PaneFace(f), b);
     }
@@ -38,15 +70,14 @@ pub fn draw_pane_head(c: &mut Ctx, ui: &Ui, r: Rect) {
         PaneFace::Functions => return,
         PaneFace::Notes => (Hit::LibraryAdd, glyph::PLUS),
     };
-    let b = Rect::new(r.right() - 38.0, r.y + 6.0, 28.0, 28.0);
+    let (b, s) = head_buttons(r, switches_end, face == PaneFace::Notes);
     if let Some(fill) = c.fill_for(hit, false, false) {
         c.p.rbox(b, 5.0, fill);
     }
     c.p.icon(icon, 14.0, b.cx(), b.cy(), pal.muted);
     c.hit(hit, b);
     // The notes' sort, left of the plus, lit while its menu is open.
-    if face == PaneFace::Notes {
-        let s = Rect::new(b.x - 30.0, b.y, 28.0, 28.0);
+    if let Some(s) = s {
         let open = ui.popup_kind() == Some(crate::ui::PopupKind::LibrarySort);
         if let Some(fill) = c.fill_for(Hit::LibrarySort, open, false) {
             c.p.rbox(s, 5.0, fill);

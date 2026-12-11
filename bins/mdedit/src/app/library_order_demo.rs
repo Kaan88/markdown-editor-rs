@@ -158,7 +158,9 @@ impl App {
             "sort-changed" => Sort::Changed,
             "sort-opened" => Sort::Opened,
             "sort-created" => Sort::Created,
-            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" => Sort::Manual,
+            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" | "head-160" => {
+                Sort::Manual
+            }
             _ => return false,
         };
         let now = SystemTime::now();
@@ -179,6 +181,10 @@ impl App {
         self.docs.rearrange_library();
         self.ui.panes.files = true;
         self.ui.set_pane_face(PaneFace::Notes);
+        if name == "head-160" {
+            // The narrowest pane: the head's two buttons beside the icon switches (F26).
+            self.ui.panes.files_w = crate::ui::PANE_MIN;
+        }
         self.ui.library.checked = Some(Instant::now());
         self.library_build();
         self.compose();
