@@ -4011,3 +4011,18 @@ from #368 and #369.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
 **From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `05d7f45`.
 
+## D-335 — 2026-12-12 — A new note keeps a tight source list tight
+
+**Decision.** Amends D-324 in one point: in a note File its parts makes, two parts that were
+items of one tight list in the source (one mark, one column, no blank line inside either part or
+directly before the later one) are written with a single line break between them, not a blank
+line, whether they were next to each other in the source or other lines lay between. Anything
+else at the seam keeps its blank line, and parts added to a note that was sent still get one.
+mdedit takes it from the toolkit's `Plan::compose_new_note` (#367) with no code of its own; the
+test `a_tight_source_list_stays_tight_in_the_new_note` holds it through the window's write.
+**Why.** The owner's word of 2026-12-11: moved list items stay tight as they were in the source.
+A blank line between every part turned each tight list into a loose one, which draws with more
+room between items and is not what was written.
+**Overturned by.** The owner.
+**From.** D-324; the toolkit's #367 and its `docs/features/parts-new-notes.md` (check 7).
+

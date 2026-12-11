@@ -1012,3 +1012,25 @@ impl Case {
         assert_eq!(text(&self.pasta), PASTA);
     }
 }
+
+/// D-335, the owner's word of 2026-12-11 (toolkit #367): items that were one tight list in the
+/// source stay one tight list in the new note they are filed into, with no blank line put
+/// between them, whether they were next to each other in the source or not.
+#[test]
+fn a_tight_source_list_stays_tight_in_the_new_note() {
+    let mut c = Case::new("parts-new-tight");
+    let source = "# Loose\n\n- Flour\n- Water\n- Salt\n- Pepper\n\nKeep this.\n";
+    // Flour and Water side by side, then Pepper after Salt, which stays.
+    let answer = r#"{"parts":[{"from":3,"to":3,"new":"Baking","confidence":1},{"from":4,"to":4,"new":"Baking","confidence":1},{"from":6,"to":6,"new":"Baking","confidence":1}]}"#;
+    let files = Files {
+        source: snapshot(&c.src, source),
+        notes: Vec::new(),
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, answer);
+    c.a.parts_apply();
+    let note = c.dir.join("baking.md");
+    assert_eq!(text(&note), "# Baking\n\n- Flour\n- Water\n- Pepper\n");
+    assert_eq!(text(&c.src), "# Loose\n\n- Salt\n\nKeep this.\n");
+}

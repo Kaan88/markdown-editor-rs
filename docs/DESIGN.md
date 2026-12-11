@@ -4651,6 +4651,9 @@ the words give, and ticks a taken note renamed to a free name. "Untick the new n
 the list beside "Untick the new headings"; the line over the list says when most parts bring a
 new note, and how many titles were past the 50. Each new note's text is composed and proved by
 the toolkit on every tick, as a sent note's is; the source's preview takes both kinds of receipt.
+Parts that were items of one tight list in the source are joined in the new note with a
+single line break, so the list stays tight (D-335; the toolkit's `compose_new_note` from #367
+decides it: two list items of one kind and column at the seam, no blank line on either side).
 The footer counts the new notes that will be made, and Apply counts the parts that move
 (`Plan::part_moves`), not the ticks.
 
