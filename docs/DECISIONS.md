@@ -3922,7 +3922,36 @@ the drag the owner already knows, and every older drag test, as it was.
 **From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
 3.4 ("notes only, never sections").
 
-## D-332 — 2026-12-11 — Edit each's run, and its request ahead, after the review of #54
+## D-332 — 2026-12-11 — The whole-file digest is made where the file's bytes are read, and only the files added together are marked
+
+**Decision.** "File them" marks files with the same bytes (the plan's 4.3 row 3, without the AI):
+when a file is added, the probe hashes its whole bytes with SHA-256 (`task_ui::whole_digest`,
+`FileEntry.digest`) where the bytes were read anyway, on whatever thread that probing runs on —
+the folder reads and the probes of an answered question on the window's job thread, the single
+file added by name on the interface thread, as that add has always been read there. Nothing is
+hashed per frame, and nothing is hashed over `ADD_MAX` (8 MB): a larger file is never read at
+all. Measured once (the ignored test `cost_of_a_whole_file_digest`): SHA-256 of 50 MB in 21.2 ms
+(about 2.4 GB/s), so the largest file the window can read costs about 3.5 ms, beside its read.
+The mark is derived from the digests as the rows are drawn (`TaskScreen::same_as_of`), never
+kept from the add, so a file taken out of the window updates the marks. Only the files added
+together are compared: the library's own files are not read for this (a note the library lists
+still takes part once it is in the window); a picture, another kind of file, one too large and
+one that cannot be read is never hashed and never marked; two empty files are marked (their
+bytes are the same: none). The mark draws on File them's rows only, greyed at the foot of the
+row's line, in English as the window's words are.
+**Why.** The digest at the read means no second read of the file and no new thread or ordering
+rules beside D-250 to D-254; the bound makes the interface-thread case a few milliseconds.
+Deriving the marks at draw is what makes "removing a file updates the marks" hold without a new
+removal feature (the window has none yet). Reading a whole library to find twins of the added
+files could mean reading hundreds of files for a mark the owner has not asked for.
+**Overturned by.** The owner wanting duplicates against the library's own files, or the mark on
+the other tasks' rows (then the probe scans the library folder, or the draw gate opens), or a
+way to remove a row from the window (then the marks follow it, as they already do).
+**From.** `docs/ai-tasks-next-plan.md` 4.3 row 3 and 9 row 10; `task_ui.rs` (`whole_digest`,
+`same_as_of`), `app/task.rs` (`Probe::file`), `task_draw.rs` (`with_same`); the ignored
+measurement `cost_of_a_whole_file_digest`.
+
+## D-333 — 2026-12-11 — Edit each's run, and its request ahead, after the review of #54
 
 **Decision.** Amends D-326 in five points; the rest of it stands. (1) A run covers the files the
 window held when its button was pressed, ahead and in front; a file added during the run is not
