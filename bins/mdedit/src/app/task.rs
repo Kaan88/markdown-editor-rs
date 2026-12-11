@@ -1562,9 +1562,12 @@ impl App {
         true
     }
 
-    /// The repeat of a held track on the list's bar, when it is due; the deadline to wake for
-    /// next.
+    /// The repeat of a held track on the list's bar, or the sent card's, when it is due; the
+    /// deadline to wake for next.
     pub(super) fn task_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.sent_card_open() {
+            return self.sent_card_bar_tick(now);
+        }
         let mut paged = false;
         let next = {
             let s = self.task.as_mut()?;

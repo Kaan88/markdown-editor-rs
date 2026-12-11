@@ -4147,7 +4147,11 @@ opens a card over the window (the other tasks keep the text tab): a tab per requ
 format, pixels, bytes, what was done, size on disk), read from the window's files at each draw,
 then the request's text word for word, selectable (drag, Shift+click, Ctrl+A, Ctrl+C; nothing
 selected copies all). The arrange tab says no picture is in it and gives its text with the
-group's sections. "Open the text in a tab" does what the old button did. With the AI off the
+group's sections. Its scrollbar is the toolkit's `scroll::BarPointer`, kept in `SentCard::bar`: a
+press on the thumb takes it, one on the track pages a tenth of the view less and, held, pages
+again after 200 ms then every 50 ms until the thumb reaches the pointer (the repeat is a deadline
+of `timers`, `sent_card_bar_tick`), the drag is worked out in `f64`, and a lost focus calls
+`cancel`. "Open the text in a tab" does what the old button did. With the AI off the
 card is a short one saying nothing is sent. The first Write them up window with a picture and
 the AI on says once, in a band above the button: "A picture is sent whole: everything visible in
 it, a password or a face included." (pref `ai_pictures_told`, D-229).

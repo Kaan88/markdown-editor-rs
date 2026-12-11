@@ -1064,7 +1064,7 @@ impl App {
                 s.tick += 1;
             }
             if let Some(c) = s.sent.as_mut() {
-                c.grab = None;
+                c.bar.cancel();
                 c.selecting = false;
             }
         }
