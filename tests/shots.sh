@@ -661,6 +661,45 @@ Path(sys.argv[1]).write_text("# Preview scroll\n\n" + "".join(
 EOF
 shot preview-scrollbar-light --light --preview-pane --goto 45:1 "$data/preview-scroll.md"
 shot preview-scrollbar-dark --dark --preview-pane --goto 45:1 "$data/preview-scroll.md"
+# Pictures in lists (D-344): a 1600 x 900 screenshot under a bullet drawn at most 400 px wide in
+# the preview, and the same picture opened whole by a click on it.
+"$py" - "$data/list-picture.png" <<'EOF'
+import struct
+import sys
+import zlib
+
+W, H = 1600, 900
+
+
+def row(y):
+    out = bytearray(b"\x00")
+    if y < 64:
+        return out + bytes((38, 70, 140)) * W
+    if y >= H - 40:
+        return out + bytes((225, 230, 238)) * W
+    body = (255, 255, 255) if (y - 64) // 48 % 2 == 0 else (244, 247, 251)
+    if 110 <= y < 150:
+        body = (60, 120, 200)
+    return out + bytes((232, 238, 246)) * 360 + bytes(body) * (W - 400) + bytes((210, 216, 226)) * 40
+
+
+def chunk(kind, data):
+    crc = struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return struct.pack(">I", len(data)) + kind + data + crc
+
+
+raw = b"".join(bytes(row(y)) for y in range(H))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+EOF
+printf '%s\n' "# Release checklist" "" "- Build the installer and check its size." "" \
+    "  ![The installer's first screen](list-picture.png)" "" "- Sign the files." "- Upload them." \
+    > "$data/list-picture.md"
+shot preview-list-picture-light --light --preview-pane "$data/list-picture.md"
+shot preview-list-picture-dark --dark --preview-pane "$data/list-picture.md"
+shot preview-picture-open-light --light --preview-pane --preview-click 900,370 "$data/list-picture.md"
+shot preview-picture-open-dark --dark --preview-pane --preview-click 900,370 "$data/list-picture.md"
 shot previewing --light --demo-link --goto 12:3 "$fx/sample.md"
 shot previewing-dark --dark --demo-link --goto 12:3 "$fx/sample.md"
 # A document that has no file is previewed too: the commands are listed for it, and it carries

@@ -523,6 +523,10 @@ struct App {
     /// The Recycle Bin (5.4): the system's, or in a test a bin of the test's own, so no test can
     /// reach the system's.
     recycle: Box<dyn crate::recycle::RecycleBin>,
+    /// A picture of the preview opened whole, over everything (D-344).
+    picture: Option<crate::picture_view::PictureView>,
+    /// The number the next opened picture takes.
+    picture_serial: u64,
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
     /// "A Markdown note from a file…": the card while it is open (5.8).
@@ -731,6 +735,8 @@ impl App {
             recycle: Box::new(crate::recycle::SystemBin),
             #[cfg(test)]
             recycle: Box::new(crate::recycle::NoBin),
+            picture: None,
+            picture_serial: 0,
             mover: None,
             note: None,
             importer: None,
@@ -1921,6 +1927,7 @@ impl App {
         }
         let parts_shown = self.parts_review_open();
         if self.ui.dialog.is_some()
+            || self.picture.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
             || self.plan_is_open()
@@ -2015,7 +2022,10 @@ impl App {
                     }),
                 )
             }),
-            settings_t.map(|t| (self.ui.overlay_tick, self.ui.caret_on, t.to_bits())),
+            (
+                settings_t.map(|t| (self.ui.overlay_tick, self.ui.caret_on, t.to_bits())),
+                self.picture.as_ref().map(|v| v.serial),
+            ),
             self.ui.dialog.as_ref().map(|d| {
                 (
                     d.kind,
@@ -2195,6 +2205,7 @@ impl App {
         let overlay_changed = overlay_changed || under_glass;
         // A menu on its way in: drawn alone over what was under it, or with everything else.
         let others = !bubbles.is_empty()
+            || self.picture.is_some()
             || !toasts.is_empty()
             || key_tip.is_some()
             || self.ui.dialog.is_some()
@@ -2812,6 +2823,10 @@ impl App {
                         let at = self.overlay_bounds.len().saturating_sub(1);
                         self.overlay_bounds.insert(at, menu);
                     }
+                }
+                // A picture of the preview opened whole: over everything (D-344).
+                if let Some(view) = &self.picture {
+                    crate::picture_view::draw(c.p, &pal, view, w, h, self.scale);
                 }
             } else if menu_frame == crate::motion::MenuFrame::Alone
                 && let Some(popup) = self.ui.popup.as_mut()
@@ -4474,6 +4489,17 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.compose_layout_only();
             app.preview_sync();
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some((x, y)) = app.args.preview_click {
+            app.ui.mouse = (x, y);
+            app.preview_press(x, y, 1);
+            app.preview_release();
+            app.ui.drag = None;
+            while !app.picture_open() && Instant::now() < deadline {
+                app.compose_layout_only();
+                app.preview_sync();
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
     app.compose();

@@ -635,6 +635,10 @@ impl App {
 
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_open() {
+            self.picture_close();
+            return;
+        }
         let (x, y) = self.ui.mouse;
         // A press hides the tip, and the control under the pointer shows none until the
         // pointer has left it (`Tooltip::press`).
@@ -1096,6 +1100,10 @@ impl App {
 
     pub(super) fn right_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_open() {
+            self.picture_close();
+            return;
+        }
         let (x, y) = self.ui.mouse;
         self.ui.hide_tip();
         if self.plan_is_open() {
@@ -1215,6 +1223,10 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_open() {
+            self.picture_close();
+            return;
+        }
         if self.ui.dialog.is_some() || self.plan_is_open() || self.ai_panel_open() {
             return;
         }
@@ -1241,6 +1253,10 @@ impl App {
     pub(super) fn wheel(&mut self, delta: MouseScrollDelta) {
         // A scroll takes the tip away, wherever it happens (as a key does).
         self.hide_tip();
+        // Nothing scrolls under an open picture.
+        if self.picture_open() {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         // Notches (positive = scroll up / left).
         let (nx, ny, pixels) = match delta {
@@ -1592,6 +1608,13 @@ impl App {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
         };
+        // An open picture takes every key: Escape closes it, and no other reaches the window.
+        if self.picture_open() {
+            if name == Some(KeyName::Escape) {
+                self.picture_close();
+            }
+            return;
+        }
         // A note held in the pane: Escape puts it back where it was, and no other key reaches
         // anything until the button is up.
         if self.library_drag_key(name.as_ref()) {

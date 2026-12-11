@@ -118,6 +118,8 @@ pub struct Pane {
     /// before that is about the gap before it.
     gap_due: u32,
     block: Option<Option<mdview_preview::wire::BlockLines>>,
+    /// A picture clicked on the page, whole, until the editor has taken it.
+    picture: Option<mdview_preview::Picture>,
     /// Another document has taken the page: a block answer still to come is about the old text,
     /// and is dropped until the page is asked about the new one.
     block_stale: bool,
@@ -257,7 +259,7 @@ impl Pane {
         let (tx, events) = mpsc::channel::<Event>();
         let opened = Instant::now();
         let kind = start(viewer, rx, tx, wake);
-        Pane {
+        let mut pane = Pane {
             requests,
             events,
             frame: mdshared_text::bitmap::Bitmap::new(1, 1),
@@ -288,8 +290,16 @@ impl Pane {
             gap_y: None,
             gap_due: 0,
             block: None,
+            picture: None,
             block_stale: false,
-        }
+        };
+        // A picture in a list item is drawn at most 400 px wide, and a click on a picture gives
+        // it whole (D-344). A viewer too old to know the request reads past it.
+        pane.send(Request::Pictures {
+            cap: true,
+            open: true,
+        });
+        pane
     }
 
     fn send(&mut self, req: Request) {
@@ -527,6 +537,11 @@ impl Pane {
         self.task.take()
     }
 
+    /// The picture a click on the page opened, once.
+    pub fn take_picture(&mut self) -> Option<mdview_preview::Picture> {
+        self.picture.take()
+    }
+
     /// While the page leads: the source line at its top (from 0, fractional) from an update the
     /// editor has not followed yet.
     pub fn take_page_top(&mut self) -> Option<f64> {
@@ -570,6 +585,10 @@ impl Pane {
                     {
                         self.last_round_trip = Some(at.elapsed());
                         self.round_trips.push(at.elapsed());
+                    }
+                    if let Some(picture) = u.picture.take().filter(|p| p.is_whole()) {
+                        self.picture = Some(picture);
+                        changed = true;
                     }
                     if let Some(b) = u.block.take()
                         && !self.block_stale

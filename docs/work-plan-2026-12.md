@@ -197,3 +197,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 5 | Edit each's run done with its files while one added during it waits for the next press (review of #54, 1), wide and at 520 px | `task-edit-added-wait`, `task-edit-added-wait-520` (each also `-dark`) |
 | 5 | The AI changed nothing in a file changed on disk since it was sent: the run stops at it (review of #54, 3), wide and at 520 px | `task-edit-changed-since-sent`, `task-edit-changed-since-sent-520` (each also `-dark`) |
 | 5 | File them's rows say "the same as …" for files of the same bytes, wide and at 520 px | `task-files-same`, `task-files-same-520` (each also `-dark`) |
+| 3 | The preview with a 1600 x 900 screenshot under a bullet drawn 400 px wide, and the same picture opened whole by a click (D-344) | `preview-list-picture-light`, `preview-list-picture-dark`, `preview-picture-open-light`, `preview-picture-open-dark` |

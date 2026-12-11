@@ -174,6 +174,7 @@ impl App {
         }
         self.preview_copied();
         self.preview_task();
+        self.preview_picture();
         // The page's answer about the cursor came after the pointer moved: show it now.
         let (mx, my) = self.ui.mouse;
         if self.ui.drag.is_none()
@@ -424,6 +425,36 @@ impl App {
         }
     }
 
+    /// A picture clicked on the page: it opens whole over the window (D-344).
+    fn preview_picture(&mut self) {
+        let Some(picture) = self.preview.as_mut().and_then(|p| p.take_picture()) else {
+            return;
+        };
+        self.picture_serial += 1;
+        self.picture = Some(crate::picture_view::PictureView {
+            picture,
+            serial: self.picture_serial,
+        });
+        self.ui.hide_tip();
+        self.full = true;
+        self.redraw();
+    }
+
+    /// Whether a picture is open over the window.
+    pub(super) fn picture_open(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    /// Escape or a click: the picture closes, and the window is as it was.
+    pub(super) fn picture_close(&mut self) {
+        if self.picture.take().is_some() {
+            // The click that opened it is no first click of a double one any more.
+            self.ui.last_press = None;
+            self.full = true;
+            self.redraw();
+        }
+    }
+
     /// Any input but the wheel over the page: the editor leads synced scrolling again.
     pub(super) fn editor_leads(&mut self) {
         if let Some(pane) = self.preview.as_mut() {
@@ -619,6 +650,94 @@ mod tests {
         assert!(a.ui.dialog.is_none(), "OK closed the dialog");
         // With the dialog gone the page takes the pointer again.
         assert!(a.on_page(ok.cx(), ok.cy()));
+    }
+
+    /// The device pixels of the screen holding the colour (200, 30, 40): `(x0, y0, x1, y1)`,
+    /// in window pixels, of all of them.
+    fn red_box(a: &App) -> Option<(usize, usize, usize, usize)> {
+        let w = a.screen.width as usize;
+        let mut b: Option<(usize, usize, usize, usize)> = None;
+        for (i, px) in a.screen.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if px[..3] == [40, 30, 200] {
+                let (x, y) = (i % w, i / w);
+                b = Some(b.map_or((x, y, x, y), |(x0, y0, x1, y1)| {
+                    (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+                }));
+            }
+        }
+        b
+    }
+
+    /// Work plan phase 3, item 1 (D-344): a screenshot under a bullet is drawn at most 400 px
+    /// wide in the preview, a click on it opens it whole over the window, and Escape or a click
+    /// closes it, the click reaching nothing under it.
+    #[test]
+    fn a_picture_in_a_list_is_capped_and_a_click_opens_it_whole() {
+        let dir = scratch("pane-list-picture");
+        let image =
+            mdshared_text::image::Image::new(1600, 900, [200u8, 30, 40, 255].repeat(1600 * 900))
+                .unwrap();
+        std::fs::write(
+            dir.join("shot.png"),
+            mdshared_text::image::encode_png(&image),
+        )
+        .unwrap();
+        let md = dir.join("a.md");
+        std::fs::write(
+            &md,
+            "# Steps\n\n- Open the installer.\n\n  ![The first screen](shot.png)\n",
+        )
+        .unwrap();
+        let mut a = app();
+        a.size = (1600, 900);
+        open_now(&mut a, &md);
+        a.viewer_path = Some(test_viewer());
+        a.command(C::PreviewPane);
+        a.compose();
+        pump(&mut a, |a| red_box(a).is_some());
+        let (x0, y0, x1, y1) = red_box(&a).expect("the picture on the page");
+        let s = a.scale;
+        assert!(
+            (x1 - x0 + 1) as f32 <= 400.0 * s + 1.0,
+            "capped: {} px wide",
+            x1 - x0 + 1
+        );
+        let pane = a.areas.preview.unwrap();
+        assert!(pane.w > 500.0, "the item is wider than the cap: {}", pane.w);
+        let at = ((x0 + x1) as f32 / 2.0 / s, (y0 + y1) as f32 / 2.0 / s);
+        a.pointer_moved(at.0, at.1);
+        a.left_press();
+        a.left_release();
+        pump(&mut a, |a| a.picture_open());
+        let view = a.picture.as_ref().expect("the picture opened");
+        assert_eq!((view.picture.width, view.picture.height), (1600, 900));
+        a.full = true;
+        a.compose();
+        let (bx0, _, bx1, _) = red_box(&a).expect("drawn over the window");
+        assert!(bx1 - bx0 > x1 - x0, "larger than on the page");
+        // Escape closes it; no other key reaches the window while it is open.
+        a.key_pressed(
+            crate::keys::Key::Name(crate::keys::KeyName::Char('x')),
+            Some("x"),
+        );
+        assert!(a.picture_open());
+        assert!(
+            !a.docs.active_doc().unwrap().modified(),
+            "no key reached the text"
+        );
+        a.key_pressed(crate::keys::Key::Name(crate::keys::KeyName::Escape), None);
+        assert!(!a.picture_open());
+        // Opened again, a click anywhere closes it and starts nothing under it.
+        a.pointer_moved(at.0, at.1);
+        a.left_press();
+        a.left_release();
+        pump(&mut a, |a| a.picture_open());
+        assert!(a.picture_open());
+        a.pointer_moved(at.0, at.1);
+        a.left_press();
+        assert!(!a.picture_open());
+        assert!(a.ui.drag.is_none(), "the click reached nothing under it");
+        a.left_release();
     }
 
     #[test]

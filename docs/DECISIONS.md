@@ -4171,3 +4171,20 @@ first.
 **Overturned by.** The owner wanting the run to go on with its notes unlisted, as it did.
 **From.** The toolkit's `docs/features/parts-new-notes.md`, "The review of toolkit #369".
 
+## D-344 — 2026-12-12 — Pictures in the preview's lists are capped, and a click opens one whole
+
+**Decision.** The work plan's phase 3, item 1, the owner's. The preview turns on the toolkit's
+list-picture cap (#366): a picture inside a list item is drawn at the smaller of its item's text
+width and 400 logical px. A click on any picture of the page (not only a capped one) opens it
+whole over the window: the toolkit's scrim, the picture at its own size or shrunk to fit, Escape
+or any press to close. No zoom, no pan, no caption: the smallest honest view, since mdedit had
+none. The preview's server owns the renderer, so the opt-in could not be reached from the window:
+the toolkit's `mdshared-md-preview` gains `Request::Pictures` and `Update::picture` on the
+branch `feat/preview-pictures` (additive; nothing changes for a caller that does not send the
+request, and the pipe's bytes are unchanged without one), and mdedit pins that branch's head
+until it is merged, when the pin moves to the merge.
+**Why.** A screenshot pasted under a bullet filled its item in the preview (674 px at the
+default width); the owner asked for it capped and whole on a click.
+**Overturned by.** The owner wanting a zoomable view, or the cap as a setting.
+**From.** The work plan, phase 3, item 1; the toolkit's `docs/features/list-pictures.md`.
+

@@ -4567,6 +4567,22 @@ fallback. The shared renderer refuses network image paths before probing the fil
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
 
+**Pictures in lists** (D-344; work plan phase 3, item 1; the toolkit's #366 and
+`feat/preview-pictures`). When the pane opens it sends `Request::Pictures { cap: true, open:
+true }`: a picture inside a list item is drawn at the smaller of its item's text width and 400
+logical px, and a press and release that did not move, on any picture of the page, comes back as
+`Update::picture`, the picture whole (straight RGBA, full size); the pointer over a picture is
+the hand. A drag from a picture selects as before; a double click opens nothing. An mdview too
+old to know the request (the comparison build) reads past it. The window shows the picture in
+`picture_view.rs`, the smallest honest view: the toolkit's scrim over the whole window
+(`overlay::draw_scrim`) and the picture at its own size, one of its pixels on one of the
+screen's, shrunk to fit 24 px inside the window when larger, never enlarged
+(`Painter::image`). It is drawn last, over everything, and the window lies under it whole
+(a full frame when it opens and closes). Escape, or any press, closes it; no other key, press or
+wheel reaches the window while it is open. Nothing new runs at launch: the request goes with the
+pane's first, and a picture is decoded only by the click that asks for it. Shots
+`preview-list-picture-*` and `preview-picture-open-*` (`--preview-click X,Y`).
+
 ## 100. File its parts: review, write, report and undo
 
 `app/parts_review.rs` opens a boxed card over the task window, or on its own in
