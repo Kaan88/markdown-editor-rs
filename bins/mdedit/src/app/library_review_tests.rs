@@ -151,14 +151,13 @@ fn a_press_not_yet_moved_is_let_go_of_by_escape_a_pane_switch_the_palette_a_resi
             "escape" => press(&mut a, KeyName::Escape),
             "files" => a.command(C::ToggleFiles),
             "palette" => {
-                // Opened by its keys while the button is down; the button comes up over it.
+                // Opened and shut again by its keys while the button is down, a pass of the
+                // loop between; not by Escape, which lets go of the press on its own.
                 a.command(C::CommandPalette);
+                assert!(a.palette_open(), "the palette opened by its keys");
                 a.library_tick(std::time::Instant::now());
-                a.left_release();
-                if a.palette_open() {
-                    press(&mut a, KeyName::Escape);
-                }
-                assert!(!a.palette_open(), "the palette closed");
+                a.command(C::CommandPalette);
+                assert!(!a.palette_open(), "the palette shut by its keys");
             }
             "resize" => {
                 a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1100, 760)));
