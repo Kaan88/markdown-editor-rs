@@ -184,3 +184,8 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 1 | "AI runs…" marks the runs undo will refuse (another account's signature, unsigned and outside the library, unsigned inside it) | `runs-standing`, `runs-standing-dark` |
 | 2 | The examples a task shows with no saved prompt: five, one under the pointer, one clicked into the box, and the 520 px window with three | `task-examples`, `task-examples-hover`, `task-examples-filled`, `task-examples-520` (each also `-dark`) |
 | 2 | The report of Write them up with "File its parts from this note…" beside Undo this run, wide and at 760 px | `task-notes-report`, `task-notes-report-760` (each also `-dark`) |
+| 3 | The library's sort menu open (the button left of the Notes head's +, Manual ticked) | `library-sort-menu` (also `-dark`) |
+| 3 | The pane in each sort, each note's age at its right where its folder was (D-321) | `library-sort-name`, `library-sort-changed`, `library-sort-opened`, `library-sort-created`, `library-sort-manual` (each also `-dark`) |
+| 3 | The manual sort: a note held between two rows (the accent line), a group held above another | `library-manual-drag`, `library-group-drag` (each also `-dark`) |
+| 3 | The "Notes library" list searched: each note's group in its hint | `library-search` (also `-dark`) |
+
