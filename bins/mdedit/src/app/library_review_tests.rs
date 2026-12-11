@@ -407,6 +407,36 @@ fn a_move_that_would_take_a_group_file_past_what_the_reader_reads_is_refused() {
     );
 }
 
+// ---- F7: the pane's foot rows take no drop ----------------------------------------------------
+
+#[test]
+fn a_note_held_over_the_panes_foot_row_marks_nothing() {
+    use super::library_order_tests::hold_at;
+    let (mut a, l) = Two::new("rv-f7");
+    // More group files than the reader takes: the foot row counts those left out, over the
+    // rows' bottom.
+    for n in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(l.lib.join(format!("g{n:04}.md")), format!("# G{n:04}\n")).unwrap();
+    }
+    a.library_changed();
+    super::library_order_tests::settle(&mut a);
+    assert!(a.docs.library.omitted > 0);
+    a.compose();
+    let list = a.ui.library.painted.expect("painted");
+    let pane = crate::library_pane::list(a.areas.files.unwrap());
+    assert!(list.bottom() < pane.bottom(), "a foot row under the list");
+    let (x, y) = (list.cx(), (list.bottom() + pane.bottom()) / 2.0);
+    hold_at(&mut a, "Banana", x, y);
+    assert_eq!(
+        (a.ui.library.drop, a.ui.library.gap),
+        (None, None),
+        "nothing marked under the foot row"
+    );
+    let before = super::library_write_tests::read(&l.personal);
+    a.left_release();
+    assert_eq!(super::library_write_tests::read(&l.personal), before);
+}
+
 // ---- F20: a library.ini that is not UTF-8 text, read on the event loop ------------------------
 
 #[test]

@@ -286,6 +286,10 @@ pub struct LibraryPane {
     /// The note rows whose title another note of the same group has: they show their folder,
     /// which tells them apart, in place of their age (D-327).
     twins: HashSet<usize>,
+    /// The list as the last frame painted it: below the head and above the foot rows ("Plan
+    /// ready", the count of groups left out). A drag aims only inside it, so a foot row drawn over
+    /// a row under it takes no drop (review of #53, F7).
+    pub painted: Option<Rect>,
 }
 
 /// Where a drop lands in the manual sort: into a heading, or between two rows.
@@ -977,6 +981,7 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         Rect::new(r.x, bottom, r.w, ROW_H)
     });
     area.h = (bottom - area.y).max(0.0);
+    ui.library.painted = Some(area);
     let active = docs.active_doc().and_then(|d| d.path.clone());
     let focused = ui.find_focused && ui.field == BarField::Library;
     let caret_on = ui.caret_on;

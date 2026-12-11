@@ -212,10 +212,9 @@ impl App {
         let (Some(from), Some(to)) = (at(held), at(above)) else {
             return;
         };
-        let (Some(row), Some(area)) = (
-            self.hit_rect(Hit::LibraryRow(to)),
-            self.areas.files.map(crate::library_pane::list),
-        ) else {
+        let (Some(row), Some(area)) =
+            (self.hit_rect(Hit::LibraryRow(to)), self.library_list_area())
+        else {
             return;
         };
         self.ui.library.hold(from);

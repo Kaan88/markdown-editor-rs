@@ -53,6 +53,19 @@ impl App {
         });
     }
 
+    /// The notes pane's list as the last frame painted it, its foot rows left out (F7); the
+    /// pane's whole list before any frame painted it.
+    pub(super) fn library_list_area(&self) -> Option<Rect> {
+        let area = self.areas.files.map(library_pane::list)?;
+        Some(
+            self.ui
+                .library
+                .painted
+                .filter(|p| p.x == area.x && p.y == area.y && p.w == area.w)
+                .unwrap_or(area),
+        )
+    }
+
     /// The pointer moved while a note is held: the heading it would go into is marked, and a
     /// pointer at the pane's edge starts the scroll.
     pub(super) fn library_drag(&mut self, x: f32, y: f32) {
@@ -65,7 +78,7 @@ impl App {
     /// Marks where the held note or group would go if let go at `(x, y)`.
     fn library_drag_aim(&mut self, x: f32, y: f32) {
         let manual = self.library_manual();
-        match self.areas.files.map(library_pane::list) {
+        match self.library_list_area() {
             Some(area) => self.ui.library.aim(x, y, area, manual),
             None => (self.ui.library.drop, self.ui.library.gap) = (None, None),
         }
@@ -75,7 +88,7 @@ impl App {
     /// note can go to a heading that was out of sight when the drag began. Only over the pane:
     /// a pointer carried over the editor at that height scrolls nothing.
     fn library_drag_arm(&mut self, x: f32, y: f32) {
-        let Some(area) = self.areas.files.map(library_pane::list) else {
+        let Some(area) = self.library_list_area() else {
             return;
         };
         let over = x >= area.x && x < area.right();
@@ -85,7 +98,7 @@ impl App {
 
     /// One step of that scroll, and the pointer's place looked at again.
     pub(super) fn library_drag_scroll(&mut self) {
-        let Some(area) = self.areas.files.map(library_pane::list) else {
+        let Some(area) = self.library_list_area() else {
             return;
         };
         let (x, y) = self.ui.mouse;
