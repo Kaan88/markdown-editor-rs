@@ -79,7 +79,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - **`docs/ai-web-plan.md`**: the AI searching the web; its five decisions.
 - **Audit 4's questions**: C4 (D-183), A F8 (D-162), W11 needs `jiff` (rule 7), D-180's causes.
 - From `docs/ai-tasks-next-plan.md` (the owner, 2026-12-01, "ok to most"): File its parts makes
-  new notes (built, D-321, but for its one real run on a copy of the owner's wiki), example
+  new notes (built, D-324, but for its one real run on a copy of the owner's wiki), example
   prompts, "Put in…", a report's link
   to the next task, "keep it in the source too", Edit each asking ahead, File them naming and
   marking copies. Phase 2 of the work plan takes the small ones.
@@ -122,9 +122,9 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `2fe67cb` (D-320), `ce0a195` (D-314) before it; 1.7.1
+- Shared crates and embedded preview: `2fe67cb` (D-323), `ce0a195` (D-314) before it; 1.7.1
   shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
-  colours (D-315) and File its parts' new notes (D-321) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,
+  colours (D-315) and File its parts' new notes (D-324) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,
   `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer
   `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
 - Branches: `main`; old merged branches kept on origin (`f/renderer`, `f/task-names`,

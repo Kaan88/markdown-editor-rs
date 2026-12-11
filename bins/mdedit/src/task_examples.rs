@@ -1,7 +1,8 @@
 //! The examples a task shows in its SAVED PROMPTS area while it has no saved prompt of its own
 //! (`docs/ai-tasks-next-plan.md` 4.6, 1). They are the owner's to change: this is the one place
-//! their words are. They are never written to `ai-prompts.md` or anywhere else; a click puts
-//! one in the instruction box, as a click on a saved prompt does, and runs nothing.
+//! their words are. A click puts one in the instruction box, as a click on a saved prompt does,
+//! runs nothing and saves nothing: not to `ai-prompts.md`, not to the history. Run, its text goes
+//! into the history as any instruction does.
 
 use super::TaskKind;
 

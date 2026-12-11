@@ -127,6 +127,28 @@ fn the_view_menu_has_no_preview_switches_and_the_tab_menu_says_what_a_click_does
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// "The Preview button opens" is a heading over the modes (`Item::heading`): drawn as one,
+/// never lit or chosen, and the arrows go from the row above it to the first mode.
+#[test]
+fn the_preview_menus_choice_is_under_a_heading() {
+    let (mut a, dir) = md_doc("heading", "# T\n");
+    a.docs.pane = true;
+    a.docs.viewer = true;
+    let mut m = crate::overlays::preview_menu(&a.docs, 0.0, 0.0, false);
+    let i = m
+        .items
+        .iter()
+        .position(|it| it.label == "The Preview button opens")
+        .expect("the heading");
+    assert!(m.is_heading(i), "a heading row");
+    assert!(!m.items[i].enabled);
+    assert!(matches!(m.items[i + 1].id, Act::PreviewDefault(_)));
+    m.hover = Some(i - 1);
+    m.step(true);
+    assert_eq!(m.hover, Some(i + 1), "Down passes the heading by");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ---- #8: New file on the empty screen ----------------------------------------------------------
 
 #[test]

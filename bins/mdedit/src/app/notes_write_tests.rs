@@ -732,10 +732,184 @@ fn the_report_offers_file_its_parts_from_the_first_note_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The other reports offer no such link: only Write them up names its next step.
+/// The other reports offer no such link: only Write them up names its next step. A run of Cut
+/// into notes writes notes and links too, and its report, drawn, has Undo this run and no link
+/// (review of #47, 8: this checked a constructor only).
 #[test]
 fn only_write_them_up_s_report_has_a_next_task() {
     let report = runs::Report::default();
     let outcome = crate::replace_ui::Outcome::run(&report, Path::new("."));
     assert!(outcome.next.is_none());
+    let dir = scratch("nw-next-cut");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    let source = dir.join("Trip.md");
+    std::fs::write(
+        &source,
+        "# Tokyo\n\nintro\n\n## Asakusa\n\nthe river\n\n## Nara\n\nthe deer\n",
+    )
+    .expect("the source");
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active(), "the plan opens");
+    a.compose();
+    a.key_pressed(crate::keys::Key::Name(crate::keys::KeyName::Enter), None);
+    assert!(
+        dir.join("library")
+            .join("Trip")
+            .join("Tokyo")
+            .join("nara.md")
+            .is_file(),
+        "the notes were written"
+    );
+    let outcome =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .expect("the report is there");
+    assert!(outcome.run.is_some() && outcome.next.is_none());
+    a.compose();
+    assert!(a.hit_rect(crate::ui::Hit::ResultsUndoRun).is_some());
+    assert!(a.hit_rect(crate::ui::Hit::ResultsNext).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The link of the report, clicked: the button found on the panel and pressed with the mouse.
+fn click_next(a: &mut App) {
+    a.compose();
+    let r = a
+        .hit_rect(crate::ui::Hit::ResultsNext)
+        .expect("the button is drawn on the report");
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.left_release();
+}
+
+/// Review of #47, 1: with a window parked by "Show what is sent", the report's link brings that
+/// window back as it was, its task and files with it, as the Notes pane's route does; the note is
+/// not put into it.
+#[test]
+fn the_report_link_brings_a_parked_window_back_as_it_was() {
+    let (mut a, dir, shots) = planned("nw-next-parked");
+    a.notes_write();
+    // Another window, on File them over a picture, parked as "Show what is sent" parks it.
+    a.task_open(TaskKind::File, vec![shots[0].clone()]);
+    a.task_parked = a.task.take();
+    click_next(&mut a);
+    let s = a.task.as_ref().expect("the window is back");
+    assert_eq!(s.task, TaskKind::File, "its task as it was");
+    let files: Vec<PathBuf> = s.files.iter().map(|f| f.path.clone()).collect();
+    assert_eq!(files, vec![shots[0].clone()], "its files as they were");
+    assert!(s.parts.origin.is_none(), "no source is waiting for it");
+    assert!(toast(&a).contains("back as it was"), "{}", toast(&a));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #47, 4: a run that wrote its notes but stopped before their links offers no note:
+/// none of them is in the library.
+#[test]
+fn a_run_whose_links_were_not_written_offers_no_note() {
+    let (mut a, dir, _shots) = planned("nw-next-unlinked");
+    super::notes_write::DIES_AT.with(|d| d.set(Some("before the links")));
+    a.notes_write();
+    super::notes_write::DIES_AT.with(|d| d.set(None));
+    assert!(
+        home(&dir).join("shot-0.md").is_file(),
+        "the notes were written"
+    );
+    let outcome =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .expect("the report is there");
+    assert!(outcome.next.is_none(), "{:?}", outcome.next);
+    a.compose();
+    assert!(a.hit_rect(crate::ui::Hit::ResultsNext).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #47, 4: a note that failed its read-back is passed over for the next one that read
+/// back; a run whose links failed offers none.
+#[test]
+fn the_note_offered_is_the_first_read_back_and_linked() {
+    let (one, two) = (PathBuf::from("lib/g/one.md"), PathBuf::from("lib/g/two.md"));
+    let mut report = runs::Report {
+        notes_written: vec![one.clone(), two.clone()],
+        check_failures: vec![runs::Failure {
+            path: one,
+            why: "it does not read back".into(),
+        }],
+        linked: vec![PathBuf::from("lib/g.md")],
+        ..Default::default()
+    };
+    assert_eq!(super::notes_write::next_note(&report), Some(two));
+    report.linked.clear();
+    report.link_failures.push(runs::Failure {
+        path: PathBuf::from("lib/g.md"),
+        why: "read-only".into(),
+    });
+    assert_eq!(super::notes_write::next_note(&report), None);
+}
+
+/// Review of #47, 5: the report's note is checked when the link is clicked. Taken out of its
+/// group, a folder in its place, or gone, the window does not open and the toast says why.
+#[test]
+fn the_report_link_refuses_a_note_that_is_gone_or_no_longer_listed() {
+    let (mut a, dir, _shots) = planned("nw-next-gone");
+    a.notes_write();
+    let first = home(&dir).join("shot-0.md");
+    // Its line taken out of the group's file: the library no longer lists it.
+    let group = std::fs::read_to_string(group_file(&dir)).expect("group");
+    let without: String = group
+        .lines()
+        .filter(|l| !l.contains("shot-0.md"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without, group);
+    std::fs::write(group_file(&dir), &without).expect("unlisted");
+    click_next(&mut a);
+    assert!(a.task.is_none(), "no window");
+    assert!(
+        toast(&a).contains("not a note of the library"),
+        "{}",
+        toast(&a)
+    );
+    std::fs::write(group_file(&dir), &group).expect("listed again");
+    // A folder where the note was.
+    std::fs::remove_file(&first).expect("removed");
+    std::fs::create_dir(&first).expect("a folder");
+    click_next(&mut a);
+    assert!(a.task.is_none(), "no window");
+    assert!(toast(&a).contains("is a folder now"), "{}", toast(&a));
+    // Nothing there at all.
+    std::fs::remove_dir(&first).expect("gone");
+    click_next(&mut a);
+    assert!(a.task.is_none(), "no window");
+    assert!(toast(&a).contains("is not there any more"), "{}", toast(&a));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #47, 5: a group may keep its notes outside the library's folder. Such a note, that
+/// the library lists, is a source as any other.
+#[test]
+fn the_report_link_takes_a_listed_note_outside_the_library_folder() {
+    let (mut a, dir, _shots) = planned("nw-next-outside");
+    a.notes_write();
+    let outside = dir.join("elsewhere").join("kitchen.md");
+    std::fs::create_dir_all(outside.parent().expect("folder")).expect("elsewhere");
+    std::fs::write(&outside, "# Kitchen\n\n- a kettle\n").expect("note");
+    let mut group = std::fs::read_to_string(group_file(&dir)).expect("group");
+    group.push_str(&format!("- [Kitchen](<{}>)\n", outside.display()));
+    std::fs::write(group_file(&dir), group).expect("linked");
+    if let Some(o) = a.ui.results.replace.outcome.as_mut() {
+        o.next = Some(outside.clone());
+    }
+    click_next(&mut a);
+    let s = a.task.as_ref().expect("the window opens");
+    assert_eq!(s.task, TaskKind::Parts);
+    let i = s.parts.source().expect("the note is the source");
+    assert!(mdshared_app::paths::same_path(&s.files[i].path, &outside));
+    let _ = std::fs::remove_dir_all(&dir);
 }

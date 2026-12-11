@@ -195,6 +195,19 @@ shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/samp
 shot menu-tab --dark --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text --light --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
+# Frosted menus (D-320): the text menu over the code at scale 1.5, in both themes (every menu
+# shot above and below is frosted too).
+shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
+# The bar's menus hang from their buttons, drawn as their tab (D-321): the main menu in a window
+# tall enough for it to hang under "⋯" (at 800 px it is pushed up over the bar and drawn apart,
+# as menu-main shows), at scale 1, 1.25 and 1.5, where the menu's edge must stay on the button's,
+# in both themes; menu-recent, preview-menu and bar-ai-menu show the others.
+shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-convert --light --select 9:1-10:20 --menu text-convert "$fx/sample.rs"
@@ -540,6 +553,10 @@ for t in "" "-dark"; do
     # and at 760 px, where the button gives way to keep the title its room.
     shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
     shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
+    # Its link clicked after the note was taken out of the library: the toast says why and no
+    # window opens (review of #47, 5).
+    shot "task-notes-report-gone$t" $th --size 1280x800 --task-demo notes-report \
+        --toast "!“the-kitchen.md” is not a note of the library any more."
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
@@ -886,6 +903,11 @@ for t in "" "-dark"; do
     [ -n "$t" ] && th=--dark
     shot "library-drag$t" $th --library-demo drag
     shot "library-ai-menu$t" $th --library-demo ai-menu
+    # A group's menu, its "Delete this library file…" a danger row (the section's "Remove this
+    # section…" is in library-ai-menu).
+    shot "library-group-menu$t" $th --library-demo group-menu
+    # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
+    shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
 done
 
 ls "$out" | wc -l

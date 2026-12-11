@@ -25,10 +25,22 @@ pub fn key_of(key: &WKey) -> Option<Key> {
     if let WKey::Named(NamedKey::Insert) = key {
         return Some(Key::Insert);
     }
-    if let WKey::Named(NamedKey::ContextMenu) = key {
+    if mdshared_ui::keys::is_menu_key(key) {
         return Some(Key::Menu);
     }
     mdshared_ui::keys::key_name(key).map(Key::Name)
+}
+
+/// Whether `key` with `mods` opens the focused thing's context menu: the Menu key, or
+/// Shift+F10 with no Ctrl and no Alt. The toolkit's rule (`keys::opens_context_menu`), asked
+/// of the winit key each of ours stands for.
+pub fn opens_menu(key: &Key, mods: Mods) -> bool {
+    let named = match key {
+        Key::Menu => NamedKey::ContextMenu,
+        Key::Name(KeyName::F(10)) => NamedKey::F10,
+        _ => return false,
+    };
+    mdshared_ui::keys::opens_context_menu(&WKey::Named(named), mods)
 }
 
 /// Parses "Ctrl+Shift+F", "F5", "Ctrl+Insert".
