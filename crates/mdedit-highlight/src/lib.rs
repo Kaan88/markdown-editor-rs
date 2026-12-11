@@ -667,8 +667,14 @@ fn over_limit(h: &LineHighlighter, rope: &Rope, range: &Range<usize>) -> Vec<boo
     }
     let max = h.language().limits().max_line_chars;
     (start..end)
-        .map(|i| rope.line(i).len_bytes() > max && line_chars(rope, i) > max)
+        .map(|i| line_over(rope, i, max))
         .collect()
+}
+
+/// Whether line `index` of `rope` is over `max` characters, its line break left out. The one
+/// test of "a long line", for the highlighter's answers and for the minimap.
+pub fn line_over(rope: &Rope, index: usize, max: usize) -> bool {
+    rope.line(index).len_bytes() > max && line_chars(rope, index) > max
 }
 
 /// [`LineHighlighter::spans`] for `range`, with every line over the language's limit left
