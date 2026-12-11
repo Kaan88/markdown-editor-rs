@@ -518,6 +518,8 @@ fn a_file_changed_since_the_answer_is_not_written_and_says_so() {
     assert!(runs::list(&dir.join("library")).is_empty());
 }
 
+/// The second file is asked for ahead while the first is reviewed (D-326, in place of D-142's
+/// one request at a time), and written only after its own review.
 #[test]
 fn the_second_file_waits_for_the_first_files_review() {
     let dir = scratch("task-two");
@@ -536,7 +538,10 @@ fn the_second_file_waits_for_the_first_files_review() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    assert_eq!(a.task_sent.requests, 1, "one request at a time");
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "the first file, and the second asked ahead"
+    );
     assert_eq!(
         std::fs::read_to_string(&two).expect("bread"),
         "# Bread\n\nBake it.\n",

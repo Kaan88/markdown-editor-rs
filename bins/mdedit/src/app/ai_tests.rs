@@ -1,7 +1,9 @@
 //! Headless tests of AI rewriting with a stand-in engine: a shell script that speaks the
 //! engine's protocol and answers every rewrite with "# Done", or with a refused key when the
-//! prompt says FAILPLEASE. A split (`split_ai_tests`) is answered with a plan when its prompt
-//! says SPLITOK, with words that are not one when it says SPLITJUNK, and never for SPLITSLOW.
+//! prompt says FAILPLEASE; for Edit each's one ahead (D-326), a second late ("# Slow") when it
+//! says AHEADSLOW, never for AHEADHANG, and with a rate limit for AHEADRATE. A split
+//! (`split_ai_tests`) is answered with a plan when its prompt says SPLITOK, with words that are
+//! not one when it says SPLITJUNK, and never for SPLITSLOW.
 
 use super::files_tests::{app, open_now, scratch};
 use super::*;
@@ -72,6 +74,12 @@ while IFS= read -r line; do
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"Pasta\",\"sections\":[\"Food\",\"Dinner\"]},{\"id\":1,\"with\":0}]}"}';;
     *'"op":"run"'*TASKBAD*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"I would rather not."}';;
+    *'"op":"run"'*AHEADHANG*)
+      ;;
+    *'"op":"run"'*AHEADSLOW*)
+      ( sleep 1; printf '%s\n' "{\"ev\":\"done\",\"id\":$id,\"text\":\"# Slow\\n\"}" ) &;;
+    *'"op":"run"'*AHEADRATE*)
+      printf '%s%s%s\n' '{"ev":"error","id":' "$id" ',"kind":"rate","message":"Too many requests.","retry_after":30}';;
     *'"op":"run"'*FAILPLEASE*)
       echo "{\"ev\":\"error\",\"id\":$id,\"kind\":\"auth\",\"message\":\"Claude API refused the key (401).\"}";;
     *'"op":"run"'*)
