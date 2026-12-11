@@ -912,5 +912,17 @@ for t in "" "-dark"; do
     # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
     shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
 done
+# The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
+# the temporary folder: the sort menu open; the pane in each sort, each note's age at its right
+# (D-307); a note and a group held between two rows in the manual sort; and the notes list
+# searched for "t", each hint naming its group.
+for t in "" "-dark"; do
+    th=--light
+    [ -n "$t" ] && th=--dark
+    for kind in sort-menu sort-name sort-changed sort-opened sort-created sort-manual \
+        manual-drag group-drag search; do
+        shot "library-$kind$t" $th --library-demo "$kind"
+    done
+done
 
 ls "$out" | wc -l

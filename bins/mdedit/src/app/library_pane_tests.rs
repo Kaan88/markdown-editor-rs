@@ -615,7 +615,7 @@ fn a_read_that_finishes_after_the_folder_moved_is_dropped_not_shown() {
     a.command(C::ToggleLibraryPane);
     let before = shown(&a);
     // What a thread read; the file is saved again before its result can be taken.
-    let read = mdshared_app::library::read(&dir.join("library"));
+    let read = crate::library_pane::read_library(&dir.join("library"));
     std::thread::sleep(std::time::Duration::from_millis(30));
     let file = dir.join("library").join("personal.md");
     let text = std::fs::read_to_string(&file).unwrap();
