@@ -184,3 +184,60 @@ fn the_sweep_removes_only_stale_picture_folders() {
     assert!(other.is_dir(), "another folder stays");
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+/// A stand-in for a CLI that leaves a mark beside itself when it is started, and its path.
+fn marking_program(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("mdedit-ai-cli-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mark = dir.join("started");
+    #[cfg(windows)]
+    let program = {
+        let p = dir.join("claude.cmd");
+        std::fs::write(&p, format!("@echo started> \"{}\"\r\n", mark.display())).unwrap();
+        p
+    };
+    #[cfg(unix)]
+    let program = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("claude");
+        std::fs::write(&p, format!("#!/bin/sh\necho started > '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    (program, mark)
+}
+
+/// Review of #54, 12: a run cancelled before its program is started never starts it, so
+/// nothing is sent; it is answered as cancelled.
+#[test]
+fn a_run_cancelled_before_its_program_starts_never_starts_it() {
+    let (program, mark) = marking_program("cancelled-first");
+    let job = Job::default();
+    job.cancel();
+    let r = run_claude(
+        &program.to_string_lossy(),
+        "",
+        "",
+        "Rules.",
+        "trip notes",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert_eq!(r.err().map(|f| f.kind), Some("cancelled"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!mark.exists(), "the program was started");
+    // Not cancelled, the same program is started: the mark is the test's own.
+    let _ = run_claude(
+        &program.to_string_lossy(),
+        "",
+        "",
+        "Rules.",
+        "trip notes",
+        &[],
+        &Job::default(),
+        &|_| {},
+    );
+    assert!(mark.exists(), "the stand-in leaves its mark");
+}

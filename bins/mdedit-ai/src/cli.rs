@@ -195,6 +195,10 @@ fn run(
     line: &mut dyn FnMut(&Value) -> usize,
 ) -> Result<(std::process::ExitStatus, String), Fail> {
     let program = find(cli, program)?;
+    // A run cancelled before its program starts never starts it (review of #54, 12).
+    if job.is_cancelled() {
+        return Err(Fail::new("cancelled", "Cancelled."));
+    }
     let mut child = command(&program)
         .args(args)
         .stdin(Stdio::piped())
@@ -202,13 +206,23 @@ fn run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| start_fail(cli, &program, e))?;
-    job.sending();
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    if let Ok(mut c) = job.child.lock() {
+    // Registered, then the cancel looked at again under the same lock: a cancel that came
+    // while the program was starting found no program to kill, so it is killed here before
+    // it is given the text. `Job::cancel` sets the flag before it takes the lock, so one of the
+    // two always sees the other.
+    {
+        let mut c = job.child.lock().unwrap_or_else(|e| e.into_inner());
+        if job.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Fail::new("cancelled", "Cancelled."));
+        }
         *c = Some(child);
     }
+    job.sending();
     // The text goes in on its own thread, so a large text cannot block against a full stdout.
     let text = stdin_text.to_string();
     let writer = std::thread::spawn(move || {
