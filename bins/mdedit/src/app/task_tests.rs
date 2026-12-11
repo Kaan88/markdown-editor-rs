@@ -3,6 +3,7 @@
 
 use super::ai_tests::{engine, wait};
 use super::files_tests::{app, open_now, scratch};
+use super::task::stopped_ahead;
 use super::*;
 use crate::ai::Panel;
 use crate::keys::KeyName;
@@ -111,6 +112,20 @@ fn the_edit_each_demos_mark_and_name_only_text_files() {
         let f = s.files.iter().find(|f| f.name == named).expect("named");
         assert!(!f.done, "{name}");
     }
+}
+
+#[test]
+fn the_stopped_ahead_demo_names_the_file_after_the_one_in_front() {
+    // The file asked for ahead is the one after the file in front: in the shots' folder, the
+    // second that holds text, never the first.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    let mut a = app();
+    assert!(a.task_demo_files("edit-stopped-ahead", &dir));
+    let s = a.task.as_ref().expect("demo window");
+    assert_eq!(
+        s.notice.as_deref(),
+        Some(stopped_ahead("notes.md").as_str())
+    );
 }
 
 #[test]
