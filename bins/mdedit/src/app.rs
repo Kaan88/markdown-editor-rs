@@ -511,6 +511,10 @@ struct App {
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
     library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
+    /// The notes' times read on a thread after a read on the event loop, which takes none
+    /// (`library_times_start`): the folder they are of, and the times.
+    library_times_job:
+        Option<mdshared_app::job::Job<Option<(PathBuf, mdshared_app::library::times::Times)>>>,
     /// `--type-steps`: keystrokes left and typed, each one's time from keystroke to pixels (ms),
     /// and the part of it spent in the edit itself.
     type_steps: Option<u32>,
@@ -705,6 +709,7 @@ impl App {
             import_job: None,
             import_dir: None,
             library_job: None,
+            library_times_job: None,
             settled: false,
             load_traced: false,
             colours_traced: false,

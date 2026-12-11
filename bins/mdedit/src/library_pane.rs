@@ -28,14 +28,15 @@ use std::time::{Duration, Instant, SystemTime};
 pub const RECHECK: Duration = Duration::from_millis(800);
 
 /// One read of the library folder: the library, its sort and groups' order (`library.ini`, with
-/// the stamp it was read at) and its notes' times. Made on the reading thread, so the times' one
-/// look per note is never paid on the event loop by a re-read.
+/// the stamp it was read at) and its notes' times. A read on the reading thread has the times;
+/// one on the event loop ([`read_library_now`]) has none, so their one look per note is never
+/// paid there, and the times are read on a thread after it.
 #[derive(Clone, Debug)]
 pub struct LibraryRead {
     pub library: Library,
     pub order: Order,
     pub order_stamp: FileStamp,
-    pub times: Times,
+    pub times: Option<Times>,
 }
 
 impl LibraryRead {
@@ -50,17 +51,25 @@ pub fn order_stamp(dir: &Path) -> FileStamp {
     mdshared_app::files::stamp(&dir.join(mdshared_app::library::order::FILE))
 }
 
-/// Reads the library in `dir` whole: its files, `library.ini`, and the times of its notes.
+/// Reads the library in `dir` whole: its files, `library.ini`, and the times of its notes. For a
+/// thread: the times are a look at every note's file.
 pub fn read_library(dir: &Path) -> LibraryRead {
+    let mut read = read_library_now(dir);
+    read.times = Some(Times::read(&read.library));
+    read
+}
+
+/// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
+/// event loop makes (the first list, after a write), as fast as the library's read alone.
+pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
     let order = Order::read(dir);
     let library = mdshared_app::library::read(dir);
-    let times = Times::read(&library);
     LibraryRead {
         library,
         order,
         order_stamp,
-        times,
+        times: None,
     }
 }
 

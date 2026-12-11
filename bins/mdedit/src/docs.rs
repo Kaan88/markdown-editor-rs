@@ -1670,12 +1670,31 @@ impl Docs {
         );
     }
 
-    /// Holds a whole read of the library: its notes, its sort and its notes' times.
+    /// Holds a read of the library: its notes, its sort and, when the read took them, its
+    /// notes' times. A read without them keeps the times held, which the times read after it on
+    /// a thread replace ([`Docs::hold_library_times`]).
     pub fn hold_library_read(&mut self, read: crate::library_pane::LibraryRead) {
         self.library_order = read.order;
         self.library_order_stamp = read.order_stamp;
-        self.library_times = read.times;
+        if let Some(times) = read.times {
+            self.library_times = times;
+        }
         self.hold_library(read.library);
+    }
+
+    /// The times of the library in `dir`, read on a thread: held, and the library put in order
+    /// again, when it is still that folder's. False when they came too late for it.
+    pub fn hold_library_times(
+        &mut self,
+        dir: &Path,
+        times: mdshared_app::library::times::Times,
+    ) -> bool {
+        if self.library.dir != dir {
+            return false;
+        }
+        self.library_times = times;
+        self.rearrange_library();
+        true
     }
 
     /// The library held, put in order again after its sort or its times changed.

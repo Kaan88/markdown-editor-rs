@@ -99,8 +99,67 @@ impl App {
         if self.docs.library_stamp.dir == dir && !self.docs.library_stamp.changed() {
             return;
         }
+        // The library and its sort only: the times are a look at every note's file, read on a
+        // thread after this (the first list is on the launch path when the pane comes back).
         self.docs
-            .hold_library_read(crate::library_pane::read_library(&dir));
+            .hold_library_read(crate::library_pane::read_library_now(&dir));
+        self.library_times_start();
+    }
+
+    /// Reads the notes' times of the library held on a thread of their own, after a read that
+    /// took none; a read of them still running is let go first. Without a thread, they are read
+    /// here.
+    pub(super) fn library_times_start(&mut self) {
+        if let Some(job) = self.library_times_job.take() {
+            job.cancel();
+        }
+        let library = self.docs.library.clone();
+        if library.groups.is_empty() {
+            return;
+        }
+        let wake = self.docs.waker();
+        let started = mdshared_app::job::Job::start(
+            move || wake(Wake::Library),
+            move |cancel, _progress| {
+                if cancel.cancelled() {
+                    return None;
+                }
+                let times = library::times::Times::read(&library);
+                (!cancel.cancelled()).then_some((library.dir, times))
+            },
+        );
+        match started {
+            Ok(job) => self.library_times_job = Some(job),
+            Err(_) => {
+                let times = library::times::Times::read(&self.docs.library);
+                let dir = self.docs.library.dir.clone();
+                self.library_times_accept(&dir, times);
+            }
+        }
+    }
+
+    /// Takes the notes' times read on their thread, once they are there.
+    fn library_times_take(&mut self) {
+        let Some(job) = self.library_times_job.as_ref() else {
+            return;
+        };
+        let read = job.take();
+        if read.is_none() && job.running() {
+            return;
+        }
+        self.library_times_job = None;
+        if let Some(Some((dir, times))) = read {
+            self.library_times_accept(&dir, times);
+        }
+    }
+
+    /// The times arrived: the ages beside the notes are drawn from them, and under a sort by
+    /// time the rows follow. Not while a note is held: the rows must not move under it.
+    fn library_times_accept(&mut self, dir: &Path, times: library::times::Times) {
+        if self.docs.hold_library_times(dir, times) && self.ui.library.on {
+            self.docs.library_rearranged = true;
+            self.redraw();
+        }
     }
 
     /// Reads the library on its own thread; the rows on screen stay as they are until a result
@@ -148,6 +207,7 @@ impl App {
     /// Takes a read that has finished, on every pass of the loop: the wake that says it is done
     /// can arrive after the pane was hidden or pointed at another folder.
     pub(super) fn library_read_take(&mut self) {
+        self.library_times_take();
         let Some(job) = self.library_job.as_ref() else {
             return;
         };

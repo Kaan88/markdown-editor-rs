@@ -147,9 +147,11 @@ impl App {
     /// the pane kept the old name (seen on Windows CI).
     pub(super) fn library_changed(&mut self) {
         match self.library_dir() {
-            Some(dir) => self
-                .docs
-                .hold_library_read(crate::library_pane::read_library(&dir)),
+            Some(dir) => {
+                self.docs
+                    .hold_library_read(crate::library_pane::read_library_now(&dir));
+                self.library_times_start();
+            }
             None => self.docs.forget_library(),
         }
         self.library_rows();

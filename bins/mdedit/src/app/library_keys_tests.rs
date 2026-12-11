@@ -546,6 +546,8 @@ fn ink(a: &mut App, r: Rect) -> usize {
 #[test]
 fn a_note_s_age_is_drawn_dimmed_at_the_right_of_its_row_unless_the_pane_is_narrow() {
     let (mut a, l) = lib("libk-folder");
+    // The notes' times are read on a thread after the first list: the ages come with them.
+    super::library_order_tests::settle(&mut a);
     for (w, shown) in [(300.0, true), (211.0, true), (209.0, false), (180.0, false)] {
         a.ui.panes.files_w = w;
         a.compose();

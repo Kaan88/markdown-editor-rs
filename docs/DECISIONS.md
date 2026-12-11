@@ -3690,8 +3690,11 @@ showed the name of the folder the note is in, which was most often its group's o
 "redundant library names" of the owner's note). A group row keeps the folder its new notes go in.
 A pane narrower than 210 px shows neither, as it did the folder. Two notes of one title in one
 group keep their folders, which tell them apart where two equal ages would not. A note not on
-disk shows nothing beside its warning icon. The times are taken with the library's read, on the
-worker for a re-read (`Times::read`), and a frame only looks them up; a save of a listed note
+disk shows nothing beside its warning icon. The times are never read on the event loop: a re-read
+on the worker takes them with the library, and a read on the event loop (the first list, which
+is on the launch path when the pane comes back, and the read after a write) takes the library and
+its sort only, the times following from a thread a moment later (measured: taking them there cost
+the first frame 42 ms with 312 notes). A frame only looks them up; a save of a listed note
 looks at that one file again (`Times::refresh`). An age is worked out when a frame is drawn, so an
 idle window shows the age it last drew: no timer is added (no CPU at idle). The "Notes library"
 list keeps its group headers while its query is empty; once a query is typed the headers go, so

@@ -56,6 +56,7 @@ impl Two {
         let mut a = app();
         a.session_path = Some(dir.join("settings.ini"));
         a.command(C::ToggleLibraryPane);
+        settle(&mut a);
         (
             a,
             Two {
@@ -96,6 +97,18 @@ fn row_of(a: &App, label: &str) -> usize {
         .iter()
         .position(|r| r.label == label)
         .unwrap_or_else(|| panic!("no row called {label} in {:?}", labels(a)))
+}
+
+/// The loop's passes until the notes' times, read on a thread after a read on the event loop,
+/// are taken in and the rows made again from them.
+pub(super) fn settle(a: &mut App) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.library_times_job.is_some() {
+        assert!(Instant::now() < end, "the times were not read");
+        std::thread::sleep(Duration::from_millis(1));
+        a.library_read_take();
+    }
+    a.library_tick(Instant::now());
 }
 
 /// The library read again, as the folder watch does once its interval is over, and the
@@ -175,6 +188,7 @@ fn a_sort_by_last_changed_puts_the_newest_note_and_its_group_first() {
     l.changed_ago("taxes", 5 * 86_400);
     a.docs.forget_library();
     a.library_rows();
+    settle(&mut a);
     a.act(Act::LibrarySort(Sort::Changed));
     assert_eq!(
         labels(&a),
@@ -253,6 +267,7 @@ fn a_note_shows_how_long_ago_its_file_changed_and_a_group_its_folder() {
     l.changed_ago("plan", 3 * 86_400 + 30);
     a.docs.forget_library();
     a.library_rows();
+    settle(&mut a);
     let now = SystemTime::now();
     let side = |a: &App, label: &str| {
         let row = &a.ui.library.rows[row_of(a, label)];
@@ -265,6 +280,7 @@ fn a_note_shows_how_long_ago_its_file_changed_and_a_group_its_folder() {
     std::fs::remove_file(&l.note["cherry"]).unwrap();
     a.docs.forget_library();
     a.library_rows();
+    settle(&mut a);
     assert_eq!(side(&a, "Cherry"), None);
 }
 
@@ -274,6 +290,7 @@ fn the_age_is_drawn_at_the_right_of_a_note_row() {
     l.changed_ago("banana", 3 * 86_400);
     a.docs.forget_library();
     a.library_rows();
+    settle(&mut a);
     a.compose();
     let row = a.hit_rect(Hit::LibraryRow(row_of(&a, "Banana"))).unwrap();
     let right = mdshared_ui::gfx::Rect::new(row.right() - 50.0, row.y, 44.0, row.h);
@@ -311,6 +328,7 @@ fn saving_a_listed_note_makes_its_age_now_and_moves_it_up_a_sort_by_change() {
     }
     a.docs.forget_library();
     a.library_rows();
+    settle(&mut a);
     a.act(Act::LibrarySort(Sort::Changed));
     assert_eq!(labels(&a)[..2], ["Work", "Plan"]);
     open_now(&mut a, &l.note["taxes"]);
@@ -330,6 +348,26 @@ fn saving_a_listed_note_makes_its_age_now_and_moves_it_up_a_sort_by_change() {
         "Personal",
         "its group is the newest now: {:?}",
         labels(&a)
+    );
+}
+
+#[test]
+fn a_read_on_the_event_loop_takes_no_times_and_they_follow_from_a_thread() {
+    let (mut a, l) = Two::new("lord-times-later");
+    l.changed_ago("plan", 6 * 86_400 + 30);
+    a.docs.forget_library();
+    a.library_rows();
+    // The first list: the library and its sort, no look at the notes' files.
+    assert_eq!(a.docs.library_times, Default::default());
+    assert!(
+        a.library_times_job.is_some(),
+        "the times are being read on a thread"
+    );
+    settle(&mut a);
+    let row = &a.ui.library.rows[row_of(&a, "Plan")];
+    assert_eq!(
+        crate::library_pane::row_side(row, &a.docs.library_times, SystemTime::now()).as_deref(),
+        Some("6 d")
     );
 }
 

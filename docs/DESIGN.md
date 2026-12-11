@@ -4802,10 +4802,16 @@ name a note, in the order the sort chooses (`library_pane::arrange`, which puts 
 the order it is read in, groups by file and notes by line, before `order::arranged`). Beside it,
 `library_order` (`Order`: the sort and the groups' dragged order, from `library.ini`) with the
 stamp of that file when it was read (`library_order_stamp`), and `library_times` (`Times`: each
-listed note's change, creation and last-open time). A read is `read_library(dir)`: the order, the
-library and `Times::read`, all on the re-read's job (`LibraryRead`), so the one look per note is
-never paid on the event loop past the first list. `hold_library_read` takes all three;
-`hold_library` alone (the demonstrations, a test) keeps the sort and times held.
+listed note's change, creation and last-open time). The re-read's job is `read_library(dir)`: the
+order, the library and `Times::read` (`LibraryRead`). A read on the event loop (`library_load`, the
+first list, which is on the launch path when the pane comes back; `library_changed` after a write)
+is `read_library_now`, the order and the library only, and `library_times_start` then reads the
+times on a thread of their own (`library_times_job`, woken by `Wake::Library`, taken in
+`library_read_take`; `Docs::hold_library_times` keeps them only for the folder they are of, and
+under a time sort the rows follow on the next pass). So the one look per note is never paid on
+the event loop: taken there it cost the first frame 42 ms with 312 notes. `hold_library_read`
+takes what a read has, keeping the times held when it has none; `hold_library` alone (the
+demonstrations, a test) keeps the sort and times held.
 `rearrange_library` arranges again after the sort or the times change. Everything that writes
 the library goes by a group's file and a note's line, which no sort changes, so the writers did
 not change.
