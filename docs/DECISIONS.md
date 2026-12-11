@@ -3363,3 +3363,30 @@ network. A name that resolves to a public address is refused. The AI keeps its o
 **Overturned by.** The owner.
 **From.** `docs/sync-plan.md`, section 9.
 
+
+## D-310 — 2026-12-11 — Toolkit `0251158`, the newest `main`; nothing new taken yet
+
+**Decision.** Replaces D-304's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `7613c96` to `025115840dfb3050946cc5b34efef3e86595a197`, the toolkit's
+`main` on 2026-12-11 (925 commits, its pull requests #118 to #355). The move only moves the pin:
+the build gave no deprecation warning and no break, and none of the new pieces is taken here
+(they are phase 1, item 2 of `docs/work-plan-2026-12.md`). `mdedit-ai`'s `image-webp` moves from
+`=0.2.4` to `=0.2.5` with it, to stay the renderer's copy. The other packages new or moved in
+`Cargo.lock` are the toolkit's own exact pins: `notify` 9.0.0 (with `xxhash-rust`),
+`notify-types` 2.3.1, `regex-syntax` 0.8.12 (past D-284's 0.8.11), `unicode-normalization`
+0.1.26 (with `tinyvec`). The test-only pin `mdshared-app-106` at `49de4ec` stays: the release
+still publishes the format-1 manifest that copies up to 1.0.6 read, and that test reads it with
+their reader (it keeps `notify` 8.2.1 in the lock for the tests only).
+What reaches mdedit without opting in, and so ships with this pin: run records are signed
+(the toolkit's I14) and a record without a signature, every one 1.7.1 wrote, is undone only
+inside the library folder, and an unsigned library move is not undone at all; the Windows
+updater swaps the exe in one rename, Linux AppImages and macOS bundles in one exchange where the
+system can; a
+cargo-built exe is never offered an update; "Split into notes" and "File its parts" no longer
+open a code block on three backticks with a backtick after them, and file a tight list item by
+item; the fetcher refuses a local address even through a proxy (Linux, macOS). Every one of the
+724 shots is byte-identical but the nine that draw the clock or the checkout path.
+**Why.** Phase 1, item 1 of the work plan (the owner, 2026-12-11): the list-item fix (#142), the
+security, tray and updater fixes, and the toolkit's new pieces to adopt next.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` from `7613c96` to `0251158`; this pull request's table.

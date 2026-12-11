@@ -173,8 +173,9 @@ cannot restore an original (D-071).
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `7613c96` (D-304; 1.7.0 shipped on `e7342ff`), the toolkit's
-  main with DirectWrite glyphs on Windows and the env opt-ins; the 1.0.6 updater test pin stays.
+- Shared crates and embedded preview: `0251158` (D-310), the toolkit's main of 2026-12-11; 1.7.1
+  shipped on `7613c96` (D-304), 1.7.0 on `e7342ff`. None of the toolkit's new pieces is taken
+  yet (phase 1, item 2); the 1.0.6 updater test pin `49de4ec` stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local
