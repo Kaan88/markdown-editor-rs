@@ -1743,6 +1743,9 @@ impl App {
         {
             return;
         }
+        if keys::opens_menu(&key, mods) && self.key_menu() {
+            return;
+        }
         if self.preview_key(name.as_ref(), keys::command_for(&key, mods)) {
             return;
         }
@@ -1790,6 +1793,58 @@ impl App {
             self.edit(EditOp::Insert(text));
             self.completion_typed(text);
         }
+    }
+
+    /// The Menu key or Shift+F10, where no pane, box or page took it: the text's menu at the
+    /// caret while the text has the keyboard, or else (visual editing with no block open, a
+    /// tab not read yet) the active tab's menu under its tab. The window has no keyboard place
+    /// on the tab strip, so the tab's menu is the one left when the text has none. True when a
+    /// menu opened.
+    fn key_menu(&mut self) -> bool {
+        if self.ui.find_focused
+            || self.ui.results.focused
+            || self.ui.library.focused
+            || self.ui.pane_focus.focused().is_some()
+            || self.preview_focused()
+        {
+            return false;
+        }
+        if self.text_focused() && self.docs.active_ready().is_some() {
+            let area = self.areas.text;
+            let caret = self.docs.active_ready().map(|r| r.view.sel.caret);
+            let (view, scale) = (&mut self.view, self.scale);
+            let at = caret.and_then(|caret| {
+                self.docs
+                    .with_pane(0, |doc| view.point_of(doc, area, scale, caret))
+                    .flatten()
+            });
+            // Under the caret's line; a caret scrolled out of sight puts it at the text's corner.
+            let (x, y) = at
+                .filter(|&(x, y, _)| area.contains(x, y))
+                .map_or((area.x + 8.0, area.y + 8.0), |(x, y, lh)| (x, y + lh + 2.0));
+            self.ui.popup =
+                Some(self.make_popup(PopupKind::Text, overlays::text_menu(&self.docs, x, y)));
+            self.ui.hide_tip();
+            return true;
+        }
+        let Some(i) = self.docs.active() else {
+            return false;
+        };
+        if self.hit_rect(Hit::Tab(i)).is_none() {
+            self.compose_layout_only();
+        }
+        let Some(tab) = self.hit_rect(Hit::Tab(i)) else {
+            return false;
+        };
+        self.library_load();
+        self.docs.links.check(Instant::now());
+        self.ui.popup = Some(Popup::with_cues(
+            PopupKind::Tab(i),
+            overlays::tab_menu(&self.docs, i, tab.x, tab.bottom() + 2.0),
+            true,
+        ));
+        self.ui.hide_tip();
+        true
     }
 
     /// Editing and caret keys for the text area. True when the key was used.

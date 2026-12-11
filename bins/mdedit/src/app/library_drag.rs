@@ -158,7 +158,7 @@ impl App {
     /// `ai-menu`: a section's menu open, the AI task at its head (pictures plan 4.2). The library
     /// is made up; nothing is read or written.
     pub(super) fn library_demo(&mut self, name: &str) -> bool {
-        if name != "drag" && name != "ai-menu" {
+        if name != "drag" && name != "ai-menu" && name != "group-menu" {
             return false;
         }
         use mdshared_app::files::FileStamp;
@@ -221,8 +221,14 @@ impl App {
         self.library_build();
         self.ui.library.focused = true;
         self.compose();
-        if name == "ai-menu" {
-            let Some(tokyo) = self.ui.library.rows.iter().position(|r| r.label == "Tokyo") else {
+        if name == "ai-menu" || name == "group-menu" {
+            // A section's menu, or a group's: each ends with its row that asks before it deletes.
+            let label = if name == "ai-menu" {
+                "Tokyo"
+            } else {
+                "Japan 2025"
+            };
+            let Some(tokyo) = self.ui.library.rows.iter().position(|r| r.label == label) else {
                 return true;
             };
             self.ui.library.set_cur(tokyo);

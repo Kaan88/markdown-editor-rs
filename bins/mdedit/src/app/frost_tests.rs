@@ -97,19 +97,19 @@ fn a_menu_over_the_chrome_is_opaque_and_its_shadow_is_not() {
     app.compose();
     app.open_popup(PopupKind::Recent);
     app.compose();
-    let menu = app
-        .ui
-        .popup
-        .as_ref()
-        .expect("the menu is open")
-        .root()
-        .rect();
+    let popup = app.ui.popup.as_ref().expect("the menu is open");
+    let menu = popup.root().rect();
+    // Recent hangs from its bar button, drawn as the menu's tab: the tab is the menu's too,
+    // with the small curves that carry its sides into the menu's top.
+    let tab = popup.tab.expect("joined to its button").rect;
+    let fillet = mdshared_ui::menu::FILLET;
+    let tab = Rect::new(tab.x - fillet, tab.y, tab.w + 2.0 * fillet, menu.y - tab.y);
     let scale = app.scale;
     let (stray, opaque_chrome, other) = census(&app);
     assert_eq!((stray, other), (0, 0));
     assert!(opaque_chrome > 0, "the menu covers part of the chrome");
-    // Every opaque chrome pixel is the menu's, and the middle of the menu is opaque wherever
-    // it lies over the chrome.
+    // Every opaque chrome pixel is the menu's or its tab's, and the middle of the menu is
+    // opaque wherever it lies over the chrome.
     let (w, h) = (app.screen.width as usize, app.screen.height as usize);
     let mut inside_marked = 0;
     for y in 0..h {
@@ -119,7 +119,10 @@ fn a_menu_over_the_chrome_is_opaque_and_its_shadow_is_not() {
             }
             let (lx, ly) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
             if alpha(&app, x, y) == 255 {
-                assert!(menu.contains(lx, ly), "opaque chrome at {x},{y}");
+                assert!(
+                    menu.contains(lx, ly) || tab.contains(lx, ly),
+                    "opaque chrome at {x},{y}"
+                );
             } else if menu.inset(6.0).contains(lx, ly) {
                 inside_marked += 1;
             }

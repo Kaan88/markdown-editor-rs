@@ -1377,12 +1377,15 @@ impl App {
 
     /// Where a popup hangs: below its bar button, or below "⋯" when the button is hidden.
     pub(super) fn popup_anchor(&self, kind: PopupKind) -> (f32, f32, bool) {
+        // The bar's menus hang flush from their buttons, which they are joined to as a tab
+        // (`hang_from_bar`); the format bar's Markdown menu 4 px below its button.
+        let flush = |r: Rect, right: bool| (if right { r.right() } else { r.x }, r.bottom(), right);
         let below =
             |r: Rect, right: bool| (if right { r.right() } else { r.x }, r.bottom() + 4.0, right);
         match kind {
             PopupKind::Recent => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::Recent)) {
-                    return below(r, false);
+                    return flush(r, false);
                 }
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::More)) {
                     return below(r, true);
@@ -1390,18 +1393,18 @@ impl App {
             }
             PopupKind::Main => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::More)) {
-                    return below(r, true);
+                    return flush(r, true);
                 }
             }
             // Under their bar buttons, from the button's left edge.
             PopupKind::Preview => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::Preview)) {
-                    return below(r, false);
+                    return flush(r, false);
                 }
             }
             PopupKind::Ai => {
                 if let Some(r) = self.hit_rect(Hit::Bar(BarItem::AiEdit)) {
-                    return below(r, false);
+                    return flush(r, false);
                 }
             }
             PopupKind::Markdown => {
@@ -1443,9 +1446,12 @@ impl App {
             }
             _ => self.popup_anchor(kind),
         };
-        let Some(menu) = self.build_menu(kind, x, y, right) else {
+        let Some(mut menu) = self.build_menu(kind, x, y, right) else {
             return;
         };
+        if let Some(tab) = self.hang_from_bar(kind, (x, y)) {
+            menu = menu.around(tab);
+        }
         let mut popup = self.make_popup(kind, menu);
         // The row a click on AI edit or the main menu remembered goes into the menu it opens,
         // and lives only as long as that menu.
@@ -1457,34 +1463,56 @@ impl App {
         self.ui.hide_tip();
     }
 
+    /// The bar button a menu of `kind` opened at `at` hangs from, to be its tab: the menu is
+    /// placed by it (`Menu::around`, which keeps the menu's edge on the button's after rounding,
+    /// so the two join). None for a menu opened elsewhere (Recent in the main menu's place).
+    fn hang_from_bar(&self, kind: PopupKind, at: (f32, f32)) -> Option<Rect> {
+        let tab = crate::chrome::bar_tab(&self.docs, kind, |hit| self.hit_rect(hit))?.rect;
+        let from_it = (at.1 - tab.bottom()).abs() < 0.5
+            && ((at.0 - tab.x).abs() < 0.5 || (at.0 - tab.right()).abs() < 0.5);
+        from_it.then_some(tab)
+    }
+
     pub(super) fn make_popup(
         &mut self,
         kind: PopupKind,
         menu: mdshared_ui::menu::Menu<Act>,
     ) -> Popup {
-        use mdshared_ui::submenu::Node;
+        use mdshared_ui::menu::MarkedItem;
+        use mdshared_ui::submenu::MarkedNode;
         if !menu.items.iter().any(|i| i.id.submenu().is_some()) {
             return Popup::with_cues(kind, menu, self.ui.keyboard);
         }
+        // A submenu's rows keep their kind: "Delete saved macros…" stays a danger row.
+        let marked = |sub: &mdshared_ui::menu::Menu<Act>, j: usize| -> MarkedItem<Act> {
+            let item = sub.items[j].clone();
+            if sub.is_heading(j) {
+                item.heading()
+            } else if sub.is_danger(j) {
+                item.danger()
+            } else {
+                item.into()
+            }
+        };
         let nodes = menu
             .items
             .iter()
             .map(|item| {
-                item.id
+                let children: Vec<_> = item
+                    .id
                     .submenu()
                     .and_then(|kind| self.build_menu(kind, 0.0, 0.0, false))
-                    .map_or_else(
-                        || Node::new(item.clone()),
-                        |sub| {
-                            Node::submenu(
-                                item.clone(),
-                                sub.items.into_iter().map(Node::new).collect(),
-                            )
-                        },
-                    )
+                    .map(|sub| {
+                        (0..sub.items.len())
+                            .map(|j| MarkedNode::new(marked(&sub, j)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let opens = !children.is_empty();
+                (MarkedNode::submenu(item.clone(), children), opens)
             })
             .collect();
-        Popup::cascade(kind, menu, nodes, self.ui.keyboard)
+        Popup::cascade_marked(kind, menu, nodes, self.ui.keyboard)
     }
 
     fn build_menu(
@@ -2589,8 +2617,10 @@ impl App {
         const AI_TICK: Duration = Duration::from_millis(50);
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
-        // Caret blink, only while the window has focus and the text or the find box has the keys.
+        // Caret blink, only while the window has focus and the text or the find box has the keys,
+        // and no menu is open: a menu holds the caret still, shown (`compose_frame`).
         let blinking = self.focused
+            && self.ui.popup.is_none()
             && if self.parts_review_open() {
                 self.parts_rename_area().is_some()
             } else {

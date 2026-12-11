@@ -436,11 +436,21 @@ pub fn fades(kind: PopupKind) -> bool {
 
 /// Everything a popup's fade touches: its menu's presence bounds and its submenu's, in one.
 pub fn popup_bounds(popup: &Popup) -> Rect {
-    let r = popup.root().presence_bounds();
+    let mut r = popup.root().presence_bounds();
+    if let Some(tab) = popup.tab_bounds() {
+        r = union(r, tab);
+    }
     match popup.sub() {
         Some(s) => union(r, s.presence_bounds()),
         None => r,
     }
+}
+
+/// What a frosted popup's blur reads: its menus' bounds and three radii round them (the blur
+/// reaches that far) and the few px of its kept copy. None for a popup that is not frosted.
+pub fn glass_reach(popup: &Popup) -> Option<Rect> {
+    let glass = popup.root().glass()?;
+    Some(popup_bounds(popup).inset(-(3.0 * glass.radius + mdshared_ui::menu::KEPT)))
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -479,6 +489,7 @@ pub fn draw_popup(
     anim.group(ROWS);
     let kind = popup.kind;
     let serial = popup.serial;
+    let tab = popup.tab.zip(popup.tab_bounds());
     draw_menu(
         p,
         pal,
@@ -488,17 +499,22 @@ pub fn draw_popup(
         main,
         mouse,
         anim,
+        tab,
     );
+    popup.glass_over(p);
     if let Some(which) = popup.sub_kind().zip(popup.sub_serial())
         && let Some(s) = popup.sub_mut()
     {
-        draw_menu(p, pal, s, which, room, sub, mouse, anim);
+        draw_menu(p, pal, s, which, room, sub, mouse, anim, None);
     }
     anim.ungroup();
 }
 
 /// One menu at presence `t`: faded as a whole and dropped [`MENU_DROP`] px into place (raised,
-/// for a menu above its anchor), the AI menu's Modify buttons with it.
+/// for a menu above its anchor), the AI menu's Modify buttons with it. A menu hanging from its
+/// bar button as its tab (`tab`, with what the tab touches) fades in place with the tab, and is
+/// drawn in the toolkit's order: the tab's shadow, the menu, the tab over the menu's top line,
+/// then the button's icon and label on the tab.
 #[allow(clippy::too_many_arguments)]
 fn draw_menu(
     p: &mut Painter,
@@ -509,20 +525,32 @@ fn draw_menu(
     t: f32,
     mouse: (f32, f32),
     anim: &mut Animator,
+    tab: Option<(crate::chrome::BarTab, Rect)>,
 ) {
     let ai = kind == PopupKind::Ai;
-    let drop = if menu.opened_above() {
-        MENU_DROP
-    } else {
-        -MENU_DROP
+    let drop = match (tab, menu.opened_above()) {
+        (Some(_), _) => 0.0,
+        (None, true) => MENU_DROP,
+        (None, false) => -MENU_DROP,
     };
-    let bounds = menu.presence_bounds();
+    let bounds = match tab {
+        Some((_, touched)) => union(menu.presence_bounds(), touched),
+        None => menu.presence_bounds(),
+    };
     let (animated, id) = (fades(kind), ("row-hover", serial));
     pop(p, bounds, t, (0.0, drop), |p| {
+        if let Some((tab, _)) = tab {
+            menu.draw_join_under(p, pal, tab.rect);
+        }
         if animated && anim.animates() {
             menu.draw_in_animated(p, pal, room, anim, id);
         } else {
             menu.draw_in(p, pal, room);
+        }
+        if let Some((tab, _)) = tab
+            && menu.draw_join_over(p, pal, tab.rect)
+        {
+            crate::chrome::draw_tab_face(p, pal, &tab);
         }
         // The AI menu stands on its own under the bar's AI edit button.
         if ai {
