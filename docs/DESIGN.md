@@ -4724,8 +4724,9 @@ height the window reserves), its one action sits on the title row beside the clo
 (`inline_actions`), and `Bar::severity` picks the glyph and colours: Info (AI off, text too long,
 a rewrite that changed nothing), Warning (a busy service, an empty answer), Error (a failed run).
 Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
-it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
-toolkit puts the action on a second row, which the strip clips.
+it takes no keyboard focus; its action is also reachable from the commands. Under
+`view::AI_NARROW_W` (440 px) the toolkit puts the action on a second row, and the strip grows to
+fit it (`view::ai_bar_h(w)`: the two-row card, 80 px, and its inset).
 
 ## Tooltips with a shortcut (2026-12-11)
 
