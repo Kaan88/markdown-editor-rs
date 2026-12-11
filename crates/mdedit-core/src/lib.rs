@@ -33,6 +33,7 @@ pub mod multiline;
 pub mod notes_ai;
 pub mod notes_write;
 pub mod prefs;
+pub mod prompt_history;
 pub mod recovery;
 pub mod replace;
 pub mod replace_files;

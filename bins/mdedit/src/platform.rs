@@ -519,6 +519,58 @@ fn parse_stat(stat: &str) -> Option<Duration> {
     Some(Duration::from_millis((utime + stime) * 10))
 }
 
+/// How many minutes the local clock is ahead of UTC at `unix_secs`: what the AI task window's
+/// prompt history tells "today" and "yesterday" by (D-312). Asked only when that list opens.
+/// 0 when the system does not say.
+#[cfg(windows)]
+pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // SAFETY: a zeroed TIME_ZONE_INFORMATION is valid, and the call writes one into it.
+    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    // TIME_ZONE_ID_DAYLIGHT is 2; TIME_ZONE_ID_INVALID is u32::MAX.
+    let bias = match id {
+        u32::MAX => return 0,
+        2 => tz.Bias.saturating_add(tz.DaylightBias),
+        _ => tz.Bias.saturating_add(tz.StandardBias),
+    };
+    // Bias is UTC minus local time; no real zone is more than a day away.
+    (-bias).clamp(-24 * 60, 24 * 60)
+}
+
+// The `libc` crate (0.2.191) declares `tzset` for Windows only, so it is declared here.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+unsafe extern "C" {
+    fn tzset();
+}
+
+/// macOS and Linux: the C library's `localtime_r`, which reads the zone from `TZ` or
+/// `/etc/localtime` and starts no program, so it cannot hang the window. `tzset` reads `TZ`
+/// (through the C library's `getenv`, outside Rust's lock on the environment) once, on the
+/// first call; glibc's `localtime_r` then uses the zone it read and does not read `TZ` again.
+/// The program changes no variable after it starts; only tests do, on other threads.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn utc_offset_minutes(unix_secs: i64) -> i32 {
+    static ZONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    // SAFETY: POSIX `void tzset(void)`, in glibc, musl and macOS's libSystem; it takes nothing
+    // and only sets the C library's zone.
+    ZONE.get_or_init(|| unsafe { tzset() });
+    let t = unix_secs as libc::time_t;
+    // SAFETY: a zeroed tm is valid; localtime_r writes one into it from a valid time_t.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if !ok {
+        return 0;
+    }
+    ((tm.tm_gmtoff / 60) as i32).clamp(-24 * 60, 24 * 60)
+}
+
+/// Any other system: UTC.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +610,24 @@ mod tests {
         assert_eq!(first_line(&long, PASTE_MAX_CHARS).len(), PASTE_MAX_CHARS);
         // An unpaired surrogate.
         assert_eq!(first_line(&[0xD800, u16::from(b'x')], 10), "\u{FFFD}x");
+    }
+}
+
+#[cfg(test)]
+mod utc_offset_tests {
+    use super::utc_offset_minutes;
+
+    /// Every zone in use is a whole number of quarter hours from UTC, and within 14 hours of it
+    /// (Kiribati, +14:00, is the farthest): a figure in seconds or hours, or of the wrong sign
+    /// convention's size, would not read as one. The same answer twice in a row.
+    #[test]
+    fn the_offset_reads_as_a_zone() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let m = utc_offset_minutes(now);
+        assert_eq!(m % 15, 0, "{m}");
+        assert!(m.abs() <= 14 * 60, "{m}");
+        assert_eq!(utc_offset_minutes(now), m);
     }
 }
