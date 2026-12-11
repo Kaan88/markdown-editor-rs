@@ -1402,7 +1402,8 @@ impl App {
                     _ => None,
                 };
                 // A note row is its file too: two notes of one title that swap places show
-                // their folders, and are drawn again (review of #53, F24).
+                // their folders, and are drawn again (review of #53, F24). The file's bytes, not
+                // its `Path`: a `Path` hashes component by component, a cost on every frame.
                 let rows: Vec<_> = ui
                     .library
                     .rows
@@ -1410,7 +1411,7 @@ impl App {
                     .map(|r| {
                         let note = match &r.kind {
                             crate::library_pane::Kind::Note { path, missing, .. } => {
-                                Some((path.as_path(), *missing))
+                                Some((path.as_os_str(), *missing))
                             }
                             _ => None,
                         };
