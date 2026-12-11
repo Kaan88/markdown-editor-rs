@@ -757,3 +757,30 @@ fn what_is_sent_shows_the_request_ahead_as_it_was_sent() {
     assert!(text.contains("Knead it first."), "{text}");
     assert!(!text.contains("Bake it."), "{text}");
 }
+
+#[test]
+fn a_file_gone_or_no_longer_text_after_its_request_ahead_is_refused_at_its_review() {
+    // Review of #54, 4: a file that cannot be read, or is no longer UTF-8, when its review
+    // opens is not taken for unchanged: the review refuses it, as a changed file.
+    for (tag, gone) in [("ahead-gone", true), ("ahead-not-text", false)] {
+        let (mut a, _dir, paths) = edit_each(tag, &[("a.md", PASTA), ("b.md", BREAD)]);
+        a.task_run();
+        wait(&mut a, |a| {
+            reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+        });
+        if gone {
+            std::fs::remove_file(&paths[1]).expect("remove");
+        } else {
+            std::fs::write(&paths[1], b"# Bread\n\n\xff\xfe Bake it.\n").expect("bytes");
+        }
+        a.task_review_apply();
+        let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+            panic!("{tag}: the second file's review");
+        };
+        assert_eq!(
+            rv.blocked.as_deref(),
+            Some(mdedit_core::ai::BLOCKED_CHANGED),
+            "{tag}"
+        );
+    }
+}

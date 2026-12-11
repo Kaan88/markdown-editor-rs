@@ -3397,14 +3397,21 @@ impl App {
         self.redraw();
     }
 
-    /// Why the file the review is about cannot be written now: it changed, or it is gone.
+    /// Why the file the review is about cannot be written now: it changed, or it is gone. A
+    /// file that cannot be read, or is no longer UTF-8 text, is not the text the review is of:
+    /// it is refused as changed, never taken for unchanged (review of #54, 4).
     fn task_file_changed(&self, path: &Path, original: &str, bom: bool) -> Option<String> {
-        let bytes = std::fs::read(path).ok()?;
+        let changed = || Some(core_ai::BLOCKED_CHANGED.to_string());
+        let Ok(bytes) = std::fs::read(path) else {
+            return changed();
+        };
         let (has, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
             Some(rest) => (true, rest),
             None => (false, &bytes[..]),
         };
-        let text = std::str::from_utf8(body).ok()?;
+        let Ok(text) = std::str::from_utf8(body) else {
+            return changed();
+        };
         if has != bom || text != original {
             return Some(core_ai::BLOCKED_CHANGED.to_string());
         }
