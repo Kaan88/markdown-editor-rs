@@ -50,6 +50,15 @@ parts_review_shots() {
             shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
         done
         shot "parts-review-new-520-$th" "--$th" --size 520x600 --task-demo parts-review-new-520
+        # "Put in…" on a part: its row menu, the list of places, the title field of "New note…", a
+        # name refused there, and the card after a move; the list and the move at 520 px.
+        for name in parts-review-new-put-menu parts-review-new-put-list parts-review-new-put-field \
+            parts-review-new-put-taken parts-review-new-put-moved; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        for name in parts-review-new-put-list-520 parts-review-new-put-moved-520; do
+            shot "$name-$th" "--$th" --size 520x600 --task-demo "$name"
+        done
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
