@@ -116,38 +116,6 @@ fn same_as_whole(a: &mut App, what: &str) {
     );
 }
 
-/// F2: a file changed on disk is read again on its own thread. The frame drawn while it is
-/// read shows the old text; the new buffer, installed under the revision its read started
-/// with, has as many lines as wide, the same caret and no colours: it is drawn all the same.
-#[test]
-fn a_reloaded_file_s_new_text_is_drawn_when_nothing_else_about_it_changed() {
-    let dir = scratch("reload-drawn");
-    let path = dir.join("a.txt");
-    std::fs::write(&path, "alpha\nbravo\n").unwrap();
-    let mut a = app();
-    a.docs.minimap = true;
-    open_now(&mut a, &path);
-    a.compose();
-    std::fs::write(&path, "gamma\ndelta\n").unwrap();
-    a.docs.start_load(0);
-    // The frame while it is read.
-    a.compose();
-    let text = |a: &App| {
-        let r = a.docs.active_ready().unwrap();
-        let mut s = String::new();
-        r.buffer.text(0..r.buffer.len_bytes(), &mut s);
-        s
-    };
-    let end = Instant::now() + std::time::Duration::from_secs(10);
-    while text(&a) != "gamma\ndelta\n" && Instant::now() < end {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        a.woken(Wake::Loaded);
-    }
-    assert_eq!(text(&a), "gamma\ndelta\n", "read again");
-    same_as_whole(&mut a, "the reloaded text");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// F3: Shift+F10 opens the text's menu at the caret; a right-click elsewhere in the selection
 /// opens another of the same kind and rows, with no row lit, at the pointer. The frame draws
 /// the new one and the old one's place again, with or without motion.

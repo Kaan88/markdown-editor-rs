@@ -1238,8 +1238,7 @@ impl App {
     ) -> u64 {
         let state = shown.map(|(r, v)| {
             sig((
-                // The buffer drawn: a reload installs a new one (F2).
-                (r.revision, v.map_colors.generation),
+                v.map_colors.generation,
                 v.colors.generation,
                 v.folds.ranges(),
                 r.buffer.len_lines(),
@@ -1479,9 +1478,7 @@ impl App {
                             .then(|| self.view.preedit.as_ref().map(|p| (&p.text, p.cursor)))
                             .flatten();
                         sig((
-                            // The buffer shown: a reload installs a new one under the revision
-                            // its start took, which may change nothing else here (F2).
-                            (3u8, preedit, r.revision),
+                            (3u8, preedit),
                             (v.top.to_bits(), v.top_row, r.wrap),
                             v.left.to_bits(),
                             (!sel.is_empty()).then_some((sel.start, sel.end)),

@@ -4847,14 +4847,12 @@ them, before the menu takes its copy. A frame that only lights another row, or s
 lays the old copy down. The overlays' signature holds the popup's own number (`Popup::serial`),
 its cues and its menus' rectangles, so a menu put in the place of one of the same kind and rows
 (a right-click in the selection after Shift+F10) is drawn, and the old one's place with it (the
-frame draws every region under the old bounds and the new). The text's signature and the
-minimap's hold the revision of the buffer they show (`Ready::revision`): a reload installs a new
-buffer under the revision its read started with, which may change nothing else they hold. The
-caret's lines, when the caret alone moved, are drawn again on their rows (`row_of_line`), which
-in a comparison lie below the gaps. The entrance draws the menu a few px above its place, within the copy's
-margin, so the copy taken then serves the whole entrance; the frame it arrives on takes it again
-at its place, so a menu at rest has the same pixels whether it faded in or not (the motion tests
-compare them). A submenu is drawn after its parent and blurs it where they meet; the cascade
+frame draws every region under the old bounds and the new). The caret's lines, when the caret
+alone moved, are drawn again on their rows (`row_of_line`), which in a comparison lie below the
+gaps. The entrance draws the menu a few px above its place, within the copy's margin, so the
+copy taken then serves the whole entrance; the frame it arrives on takes it again at its place,
+so a menu at rest has the same pixels whether it faded in or not (the motion tests compare
+them). A submenu is drawn after its parent and blurs it where they meet; the cascade
 would watch that itself, but `draw_popup` draws the two menus one by one, so before the
 submenu is drawn `Popup::glass_over` hashes the root's pixels where the submenu's blur reads them,
 with the root's count of copies, and the submenu takes a new copy when that changed (another row
