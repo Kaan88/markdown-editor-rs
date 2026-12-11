@@ -561,6 +561,40 @@ fn the_times_are_read_again_when_another_window_writes_the_log_and_when_the_wind
     );
 }
 
+// ---- F24: two notes of one title that swap places ---------------------------------------------
+
+#[test]
+fn two_notes_of_one_title_that_swap_places_are_drawn_again() {
+    use super::library_write_tests::{read, slash};
+    let (mut a, l) = Two::new("rv-f24");
+    // Two notes called Banana in Personal, in two folders.
+    let other = l.dir.join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let second = other.join("banana.md");
+    std::fs::write(&second, "# banana\n").unwrap();
+    let one = format!("- [Banana]({})", slash(&l.note["banana"]));
+    let two = format!("- [Banana]({})", slash(&second));
+    let text = read(&l.personal).replace(&one, &format!("{one}\n{two}"));
+    std::fs::write(&l.personal, &text).unwrap();
+    a.library_changed();
+    super::library_order_tests::settle(&mut a);
+    a.compose();
+    let files = a.areas.region(Region::Files);
+    let before = a.region_sig(Region::Files, files);
+    // Another program swaps them; the folder watch reads the file again.
+    std::fs::write(
+        &l.personal,
+        text.replace(&format!("{one}\n{two}"), &format!("{two}\n{one}\n")),
+    )
+    .unwrap();
+    super::library_order_tests::tick_and_wait(&mut a);
+    assert_ne!(
+        a.region_sig(Region::Files, files),
+        before,
+        "the pane is painted again: its folders changed rows"
+    );
+}
+
 // ---- F20: a library.ini that is not UTF-8 text, read on the event loop ------------------------
 
 #[test]

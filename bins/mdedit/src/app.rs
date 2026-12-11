@@ -1397,11 +1397,21 @@ impl App {
                     )),
                     _ => None,
                 };
-                let rows: Vec<(u16, &str, Option<&str>)> = ui
+                // A note row is its file too: two notes of one title that swap places show
+                // their folders, and are drawn again (review of #53, F24).
+                let rows: Vec<_> = ui
                     .library
                     .rows
                     .iter()
-                    .map(|r| (r.depth, r.label.as_str(), r.home.as_deref()))
+                    .map(|r| {
+                        let note = match &r.kind {
+                            crate::library_pane::Kind::Note { path, missing, .. } => {
+                                Some((path.as_path(), *missing))
+                            }
+                            _ => None,
+                        };
+                        (r.depth, r.label.as_str(), r.home.as_deref(), note)
+                    })
                     .collect();
                 // The name box and the cursor are drawn in the pane: what is typed, where its
                 // caret and selection are, whether it blinks, and the keyboard's row.
