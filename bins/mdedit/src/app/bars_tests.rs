@@ -678,3 +678,253 @@ fn a_thumb_whose_bar_goes_away_mid_hold_neither_jumps_nor_stays_held() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A bar of the main window as a test drives it: where it is now, and the offset it moves.
+struct Driven {
+    what: &'static str,
+    /// The bar's track and thumb as the window draws them now.
+    rects: fn(&mut App) -> (Rect, Rect),
+    /// The offset the bar moves, in its own unit.
+    offset: fn(&mut App) -> f64,
+    /// The bar lies across the bottom (it moves the text sideways).
+    across: bool,
+}
+
+impl Driven {
+    /// The point `along` px from the start of `r` along the bar, in its middle across.
+    fn at(&self, r: Rect, along: f32) -> (f32, f32) {
+        if self.across {
+            (r.x + along, r.cy())
+        } else {
+            (r.cx(), r.y + along)
+        }
+    }
+
+    fn len(&self, r: Rect) -> f32 {
+        if self.across { r.w } else { r.h }
+    }
+
+    fn start(&self, r: Rect) -> f32 {
+        if self.across { r.x } else { r.y }
+    }
+}
+
+/// Item 6 of the review of #46, per bar: a press on the track pages once, held it pages again
+/// when the repeat is due, the thumb held follows the pointer there and back, and the window's
+/// focus lost lets go of a held track. Everything through the window's own pointer events.
+fn drive(a: &mut App, b: &Driven) {
+    let what = b.what;
+    a.compose();
+    let start = (b.offset)(a);
+    let (track, thumb) = (b.rects)(a);
+    assert!(
+        b.len(track) > b.len(thumb) + 40.0,
+        "{what}: a thumb shorter than its track"
+    );
+
+    // A press near the end of the track pages once and holds it.
+    let (x, y) = b.at(track, b.len(track) - 4.0);
+    press_at(a, x, y);
+    let paged = (b.offset)(a);
+    assert!(
+        paged > start,
+        "{what}: the press paged ({start} -> {paged})"
+    );
+    assert!(
+        matches!(a.ui.drag, Some(Drag::Thumb { .. })),
+        "{what}: held"
+    );
+    let due = a.ui.bars.deadline().expect("a repeat is waiting");
+    a.timers(due - Duration::from_millis(1));
+    assert_eq!(
+        (b.offset)(a),
+        paged,
+        "{what}: nothing before the repeat is due"
+    );
+    a.timers(due);
+    let again = (b.offset)(a);
+    assert!(
+        again > paged,
+        "{what}: the held track paged again ({paged} -> {again})"
+    );
+    a.left_release();
+    assert!(
+        a.ui.drag.is_none() && a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none(),
+        "{what}: let go"
+    );
+    a.compose();
+
+    // The thumb held follows the pointer along the bar, there and back.
+    let (_, thumb) = (b.rects)(a);
+    let mid = b.start(thumb) - b.start(track) + b.len(thumb) / 2.0;
+    let (x, y) = b.at(track, mid);
+    press_at(a, x, y);
+    assert_eq!(
+        (b.offset)(a),
+        again,
+        "{what}: a press on the thumb moves nothing"
+    );
+    let (x2, y2) = b.at(track, mid + 30.0);
+    a.pointer_moved(x2, y2);
+    let followed = (b.offset)(a);
+    assert!(
+        followed > again,
+        "{what}: the thumb followed ({again} -> {followed})"
+    );
+    a.pointer_moved(x, y);
+    let back = (b.offset)(a);
+    assert!(
+        (back - again).abs() <= 1.0,
+        "{what}: and came back with the pointer ({back}, not {again})"
+    );
+    a.left_release();
+    assert!(a.ui.drag.is_none() && a.ui.bars.held().is_none(), "{what}");
+    a.compose();
+
+    // Focus lost with the track held: the hold and its repeat are dropped, the offset stays.
+    let (track, _) = (b.rects)(a);
+    let (x, y) = b.at(track, b.len(track) - 4.0);
+    press_at(a, x, y);
+    let held = (b.offset)(a);
+    assert!(a.ui.bars.deadline().is_some(), "{what}: the repeat waits");
+    a.on_window_event(WindowEvent::Focused(false));
+    assert!(
+        a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none() && a.ui.drag.is_none(),
+        "{what}: the focus loss let go"
+    );
+    a.timers(Instant::now() + Duration::from_secs(5));
+    a.pointer_moved(x, y - 50.0);
+    a.left_release();
+    assert_eq!((b.offset)(a), held, "{what}: nothing after the focus left");
+}
+
+/// The bar of a list scroller as the window draws it now.
+fn list_bar(a: &mut App, target: Scroller) -> (Rect, Rect) {
+    let (area, content, view, offset) = a.scroll_geom(target).expect("the list is on screen");
+    mdshared_ui::scroll::scrollbar(area, content, view, offset).expect("a bar")
+}
+
+#[test]
+fn the_text_across_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-across");
+    let long = "word ".repeat(1500);
+    let text: String = (0..40).map(|i| format!("{i} {long}\n")).collect();
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    drive(
+        &mut a,
+        &Driven {
+            what: "the text across",
+            rects: |a| a.text_bars(0).unwrap().1.expect("a bar across"),
+            offset: |a| a.docs.active_ready().unwrap().view.left,
+            across: true,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_second_pane_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-other");
+    let text: String = (0..6000).map(|i| format!("line {i}\n")).collect();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join(name), &text).unwrap();
+    }
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    open_now(&mut a, &dir.join("b.txt"));
+    // Shift+F8: a.txt in the second pane.
+    a.mods = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    a.key_pressed(Key::Name(KeyName::F(8)), None);
+    a.mods = Mods::default();
+    assert!(a.docs.other().is_some(), "split");
+    drive(
+        &mut a,
+        &Driven {
+            what: "the second pane",
+            rects: |a| a.text_bars(1).unwrap().0.expect("a bar"),
+            offset: |a| a.docs.pane_view(1).unwrap().2.top,
+            across: false,
+        },
+    );
+    // The pane with the keyboard did not move.
+    assert_eq!(top(&a), 0.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_files_pane_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-files");
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("file{i:03}.txt")), "x\n").unwrap();
+    }
+    let mut a = app();
+    a.set_folder(dir.clone());
+    drive(
+        &mut a,
+        &Driven {
+            what: "the files pane",
+            rects: |a| list_bar(a, Scroller::Files),
+            offset: |a| f64::from(a.ui.panes.files_scroll),
+            across: false,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_results_page_repeat_follow_and_let_go() {
+    let dir = scratch("bars-results");
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("file{i:03}.txt")), "one foo\n").unwrap();
+    }
+    let mut a = app();
+    a.set_folder(dir.clone());
+    a.ui.find.set_text("foo");
+    a.docs.find_set("foo", a.ui.options());
+    a.find_in_files();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !matches!(a.ui.results.state, crate::results::State::Done { .. }) && Instant::now() < end
+    {
+        a.ui.results.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        a.ui.results.state,
+        crate::results::State::Done { .. }
+    ));
+    drive(
+        &mut a,
+        &Driven {
+            what: "the results",
+            rects: |a| list_bar(a, Scroller::Results),
+            offset: |a| f64::from(a.ui.results.scroll),
+            across: false,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dialog_s_list_pages_repeats_follows_and_lets_go() {
+    let mut a = app();
+    // A short window, so the list is several pages long.
+    a.on_window_event(WindowEvent::Resized(winit::dpi::PhysicalSize::new(
+        1280, 520,
+    )));
+    a.command(crate::commands::CommandId::ShowShortcuts);
+    assert!(a.ui.dialog.is_some());
+    drive(
+        &mut a,
+        &Driven {
+            what: "the shortcuts dialog",
+            rects: |a| list_bar(a, Scroller::Dialog),
+            offset: |a| f64::from(a.ui.dialog.as_ref().unwrap().scroll),
+            across: false,
+        },
+    );
+}
