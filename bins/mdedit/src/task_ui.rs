@@ -8,6 +8,7 @@
 //! groups, each saying what happens to it for the task chosen.
 
 use mdedit_core::ai::PromptKind;
+use mdedit_core::moves::copy_in::NameFault;
 use mdedit_core::split::answer;
 use mdshared_ui::gfx::{Face, Rect};
 use mdshared_ui::scroll::scrollbar;
@@ -362,6 +363,9 @@ pub struct FileEntry {
     pub heading: Option<String>,
     /// What the model filed it as, and where.
     pub title: Option<String>,
+    /// The title is words the model gave or the owner typed, not the file's own heading or
+    /// name: on "Copy them in" and "Move them in" the copy is named from it ([`CopyName`]).
+    pub title_names: bool,
     pub sections: Vec<String>,
     /// A picture or other file the model placed with a text file (by its place in the window).
     pub with: Option<usize>,
@@ -651,6 +655,8 @@ pub const ASK_FILES: usize = 200;
 pub const DIGEST_BYTES: usize = 1200;
 /// The most a model's title takes.
 pub const TITLE_MAX: usize = 120;
+/// The type size of the title being typed on a row of the plan.
+pub const TITLE_FIELD_SIZE: f32 = 12.5;
 /// The most sections one file takes.
 pub const SECTIONS_MAX: usize = 3;
 
@@ -725,6 +731,57 @@ pub fn default_title(file: &FileEntry) -> String {
     })
 }
 
+/// What a copy File them makes is named (phase 5): from the title, or the file's own name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyName {
+    /// The file's own name, by the rules of "Copy them in" (`-2` and on, the same bytes linked):
+    /// the files are linked, the title is the file's own heading or name, or the file stays.
+    Own,
+    /// Named from its title.
+    Named(String),
+    /// The title gives no file name (no letter or digit in it): the file's own name, and the
+    /// row says so.
+    NoName,
+    /// The name is taken, in the folder or by an earlier row's copy: the file is not written,
+    /// and `why` is its row's reason.
+    Refused { name: String, why: String },
+}
+
+/// Why a copy's name is refused, as its row says it. `other` names the earlier row's file whose
+/// copy takes the name.
+pub fn refused_why(name: &str, fault: &NameFault, other: Option<&str>) -> String {
+    match (fault, other) {
+        (NameFault::TakenByRun(_), Some(other)) => {
+            format!("not copied: {name} is the name of {other}'s copy \u{00B7} F2 renames it")
+        }
+        (NameFault::NotAName, _) => {
+            format!("not copied: {name} cannot be a file's name \u{00B7} F2 renames it")
+        }
+        _ => format!("not copied: a file named {name} is in the folder \u{00B7} F2 renames it"),
+    }
+}
+
+/// What the window says when a name was taken between the plan and the write.
+pub const NAMES_TAKEN: &str =
+    "Nothing was added: a copy's name is taken now. Its row says which; F2 renames it.";
+
+/// What the row of a copy named from its title says after "copied in" or "moved in".
+pub fn copy_name_note(name: &CopyName) -> Option<String> {
+    match name {
+        CopyName::Named(n) => Some(format!("as {n}")),
+        CopyName::NoName => Some("under its own name: the title gives no file name".to_string()),
+        CopyName::Own | CopyName::Refused { .. } => None,
+    }
+}
+
+/// The title the owner typed on File them's plan (F2), in a field wired as the window's others.
+#[derive(Clone, Debug)]
+pub struct TitleEdit {
+    /// The file whose title it is, by its place in the window.
+    pub row: usize,
+    pub field: TextField,
+}
+
 // ---- destinations -----------------------------------------------------------------------------------
 
 /// Where a task's files go: a group of the library, a new one, or decided on each plan card.
@@ -765,6 +822,10 @@ pub enum Hit {
     Section,
     /// The name of a new group being typed.
     NewGroupField,
+    /// The title being typed on a row of File them's plan (F2).
+    TitleField,
+    /// The title at the right of a placed row on File them's plan: a click types it anew, as F2.
+    Title(usize),
     /// A side of File them's THE FILES switch (D-209).
     FilesGo(mdedit_core::prefs::FilesGo),
     /// An item of the open destination list.
@@ -949,7 +1010,7 @@ pub struct TaskScreen {
     pub dest: DestChoice,
     pub list: ListState,
     pub instruction: TextField,
-    pub field_inputs: Box<[FieldInput; 3]>,
+    pub field_inputs: Box<[FieldInput; 4]>,
     /// The name of a new group being typed.
     pub new_group: Option<TextField>,
     /// The field the keyboard is in.
@@ -986,6 +1047,13 @@ pub struct TaskScreen {
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
     pub planned: bool,
+    /// What each file's copy is named on the plan face, by its place (phase 5): made by
+    /// [`TaskScreen::refresh_copy_names`], empty when no copy is named.
+    pub copy_names: Vec<CopyName>,
+    /// The title being typed on the plan face (F2), if any: `Focus::Title` is in it.
+    pub title_edit: Option<TitleEdit>,
+    /// The placed row last pressed on the plan face: F2 renames it when the pointer is on no row.
+    pub title_row: Option<usize>,
     /// The instruction the plan of File them was made with: the run's record keeps it, not what
     /// the box says when the plan is applied (review of #47, 6).
     pub plan_instruction: String,
@@ -1162,6 +1230,9 @@ impl TaskScreen {
             foot: None,
             via,
             planned: false,
+            copy_names: Vec::new(),
+            title_edit: None,
+            title_row: None,
             plan_instruction: String::new(),
             asking: None,
             ahead: None,
@@ -1325,6 +1396,7 @@ impl TaskScreen {
             Focus::Instruction => Some(self.instruction.text()),
             Focus::Section => Some(self.section.text()),
             Focus::NewGroup => self.new_group.as_ref().map(|f| f.text()),
+            Focus::Title => self.title_edit.as_ref().map(|e| e.field.text()),
             Focus::None | Focus::TakeFrom | Focus::SourceMode => None,
         }
     }
@@ -1334,6 +1406,7 @@ impl TaskScreen {
             Focus::Instruction => (Hit::Field, 12.0, 13.5),
             Focus::Section => (Hit::Section, 10.0, 12.5),
             Focus::NewGroup => (Hit::NewGroupField, 10.0, 13.0),
+            Focus::Title => (Hit::TitleField, 8.0, TITLE_FIELD_SIZE),
             _ => return None,
         };
         let (_, r) = self.hits.iter().find(|(h, _)| *h == hit)?;
@@ -1353,6 +1426,7 @@ impl TaskScreen {
             Focus::Instruction => (0, &mut self.instruction),
             Focus::Section => (1, &mut self.section),
             Focus::NewGroup => (2, self.new_group.as_mut()?),
+            Focus::Title => (3, &mut self.title_edit.as_mut()?.field),
             _ => return None,
         };
         Some((&mut self.field_inputs[i], field))
@@ -1440,6 +1514,12 @@ impl TaskScreen {
     /// this run would not use.
     pub fn reason_of(&self, i: usize) -> Option<String> {
         let f = self.files.get(i)?;
+        if let Some(CopyName::Refused { why, .. }) = self.copy_names.get(i)
+            && self.task == TaskKind::File
+            && self.planned
+        {
+            return Some(why.clone());
+        }
         f.reason_for(self.task).or_else(|| {
             (self.task == TaskKind::Notes && f.kind == FileKind::Text)
                 .then(|| self.notes_text_unused())
@@ -1645,6 +1725,83 @@ impl TaskScreen {
         })
     }
 
+    /// The folder file `i` is filed in: its section's under the group's home, or, for a file
+    /// placed with a text file, that file's. `None` with no group chosen.
+    pub fn file_folder(&self, i: usize) -> Option<PathBuf> {
+        let g = self.group()?;
+        let f = self.files.get(i)?;
+        let sections = match f.with.and_then(|w| self.files.get(w)) {
+            Some(t) => &t.sections,
+            None => &f.sections,
+        };
+        Some(mdshared_app::library::note_folder(&g.home, sections))
+    }
+
+    /// What file `i`'s copy is named, as [`TaskScreen::refresh_copy_names`] last found it.
+    pub fn copy_name(&self, i: usize) -> &CopyName {
+        self.copy_names.get(i).unwrap_or(&CopyName::Own)
+    }
+
+    /// Works out again what each copy on File them's plan is named, and which names are refused
+    /// (phase 5): after the plan is made, a title is renamed, a tick, the group or THE FILES
+    /// changes, and before the write. A name is taken from the title only on "Copy them in" and
+    /// "Move them in", only for a title the model gave or the owner typed, and only for a file
+    /// that is copied (one already inside the library's folder is linked where it is). It is
+    /// refused when a file of that name is in the folder (one stat, no read), or when an earlier
+    /// row that is written takes it, compared as the file system compares names.
+    pub fn refresh_copy_names(&mut self) {
+        use mdedit_core::prefs::FilesGo;
+        let before = std::mem::take(&mut self.copy_names);
+        if self.task != TaskKind::File || !self.planned || self.files_go == FilesGo::Link {
+            if !before.is_empty() {
+                self.tick += 1;
+            }
+            return;
+        }
+        let mut names: Vec<CopyName> = Vec::with_capacity(self.files.len());
+        let mut claimed: Vec<(PathBuf, usize)> = Vec::new();
+        for i in 0..self.files.len() {
+            let f = &self.files[i];
+            let copied = self.copy_note(i).is_some_and(|n| !n.starts_with("linked"));
+            let title = f.title.as_deref().filter(|_| f.title_names && copied);
+            let Some(title) = title else {
+                names.push(CopyName::Own);
+                continue;
+            };
+            let Some(name) = mdedit_core::moves::copy_in::name_from_title(title, &f.path) else {
+                names.push(CopyName::NoName);
+                continue;
+            };
+            let writes =
+                f.ticked && !f.done && f.reason_for(self.task).is_none() && self.is_placed(i);
+            let Some(dir) = self.file_folder(i).filter(|_| writes) else {
+                names.push(CopyName::Named(name));
+                continue;
+            };
+            let to = dir.join(&name);
+            if let Some((_, k)) = claimed
+                .iter()
+                .find(|(t, _)| mdshared_app::paths::same_path(t, &to))
+            {
+                let other = self.files.get(*k).map(|o| o.name.as_str());
+                let why = refused_why(&name, &NameFault::TakenByRun(*k), other);
+                names.push(CopyName::Refused { name, why });
+                continue;
+            }
+            if std::fs::symlink_metadata(&to).is_ok() {
+                let why = refused_why(&name, &NameFault::There, None);
+                names.push(CopyName::Refused { name, why });
+                continue;
+            }
+            claimed.push((to, i));
+            names.push(CopyName::Named(name));
+        }
+        if names != before {
+            self.tick += 1;
+        }
+        self.copy_names = names;
+    }
+
     /// Closes the history list; true when it was open.
     pub fn close_history(&mut self) -> bool {
         let was = self.history_open;
@@ -1704,6 +1861,9 @@ impl TaskScreen {
             run.arranged = None;
         }
         self.planned = false;
+        self.copy_names.clear();
+        self.title_edit = None;
+        self.title_row = None;
         self.options_open = false;
         self.dest_open = false;
         self.add_open = false;
@@ -1720,6 +1880,9 @@ impl TaskScreen {
         if task == TaskKind::Parts && self.parts.source() == Some(i) {
             return;
         }
+        if matches!(self.copy_names.get(i), Some(CopyName::Refused { .. })) {
+            return;
+        }
         let Some(f) = self.files.get_mut(i) else {
             return;
         };
@@ -1732,7 +1895,91 @@ impl TaskScreen {
             self.blocked = None;
         }
         self.recount_limit();
+        // A row unticked frees the name its copy took; one ticked takes it again.
+        self.refresh_copy_names();
         self.tick += 1;
+    }
+
+    /// F2 on a placed row of File them's plan, or a click on its title: the title in a field,
+    /// all of it selected. Enter keeps what is typed, Escape leaves the title as it was.
+    pub fn start_title_edit(&mut self, i: usize) -> bool {
+        if self.task != TaskKind::File || !self.planned || self.busy() {
+            return false;
+        }
+        let Some(title) = self
+            .files
+            .get(i)
+            .filter(|f| !f.done)
+            .and_then(|f| f.title.clone())
+        else {
+            return false;
+        };
+        let mut field = TextField::new();
+        field.set_text(&title);
+        field.select_all();
+        self.field_inputs[3].cancel();
+        self.title_edit = Some(TitleEdit { row: i, field });
+        self.title_row = Some(i);
+        self.focus = Focus::Title;
+        self.notice = None;
+        self.tick += 1;
+        true
+    }
+
+    /// Enter in the title: the row takes the words, cleaned as a model's title is (one line, at
+    /// most [`TITLE_MAX`] characters), and its copy's name follows them. Nothing typed gives the
+    /// file its own title back, its heading or its name, and its copy its own name.
+    pub fn commit_title_edit(&mut self) {
+        let Some(edit) = self.title_edit.take() else {
+            return;
+        };
+        self.field_inputs[3].cancel();
+        let words = clean_name(edit.field.text(), TITLE_MAX);
+        if let Some(f) = self.files.get_mut(edit.row) {
+            if words.is_empty() {
+                f.title = Some(default_title(f));
+                f.title_names = false;
+            } else if f.title.as_deref() != Some(words.as_str()) {
+                f.title = Some(words);
+                f.title_names = true;
+            }
+        }
+        self.focus = Focus::Instruction;
+        self.refresh_copy_names();
+        self.tick += 1;
+    }
+
+    /// Escape in the title, or a press outside it: the title stays as it was.
+    pub fn cancel_title_edit(&mut self) -> bool {
+        if self.title_edit.take().is_none() {
+            return false;
+        }
+        self.field_inputs[3].cancel();
+        self.focus = Focus::Instruction;
+        self.tick += 1;
+        true
+    }
+
+    /// The row F2 renames: the placed row under the pointer, else the one last pressed, else the
+    /// first whose name is refused.
+    pub fn title_target(&self) -> Option<usize> {
+        let titled = |i: usize| {
+            self.files
+                .get(i)
+                .is_some_and(|f| f.title.is_some() && !f.done)
+        };
+        let hovered = match self.hover {
+            Some(Hit::File(i) | Hit::Title(i)) => Some(i),
+            _ => None,
+        };
+        hovered
+            .filter(|&i| titled(i))
+            .or(self.title_row.filter(|&i| titled(i)))
+            .or_else(|| {
+                (0..self.files.len()).find(|&i| {
+                    titled(i) && matches!(self.copy_names.get(i), Some(CopyName::Refused { .. }))
+                })
+            })
     }
 
     /// A rewrite takes at most [`Limits::rewrite_files`] files. Only the ticked files that could be
@@ -2118,12 +2365,19 @@ pub enum Focus {
     NewGroup,
     TakeFrom,
     SourceMode,
+    /// The title of a row of File them's plan, typed after F2 ([`TaskScreen::title_edit`]).
+    Title,
     /// No field: Esc has left the one the keyboard was in.
     None,
 }
 
 impl Focus {
-    pub const TEXT: [Self; 3] = [Self::Instruction, Self::Section, Self::NewGroup];
+    pub const TEXT: [Self; 4] = [
+        Self::Instruction,
+        Self::Section,
+        Self::NewGroup,
+        Self::Title,
+    ];
 }
 
 impl Asking {
@@ -2265,6 +2519,7 @@ mod tests {
             digest: None,
             heading: None,
             title: None,
+            title_names: false,
             sections: Vec::new(),
             with: None,
             over_limit: false,

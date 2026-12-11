@@ -490,6 +490,13 @@ for t in "" "-dark"; do
     # at both widths; the mark takes the place of "read and sent" in a narrow window.
     shot "task-files-same$t" $th --size 1280x800 --task-demo files-same
     shot "task-files-same-520$t" $th --size 520x600 --task-demo files-same
+    # File them names a copy from its title (phase 5, item 3): each copy's name on its row, two
+    # names refused (one the folder has, one an earlier row takes), F2's field open on the
+    # refused row, and the words typed there kept, the name following; at both widths.
+    for n in names names-taken names-edit names-renamed; do
+        shot "task-files-$n$t" $th --size 1280x800 --task-demo "files-$n"
+        shot "task-files-$n-520$t" $th --size 520x600 --task-demo "files-$n"
+    done
     # Fable's review of the task fixes: Settings opened from the window, in front of it.
     shot "task-settings$t" $th --size 1280x800 --task-demo files-settings
     # Fable's second review: the Add menu open in a narrow window, over the line under the title.
