@@ -604,6 +604,9 @@ pub struct Popup {
     /// What the root menu had drawn where the submenu's blur reads, when the submenu last took
     /// its frosted copy ([`Popup::glass_over`]).
     sub_over: u64,
+    /// The bar button the menu hangs from as its tab, when it was placed flush under it and
+    /// across it (`menu::joins`); set by each frame's layout.
+    pub tab: Option<crate::chrome::BarTab>,
 }
 
 enum PopupBody {
@@ -673,6 +676,7 @@ impl Popup {
             serial: overlay_serial(),
             sub_serial: 0,
             sub_over: 0,
+            tab: None,
         }
     }
 
@@ -705,6 +709,7 @@ impl Popup {
             serial: overlay_serial(),
             sub_serial: 0,
             sub_over: 0,
+            tab: None,
         }
     }
 
@@ -876,6 +881,18 @@ impl Popup {
                 }
             }
         });
+    }
+
+    /// What the joined tab touches: its rectangle and the menu's shadow round it.
+    pub fn tab_bounds(&self) -> Option<Rect> {
+        let tab = self.tab?.rect;
+        let (menu, drawn) = (self.root().rect(), self.root().drawn_bounds());
+        let (l, t) = ((menu.x - drawn.x).max(0.0), (menu.y - drawn.y).max(0.0));
+        let (r, b) = (
+            (drawn.right() - menu.right()).max(0.0),
+            (drawn.bottom() - menu.bottom()).max(0.0),
+        );
+        Some(Rect::new(tab.x - l, tab.y - t, tab.w + l + r, tab.h + t + b).inset(-1.0))
     }
 
     /// What is drawn under the open menus was drawn anew (text typed or scrolled under them,

@@ -4657,9 +4657,10 @@ call, so `TZ` is read through the C library's `getenv` that once only.
 
 ## 102. Menus: frosted, joined to the bar, heading and danger rows, the menu key (2026-12-11)
 
-`bins/mdedit/src/ui.rs` (`frosted`, `popup_look`, `Popup::under_changed`, `Popup::glass_over`),
-`motion.rs` (`glass_reach`, `draw_popup`), the frame in `app.rs` (`compose`); tests in
-`app/menu_glass_tests.rs`. The toolkit's `menu::Glass` and `gfx::Blurred` (its
+`bins/mdedit/src/ui.rs` (`frosted`, `popup_look`, `Popup::under_changed`, `Popup::glass_over`,
+`Popup::tab`), `motion.rs` (`glass_reach`, `draw_popup`), `chrome.rs` (`bar_tab`,
+`draw_tab_face`), the frame in `app.rs` (`compose`); tests in `app/menu_glass_tests.rs` and
+`app/menu_join_tests.rs`. The toolkit's `menu::Glass` and `gfx::Blurred` (its
 `docs/features/menu-frosted.md`), from the pin `ce0a195` (D-314). D-317.
 
 **Frosted menus.** Every popup of the window but the word completion list is drawn with
@@ -4698,6 +4699,26 @@ lit beside it). On a frosted menu the toolkit marks the row the pointer or the k
 strokes while its fill is too faint to tell from the glass, which includes the first frames of a
 row's hover fade (`motion_tests::a_menu_row_fades_its_fill_in_and_then_rests` therefore runs on
 an opaque menu, and `a_frosted_menus_row_fades_in_and_rests` checks the frosted fade).
+
+**The bar's menus hang from their buttons.** mdedit has no menu bar of titles (`MenuStrip`); its
+bar's buttons open its menus: "⋯" the main menu, Recent, AI edit, and the Preview button's arrow.
+Each of these menus is joined to the button it hangs from, as the toolkit's joined strip joins a
+title (`menu::join_under`, `join_over`, through `Menu::draw_join_under` and `draw_join_over` so a
+frosted menu fills the tab from its own copy). `open_popup` places such a menu by the button
+(`Menu::around`, flush under it: the 4 px gap is gone; `hang_from_bar`), and each frame's layout
+sets `Popup::tab` (`chrome::bar_tab`: the button's rectangle from the last bar drawn, its glyph,
+its label when the bar shows labels, the Preview button and its arrow as one tab) when the placed
+menu joins it (`menu::joins`); a menu that does not is drawn apart as before: Recent opened in
+the main menu's place, and a menu taller than the room under its button, which is pushed up over
+the bar to fit. The main menu is such a menu in a window under about 830 px tall (1280 x 800 among
+them); the toolkit's way to cut a menu to the room below its control and scroll it
+(`Around::Clear`, which its drop-downs use) is not public. `draw_bar` draws no fill under a joined button;
+`motion::draw_menu` draws the tab's shadow, the menu, the tab over the menu's top line, then the
+button's icon and label on it in the menu's text colour (`draw_tab_face`). The tab and the menu's
+shadow round it are in the popup's bounds (`Popup::tab_bounds`), so the bar under it is drawn again
+when the menu changes or closes. A joined menu fades in place with its tab, without the 6 px drop,
+as the toolkit's `menu_join` asks of a joined menu that fades. Its submenus stand apart, as the
+toolkit's do.
 
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at

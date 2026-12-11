@@ -3652,3 +3652,22 @@ list's cost would fall on typing.
 1.5 (then: no new copy for the caret's blink, or the caret held still while a menu is open), or
 a menu that should stay solid.
 **From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
+
+## D-318 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
+
+**Decision.** The work plan's "the menu bar joins its open menu as a tab
+(`MenuStrip::joined(true)`)" (the owner: yes, 2026-12-11) is taken as the bar's drop-downs, since
+mdedit has no menu bar of titles: its menus open from the bar's buttons. "⋯" (the main menu),
+Recent, AI edit, and the Preview button with its arrow (one tab) are drawn as the tab of the menu
+they open, with the toolkit's `Menu::draw_join_under` and `draw_join_over`, the pieces
+`MenuStrip::joined` is made of. Those menus now hang flush from their button (they stood 4 px
+below it) and fade in place with their tab, without the 6 px drop. The format bar's Markdown menu,
+the status strip's menus and the menus a menu opens stay apart. A menu taller than the room under
+its button is pushed up over the bar, as before, and drawn apart; the main menu is, in a window
+under about 830 px tall.
+**Why.** The owner's yes to the joined look; mdedit's own bar is where its menus hang.
+**Overturned by.** The owner wanting a menu bar of titles (then `MenuStrip::joined`), or the old
+look for the bar's buttons.
+**From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
+`app/menu_join_tests.rs`.
+

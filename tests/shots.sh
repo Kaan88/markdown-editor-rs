@@ -188,6 +188,14 @@ shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
+# The bar's menus hang from their buttons, drawn as their tab (D-318): the main menu in a window
+# tall enough for it to hang under "⋯" (at 800 px it is pushed up over the bar and drawn apart,
+# as menu-main shows), at scale 1, 1.25 and 1.5, where the menu's edge must stay on the button's,
+# in both themes; menu-recent, preview-menu and bar-ai-menu show the others.
+shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-convert --light --select 9:1-10:20 --menu text-convert "$fx/sample.rs"

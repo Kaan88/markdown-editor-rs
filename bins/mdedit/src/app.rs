@@ -107,6 +107,8 @@ mod library_write;
 mod library_write_tests;
 #[cfg(test)]
 mod menu_glass_tests;
+#[cfg(test)]
+mod menu_join_tests;
 pub(crate) mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -1755,9 +1757,21 @@ impl App {
                     bubbles.push((Bubble::tip(&mut p, &o.text, o.anchor, w, h), tip_t));
                 }
             }
+            // A menu that hangs flush under its bar button and across it is joined to it: the
+            // button is drawn as its tab.
+            let tab = self.ui.popup.as_ref().and_then(|popup| {
+                chrome::bar_tab(&self.docs, popup.kind, |hit| {
+                    self.hits
+                        .iter()
+                        .flatten()
+                        .find(|(h, _)| *h == hit)
+                        .map(|(_, r)| *r)
+                })
+            });
             if let Some(popup) = self.ui.popup.as_mut() {
                 let room = menu_room(self.areas.title, w, h);
                 popup.place_in(&mut p, room);
+                popup.tab = tab.filter(|t| mdshared_ui::menu::joins(t.rect, popup.root().rect()));
             }
         }
         self.toast_until = self.motion.toasts_due();
@@ -1814,6 +1828,9 @@ impl App {
         }
         if let Some(popup) = &self.ui.popup {
             bounds.push(popup.root().presence_bounds());
+            if let Some(tab) = popup.tab_bounds() {
+                bounds.push(tab);
+            }
             if let Some(s) = popup.sub() {
                 bounds.push(s.presence_bounds());
             }
