@@ -95,6 +95,13 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
      #349 is on `main`. Cost measured: the blur is taken once per menu opening, so measure the frame
      that opens a menu against the scroll-frame budget. If #349 has not landed when phase 1
      ends, this moves to the phase where it does.
+   - **Runs undo will refuse, marked beforehand** (Fable's review of the pin move, PR #32): on
+     toolkit `0251158` undo trusts only records signed by this account on this computer
+     (D-310), and the owner learns that an older or another PC's run will not undo only on
+     pressing Undo. "AI runs…" marks such a run in its list, from `mdshared_app::runs::standing`
+     (`Standing::{Signed, Unsigned, Refused}`, `#[non_exhaustive]`; it reads no file) and, for an
+     unsigned run, whether everything it puts back lies inside the library; a move without a
+     signature is never undone. A test and shots in both themes.
 3. **The scroll bar covers the last line** with word wrap off: the last line scrolls clear of the
    bar.
 4. **A long line loses its colours**: find where highlighting stops (a span cap, or a cut in

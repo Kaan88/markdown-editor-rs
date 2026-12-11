@@ -305,6 +305,10 @@ done
 # rewrite's rows disabled with the reason), Claude Code found, a model list that failed with a
 # model typed, and the window backdrop set to Mica (a shot has no window, so the chrome is flat).
 shot settings-tabs-on --light --pref skip_brief=1 --dialog settings --settings-section tabs "$fx/sample.rs"
+# A text row with the keyboard (Font): the focus look the toolkit draws for it (since toolkit
+# #169, an accent border with a 2 px inner glow), in both themes.
+shot settings-field-focus --light --dialog settings --settings-focus font "$fx/sample.rs"
+shot settings-field-focus-dark --dark --dialog settings --settings-focus font "$fx/sample.rs"
 # M-D: the Typing knob 60 ms after changing a drawn switch (not 60 ms after opening the form), and
 # the Files tree's chevron turning, each part way in on the shot's clock, in both themes.
 shot settings-switch-light --light --dialog settings --settings-section typing --settings-ms 60 "$fx/sample.rs"

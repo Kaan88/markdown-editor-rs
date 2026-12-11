@@ -22,7 +22,7 @@ sha2 = "0.11"
 # dependencies of its own), approved by the owner for phase V1.
 zune-jpeg = "=0.5.15"
 png = { version = "=0.18.1", default-features = false }
-image-webp = { version = "=0.2.4", default-features = false }
+image-webp = { version = "=0.2.5", default-features = false }
 jpeg-encoder = { version = "=0.7.1", default-features = false }
 
 # HTTPS with the system's own TLS and certificates where there is one: SChannel on Windows (with

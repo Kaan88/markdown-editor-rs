@@ -549,6 +549,25 @@ impl App {
         true
     }
 
+    /// `--settings-focus`: puts the keyboard on the text row it names (`font`, `library-folder`)
+    /// in the open dialog, showing its page. False when no row has that name, the dialog is not
+    /// open or the row cannot take the keyboard.
+    pub(super) fn focus_settings_row(&mut self, name: &str) -> bool {
+        let id = match name.trim().to_ascii_lowercase().as_str() {
+            "font" => FONT_FAMILY,
+            "library-folder" | "library" => LIBRARY_DIR,
+            _ => return false,
+        };
+        let Some(f) = self.ui.settings.as_mut() else {
+            return false;
+        };
+        if !f.focus_row(id) {
+            return false;
+        }
+        self.modal_changed();
+        true
+    }
+
     pub(super) fn open_settings_at(&mut self, name: &str) {
         self.open_settings();
         if let Some(f) = self.ui.settings.as_mut()
@@ -1777,6 +1796,18 @@ mod tests {
     }
 
     /// The dialog shows the page a section names, and opens again on the page it was closed on.
+    /// `--settings-focus` puts the keyboard on a named text row and shows its page.
+    #[test]
+    fn a_named_text_row_takes_the_keyboard_on_its_page() {
+        let mut a = app();
+        assert!(!a.focus_settings_row("font"), "no dialog open");
+        a.open_settings();
+        assert!(a.show_settings_section("Tabs"));
+        assert!(a.focus_settings_row("font"));
+        assert_eq!(page(&a), APPEARANCE, "the Font row's page");
+        assert!(!a.focus_settings_row("nonsense"));
+    }
+
     #[test]
     fn a_section_shows_its_page_and_the_dialog_reopens_on_the_last_page() {
         let mut a = app();
