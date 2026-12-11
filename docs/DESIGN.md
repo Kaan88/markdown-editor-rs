@@ -5156,3 +5156,45 @@ refused at its review; a file edited before its request ahead is reviewed as it 
 error on the ahead request is said at its turn, not before; a rate-limited one is asked again at
 its turn, one file at a time from then on. `the_second_file_waits_for_the_first_files_review`
 (task tests) now expects the second file asked ahead.
+
+## 105. File them marks files with the same bytes (2026-12-11, phase 5)
+
+**The digest.** When a file is added, the probe hashes its whole bytes with SHA-256
+(`task_ui::whole_digest`; `sha2`, already in the lock through `mdedit-ai`: no new package) and
+keeps it on the entry (`FileEntry.digest`). It is made where the bytes were read anyway, on
+whatever thread that probing runs on — a folder's read and the probes of an answered question
+on the window's job thread, the single file added by name on the interface thread, as that add
+has always been read there (D-332). Nothing is hashed per frame, and nothing over `ADD_MAX`
+(8 MB): a larger file is never read at all, so never hashed. A file read again for its limits
+(`task_read_again`) has its digest read again.
+
+**The mark.** A row whose bytes are an earlier row's — the first of the set, in the order the
+rows stand (`TaskScreen::same_as_of`) — says "the same as <that name>" greyed at the foot of its
+line, after the line's own words (`task_draw::with_same`); on a text file before the plan the
+mark takes the place of "read and sent", so it keeps its room in a narrow window, where a
+longer line would cut it off first. The first of a set says nothing. Only the files added
+together are compared: the library's own files are not read for this, and a note the library
+lists takes part only once it is in the window. A picture, another kind of file, one too large
+and one that cannot be read is never hashed and never marked — the window never reads their
+bytes (D-204). Two empty files are marked: their bytes are the same, none. The mark shows on
+File them's rows only, with the AI on or off; nothing is sent for it, and the request's own
+digest (`digest_of`) is not changed by it. The words are English, as the window's are
+(`EditLabels::ENGLISH`).
+
+**Tests** (`app/task_tests.rs`): a pair marked with the first unmarked; three naming the first;
+a different pair unmarked, both digests made; a removal updates the marks (the mark names the
+new first of the set, and dies with the last twin); a file that cannot be read unmarked, a twin
+beside it marked; an empty pair marked; a picture pair never marked, the text twins beside them
+marked; and the drawn row — its whole pixels differ from the same pair of different bytes (same
+names, same sizes) only by the mark, and the first row of each pair draws the same. Each was
+watched failing with the digest piece undone; the drawn-row one with the drawing undone too.
+
+**Shots**: `task-files-same` (1280 px) and `task-files-same-520`, both themes, from
+`--task-demo files-same` and `fixtures/task-demo-same/` (a byte-identical copy of `pasta.md`
+beside the usual five; at the narrow width the demo scrolls the pair to the top of the list, so
+the mark is on screen).
+
+**Budgets.** Nothing on the launch path: `task_ui`, `task_draw` and `app/task.rs` run when the
+task window opens, draws or takes files. The digest is off the draw path — it is made once, at
+add time; the mark is a scan of the digests the visible rows stand over, microseconds even at
+the 2,000-file cap, and no file is read while drawing.

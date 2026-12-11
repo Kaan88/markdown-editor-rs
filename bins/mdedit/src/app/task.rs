@@ -191,6 +191,7 @@ impl App {
                     f.eol = new.eol;
                     f.bom = new.bom;
                     f.sample = new.sample;
+                    f.digest = new.digest;
                     f.heading = new.heading;
                 }
             }
@@ -3984,8 +3985,9 @@ impl App {
         }
     }
 
-    /// `--task-demo files|files-other|files-other-off|files-off|files-plan|sent`: the window for a shot, made
-    /// from the fixtures under `fixtures/task-demo/`, with no engine and nothing sent.
+    /// `--task-demo files|files-same|files-other|files-other-off|files-off|files-plan|sent`: the window for a
+    /// shot, made from the fixtures under `fixtures/task-demo/` (`task-demo-same` for
+    /// `files-same`, which holds a copy of `pasta.md`), with no engine and nothing sent.
     pub(super) fn task_demo(&mut self, name: &str) -> bool {
         if name.starts_with("notes") {
             return self.notes_demo(name);
@@ -4016,6 +4018,11 @@ impl App {
                 | "parts-new"
         ) {
             return self.task_demo_parts(name);
+        }
+        if name == "files-same" {
+            // Files of the same bytes (phase 5, item 4): `pasta2.md` is a byte-identical copy
+            // of `pasta.md`, and its row says so.
+            return self.task_demo_files(name, Path::new("fixtures/task-demo-same"));
         }
         self.task_demo_files(name, Path::new("fixtures/task-demo"))
     }
@@ -4246,6 +4253,11 @@ impl App {
         };
         s.files = probed;
         s.recount_limit();
+        if name == "files-same" && s.win.0 < 700.0 {
+            // The narrow shot shows the pair the mark is on: scrolled past the heading and the
+            // two text rows above them (the wide window shows every row, and scrolls none).
+            s.list.scroll = task_ui::GROUP_H + 2.0 * task_ui::ROW_H;
+        }
         if name == "files-long-dest" {
             // A group whose folder is deep and long, made up for the shot: the WHERE IT GOES
             // row must fit it beside the section field at every width.
@@ -4545,6 +4557,7 @@ impl Probe {
             text: None,
             bom: false,
             sample: String::new(),
+            digest: None,
             heading: None,
             title: None,
             sections: Vec::new(),
@@ -4595,6 +4608,9 @@ impl Probe {
         }
         if out.size == 0 {
             out.why = Some("empty".to_string());
+            // Two empty files have the same bytes — none of them — and their rows say so
+            // (D-332). Nothing is read: the digest of no bytes is a constant.
+            out.digest = Some(task_ui::whole_digest(&[]));
             return out;
         }
         if out.size > task_ui::ADD_MAX {
@@ -4612,6 +4628,10 @@ impl Probe {
                 return out;
             }
         };
+        // The whole bytes are in hand: their digest is what a row's "the same as …" compares
+        // (D-332). Made here, on the thread this probe runs on, once per add — a file whose
+        // bytes are not text is hashed all the same: its rows can still say it is a twin.
+        out.digest = Some(task_ui::whole_digest(&bytes));
         let loaded = mdedit_core::load::load_bytes(&bytes, &self.load);
         if loaded.info.has_nul || loaded.info.lossy {
             out.why = Some("not a text file".to_string());
