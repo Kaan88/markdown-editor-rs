@@ -2691,7 +2691,7 @@ impl Docs {
                     doc.missing = true;
                 } else if was_ready {
                     let text = format!("{}: {e}", doc.name());
-                    self.set_toast(&text);
+                    self.fail_toast(&text);
                 } else {
                     doc.missing = gone;
                     doc.state = DocState::Failed(e.to_string());

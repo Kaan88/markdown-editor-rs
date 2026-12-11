@@ -24,6 +24,8 @@ pub enum ShotMenu {
     Tab,
     /// The text area's right-click menu.
     Text,
+    /// The same menu opened by the Menu key, at the caret.
+    TextKey,
     Find,
     /// The minimap's right-click menu (needs `--minimap`).
     Minimap,
@@ -312,8 +314,8 @@ pub struct Args {
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).
     pub note_demo: Option<String>,
-    /// `--library-demo drag|ai-menu`: the notes pane with a note held over another heading, or a
-    /// section's menu with the AI task at its head, for a shot
+    /// `--library-demo drag|ai-menu|group-menu`: the notes pane with a note held over another
+    /// heading, a section's menu with the AI task at its head, or a group's menu, for a shot
     /// (`app/library_drag.rs`). The library is made up; nothing is read or written.
     pub library_demo: Option<String>,
     /// `--compare A B`: open both files, side by side, compared.
@@ -626,6 +628,7 @@ impl Args {
                         "encoding" => Some(ShotMenu::Encoding),
                         "tab" => Some(ShotMenu::Tab),
                         "text" => Some(ShotMenu::Text),
+                        "text-key" => Some(ShotMenu::TextKey),
                         "find" => Some(ShotMenu::Find),
                         "minimap" => Some(ShotMenu::Minimap),
                         "macro-rec" => Some(ShotMenu::MacroRec),
@@ -797,6 +800,7 @@ mod tests {
             ("main-macro", ShotMenu::MainMacro),
             ("tab", ShotMenu::Tab),
             ("text", ShotMenu::Text),
+            ("text-key", ShotMenu::TextKey),
             ("find", ShotMenu::Find),
             ("minimap", ShotMenu::Minimap),
             ("macro-rec", ShotMenu::MacroRec),

@@ -112,7 +112,7 @@ impl App {
             Ok(b) => b,
             Err(e) => {
                 self.docs
-                    .set_toast(&strings::compare_unreadable(&name, &e.to_string()));
+                    .fail_toast(&strings::compare_unreadable(&name, &e.to_string()));
                 return;
             }
         };

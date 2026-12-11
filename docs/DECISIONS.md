@@ -3658,3 +3658,76 @@ open design stop, and it would have added a third network use and a stored passw
 **Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
 program resolves by losing the library list).
 **From.** The owner's answer of 2026-12-11 on speeding up the work plan.
+
+## D-320 — 2026-12-11 — Frosted menus: every popup but the completion list, a new copy only when what is under it is drawn anew
+
+**Decision.** Takes up D-314's frosted menus (toolkit `menu::Glass`, `Glass::DEFAULT`). Every
+popup of the window is frosted, not only the text, tab, notes and bar menus the work plan names:
+the status strip's two menus and the find box's menu too, so no two menus of the window look
+different. The word completion list stays opaque: it opens again on each letter typed, and each
+opening would take a blur inside the keystroke. Menus a card draws itself (the notes plan's, the
+task window's, Settings') stay opaque; they are not popups. Under high contrast every menu is
+opaque; the system's setting is read when the window gains the keyboard, not at launch.
+A menu takes its blurred copy when it opens, and again only when what is under it, or within the
+blur's reach of it, was drawn anew: a region whose content changed, the caret's lines when they
+are within reach, a whole-window frame, a dialog or Settings under it. A frame that only lights
+a row lays the copy down again. While any menu is open the caret is held still, shown, and does
+not blink (no blink deadline); it blinks again when the menu closes. So no blink frame draws the
+text under a menu again. With motion on, the frame a menu arrives on takes the copy again
+at its place (one more blur per opening), so the menu at rest is the pixels of one that did not
+fade in.
+Measured with `menu_glass_cost` (release, one thread, drawn and not presented, median of 41, the
+PC busy with other builds), the text menu over code at 1280 x 800 logical:
+
+| Scale | Menu | The frame that opens it | A frame at the caret's blink time | A frame that lights a row |
+|---|---|---|---|---|
+| 1 | opaque | 1.67 ms | 0.01 ms | 1.61 ms |
+| 1 | frosted | 4.00 ms | 0.03 ms | 1.71 ms |
+| 1.5 | opaque | 3.59 ms | 0.03 ms | 3.57 ms |
+| 1.5 | frosted | 8.82 ms | 0.03 ms | 3.68 ms |
+
+The caret column is a frame composed at the blink's time with the caret held: nothing is drawn
+again (before the hold it was 3.87 ms at scale 1 and 8.41 ms at 1.5, frosted, about twice a
+second while the menu stayed open). The app draws no such frame at all, having no blink deadline
+while a menu is open. So only the frame that opens a menu is at the 4 ms scroll-frame budget at
+scale 1 and over it, twice, at scale 1.5, once per opening. The scroll frame
+itself, the keystroke, the first frame and idle memory are not touched: nothing is blurred while
+no menu is open, and no copy exists then.
+**Why.** The owner asked for frosted menus (2026-12-11). One look for every menu; the completion
+list's cost would fall on typing.
+**Overturned by.** The owner finding the opening frame's cost too much at 1.5, or wanting the
+caret to blink under an open menu (then 8.4 ms a blink at 1.5, frosted), or a menu that should
+stay solid.
+**From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
+
+## D-321 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
+
+**Decision.** The work plan's "the menu bar joins its open menu as a tab
+(`MenuStrip::joined(true)`)" (the owner: yes, 2026-12-11) is taken as the bar's drop-downs, since
+mdedit has no menu bar of titles: its menus open from the bar's buttons. "⋯" (the main menu),
+Recent, AI edit, and the Preview button with its arrow (one tab) are drawn as the tab of the menu
+they open, with the toolkit's `Menu::draw_join_under` and `draw_join_over`, the pieces
+`MenuStrip::joined` is made of. Those menus now hang flush from their button (they stood 4 px
+below it) and fade in place with their tab, without the 6 px drop. The format bar's Markdown menu,
+the status strip's menus and the menus a menu opens stay apart. A menu taller than the room under
+its button is pushed up over the bar, as before, and drawn apart; the main menu is, in a window
+under about 830 px tall.
+**Why.** The owner's yes to the joined look; mdedit's own bar is where its menus hang.
+**Overturned by.** The owner wanting a menu bar of titles (then `MenuStrip::joined`), or the old
+look for the bar's buttons.
+**From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
+`app/menu_join_tests.rs`.
+
+## D-322 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
+
+**Decision.** The Menu key, or Shift+F10 with no Ctrl and no Alt (the toolkit's
+`keys::opens_context_menu`), pressed where no box, pane, list or the preview page takes it, opens
+the text's menu under the caret's line while the text has the keyboard, and otherwise (a tab not
+read yet, visual editing with no block open) the active tab's menu under its tab, both with their
+access-key underlines. The menu's first row is not lit, as the notes pane's menu by key is not.
+**Why.** The toolkit survey of 2026-12-02: a keyboard user could not reach Cut, Copy, Paste, the
+AI items or Close tab. The window has no keyboard place on the tab strip, so the tab's menu by key
+can only be the one left when the text has none.
+**Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
+has it).
+**From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.

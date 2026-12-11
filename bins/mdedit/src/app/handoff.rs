@@ -178,6 +178,8 @@ impl App {
             self.look_for_viewer();
         }
         self.docs.links.check(Instant::now());
+        // High contrast keeps the menus opaque; read here, not at launch.
+        crate::ui::set_high_contrast(mdshared_ui::platform::system_high_contrast());
         self.caret_reset();
     }
 
