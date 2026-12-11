@@ -5113,7 +5113,13 @@ Nothing is asked ahead with the AI off, for another task, after `ahead_off`, aft
 this press (`ahead_spent`), or while Settings is open: Settings applies each change as it is
 made, so an answer that came meanwhile would send the next file to a connection only passed
 through (review of #54, 2). Closed, Settings drops a request ahead that no longer fits
-(`task_ahead_still`), and that file is asked for at its turn.
+(`task_ahead_still`), and that file is asked for at its turn. Nor is the file in front asked for
+while Settings is open: an answer that changed nothing goes on to the next file, and a rate limit
+on a request promoted to its turn asks for its file again, and either would send to the
+connection chosen at that moment. `task_settings_hold` (at the top of `task_rewrite_begin`, and
+in `task_rewrite_next` before a request ahead is taken) sends nothing and sets `settings_held`;
+`task_settings_closed`, after dropping what no longer fits, goes on with `task_rewrite_next`, on
+the connection settled on.
 
 **A file added during the run** (review of #54, 1). The button's press takes `run_len`; ahead
 and in front, the run takes only files below it (files are only ever added at the end). When
@@ -5210,7 +5216,8 @@ error on the ahead request is said at its turn, not before; a rate-limited one i
 its turn, one file at a time from then on. `the_second_file_waits_for_the_first_files_review`
 (task tests) now expects the second file asked ahead. The review of #54 added one test per
 finding: a file added during a run waits for the next press; nothing is asked ahead while
-Settings is open; a held Enter applies no review unseen (`App::key_event` takes the key's
+Settings is open, nor the next file after an answer that changed nothing, nor a file again after
+a 429 on its promoted request, and the run goes on when Settings closes; a held Enter applies no review unseen (`App::key_event` takes the key's
 repeat); a kept review after a switch of task sends nothing; an unchanged answer for a file
 changed since is not passed over; a 429 after the file's turn falls back; an answer read with
 the engine's end is kept; a request that cannot be sent strands nothing (`Ai::break_input`); a

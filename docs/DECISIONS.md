@@ -3927,9 +3927,11 @@ the drag the owner already knows, and every older drag test, as it was.
 **Decision.** Amends D-326 in five points; the rest of it stands. (1) A run covers the files the
 window held when its button was pressed, ahead and in front; a file added during the run is not
 sent, and when the run's files are done the window stays and says it waits, and the next press
-sends it (the run's record stays open, as after Back). (2) Nothing is asked ahead while Settings
-is open; closed, Settings drops a request ahead that no longer fits and that file is asked for
-at its turn. (3) An answer that changed nothing is compared with the disk before its file is
+sends it (the run's record stays open, as after Back). (2) Nothing is sent while Settings is
+open: not the request ahead, and not the file in front either (the next one after an answer that
+changed nothing, or one asked again after a rate limit on its promoted request). Closed, Settings
+drops a request ahead that no longer fits, that file is asked for at its turn, and a run held
+meanwhile goes on with the connection settled on. (3) An answer that changed nothing is compared with the disk before its file is
 passed over: a file changed since it was sent stops the run at it, not done, and the window
 says so; the next press asks for it as it is now. Stopping, not asking again by itself, for the
 reason D-326 refuses a changed file at its review. A file that cannot be read or is no longer
