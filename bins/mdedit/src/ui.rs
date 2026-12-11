@@ -1054,6 +1054,9 @@ pub struct RunsDialog {
     /// The record files of a later version, or that are no record, listed with nothing enabled.
     pub unread: Vec<mdedit_core::runs::Unread>,
     pub sel: usize,
+    /// What the list says of the runs undo will not act on, by the run's record file
+    /// (`run_standing`): read when the list is opened. A run with no entry is signed.
+    pub marks: std::collections::HashMap<PathBuf, crate::run_standing::Mark>,
     /// The run whose undo is being asked about: its record, the question's sentence, and whether
     /// the undo can run at all (a refusal says what to put back first).
     pub undo: Option<(PathBuf, String, bool)>,

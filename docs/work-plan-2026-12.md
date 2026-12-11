@@ -185,3 +185,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 
 | Phase | What | Shots |
 |---|---|---|
+| 1 | "AI runs…" marks the runs undo will refuse (another account's signature, unsigned and outside the library, unsigned inside it) | `runs-standing`, `runs-standing-dark` |

@@ -305,6 +305,9 @@ shot recovered-light --light --goto 5:1 --type "edited " --demo-recovered 2 "$fx
 shot recovered-dark --dark --goto 5:1 --type "edited " --demo-recovered 1 "$fx/sample.rs"
 shot update-available --light --update-bar available "$fx/sample.rs"
 shot update-installing --dark --update-bar installing "$fx/sample.rs"
+# A refusal of the guarded update (`updater::refusal_text`, Busy), as the toast says it.
+shot update-busy-light --light --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
+shot update-busy-dark --dark --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
 shot update-installed --dark --update-bar installed
 shot update-installed-plain --light --update-bar installed-plain
 
@@ -760,6 +763,9 @@ for t in "" "-dark"; do
     # Its report when a note changed since is kept: the copy that note shows stays with it.
     shot "runs-undone-pictures$t" $th --dialog run-undone-pictures
     shot "runs-newer$t" $th --dialog runs-newer
+    # A run whose signature is not this account's, an unsigned one that reaches outside the
+    # library, and an unsigned one inside it: marked on the row before Undo is pressed.
+    shot "runs-standing$t" $th --dialog runs-standing
 done
 
 # The question before a library file is deleted: it says the notes it lists are kept on disk.

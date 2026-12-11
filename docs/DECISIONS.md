@@ -3615,3 +3615,32 @@ for one by one).
 `the_first_answer_leaves_long_lines_plain_and_the_full_one_follows`,
 `a_minimap_answer_leaves_long_lines_plain`.
 
+## D-317 — 2026-12-11 — macOS updates fail rather than leave no app (`exchange-required`)
+
+**Decided.** On macOS `mdshared-app` is built with its `exchange-required` feature, by a
+target-specific entry in `bins/mdedit/Cargo.toml`. A bundle update that the volume cannot swap in
+one step (`renamex_np(RENAME_SWAP)` refused, as on a FAT or some network volumes) stops with an
+error and the installed bundle in place, where the default falls back to two renames with a moment
+in which no app exists at the installed path. The user reads "This disk cannot swap the new mdedit
+in as one step, so it was not updated and your mdedit is unchanged." Windows and Linux builds are
+unchanged: the feature is only turned on under `cfg(target_os = "macos")`.
+**Why.** The owner (2026-12-07): an update that cannot swap the app in one step fails and leaves the
+installed bundle. Updates on such volumes fail instead of working; that is the price, and it is
+chosen.
+**Overturned by.** Reports of updates refused on volumes people really use mdedit from.
+**From.** The toolkit's `docs/features/selfupdate-unix-exchange.md`; the survey row of
+2026-12-06 (#311). Not built or run on macOS here: only the Windows build and tests ran; the entry is
+checked by `cargo metadata` and by `cargo tree --target x86_64-apple-darwin -e features`.
+
+## D-318 — 2026-12-11 — Correction to D-314: pull request #38 also moved two third-party packages
+
+**Decision.** D-314's sentence "`Cargo.lock` changes only the nine `mdshared-*` entries … `sha2`
+stays at 0.11.1" is untrue for pull request #38 as merged. That pull request also moved two
+third-party packages, `sha2` 0.11.1 → 0.11.3 and `regex-automata` 0.4.18 → 0.4.19, the bumps from
+dependabot's #36. `ureq` 3.6.0 was left out on purpose: it would move rustls to aws-lc on Linux.
+**Why.** The review of #38 compared the lock the merge produced with `main`'s and found the two
+third-party moves, which D-314's line, written from the branch's account of its own diff, had
+passed over. A decision is never edited; a wrong one is corrected by a new entry that names it.
+**Overturned by.** Nothing: this entry is the record of #38's lock and stands until it moves
+again.
+**From.** The ChatGPT Pro review of #38; `git diff 15862a3^1 15862a3 -- Cargo.lock`.

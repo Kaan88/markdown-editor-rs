@@ -676,6 +676,12 @@ impl App {
         };
         let (list, mut unread) = mdedit_core::runs::list_all(&library);
         unread.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| a.path.cmp(&b.path)));
+        self.ui.runs.marks = list
+            .iter()
+            .filter_map(|run| {
+                crate::run_standing::of(&run.record, &library).map(|m| (run.path.clone(), m))
+            })
+            .collect();
         (self.ui.runs.list, self.ui.runs.unread) = (list, unread);
         self.ui.runs.sel = 0;
         self.ui.runs.undo = None;
@@ -895,6 +901,24 @@ impl App {
                     self.ui.runs.undo_parts = true;
                     self.open_dialog(DialogKind::RunUndo);
                 }
+            }
+            Some(ShotDialog::RunsStanding) => {
+                use crate::run_standing::Mark;
+                // Japan 2025: signed by another account. Travel: unsigned, and it would write
+                // outside the library. Work notes: unsigned, inside it. Recipes is undone.
+                let marks = [
+                    (0, Mark::Refused),
+                    (
+                        1,
+                        Mark::UnsignedOutside(PathBuf::from("D:/Docs/Trips/Travel.md")),
+                    ),
+                    (3, Mark::Unsigned),
+                ];
+                for (i, mark) in marks {
+                    let path = self.ui.runs.list[i].path.clone();
+                    self.ui.runs.marks.insert(path, mark);
+                }
+                self.open_dialog(DialogKind::Runs);
             }
             Some(ShotDialog::RunsNewer) => {
                 // One run of this version, so that the files after it are in the window.

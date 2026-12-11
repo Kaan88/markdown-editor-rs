@@ -2471,6 +2471,18 @@ impl App {
                     self.docs.set_toast(&text);
                 }
             }
+            Wake::Update(updater::Answer::Installed(result)) => {
+                // The bar puts the offer back on a failure; a refusal the toolkit names says why
+                // in the app's words, and anything else keeps the bar's own message.
+                let refusal = result.as_ref().err().and_then(updater::refusal_text);
+                let ordinary = self
+                    .docs
+                    .updates
+                    .finished(&updater::APP, result.map_err(|e| e.to_string()));
+                if let Some(text) = refusal.map(str::to_string).or(ordinary) {
+                    self.docs.set_toast(&text);
+                }
+            }
             #[cfg(not(windows))]
             Wake::Dialog(picked) => self.dialog_done(picked),
         }
@@ -2485,10 +2497,13 @@ impl App {
     /// launch without a session or for a copy that cannot update itself, and all of it is on
     /// its own thread.
     pub(super) fn updates_at_launch(&mut self) {
+        // The session is made here, once, whether or not this launch looks: the identity of the
+        // executable it checks must be the one this process started from.
+        updater::start_session();
         if self.session_path.is_none() || !self.save {
             return;
         }
-        let Some(files) = updater::installed_files() else {
+        let Some(Ok(session)) = updater::session() else {
             return;
         };
         let due = updater::check_due(
@@ -2498,35 +2513,45 @@ impl App {
             updater::unix_now(),
         );
         let wake = self.docs.waker();
-        updater::spawn_look(Some(files), true, due.then_some(false), move |a| {
-            wake(Wake::Update(a))
-        });
+        updater::spawn_look(
+            Some(session.clone()),
+            true,
+            due.then_some(false),
+            move |a| wake(Wake::Update(a)),
+        );
     }
 
     /// Looks for a newer version now, because the user asked: the answer always shows. A
     /// program missing beside the executable is put in place first, from this version's release.
     pub(super) fn check_for_updates(&mut self) {
         let wake = self.docs.waker();
-        updater::spawn_look(updater::installed_files(), false, Some(true), move |a| {
-            wake(Wake::Update(a))
-        });
+        let session = updater::session().and_then(|s| s.as_ref().ok()).cloned();
+        updater::spawn_look(session, false, Some(true), move |a| wake(Wake::Update(a)));
     }
 
     /// Downloads and swaps in the version that was offered, on its own thread.
     pub(super) fn install_update(&mut self) {
-        let Some(files) = updater::installed_files() else {
-            self.docs.set_toast(updater::NOT_INSTALLED);
-            return;
+        let session = match updater::session() {
+            None => {
+                self.docs.set_toast(updater::NOT_INSTALLED);
+                return;
+            }
+            Some(Err(e)) => {
+                let text = updater::refusal_text(e).map_or_else(|| e.to_string(), str::to_string);
+                self.docs.set_toast(&text);
+                return;
+            }
+            Some(Ok(session)) => session,
         };
         let Some(offer) = self.docs.updates.begin() else {
             return;
         };
         self.docs
             .updates
-            .set_relaunch(mdshared_app::relaunch::target(Some(&files)));
+            .set_relaunch(mdshared_app::relaunch::target(Some(session.files())));
         let wake = self.docs.waker();
-        updater::spawn_install(updater::APP, offer, files, updater::fetch, move |e| {
-            wake(Wake::Update(updater::Answer::Update(e)))
+        updater::spawn_install(session, offer, updater::fetch, move |r| {
+            wake(Wake::Update(updater::Answer::Installed(r)))
         });
     }
 
