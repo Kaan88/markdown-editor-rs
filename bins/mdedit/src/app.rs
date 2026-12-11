@@ -102,6 +102,9 @@ mod library_drag_tests;
 mod library_keys_tests;
 #[cfg(test)]
 mod library_leak_tests;
+mod library_order_demo;
+#[cfg(test)]
+mod library_order_tests;
 #[cfg(test)]
 mod library_pane_tests;
 #[cfg(test)]
@@ -507,7 +510,7 @@ struct App {
     import_dir: Option<PathBuf>,
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
-    library_job: Option<mdshared_app::job::Job<Option<mdshared_app::library::Library>>>,
+    library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
     /// `--type-steps`: keystrokes left and typed, each one's time from keystroke to pixels (ms),
     /// and the part of it spent in the edit itself.
     type_steps: Option<u32>,
@@ -4129,6 +4132,10 @@ impl App {
                 self.find_in_tabs();
             }
         }
+        if a.notes {
+            self.ui.panes.files = true;
+            self.ui.set_pane_face(crate::ui::PaneFace::Notes);
+        }
         if a.outline {
             self.library_read_abandon();
             self.ui.set_pane_face(crate::ui::PaneFace::Functions);
@@ -4615,8 +4622,10 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.note_demo.clone() {
         app.note_demo(&kind);
     }
-    if let Some(kind) = app.args.library_demo.clone() {
-        app.library_demo(&kind);
+    if let Some(kind) = app.args.library_demo.clone()
+        && !app.library_demo(&kind)
+    {
+        app.library_order_demo(&kind);
     }
     // Settings was opened before the demonstrations: its library row as they leave it (D-311).
     app.settings_sync_held();

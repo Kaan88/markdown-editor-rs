@@ -350,6 +350,7 @@ pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
         Hit::StatusLanguage => "Language (click to change)".into(),
         Hit::FilesFolder => with("Open folder", CommandId::OpenFolder),
         Hit::LibraryAdd => "Add to the notes library".into(),
+        Hit::LibrarySort => "Sort the notes".into(),
         Hit::PaneFace(PaneFace::Files) => with("Files pane", CommandId::ToggleFiles),
         Hit::PaneFace(PaneFace::Functions) => with("Function list", CommandId::ToggleOutline),
         Hit::PaneFace(PaneFace::Notes) => with("Notes library", CommandId::ToggleLibraryPane),

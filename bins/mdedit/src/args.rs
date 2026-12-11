@@ -217,6 +217,9 @@ pub struct Args {
     pub find_in_tabs: bool,
     /// `--outline`: the left pane with the active document's function list.
     pub outline: bool,
+    /// `--notes`: the left pane with the notes library, read as a pane left open reads it (for
+    /// the budgets with a library, and with `MDEDIT_SETTINGS` naming a scratch library).
+    pub notes: bool,
     /// `--pane-focus`: give the pane the keyboard before capturing a shot.
     pub pane_focus: bool,
     /// `--field-menu`: the edit menu of the box that has the keys, the palette's or a name being
@@ -315,6 +318,9 @@ pub struct Args {
     /// `--library-demo drag|ai-menu`: the notes pane with a note held over another heading, or a
     /// section's menu with the AI task at its head, for a shot
     /// (`app/library_drag.rs`). The library is made up; nothing is read or written.
+    /// `sort-menu`, `sort-<name|changed|opened|created|manual>`, `manual-drag`, `group-drag` and
+    /// `search` show the sorts, the ages and the manual drags over a small library written in
+    /// the temporary folder (`app/library_order_demo.rs`).
     pub library_demo: Option<String>,
     /// `--compare A B`: open both files, side by side, compared.
     pub compare: Option<(PathBuf, PathBuf)>,
@@ -437,6 +443,7 @@ impl Args {
                 "--minimap" => out.minimap = true,
                 "--find-in-tabs" => out.find_in_tabs = true,
                 "--outline" => out.outline = true,
+                "--notes" => out.notes = true,
                 "--pane-focus" => out.pane_focus = true,
                 "--field-menu" => out.field_menu = true,
                 "--bookmark" => {

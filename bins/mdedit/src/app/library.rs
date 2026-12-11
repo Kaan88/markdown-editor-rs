@@ -99,7 +99,8 @@ impl App {
         if self.docs.library_stamp.dir == dir && !self.docs.library_stamp.changed() {
             return;
         }
-        self.docs.hold_library(library::read(&dir));
+        self.docs
+            .hold_library_read(crate::library_pane::read_library(&dir));
     }
 
     /// Reads the library on its own thread; the rows on screen stay as they are until a result
@@ -117,7 +118,9 @@ impl App {
                 if cancel.cancelled() {
                     return None;
                 }
-                let read = library::read(&dir);
+                // The notes' times and the sort are read here too: a look at every note's file
+                // is as long as the read itself, and never paid on the event loop.
+                let read = crate::library_pane::read_library(&dir);
                 (!cancel.cancelled()).then_some(read)
             },
         );
@@ -161,7 +164,7 @@ impl App {
     /// Shows a library a thread read, unless the folder moved under it, or the pane no longer
     /// shows the notes or no longer reads that folder: then nothing is touched and it is false.
     /// The keyboard's cursor follows its note or heading by identity, in `build`.
-    pub(super) fn library_accept(&mut self, read: mdshared_app::library::Library) -> bool {
+    pub(super) fn library_accept(&mut self, read: crate::library_pane::LibraryRead) -> bool {
         if read.changed() {
             // A stamp moved while it was read, so the result mixes two states. It is dropped,
             // and the next pass reads again at once rather than wait out the interval.
@@ -169,11 +172,11 @@ impl App {
             return false;
         }
         if !(self.ui.panes.files && self.ui.library.on)
-            || self.library_dir().as_deref() != Some(read.dir.as_path())
+            || self.library_dir().as_deref() != Some(read.library.dir.as_path())
         {
             return false;
         }
-        self.docs.hold_library(read);
+        self.docs.hold_library_read(read);
         // The rows moved under a name being typed: it is dropped rather than put on the wrong
         // row.
         self.ui.library.stop_edit();
@@ -486,10 +489,58 @@ impl App {
             }
             return;
         }
+        self.library_order_check();
         if self.library_job.is_some() || !self.docs.library_stamp.changed() {
             return;
         }
         self.library_start_read();
+    }
+
+    /// The library's `library.ini` is looked at with its files: when it changed (another
+    /// window, or mdview, chose a sort or moved a group) the sort is read again and the rows
+    /// follow. One look at one small file's stamp per look at the folder.
+    fn library_order_check(&mut self) {
+        let dir = self.docs.library_stamp.dir.clone();
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        let stamp = crate::library_pane::order_stamp(&dir);
+        if stamp == self.docs.library_order_stamp {
+            return;
+        }
+        self.docs.library_order_stamp = stamp;
+        let order = library::order::Order::read(&dir);
+        if order == self.docs.library_order {
+            return;
+        }
+        self.docs.library_order = order;
+        self.docs.rearrange_library();
+        self.library_build();
+        self.redraw();
+    }
+
+    /// The sort the pane's menu chose: kept in the library's `library.ini`, so the folder carries
+    /// it to another computer and mdview shows the same order, and the rows made again in it.
+    /// A library folder that is not there yet keeps it only until the window closes.
+    pub(super) fn library_set_sort(&mut self, sort: library::order::Sort) {
+        if self.docs.library_order.sort == sort {
+            return;
+        }
+        self.docs.library_order.sort = sort;
+        let dir = self.docs.library_stamp.dir.clone();
+        if !dir.as_os_str().is_empty() && dir.is_dir() {
+            match self.docs.library_order.write(&dir) {
+                Ok(()) => {
+                    self.docs.library_order_stamp = crate::library_pane::order_stamp(&dir);
+                }
+                Err(e) => self
+                    .docs
+                    .fail_toast(&strings::library_failed(&e.to_string())),
+            }
+        }
+        self.docs.rearrange_library();
+        self.library_build();
+        self.redraw();
     }
 
     /// The "Notes library" command: the list of notes, read again first.

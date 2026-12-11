@@ -281,6 +281,8 @@ pub enum Hit {
     /// The box a name is typed in, over a row of the notes library.
     LibraryField,
     LibraryAdd,
+    /// The Notes head's sort button: the menu of the library's sorts.
+    LibrarySort,
     /// The two buttons of the pane's empty library: a new group, and the open file.
     LibraryNewGroup,
     LibraryAddOpen,
@@ -396,6 +398,7 @@ impl Hit {
             | Hit::LibraryRow(_)
             | Hit::LibraryField
             | Hit::LibraryAdd
+            | Hit::LibrarySort
             | Hit::LibraryNewGroup
             | Hit::LibraryAddOpen
             | Hit::LibraryPlanShow
@@ -472,6 +475,8 @@ pub enum Act {
     LibraryMenu,
     /// What a notes library pane menu does to row `n` (the empty-space menu's items ignore it).
     Library(LibAct, usize),
+    /// The library is shown in this sort from now on, and its folder keeps it.
+    LibrarySort(mdshared_app::library::order::Sort),
     /// Open the text menu's Lines, Convert, Markdown and Table submenus beside it.
     LinesMenu,
     ConvertMenu,
@@ -578,6 +583,8 @@ pub enum PopupKind {
     /// empty space (also the Notes head's plus button).
     LibraryRow(usize),
     LibraryEmpty,
+    /// The Notes head's sort menu.
+    LibrarySort,
     /// The status strip's menus.
     Eol,
     Encoding,

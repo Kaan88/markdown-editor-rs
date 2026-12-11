@@ -7,7 +7,10 @@ use crate::chrome::{Ctx, glyph};
 use crate::commands::strings;
 use crate::docs::Docs;
 use crate::ui::{BarField, Drag, Hit, Scroller, Ui};
+use mdshared_app::files::FileStamp;
 use mdshared_app::library::Library;
+use mdshared_app::library::order::{Order, Sort};
+use mdshared_app::library::times::Times;
 pub use mdshared_app::library::tree::{
     Empty, Kind, Row, empty_state, folder_of, key_of, link_path, listing, lists, omitted_label,
     rows, same_note, without_notes,
@@ -17,13 +20,64 @@ use mdshared_ui::pane::{HEAD, ROW, ROW_H, draw_row_fill};
 use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
 use mdshared_ui::textfield::{FieldColors, TextField};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a library is used before the folder is looked at again, while the pane shows.
 pub const RECHECK: Duration = Duration::from_millis(800);
 
-/// What the box over the pane is typing a name for.
+/// One read of the library folder: the library, its sort and groups' order (`library.ini`, with
+/// the stamp it was read at) and its notes' times. Made on the reading thread, so the times' one
+/// look per note is never paid on the event loop by a re-read.
+#[derive(Clone, Debug)]
+pub struct LibraryRead {
+    pub library: Library,
+    pub order: Order,
+    pub order_stamp: FileStamp,
+    pub times: Times,
+}
+
+impl LibraryRead {
+    /// Whether a library file changed while it was read (see [`Library::changed`]).
+    pub fn changed(&self) -> bool {
+        self.library.changed()
+    }
+}
+
+/// The stamp of the library folder's `library.ini`.
+pub fn order_stamp(dir: &Path) -> FileStamp {
+    mdshared_app::files::stamp(&dir.join(mdshared_app::library::order::FILE))
+}
+
+/// Reads the library in `dir` whole: its files, `library.ini`, and the times of its notes.
+pub fn read_library(dir: &Path) -> LibraryRead {
+    let order_stamp = order_stamp(dir);
+    let order = Order::read(dir);
+    let library = mdshared_app::library::read(dir);
+    let times = Times::read(&library);
+    LibraryRead {
+        library,
+        order,
+        order_stamp,
+        times,
+    }
+}
+
+/// `library` in the order `order` chooses ([`mdshared_app::library::order::arranged`]). It may
+/// already be in another order (the one held before a new sort was chosen), so it is first put
+/// back in the order it is read in: the groups by file, as the reader lists them, and each
+/// group's notes by their line.
+pub fn arrange(mut library: Library, order: &Order, times: &Times) -> Library {
+    library.groups.sort_by(|a, b| a.file.cmp(&b.file));
+    for group in &mut library.groups {
+        group.entries.sort_by_key(|e| e.line);
+    }
+    if order.sort == Sort::Manual && order.groups().is_empty() {
+        return library;
+    }
+    mdshared_app::library::order::arranged(&library, order, times)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     RenameGroup,
