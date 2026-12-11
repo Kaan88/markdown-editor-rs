@@ -40,7 +40,8 @@ Runs on a push to `main` (and to `f/macos`), on every pull request, and by hand
 `contents: read`.
 
 Three jobs: `linux` (ubuntu-latest), `windows` (windows-latest, the MSVC toolchain, natively)
-and `macos` (two runners: Apple Silicon and Intel). Each does the same:
+and `macos` (Apple Silicon always; Intel only on a push to `main` or `f/macos` and by hand, since
+GitHub queues `macos-15-intel` for an hour or more, D-313). Each does the same:
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --release --workspace --all-targets -- -D warnings`

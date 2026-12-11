@@ -13,10 +13,17 @@ use mdedit_core::encoding::Encoding;
 use mdshared_app::library::folder_name;
 
 impl App {
-    /// The plan screen, the move card, the import card or the Markdown note card is open: any of
-    /// them is over everything and takes every event, and each route below hands the cards' to
-    /// `app/moving.rs`, `app/importing.rs` and `app/note.rs`.
+    /// The plan screen, the move card, the import card or the Markdown note card is open and in
+    /// front: any of them is over everything and takes every event, and each route below hands
+    /// the cards' to `app/moving.rs`, `app/importing.rs` and `app/note.rs`. Settings opened over
+    /// one (the import card's "Settings", or the menu) hides it until Settings closes: the card
+    /// keeps its state, but neither draws nor takes a key or a click meanwhile.
     pub(super) fn plan_is_open(&self) -> bool {
+        self.ui.settings.is_none() && self.plan_card_held()
+    }
+
+    /// A plan screen or one of the cards is there, in front or behind Settings.
+    pub(super) fn plan_card_held(&self) -> bool {
         self.plan.is_some() || self.move_is_open() || self.import_is_open() || self.note_is_open()
     }
 

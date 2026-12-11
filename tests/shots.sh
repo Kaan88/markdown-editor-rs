@@ -80,6 +80,17 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("\n".join(lines[:50
 EOF
 fi
 
+# 40 short lines and one long one, for the bottom of a text with the horizontal bar showing.
+if [ ! -f "$data/nowrap-last.txt" ]; then
+    "$py" - "$data/nowrap-last.txt" <<'EOF'
+import sys
+lines = ["line %d" % i for i in range(1, 40)]
+lines[4] = "a long line, longer than the window, so the horizontal bar shows " + "word " * 60
+lines.append("the last line, clear of the horizontal bar")
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+EOF
+fi
+
 parts_review_shots
 shot rs-light --light "$fx/sample.rs"
 shot files-keyboard-focus-light --light --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
@@ -187,6 +198,10 @@ shot results-scope --light --folder "$fx" --find the --find-in-files --results-k
 shot outline --light --outline --goto 30:1 "$fx/sample.rs"
 shot outline-dark --dark --outline "$fx/sample.md"
 shot outline-md --light --outline --goto 20:1 "$fx/sample.md"
+shot nowrap-last-line --light --size 700x400 --scroll 1000000 "$data/nowrap-last.txt"
+shot nowrap-last-line-dark --dark --size 700x400 --scroll 1000000 "$data/nowrap-last.txt"
+shot nowrap-mid-bar --light --size 700x400 --scroll 12 "$data/nowrap-last.txt"
+shot nowrap-mid-bar-dark --dark --size 700x400 --scroll 12 "$data/nowrap-last.txt"
 shot wrap-dark --dark --wrap --whitespace --size 520x600 --goto 12:40 "$fx/sample.rs"
 shot whitespace-dark --dark --whitespace "$fx/mixed.txt"
 shot menu-view --light --menu view "$fx/sample.rs"
@@ -290,6 +305,10 @@ done
 # rewrite's rows disabled with the reason), Claude Code found, a model list that failed with a
 # model typed, and the window backdrop set to Mica (a shot has no window, so the chrome is flat).
 shot settings-tabs-on --light --pref skip_brief=1 --dialog settings --settings-section tabs "$fx/sample.rs"
+# A text row with the keyboard (Font): the focus look the toolkit draws for it (since toolkit
+# #169, an accent border with a 2 px inner glow), in both themes.
+shot settings-field-focus --light --dialog settings --settings-focus font "$fx/sample.rs"
+shot settings-field-focus-dark --dark --dialog settings --settings-focus font "$fx/sample.rs"
 # M-D: the Typing knob 60 ms after changing a drawn switch (not 60 ms after opening the form), and
 # the Files tree's chevron turning, each part way in on the shot's clock, in both themes.
 shot settings-switch-light --light --dialog settings --settings-section typing --settings-ms 60 "$fx/sample.rs"
@@ -741,6 +760,17 @@ for t in "" "-dark"; do
     shot "import-folder-ai-asking$t" $th --plan-demo folder-ai-asking
     shot "import-folder-ai-off$t" $th --plan-demo folder-ai-off
     shot "import-folder-ai-failed$t" $th --plan-demo folder-ai-failed
+    # D-311: Settings opened over the card (its "Settings" link, with the AI off) is in front of
+    # it, the card hidden until Settings closes, and the library folder held while the card's
+    # plan is open.
+    shot "import-folder-settings$t" $th --plan-demo folder-ai-off --dialog settings \
+        --settings-section notes-library
+    # The same over File its parts' review: the review hidden, the folder held.
+    shot "settings-library-held$t" $th --size 1280x800 --task-demo parts-review \
+        --dialog settings --settings-section notes-library
+    # Edit… for the saved prompts held while its tab would open under a plan screen.
+    shot "settings-prompts-held$t" $th --size 1280x800 --pref ai_connection=claude-api \
+        --plan-demo split --dialog settings --settings-section ai-rewrite
 done
 
 # "Move the notes…" (5.12), from a plan made in the program: the card with ready rows (notes that

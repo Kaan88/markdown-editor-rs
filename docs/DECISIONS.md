@@ -3399,3 +3399,104 @@ instruction is typed again run after run; saved prompts are for the ones worth n
 **Overturned by.** The owner asking for the history to be kept elsewhere, for longer, or shared
 across tasks.
 **From.** The owner's approved mock-up, 2026-12-01; Fable's two reviews of PR #24, 2026-12-11.
+## D-311 — 2026-12-11 — Settings waits in front of a review; it never takes one away
+
+**Decision.** Settings opened while an AI review is on screen (the editor's rewrite review, Edit
+each's file review, File its parts' review, Write them up's card, the plan screen, the import,
+move and note cards, or the task window itself) hides it until Settings closes, and it comes back
+as it was: its ticks, scroll, renames and result. The one exception is the task window's own
+setup, which Settings closing reads again as before: its saved prompts list scrolls to the top
+and a `blocked` line is cleared. Settings is always in front; nothing behind it is drawn or takes
+a key or a click, and a press held on it when Settings opens is let go. Changes that would make a
+review wrong are met where they happen rather than by dropping it. The library folder cannot be
+changed while anything holds a plan or run made for it, open or out of sight (the task window,
+open or parked; the filing review; a plan screen or card; a plan Escape kept; the plan behind the
+split panel; a file's review, shown or kept): the row is off, with "Finish or close the AI task or
+plan first.", and a change that comes anyway, such as a folder picker's late answer, is refused
+with a toast. Run again with the AI turned off says it cannot and keeps the result. "Edit…" for
+the saved prompts keeps a review as Escape does, and is off while its tab would open under the
+task window, a plan or a card. Replaces nothing; fixes the "known to be wrong" line of STATE.
+**Why.** A review holds a paid answer. `ai_open_settings` dropped the AI panel, so the window's
+"Open AI settings" and AI › Settings… threw away the editor's and Edit each's reviews; the plan
+screen and the cards were drawn over Settings and took its clicks, so a click meant for
+Settings could press a button of the plan under it (the import card's own Settings link opened
+Settings behind the card). Refusing the library row was chosen over a note on the review: a plan
+written into a folder other than the one it shows, with its run record in yet another library,
+cannot be made right by a warning.
+**Overturned by.** The owner, or a review that needs the library folder changed mid-plan.
+**From.** `docs/work-plan-2026-12.md` phase 1, item 5; `docs/ai-tasks-next-plan.md`, "Missed".
+
+
+## D-310 — 2026-12-11 — Toolkit `0251158`, the newest `main`; nothing new taken yet
+
+**Decision.** Replaces D-304's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `7613c96` to `025115840dfb3050946cc5b34efef3e86595a197`, the toolkit's
+`main` on 2026-12-11 (925 commits, its pull requests #118 to #355). The move only moves the pin:
+the build gave no deprecation warning and no break, and none of the new pieces is taken here
+(they are phase 1, item 2 of `docs/work-plan-2026-12.md`); in particular `updater::Guarded`
+(#309) is not, so the updater's writes stay unlocked until then. `mdedit-ai`'s `image-webp`
+moves from `=0.2.4` to `=0.2.5` with it, to stay the renderer's copy. The other packages new or
+moved in `Cargo.lock` follow from the toolkit's exact pins: `notify` 9.0.0 (with `xxhash-rust`),
+`notify-types` 2.3.1, `regex-syntax` 0.8.12 (past D-284's 0.8.11), and `mdshared-ui`'s new
+direct dependency `unicode-normalization` 0.1.26 (with `tinyvec`): two packages, their exe cost
+not isolated, part of the exe's +345 KiB. `mdshared-ui` also names `icu_properties` directly
+(already in the lock through `parley_data`), and `objc2-app-kit` gains an edge to
+`objc2-core-foundation` (macOS, no new package). The test-only pin `mdshared-app-106` at
+`49de4ec` stays: the release still publishes the format-1 manifest that copies up to 1.0.6 read,
+and that test reads it with their reader (it keeps `notify` 8.2.1 in the lock for the tests
+only).
+
+What reaches mdedit without opting in, and so ships with this pin:
+
+- **Undo of AI runs trusts only records signed by this account on this computer** (toolkit
+  I14). The signing key is `%LOCALAPPDATA%\mdshared\runs.key` (with `runs.key.lock` and
+  `runs.key.failures` beside it; on macOS and Linux in the user's config folder), made the
+  first time a record is signed or checked, whatever `MDEDIT_SETTINGS` says. A record signed
+  with another key, made on another PC or under another account (a library in OneDrive used
+  from two PCs), is refused whole, every kind of run, Split included. A record without a
+  signature, which is every run 1.7.1 and earlier recorded, is undone only where everything
+  undo would create or replace lies inside the library folder. So 1.7.1-era runs lose undo of:
+  "Move the notes…" and "Move the library" (a move without a signature is never undone),
+  "Move them in" whose originals were outside the library, and a Rewrite or File its parts of
+  files outside it. The owner learns it only on pressing Undo (`app/plan_write.rs` around
+  1076, `app/moving.rs` around 223, 276, 292): "AI runs…" does not mark such runs beforehand.
+- **A focused text row in Settings** (the paged form: Font, Library folder, the AI rows and the
+  API key) draws an accent border all round with a 2 px inner glow, in place of the grey
+  border and the accent bar along its foot (#169). Shots `settings-field-focus`, `-dark`.
+- **Updates**: the Windows updater swaps the exe in one rename (#310); a Linux AppImage is
+  swapped in one exchange (#311); a macOS bundle is checked, locked and swapped in one step,
+  refusing a translocated or read-only copy, and a manifest's stated size is checked before
+  the hash (#120); a cargo-built exe is never offered an update (#168, #197).
+- **Split into notes and File its parts** no longer open a code block on three backticks with
+  a backtick after them (#167), and file a tight list item by item (#142).
+- **Linux AppImage**: its desktop entry gains `TryExec=` and is rewritten once at the first
+  launch after the update (#339).
+- The fetcher refuses a local address even through a proxy (Linux, macOS; #147); the field edit
+  menu's wheel turns the right way when the menu overflows (#291); the Settings API key row,
+  a secret row, wipes the text it lets go of (#294).
+- Italic text in a face without an italic now slants (#238). The preview's italic drew the same
+  on this PC before and after (its faces have an italic); not checked on Linux or macOS.
+
+Every one of the 724 shots before this pin is byte-identical but the nine that draw the clock
+or the checkout path.
+**Why.** Phase 1, item 1 of the work plan (the owner, 2026-12-11): the list-item fix (#142), the
+security, tray and updater fixes, and the toolkit's new pieces to adopt next.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` from `7613c96` to `0251158`; pull request #32's table
+and Fable's review of it.
+
+## D-313 — 2026-12-11 — Pull requests wait for Apple Silicon only; one branch per phase
+
+**Decided.** The `ci` workflow runs the Intel Mac job (`macos-15-intel`) only on a push to `main`
+or `f/macos` and by hand, not on a pull request, as the toolkit's own CI already does. A pull
+request needs Linux, Windows and Apple Silicon. When GitHub's macOS queue is stuck, the same
+steps run on the owner's MacBook at the exact commit, and a pass there counts. Each phase's
+reviewed changes are merged together onto one branch and pull request, so CI runs once per batch
+and the release notes stop conflicting between pull requests; each change still has its own
+builder, branch and Fable review.
+**Why.** The owner, 2026-12-11, asked whether waiting on CI per pull request was a waste: GitHub
+queued the Intel runner for 1.5 hours or more on every run, and each merge made the next pull
+request conflict in `docs/release-notes/1.8.0.md`, restarting that wait.
+**Overturned by.** An Intel-only failure that reaches `main` and costs more than the waits saved.
+**From.** The owner's yes to both, 2026-12-11; the toolkit's `ci.yml` (`macos` matrix).
+

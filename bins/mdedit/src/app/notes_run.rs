@@ -860,7 +860,7 @@ impl App {
     }
 
     /// Ctrl+V in the window with a picture on the clipboard: it is saved to a file of its own
-    /// under the temp folder and added, as a screenshot dropped on the window would be.
+    /// in the pasted folder and added, as a screenshot dropped on the window would be.
     pub(super) fn notes_paste(&mut self) -> bool {
         let Some(task) = self.task.as_ref().map(|s| s.task) else {
             return false;
@@ -877,7 +877,7 @@ impl App {
         self.notes_add_picture(png)
     }
 
-    /// The picture `png` is kept in a file of its own under the temp folder and added to the
+    /// The picture `png` is kept in a file of its own in the pasted folder and added to the
     /// task, as a screenshot dropped on the window would be. The task reports the result
     /// inline, and a successful paste also stacks as a one-shot confirmation.
     pub(super) fn notes_add_picture(&mut self, png: Vec<u8>) -> bool {
@@ -889,7 +889,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let path = dir.join(format!("Screenshot {secs}.png"));
-        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &png));
+        let written = notes_task::write_private(&dir, &path, &png);
         match written {
             Ok(()) => {
                 self.task_add_paths(vec![path]);

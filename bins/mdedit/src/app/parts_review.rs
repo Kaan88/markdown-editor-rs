@@ -29,6 +29,11 @@ impl App {
         self.parts_review.as_deref().filter(|c| c.owner == owner)
     }
 
+    /// The filing review is up for its window, in front or behind Settings or a dialog.
+    pub(super) fn parts_review_shown(&self) -> bool {
+        self.parts_review_owned().is_some_and(|c| c.shown)
+    }
+
     pub(super) fn parts_review_open(&self) -> bool {
         self.ui.settings.is_none()
             && self.ui.dialog.is_none()

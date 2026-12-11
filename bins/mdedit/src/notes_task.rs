@@ -614,10 +614,92 @@ PROMPT:
     out
 }
 
+/// The folder the pasted pictures' folder goes in: the one the settings file of this run is in.
+/// Set once at start-up from the session path (`None` for a run with no settings file at all).
+static PASTED_ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Records where this run's settings live, so [`pasted_dir`] goes beside them. A run with no
+/// session and no `MDEDIT_SETTINGS` passes `None`, and its pictures go in a folder of its own
+/// in the temporary folder, so it never touches the owner's data folder.
+pub fn set_pasted_root(settings: Option<&std::path::Path>) {
+    let root = settings
+        .and_then(std::path::Path::parent)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf);
+    let _ = PASTED_ROOT.set(root);
+}
+
 /// Where a picture pasted from the clipboard is kept until the window closes: the engine
 /// reads pictures from a path. A note never links one here: it is always copied.
+///
+/// A folder of the user's own, never the shared temporary one: a pasted screenshot is private,
+/// and a fixed name under `/tmp` can be made by another account before this one gets there.
+/// Beside the settings file of this run (`MDEDIT_SETTINGS`, or the default one); a run with no
+/// settings file uses a name carrying the process id in the temporary folder. The Notes pane
+/// never shows it: the library lists only the `.md` files of its own folder.
+/// Computed only when a picture is pasted or a note is checked, never on the launch path.
+///
+/// A test build always uses its own folder in the temporary folder, never a real one.
 pub fn pasted_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("mdedit-pasted")
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("mdedit-pasted-test-{}", std::process::id()))
+    }
+    #[cfg(not(test))]
+    {
+        pasted_dir_in(PASTED_ROOT.get().and_then(Option::as_deref))
+    }
+}
+
+/// [`pasted_dir`] for a settings folder `root`, or none.
+fn pasted_dir_in(root: Option<&std::path::Path>) -> std::path::PathBuf {
+    match root {
+        Some(root) => root.join("mdedit-pasted"),
+        None => std::env::temp_dir().join(format!("mdedit-pasted-{}", std::process::id())),
+    }
+}
+
+/// Makes `dir` for this user alone (mode 0700 on Unix, also when it was there already with a
+/// looser one) and writes `path` in it whole or not at all: a crash leaves no half picture
+/// under the name the engine reads. The last folder is made with no recursion and an existing
+/// one must be a real folder (not a link) that this user can chmod, else nothing is written.
+pub fn write_private(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_own_folder(dir)?,
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    mdshared_app::settings::write_atomic_bytes(path, bytes)
+}
+
+/// Fails unless `dir` is a real folder, not a link. On Unix a folder of another user then fails
+/// at the `set_permissions` that follows (a chmod by a non-owner is refused).
+fn check_own_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    let refuse = || std::io::Error::other("the folder for pasted pictures is not this user's own");
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(refuse());
+    }
+    Ok(())
 }
 
 /// Whether Ctrl+V in the task window adds the clipboard's picture: only on Write notes, and
@@ -633,8 +715,8 @@ pub fn is_pasted(path: &std::path::Path) -> bool {
         .is_some_and(|d| mdshared_app::paths::same_path(d, &pasted_dir()))
 }
 
-/// The pasted pictures older than a day, left by a window that never closed (a crash): the
-/// ones of a window still open elsewhere are younger.
+/// The pasted pictures older than a day, and the half-written `.tmp` files of a write a crash cut,
+/// left by a window that never closed: the ones of a window still open elsewhere are younger.
 pub fn stale_pasted(dir: &std::path::Path, now: std::time::SystemTime) -> Vec<std::path::PathBuf> {
     let day = std::time::Duration::from_secs(24 * 3600);
     std::fs::read_dir(dir)
@@ -643,7 +725,7 @@ pub fn stale_pasted(dir: &std::path::Path, now: std::time::SystemTime) -> Vec<st
                 .filter(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
                     name.starts_with("Screenshot ")
-                        && name.ends_with(".png")
+                        && (name.ends_with(".png") || name.ends_with(".tmp"))
                         && e.metadata()
                             .and_then(|m| m.modified())
                             .ok()

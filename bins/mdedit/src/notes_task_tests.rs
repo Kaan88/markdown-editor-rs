@@ -241,3 +241,111 @@ fn an_empty_batch_is_never_sent_again() {
     r.again();
     assert_eq!(r.batches, vec![vec![0, 1]]);
 }
+
+/// Audit S-02: a pasted picture's folder is the user's own: beside the settings file of the run,
+/// else a per-process name in the temporary folder; never the fixed shared one.
+#[test]
+fn the_pasted_folder_is_beside_the_settings_file_or_per_process() {
+    let settings = std::env::temp_dir()
+        .join("scratch-s02")
+        .join("settings.ini");
+    assert_eq!(
+        pasted_dir_in(settings.parent()),
+        settings.parent().expect("parent").join("mdedit-pasted")
+    );
+    let last = pasted_dir_in(None);
+    assert_eq!(last.parent(), Some(std::env::temp_dir().as_path()));
+    let name = last
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(name, format!("mdedit-pasted-{}", std::process::id()));
+}
+
+/// Rule 9: a test build never uses the owner's data folder, whatever root was set.
+#[test]
+fn a_test_build_never_pastes_into_the_data_folder() {
+    if let Some(data) = mdshared_app::settings::data_dir("mdedit") {
+        set_pasted_root(Some(&data.join("settings.ini")));
+        assert!(!pasted_dir().starts_with(&data), "{:?}", pasted_dir());
+    }
+}
+
+/// A half-written temporary a crash left is swept after a day like a picture.
+#[test]
+fn a_stale_temporary_of_a_cut_write_is_swept() {
+    let dir = std::env::temp_dir().join(format!("mdedit-s02-tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let tmp = dir.join("Screenshot 5.png.123.0.tmp");
+    std::fs::write(&tmp, b"x").expect("file");
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)
+        .and_then(|f| f.set_modified(then))
+        .expect("time");
+    assert_eq!(stale_pasted(&dir, std::time::SystemTime::now()), vec![tmp]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file or a link where the folder should be is refused, not written through.
+#[test]
+fn a_file_in_place_of_the_pasted_folder_is_refused() {
+    let base = std::env::temp_dir().join(format!("mdedit-s02-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("base");
+    let dir = base.join("mdedit-pasted");
+    std::fs::write(&dir, b"not a folder").expect("file");
+    assert!(write_private(&dir, &dir.join("a.png"), b"x").is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The folder is written whole, holds the bytes, and a file in it counts as pasted.
+#[test]
+fn a_private_write_keeps_the_bytes_and_the_file_is_pasted() {
+    let dir = crate::notes_task::pasted_dir();
+    let path = dir.join(format!("Screenshot s02-{}.png", std::process::id()));
+    write_private(&dir, &path, b"png bytes").expect("write");
+    assert_eq!(std::fs::read(&path).expect("read"), b"png bytes");
+    assert!(is_pasted(&path));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// On Unix the folder is 0700 after a write, also one that was there with a looser mode.
+#[cfg(unix)]
+#[test]
+fn the_pasted_folder_is_private_even_when_it_was_there_already() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("mdedit-s02-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("loose");
+    write_private(&dir, &dir.join("a.png"), b"x").expect("write");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let fresh = dir.join("fresh").join("nested");
+    write_private(&fresh, &fresh.join("b.png"), b"x").expect("write");
+    let mode = std::fs::metadata(&fresh)
+        .expect("meta")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On Unix a planted link in place of the folder is refused, and nothing is written through it.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_pasted_folder_is_refused() {
+    let base = std::env::temp_dir().join(format!("mdedit-s02-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let target = base.join("elsewhere");
+    std::fs::create_dir_all(&target).expect("target");
+    let dir = base.join("mdedit-pasted");
+    std::os::unix::fs::symlink(&target, &dir).expect("link");
+    assert!(write_private(&dir, &dir.join("a.png"), b"x").is_err());
+    assert!(!target.join("a.png").exists());
+    let _ = std::fs::remove_dir_all(&base);
+}

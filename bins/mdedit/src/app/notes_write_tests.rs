@@ -373,9 +373,9 @@ fn a_run_that_died_before_its_notes_is_undone_from_its_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Fable's review of V3: a pasted picture lives in a temp folder that goes with the window, so
+/// Fable's review of V3: a pasted picture lives in the pasted folder that goes with the window, so
 /// it is copied beside its note even with "Copy the pictures beside the notes" off, and the note
-/// never links the temp folder.
+/// never links the pasted folder.
 #[test]
 fn a_pasted_picture_is_copied_even_with_copy_off() {
     let dir = scratch("nw-pasted");
@@ -641,7 +641,7 @@ fn a_pasted_picture_whose_copy_failed_keeps_the_window_open() {
 }
 
 /// Fable's review of V5, 5: a copy of a pasted picture names no original in the record, since
-/// its temp file goes with the window; undo removes it while it is what was written.
+/// its pasted file goes with the window; undo removes it while it is what was written.
 #[test]
 fn a_pasted_picture_s_copy_is_undone_after_the_window_closed() {
     let (mut a, dir, pasted) = pasted_run("nw-pasted-undo");

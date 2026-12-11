@@ -435,6 +435,33 @@ fn tabs(a: &App, i: usize) -> &crate::docs::Ready {
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
 
+/// In the compare view only one pane may show the horizontal bar; both then take its height off
+/// the view, or the shorter one would pull the other back and the last line stay under the bar.
+#[test]
+fn comparing_with_one_pane_showing_the_horizontal_bar_scrolls_both_to_the_same_end() {
+    let short: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    let long = short.replacen("line 5\n", &format!("{}\n", "x".repeat(600)), 1);
+    let (mut a, dir, ia, ib) = compared(&short, &long);
+    for _ in 0..4 {
+        a.compose();
+        for i in [ia, ib] {
+            crate::view::scroll_rows(a.docs.tabs[i].ready_mut().unwrap(), 1e6);
+        }
+        a.compare_sync();
+        a.compose();
+    }
+    let (ra, rb) = (tabs(&a, ia), tabs(&a, ib));
+    assert!(rb.view.bar_own && !ra.view.bar_own, "only b needs the bar");
+    assert_eq!(ra.view.view_lines, rb.view.view_lines);
+    assert_eq!(ra.view.top, rb.view.top);
+    let rows = ra.view.align.as_ref().unwrap().rows(ra.buffer.len_lines());
+    assert_eq!(
+        ra.view.top,
+        crate::view::metrics::max_top(rows, ra.view.view_lines)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn comparing_the_two_panes_aligns_their_rows_and_stop_gives_everything_back() {
     let (mut a, dir, ia, ib) = compared(TEN, "1\n2\nx\ny\n3\n4\n5\n6\n8\n9\n10\n");
@@ -1610,6 +1637,62 @@ fn a_place_put_back_with_word_wrap_does_not_open_past_the_end() {
             assert_eq!(r.view.top, max);
         }
         assert_eq!(r.view.sel.caret, r.buffer.line_range(118).start);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The owner: with word wrap off and the horizontal bar shown, the last line could not be scrolled
+/// clear of the bar. Scrolled to the bottom, the last line ends above the bar's top; the vertical
+/// bar and the minimap agree (the thumb reaches the end of its track). With word wrap on nothing
+/// changed: the last line still scrolls up to the top, and no bar takes room from the view.
+#[test]
+fn without_word_wrap_the_last_line_scrolls_clear_of_the_horizontal_bar() {
+    let dir = scratch("last-line-hbar");
+    let file = dir.join("a.txt");
+    let mut text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    text.push_str(&"x".repeat(600));
+    std::fs::write(&file, &text).unwrap();
+    for wrap_on in [false, true] {
+        let mut a = app();
+        a.docs.wrap = wrap_on;
+        open_now(&mut a, &file);
+        a.compose();
+        let r = a.docs.active_ready_mut().unwrap();
+        assert_eq!(r.wrapped(), wrap_on);
+        crate::view::scroll_rows(r, 1e6);
+        a.compose();
+        let region = a.areas.text;
+        let scale = a.scale;
+        let i = a.docs.active().unwrap();
+        let g = a.view.layout(&mut a.docs.tabs[i], region, scale).unwrap();
+        let line_h = a.view.metrics(scale).line_h as f64 / scale as f64;
+        let r = a.docs.active_ready().unwrap();
+        let last_bottom = g.area.y as f64 + (g.rows as f64 - g.top) * line_h;
+        if wrap_on {
+            assert!(g.hbar(r.view.left).is_none());
+            // As before: scrolled until the last line is at the top.
+            assert_eq!(g.top, 120.0);
+            assert_eq!(
+                g.view_lines,
+                (g.area.h as f64 * scale as f64).round() / (line_h * scale as f64)
+            );
+        } else {
+            let (track, _) = g.hbar(r.view.left).expect("the long line shows the bar");
+            assert!(
+                last_bottom <= track.y as f64 + 0.01,
+                "last line ends at {last_bottom}, the bar starts at {}",
+                track.y
+            );
+            // The view is the area less the bar, so nothing more scrolls: the thumb is at the end.
+            let (vtrack, thumb) = g.vbar().expect("the text is longer than the view");
+            assert!(thumb.bottom() >= vtrack.bottom() - 0.5);
+            // Rows are still drawn under the bar's band, as under the idle bar before.
+            assert!(g.draw_lines > g.view_lines);
+            let (content, view) = g.vscroll();
+            assert_eq!(g.top as f32, content - view);
+            let scene = crate::view::map_scene(a.docs.active_ready_mut().unwrap(), &g);
+            assert_eq!(scene.first, scene.range);
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
