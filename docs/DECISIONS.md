@@ -3368,12 +3368,18 @@ network. A name that resolves to a public address is refused. The AI keeps its o
 **Decision.** Settings opened while an AI review is on screen (the editor's rewrite review, Edit
 each's file review, File its parts' review, Write them up's card, the plan screen, the import,
 move and note cards, or the task window itself) hides it until Settings closes, and it comes back
-exactly as it was: its ticks, scroll, renames and result. Settings is always in front; nothing
-behind it is drawn or takes a key or a click. Two changes that would make a review wrong are met
-where they happen rather than by dropping it: the library folder cannot be changed while a plan
-for it is open (the row is off, with "Close the AI task or plan that is open first."), and Run
-again with the AI turned off says it cannot and keeps the result. "Edit…" for the saved prompts
-keeps a review as Escape does. Replaces nothing; fixes the "known to be wrong" line of STATE.
+as it was: its ticks, scroll, renames and result. The one exception is the task window's own
+setup, which Settings closing reads again as before: its saved prompts list scrolls to the top
+and a `blocked` line is cleared. Settings is always in front; nothing behind it is drawn or takes
+a key or a click, and a press held on it when Settings opens is let go. Changes that would make a
+review wrong are met where they happen rather than by dropping it. The library folder cannot be
+changed while anything holds a plan or run made for it, open or out of sight (the task window,
+open or parked; the filing review; a plan screen or card; a plan Escape kept; the plan behind the
+split panel; a file's review, shown or kept): the row is off, with "Finish or close the AI task or
+plan first.", and a change that comes anyway, such as a folder picker's late answer, is refused
+with a toast. Run again with the AI turned off says it cannot and keeps the result. "Edit…" for
+the saved prompts keeps a review as Escape does, and is off while its tab would open under the
+task window, a plan or a card. Replaces nothing; fixes the "known to be wrong" line of STATE.
 **Why.** A review holds a paid answer. `ai_open_settings` dropped the AI panel, so the window's
 "Open AI settings" and AI › Settings… threw away the editor's and Edit each's reviews; the plan
 screen and the cards were drawn over Settings and took its clicks, so a click meant for

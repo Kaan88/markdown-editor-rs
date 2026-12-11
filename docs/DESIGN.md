@@ -3589,26 +3589,44 @@ and the arrange (`notes_task::arranges`). The line under the title is drawn with
 link and takes shorter words to fit; the empty Saved prompts wraps under its label; the notice
 bar keeps to the list's top.
 
-**Settings over a review (D-311).** Whatever is in front when Settings opens waits behind it,
-untouched, and is in front again when it closes: the task window and its Write them up card
-(`task_is_open`), the File its parts review (`parts_review_open`), an AI panel — the editor's
-rewrite review and Edit each's file review, which sit over the window — (`ai_panel_open`), and the
+**Settings over a review (D-311).** Whatever is in front when Settings opens waits behind it
+and is in front again when it closes: the task window and its Write them up card
+(`task_is_open`), the File its parts review (`parts_review_open`), an AI panel, which is the
+editor's rewrite review or Edit each's file review over the window (`ai_panel_open`), and the
 plan screen and the move, import and note cards (`plan_is_open`). Each of these is false while
-`ui.settings` is open, so no key, click, wheel or input method reaches them, and `compose` draws
-none of them (`cards_shown`); `plan_card_held` asks for the plan or a card whether or not it is
-behind. `ai_open_settings` (the window's "Open AI settings", AI › Settings…, the import card's
+`ui.settings` is open, so no key, click, wheel or input method reaches them; `compose` draws none
+of them (`cards_shown`), and their entries in the overlay signature are masked (`cards_live`), so
+a hidden card's tick or caret does not repaint Settings. `plan_card_held` asks for the plan or a
+card whether or not it is behind. `open_settings` calls `end_held` first, so a press held on what
+Settings now covers (a review's scroll bar, a card's drag; on a Mac the app menu's Settings can
+come in the middle of one) is let go rather than dragging on the next move after Settings
+closes. `ai_open_settings` (the window's "Open AI settings", AI › Settings…, the import card's
 Settings link, the AI bar) no longer drops the panel, and `ai_settings_closed` gives the
 instruction panel the connection's name again. Before, the editor's and Edit each's reviews were
 dropped by that route, and the plan screen and the cards were drawn over Settings and took its
-clicks. Two Settings changes would make a review wrong, and each is met: the library folder row
-(and its Choose…) is disabled with `LIBRARY_HELD` while `library_plan_held` (the task window open,
-behind or parked, the filing review, a plan screen or card), since their plans and run records are
-for the folder they were made in (`settings_sync_held`, at the top of every Settings key, move
-and click, makes the row current when such a plan comes or goes while Settings is open); and Run
-again on a review with the AI turned off says `RUN_AGAIN_OFF` and keeps the review. Settings ›
-AI rewrite › Saved prompts › Edit… opens the prompts file in a tab: a review behind Settings is
-kept as Escape keeps it (`ai_keep_review`), for AI › Show the last result. Tests: `app/settings_review_tests.rs`; shots `settings-library-held`
-and `import-folder-settings`, each in both themes.
+clicks. What comes back is the review as it was, with one exception kept from before:
+`task_settings_closed` reads the window's limits and saved prompts again, which scrolls its saved
+prompts list to the top and clears a `blocked` line.
+
+Two Settings changes would make a review wrong, and each is met where it happens.
+`library_plan_held` is true while anything holds a plan, a review or a run made for the library
+folder: the task window (open or parked), the filing review, a plan screen or card, a plan Escape
+kept (`plan_parked`, which writes into its captured root while "AI runs…" reads `library_dir()`),
+the plan behind the split panel (`plan_behind`), and a file's review, shown or kept in `ai.kept`
+after its window closed (its Apply writes its record into `library_dir()`). While it is true the
+library folder row and its Choose… are disabled with `LIBRARY_HELD`, and `set_library_dir`
+refuses with the toast `LIBRARY_REFUSED`, which also turns away a folder picker's answer that
+arrives later (the picker is asynchronous off Windows). Run again on a review with the AI turned
+off says `RUN_AGAIN_OFF` and keeps the review. Settings › AI rewrite › Saved prompts › Edit…
+opens the prompts file in a tab: a review behind Settings is kept as Escape keeps it
+(`ai_keep_review`), any other panel closes as its Close would (`ai_close_panel`, so the split
+panel's plan comes back), and while `prompts_tab_covered` (the task window, a plan screen or card,
+the plan behind the split panel, the filing review shown) the row is disabled with `PROMPTS_HELD`,
+because that tab would open underneath them. `settings_held` records what the pages were made
+with; `settings_sync_held`, at the top of every Settings key, move and click, is defensive: no
+route of the program brings a holder in or out while Settings is open, but the rows are made true
+rather than trusted. Tests: `app/settings_review_tests.rs`; shots `settings-library-held`,
+`import-folder-settings` and `settings-prompts-held`, each in both themes.
 
 ## 84. Sort a folder by AI (2026-11-23, phase 4)
 

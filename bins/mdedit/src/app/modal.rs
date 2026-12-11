@@ -61,8 +61,14 @@ const BRIEF_SECS_LABEL: &str = "Shown for less than";
 pub const BRIEF_LAST: u32 = 28;
 pub const LIBRARY_DIR: u32 = 29;
 pub const LIBRARY_CHOOSE: u32 = 30;
-/// Why the library folder cannot change now (`library_plan_held`).
-pub const LIBRARY_HELD: &str = "Close the AI task or plan that is open first.";
+/// Why the library folder cannot change now (`library_plan_held`): the holder may be parked,
+/// out of sight, so the words do not say it is open.
+pub const LIBRARY_HELD: &str = "Finish or close the AI task or plan first.";
+/// What a change of the library folder that came anyway says (`set_library_dir`).
+pub const LIBRARY_REFUSED: &str =
+    "The library folder was not changed: finish or close the AI task or plan first.";
+/// Why Edit… for the saved prompts cannot open its tab now (`prompts_tab_covered`).
+pub const PROMPTS_HELD: &str = "Close the AI task or plan first: the file opens in a tab.";
 /// "Animations": motion on or off (the owner, 2026-11-25).
 pub const ANIMATIONS: u32 = 31;
 pub const AI_CONNECTION: u32 = 90;
@@ -506,6 +512,10 @@ impl App {
         self.ui.hover = None;
         self.ui.find_focused = false;
         self.ui.dialog = None;
+        // A press held on what Settings now covers (a review's scroll bar, a card's drag; on a
+        // Mac the app menu's Settings comes in the middle of one) is let go, not kept for the
+        // next move after Settings closes.
+        self.end_held();
         self.ai.key_draft.clear();
         self.ai.key_error = None;
         let pages = self.settings_pages();
@@ -579,44 +589,65 @@ impl App {
         pages.splice(at..at, self.ai_pages());
         // A plan made for the library folder, in the task window, its review or a card, would
         // be written into another folder than the one it shows: the folder stays as it is until
-        // that plan is written or closed.
-        if self.library_plan_held() {
-            for page in &mut pages {
-                for it in &mut page.items {
-                    if it.row().id() == Some(LIBRARY_DIR) {
-                        let held = std::mem::replace(it, Item::gap());
-                        *it = held.disabled(LIBRARY_HELD);
-                    }
-                }
+        // that plan is written or closed. Edit… for the saved prompts opens a tab, which a plan,
+        // a card or the task window would stand in front of.
+        let held = self.settings_holds();
+        self.settings_held = held;
+        for page in &mut pages {
+            for it in &mut page.items {
+                let why = match it.row().id() {
+                    Some(LIBRARY_DIR) if held.0 => LIBRARY_HELD,
+                    Some(AI_PROMPTS) if held.1 && !it.is_disabled() => PROMPTS_HELD,
+                    _ => continue,
+                };
+                let row = std::mem::replace(it, Item::gap());
+                *it = row.disabled(why);
             }
         }
         pages
     }
 
-    /// A plan for the library came or went behind Settings since its pages were made (an answer
-    /// that came in while it was open, a card closed): the library row says so before Settings
-    /// takes the next key, move or click.
+    /// The rows Settings holds now: the library folder (`library_plan_held`) and Edit… for the
+    /// saved prompts (`prompts_tab_covered`).
+    fn settings_holds(&self) -> (bool, bool) {
+        (self.library_plan_held(), self.prompts_tab_covered())
+    }
+
+    /// Defensive: a holder came or went behind Settings since its pages were made. No route of
+    /// the program does that today (an answer that comes in while Settings is open writes
+    /// nothing on screen that holds), but the rows are made true before Settings takes the next
+    /// key, move or click rather than trusted.
     pub(super) fn settings_sync_held(&mut self) {
-        let Some(f) = self.ui.settings.as_ref() else {
-            return;
-        };
-        let shown = f
-            .pages()
-            .iter()
-            .flat_map(|p| p.items.iter())
-            .any(|it| it.row().id() == Some(LIBRARY_DIR) && it.is_disabled());
-        if shown != self.library_plan_held() {
+        if self.ui.settings.is_some() && self.settings_held != self.settings_holds() {
             self.ai_settings_refresh();
         }
     }
 
-    /// The AI task window (open, behind Settings or parked), a plan screen, a card or the filing
-    /// review holds a plan made for the library folder now.
+    /// Something holds a plan, a review or a run made for the library folder now, open, behind
+    /// Settings or out of sight: the AI task window (open or parked), the filing review, a plan
+    /// screen or card, a plan Escape kept or one behind the split panel, and a file's review
+    /// (shown or kept), whose Apply writes its record into the library. Changing the folder
+    /// under any of them would write into one library what the program lists from another.
     pub(super) fn library_plan_held(&self) -> bool {
+        let file_review = |rv: &crate::ai::Review| rv.file.is_some();
         self.task.is_some()
             || self.task_parked.is_some()
             || self.parts_review.is_some()
             || self.plan_card_held()
+            || self.plan_parked.is_some()
+            || self.plan_behind.is_some()
+            || matches!(&self.ai.panel, Some(crate::ai::Panel::Review(rv)) if file_review(rv))
+            || self.ai.kept.as_ref().is_some_and(file_review)
+    }
+
+    /// A tab opened now would be under something that stays in front of it when Settings
+    /// closes: the task window, a plan screen or card, the plan behind the split panel, or the
+    /// filing review.
+    pub(super) fn prompts_tab_covered(&self) -> bool {
+        self.task.is_some()
+            || self.plan_card_held()
+            || self.plan_behind.is_some()
+            || self.parts_review_shown()
     }
 
     /// Every row the form has now, in order: what a test reads.

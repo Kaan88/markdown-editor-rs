@@ -441,6 +441,9 @@ struct App {
     plan_parked: Option<crate::plan_ui::PlanScreen>,
     /// The plan screen while the split panel ("Ask the AI…") is in front of it (5.2).
     plan_behind: Option<crate::plan_ui::PlanScreen>,
+    /// What Settings' pages were made with (D-311): the library folder held, and Edit… for the
+    /// saved prompts held (`settings_holds`).
+    settings_held: (bool, bool),
     /// The last split asked of the AI, for "Run again".
     split_last: Option<crate::ai::Spec>,
     /// The AI task window over files (5.6), and the copy "Show what is sent" parked.
@@ -659,6 +662,7 @@ impl App {
             plan: None,
             plan_parked: None,
             plan_behind: None,
+            settings_held: (false, false),
             split_last: None,
             task: None,
             task_parked: None,
@@ -1800,6 +1804,7 @@ impl App {
             }
             bounds.push(p.palette.presence_bounds());
         }
+        let cards_live = self.ui.settings.is_none();
         let osig = sig((
             (
                 bubbles
@@ -1880,16 +1885,19 @@ impl App {
                 self.ai.pressed,
                 self.ui.caret_on,
             )),
+            // Behind Settings the cards and the task window draw nothing (D-311): their ticks
+            // and carets would repaint Settings for nothing.
             // The plan screen raises its tick for every change of what it shows, and the
             // pointer's place is in its signature; the caret's blink matters only while a name
             // is being typed.
             self.plan
                 .as_ref()
+                .filter(|_| cards_live)
                 .map(|s| (s.sig(), s.edit.is_some() && self.ui.caret_on)),
             // The move card raises its tick for every change, as the plan screen does.
-            self.mover.as_ref().map(|m| m.sig()),
+            self.mover.as_ref().filter(|_| cards_live).map(|m| m.sig()),
             // The AI task window over files raises its tick for every change too.
-            self.task.as_ref().map(|s| {
+            self.task.as_ref().filter(|_| cards_live).map(|s| {
                 (
                     (s.tick, s.hover, s.pressed, self.ui.caret_on),
                     self.notes_plan
@@ -1898,9 +1906,12 @@ impl App {
                 )
             }),
             // The Markdown note card does too.
-            self.note.as_ref().map(|n| n.sig()),
+            self.note.as_ref().filter(|_| cards_live).map(|n| n.sig()),
             // So does the import card; the caret blinks in a scheme name being typed.
-            self.importer.as_ref().map(|c| c.sig(self.ui.caret_on)),
+            self.importer
+                .as_ref()
+                .filter(|_| cards_live)
+                .map(|c| c.sig(self.ui.caret_on)),
         ));
         // A menu's hovered row fading is a change inside the popup: its bounds are drawn again
         // at each of the group's deadlines, as a region is.

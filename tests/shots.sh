@@ -733,6 +733,9 @@ for t in "" "-dark"; do
     # The same over File its parts' review: the review hidden, the folder held.
     shot "settings-library-held$t" $th --size 1280x800 --task-demo parts-review \
         --dialog settings --settings-section notes-library
+    # Edit… for the saved prompts held while its tab would open under a plan screen.
+    shot "settings-prompts-held$t" $th --size 1280x800 --pref ai_connection=claude-api \
+        --plan-demo split --dialog settings --settings-section ai-rewrite
 done
 
 # "Move the notes…" (5.12), from a plan made in the program: the card with ready rows (notes that

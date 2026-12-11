@@ -145,6 +145,8 @@ fn editing_the_saved_prompts_from_settings_keeps_the_review() {
 /// review stays with its result.
 #[test]
 fn run_again_with_the_ai_turned_off_keeps_the_review() {
+    // The engine of the AI tests, so that nothing here reads this machine's environment.
+    super::ai_tests::engine();
     let mut a = editor_review("settings-review-off");
     a.docs.prefs.ai_connection = Connection::ClaudeApi;
     let state = review_state(&a);
@@ -166,10 +168,11 @@ fn run_again_with_the_ai_turned_off_keeps_the_review() {
 /// Edit each: a file's review over the task window, from a real request. The window's "Open AI
 /// settings" route (AI › Settings…) dropped it; now the review and the window come back, and
 /// Apply still writes the file.
-#[test]
-fn an_edit_each_review_survives_settings() {
+/// The task window on Edit each over one file, its request answered by the AI tests' engine:
+/// the file's review is open over the window. The app, the scratch folder and the file.
+fn edit_each(tag: &str) -> (App, PathBuf, PathBuf) {
     super::ai_tests::engine();
-    let dir = scratch("settings-review-edit-each");
+    let dir = scratch(tag);
     let mut a = app();
     a.session_path = Some(dir.join("settings.ini"));
     a.library_rows();
@@ -193,6 +196,13 @@ fn an_edit_each_review_survives_settings() {
         panic!("no review");
     };
     assert!(rv.file.is_some(), "a file's review");
+    (a, dir, pasta)
+}
+
+#[test]
+fn an_edit_each_review_survives_settings() {
+    let (mut a, _dir, pasta) = edit_each("settings-review-edit-each");
+    let was = "# Pasta\n\nBoil it.\n";
     let state = review_state(&a);
     a.ai_open_settings();
     assert!(a.ui.settings.is_some(), "Settings opens");
@@ -210,7 +220,8 @@ fn an_edit_each_review_survives_settings() {
 }
 
 /// File its parts: the filing review waits behind Settings with a part unticked, a heading
-/// being renamed and its list scrolled, and comes back so.
+/// being renamed and its list scrolled, and comes back so. A guard: this review was already
+/// hidden behind Settings (`parts_review_open`) before D-311, so this test passed then too.
 #[test]
 fn a_file_its_parts_review_survives_settings() {
     let mut a = app();
@@ -257,27 +268,246 @@ fn a_file_its_parts_review_survives_settings() {
     assert_eq!(of(&a), state, "with its ticks, scroll and rename");
 }
 
-/// The library folder cannot change under a plan made for it: while a filing review (or the
-/// task window, a plan screen, a card) holds one, Settings' library row is off with the reason,
-/// and its Choose… button with it.
+/// Whether Settings, opened now on the Notes library page, holds the folder: the row is off,
+/// and a press on its Choose… chooses nothing.
+fn library_held(a: &mut App) -> bool {
+    use crate::app::modal::{LIBRARY_CHOOSE, LIBRARY_DIR, NOTES_LIBRARY};
+    a.open_settings_at(NOTES_LIBRARY);
+    a.compose();
+    let f = a.ui.settings.as_mut().expect("Settings");
+    let off = f
+        .pages()
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .any(|it| it.row().id() == Some(LIBRARY_DIR) && it.is_disabled());
+    let b = f.button_rect(LIBRARY_CHOOSE);
+    assert!(b.w > 0.0, "Choose… is drawn");
+    let pressed = f.press(b.cx(), b.cy(), Default::default(), 1);
+    let released = f.release(b.cx(), b.cy());
+    let chose = [pressed, released]
+        .iter()
+        .any(|o| matches!(o, Out::Action(id) if *id == LIBRARY_CHOOSE));
+    assert_eq!(chose, !off, "Choose… is off exactly when the row is");
+    a.close_settings();
+    off
+}
+
+/// The library folder cannot change under a plan made for it: while the task window (open or
+/// parked), the filing review, a plan screen (open, kept by Escape or behind the split panel),
+/// the move, import or note card, or a file's review (shown or kept after its window closed)
+/// holds one, Settings' library row and its Choose… are off, with the reason.
 #[test]
 fn the_library_folder_is_held_while_a_plan_for_it_is_open() {
-    use crate::app::modal::{LIBRARY_DIR, LIBRARY_HELD};
     let mut a = app();
-    let row = |pages: &[mdshared_ui::settings::pages::Page]| {
-        pages
-            .iter()
-            .flat_map(|p| p.items.iter())
-            .find(|it| it.row().id() == Some(LIBRARY_DIR))
-            .map(|it| it.is_disabled())
-            .expect("the library row")
-    };
-    assert!(!row(&a.settings_pages()), "free with nothing open");
+    a.size = (1280, 800);
+    assert!(!library_held(&mut a), "free with nothing open");
     assert!(a.parts_demo("parts-review"));
-    assert!(row(&a.settings_pages()), "{LIBRARY_HELD}");
+    assert!(library_held(&mut a), "the filing review");
     a.parts_review = None;
-    assert!(a.plan_demo("folder-sections"));
-    assert!(row(&a.settings_pages()), "the import card holds it too");
+    for (name, open) in [
+        (
+            "folder-sections",
+            App::plan_demo as fn(&mut App, &str) -> bool,
+        ),
+        ("split", App::plan_demo),
+        ("move", App::move_demo),
+        ("ready", App::note_demo),
+    ] {
+        let mut a = app();
+        a.size = (1280, 800);
+        assert!(open(&mut a, name), "{name}");
+        assert!(library_held(&mut a), "{name}");
+    }
+    // The task window, open and then parked by "Show what is sent".
+    let dir = scratch("settings-held-task");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    a.task_open(TaskKind::File, Vec::new());
+    let pasta = dir.join("pasta.md");
+    std::fs::write(&pasta, "# Pasta\n").expect("pasta");
+    a.task_add_paths(vec![pasta]);
+    assert!(library_held(&mut a), "the task window");
+    a.task_show_sent();
+    assert!(a.task.is_none() && a.task_parked.is_some(), "parked");
+    assert!(library_held(&mut a), "the parked task window");
+}
+
+/// A plan Escape kept, and one behind the split panel, hold the folder: Show writes the kept
+/// one into the folder it was made for.
+#[test]
+fn a_kept_plan_and_one_behind_the_split_panel_hold_the_folder() {
+    let mut a = app();
+    a.size = (1280, 800);
+    assert!(a.plan_demo("split-gaps"));
+    a.compose();
+    key(&mut a, KeyName::Space);
+    key(&mut a, KeyName::Escape);
+    assert!(a.plan.is_none() && a.plan_parked.is_some(), "kept");
+    assert!(library_held(&mut a), "the kept plan");
+    a.plan_drop();
+    assert!(!library_held(&mut a));
+    a.plan_behind = crate::plan_demo::screen("split");
+    assert!(library_held(&mut a), "the plan behind the split panel");
+}
+
+/// A file's review kept by Escape, its window then closed: Apply writes its record into the
+/// library, so the folder is held until it is applied or discarded.
+#[test]
+fn a_kept_file_review_holds_the_folder() {
+    let (mut a, _dir, _pasta) = edit_each("settings-held-kept");
+    key(&mut a, KeyName::Escape);
+    assert!(a.ai.panel.is_none() && a.ai.kept.is_some(), "kept");
+    a.task_close();
+    assert!(
+        a.task.is_none() && a.task_parked.is_none(),
+        "the window is closed"
+    );
+    assert!(library_held(&mut a), "the kept review");
+}
+
+/// A folder picker's answer that comes after Settings' row was pressed (the picker is a window
+/// of its own on Linux and macOS) is refused while the folder is held, and says so.
+#[test]
+fn a_late_folder_answer_is_refused_while_the_folder_is_held() {
+    use crate::app::modal::LIBRARY_REFUSED;
+    let mut a = app();
+    assert!(a.parts_demo("parts-review"));
+    let before = a.docs.prefs.library_dir.clone();
+    a.library_dir_picked(scratch("settings-held-elsewhere"));
+    assert_eq!(a.docs.prefs.library_dir, before, "the folder is as it was");
+    assert_eq!(a.docs.toast(Instant::now()), Some(LIBRARY_REFUSED));
+    a.parts_review = None;
+    let other = scratch("settings-held-free");
+    a.library_dir_picked(other.clone());
+    assert_eq!(
+        a.docs.prefs.library_dir,
+        other.to_string_lossy(),
+        "free again"
+    );
+}
+
+/// Typing in the held library row changes nothing: it takes no key and no click.
+#[test]
+fn a_press_and_typing_on_the_held_row_do_nothing() {
+    use crate::app::modal::{LIBRARY_DIR, NOTES_LIBRARY};
+    let mut a = app();
+    a.size = (1280, 800);
+    assert!(a.parts_demo("parts-review"));
+    a.open_settings_at(NOTES_LIBRARY);
+    a.compose();
+    let field =
+        a.ui.settings
+            .as_ref()
+            .expect("Settings")
+            .control_rect(LIBRARY_DIR);
+    assert!(field.w > 0.0, "the row is drawn");
+    let before = a.docs.prefs.library_dir.clone();
+    a.pointer_moved(field.cx(), field.cy());
+    a.left_press();
+    a.left_release();
+    for c in ['x', 'y'] {
+        a.key_pressed(Key::Name(KeyName::Char(c)), Some(&c.to_string()));
+    }
+    key(&mut a, KeyName::Enter);
+    assert_eq!(a.docs.prefs.library_dir, before, "nothing typed reached it");
+    assert!(a.parts_review.is_some(), "and the review is still there");
+}
+
+/// Escape closes Settings and nothing else: the review it stood in front of is in front again,
+/// as it was.
+#[test]
+fn escape_closes_only_settings() {
+    let mut a = editor_review("settings-review-escape");
+    let state = review_state(&a);
+    a.command(C::Settings);
+    key(&mut a, KeyName::Escape);
+    assert!(a.ui.settings.is_none(), "Settings closed");
+    assert!(a.ai_panel_open(), "the review did not");
+    assert_eq!(review_state(&a), state);
+    assert!(a.ai.kept.is_none(), "and it was not put away either");
+}
+
+/// A press held on the review's scroll bar when Settings opens (on a Mac, Cmd+, in the app menu
+/// comes in the middle of a drag) is let go: after Settings closes, a move with no button down
+/// does not drag the list.
+#[test]
+fn settings_lets_go_of_a_press_held_on_the_review() {
+    let mut a = editor_review("settings-review-held");
+    let (track, thumb) = {
+        let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
+            panic!("no review");
+        };
+        crate::hunks_ui::bar(rv.list.area, &rv.list).expect("the list has a scroll bar")
+    };
+    a.pointer_moved(thumb.cx(), thumb.cy());
+    a.left_press();
+    let state = review_state(&a);
+    a.woken(Wake::Menu(mdshared_ui::menu_bar::AppCommand::Settings));
+    assert!(a.ui.settings.is_some());
+    a.close_settings();
+    a.pointer_moved(thumb.cx(), track.y + 2.0);
+    a.compose();
+    assert_eq!(review_state(&a), state, "the move did not drag the list");
+}
+
+/// Edit… for the saved prompts opens a tab, which the task window, a plan screen or card, or
+/// the filing review would stand in front of: Settings holds it while one is there, and offers
+/// it over the editor's own review, which is kept.
+#[test]
+fn edit_saved_prompts_is_held_while_its_tab_would_be_covered() {
+    use crate::app::modal::{AI_PROMPTS, AI_REWRITE};
+    let held = |a: &mut App| {
+        a.open_settings_at(AI_REWRITE);
+        let off =
+            a.ui.settings
+                .as_ref()
+                .expect("Settings")
+                .pages()
+                .iter()
+                .flat_map(|p| p.items.iter())
+                .any(|it| it.row().id() == Some(AI_PROMPTS) && it.is_disabled());
+        a.close_settings();
+        off
+    };
+    let mut a = editor_review("settings-prompts-held");
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    assert!(!held(&mut a), "over the editor's review");
+    for (name, open) in [
+        (
+            "parts-review",
+            App::parts_demo as fn(&mut App, &str) -> bool,
+        ),
+        ("split", App::plan_demo),
+        ("folder-sections", App::plan_demo),
+    ] {
+        let mut a = app();
+        a.docs.prefs.ai_connection = Connection::ClaudeApi;
+        assert!(open(&mut a, name), "{name}");
+        assert!(held(&mut a), "{name}");
+    }
+}
+
+/// Edit… on the split panel closes it as Close does: the plan screen it stood in front of comes
+/// back rather than staying behind a panel that is gone.
+#[test]
+fn edit_saved_prompts_over_the_split_panel_brings_the_plan_back() {
+    let mut a = app();
+    a.session_path = Some(scratch("settings-prompts-split").join("settings.ini"));
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    assert!(a.plan_demo("split"));
+    a.split_open_panel();
+    assert!(
+        a.plan.is_none() && a.plan_behind.is_some(),
+        "the panel is in front"
+    );
+    a.ai_edit_prompts();
+    assert!(a.ai.panel.is_none(), "the panel closed");
+    assert!(
+        a.plan_behind.is_none() && a.plan.is_some(),
+        "and the plan is back"
+    );
 }
 
 /// "Add a folder to the library": the card's own "Settings" link opened Settings behind the

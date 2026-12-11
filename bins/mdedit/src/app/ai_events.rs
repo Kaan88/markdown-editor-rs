@@ -196,10 +196,13 @@ impl App {
         }
         // A review is kept, as Escape keeps it: "AI: Show the last result" (or the task
         // window's button) brings it back once the prompts are edited.
+        // Anything else closes as its own Close would: the split panel's plan screen comes back
+        // (Settings refuses Edit… while that would stand in front of the tab).
         if matches!(self.ai.panel, Some(Panel::Review(_))) {
             self.ai_keep_review();
+        } else if self.ai.panel.is_some() {
+            self.ai_close_panel();
         }
-        self.ai.panel = None;
         self.open(&path);
     }
 
