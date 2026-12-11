@@ -662,7 +662,7 @@ fn pasted_dir_in(root: Option<&std::path::Path>) -> std::path::PathBuf {
 /// Makes `dir` for this user alone (mode 0700 on Unix, also when it was there already with a
 /// looser one) and writes `path` in it whole or not at all: a crash leaves no half picture
 /// under the name the engine reads. The last folder is made with no recursion and an existing
-/// one must be a real folder (not a link) of this user, else nothing is written.
+/// one must be a real folder (not a link) that this user can chmod, else nothing is written.
 pub fn write_private(
     dir: &std::path::Path,
     path: &std::path::Path,
@@ -691,25 +691,13 @@ pub fn write_private(
     mdshared_app::settings::write_atomic_bytes(path, bytes)
 }
 
-/// Fails unless `dir` is a real folder, not a link, and on Unix one this user owns.
+/// Fails unless `dir` is a real folder, not a link. On Unix a folder of another user then fails
+/// at the `set_permissions` that follows (a chmod by a non-owner is refused).
 fn check_own_folder(dir: &std::path::Path) -> std::io::Result<()> {
     let refuse = || std::io::Error::other("the folder for pasted pictures is not this user's own");
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.file_type().is_dir() {
         return Err(refuse());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // Who this user is: the owner of a file made now, beside the folder.
-        let probe = dir.with_extension(format!("probe-{}", std::process::id()));
-        let file = std::fs::File::create_new(&probe)?;
-        let mine = file.metadata().map(|m| m.uid());
-        drop(file);
-        let _ = std::fs::remove_file(&probe);
-        if mine? != meta.uid() {
-            return Err(refuse());
-        }
     }
     Ok(())
 }
