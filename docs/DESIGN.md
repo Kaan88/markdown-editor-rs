@@ -4872,8 +4872,11 @@ menu. The completion list opens again on each letter typed and would take a blur
 stays opaque. Menus that cards draw themselves (the notes plan's, the task window's, Settings')
 are not popups and stay opaque. Under high contrast every menu is opaque: the system's setting
 (`platform::system_high_contrast`) is read each time the window gains the keyboard
-(`focus_gained`), never at launch, and held for the window's thread (`ui::set_high_contrast`); a
-menu opened after it follows it. mdedit has no composition layers, so the toolkit's rule for a
+(`focus_gained`), never at launch, on a thread of its own (`ask_high_contrast`: on Linux the read
+asks the settings portal and may wait half a second), which wakes the window with the answer
+(`Wake::HighContrast`); it is held for the window's thread (`ui::set_high_contrast`), the last
+value standing until the answer comes, and a menu opened after it follows it. A menu open when
+the answer changes it closes. mdedit has no composition layers, so the toolkit's rule for a
 menu over a layer's slot does not arise; the frosted window backdrop (section 67) marks its
 chrome with alpha 254, which the blur reads as opaque. The text on the glass keeps its contrast
 by the toolkit's fit (4.5:1 for labels, 3:1 for icons and marks); the AI menu's Modify buttons
@@ -4887,10 +4890,15 @@ lines or the whole text) overlaps the menus' bounds grown by three blur radii an
 margin (`glass_reach`), on a whole-window frame (a resize, a new scale or theme), and when a
 dialog or Settings under it changed. That frame draws the overlays, and so every region under
 them, before the menu takes its copy. A frame that only lights another row, or scrolls the menu,
-lays the old copy down. The entrance draws the menu a few px above its place, within the copy's
-margin, so the copy taken then serves the whole entrance; the frame it arrives on takes it again
-at its place, so a menu at rest has the same pixels whether it faded in or not (the motion tests
-compare them). A submenu is drawn after its parent and blurs it where they meet; the cascade
+lays the old copy down. The overlays' signature holds the popup's own number (`Popup::serial`),
+its cues and its menus' rectangles, so a menu put in the place of one of the same kind and rows
+(a right-click in the selection after Shift+F10) is drawn, and the old one's place with it (the
+frame draws every region under the old bounds and the new). The caret's lines, when the caret
+alone moved, are drawn again on their rows (`row_of_line`), which in a comparison lie below the
+gaps. The entrance draws the menu a few px above its place, within the copy's margin, so the
+copy taken then serves the whole entrance; the frame it arrives on takes it again at its place,
+so a menu at rest has the same pixels whether it faded in or not (the motion tests compare
+them). A submenu is drawn after its parent and blurs it where they meet; the cascade
 would watch that itself, but `draw_popup` draws the two menus one by one, so before the
 submenu is drawn `Popup::glass_over` hashes the root's pixels where the submenu's blur reads them,
 with the root's count of copies, and the submenu takes a new copy when that changed (another row
@@ -4939,7 +4947,24 @@ under the caret's line (at the text's corner when the caret is out of sight), wi
 underlines; otherwise (no text read yet in the tab, visual editing with no block open) the active
 tab's menu opens under its tab. The window gives the tab strip no keyboard place of its own, so the
 tab's menu by key is that fallback. The notes pane's own route (Shift+F10 or the Menu key on its
-row) is unchanged.
+row) is unchanged. Under the caret means at its x on its row: on a wrapped line, from the start of
+the row the caret is on (`View::point_of`). In visual editing the open block's box may lie above
+or below the page; the menu opens under the caret only when the caret is on the part of the box
+the page shows, and at that part's corner (or the page's) otherwise. The tab is placed from the
+title row's layout (`chrome::tab_rect`, which `draw_title` lays its tabs out by), so a tab opened
+since the last frame gets its menu too. While the left button holds a press (a button, a tab, a
+selection being dragged: `ui.pressed` or `ui.drag`), the keys open nothing: the release still acts
+on what was pressed. Neither key is recorded in a macro, and playback passes over one an older
+macro holds: the menu would stop the run.
+
+**When a menu closes by itself.** A menu acts on what it was opened for. The text's menus, the
+completion list, AI edit and the status strip's menus are tied to the active document, a tab's
+menu to its tab's document (`show_popup`, `Popup::doc`); after every window event and wake, and
+before a key reaches a menu, one whose document is no longer that one closes
+(`popup_keeps_its_doc`): a press held on a tab's close button and let go there, a file dropped or
+handed over. Every menu closes when the window loses the focus and when its size changes (D-325):
+a system menu does both, and a menu hangs from what a new size moves (a bar button, a tab, a
+status field, the caret).
 
 **The caret is held while a menu is open.** While any popup is open the caret shows and does not
 blink: `compose_frame` sets it on and drops its deadline, and `timers` sets none while a popup is

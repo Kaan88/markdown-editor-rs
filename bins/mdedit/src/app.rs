@@ -116,6 +116,8 @@ mod menu_join_tests;
 #[cfg(test)]
 mod menu_key_tests;
 #[cfg(test)]
+mod menu_review_tests;
+#[cfg(test)]
 mod menu_rows_tests;
 pub(crate) mod modal;
 #[cfg(test)]
@@ -246,6 +248,8 @@ pub enum Wake {
     Highlight,
     /// An updater thread has an answer.
     Update(crate::updater::Answer),
+    /// The system's high contrast, read on its own thread when the window gained the focus.
+    HighContrast(bool),
     /// A file dialog (off Windows they run on a helper thread) was answered or cancelled.
     #[cfg(not(windows))]
     Dialog(Picked),
@@ -422,6 +426,10 @@ struct App {
     /// macOS: the left press held now was made with the Control key, which a Mac takes for a
     /// right click; its release is not a left release.
     control_click: bool,
+    /// How the system's high contrast is read (`platform::system_high_contrast`; a test puts a
+    /// slow one here), and whether a read is out on its thread (`ask_high_contrast`).
+    high_contrast_read: fn() -> bool,
+    high_contrast_asking: Arc<std::sync::atomic::AtomicBool>,
     /// A trackpad pinch on its way to the next zoom step.
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the bar's focused box: clicks, drags and the scroll past its ends
@@ -655,6 +663,8 @@ impl App {
             restart: None,
             mods: Mods::default(),
             control_click: false,
+            high_contrast_read: mdshared_ui::platform::system_high_contrast,
+            high_contrast_asking: Default::default(),
             pinch: Default::default(),
             field_pointer: mdshared_ui::textfield::Pointer::new(
                 platform::double_click_time(),
@@ -1949,7 +1959,11 @@ impl App {
             ),
             self.ui.popup.as_ref().map(|p| {
                 (
-                    p.kind,
+                    // Which menu, and where: another of the same kind and rows opened elsewhere
+                    // (a right-click in the selection after Shift+F10) is drawn, and the old
+                    // one's place drawn again (F3).
+                    (p.kind, p.serial, p.cues),
+                    (bits(Some(p.root().rect())), bits(p.sub().map(|s| s.rect()))),
                     (p.root().hover, p.root().scroll().to_bits()),
                     p.root().items.len(),
                     (p.kind == PopupKind::Ai)
@@ -2537,8 +2551,10 @@ impl App {
                 let m = self.view.metrics(self.scale);
                 let top = doc.ready().map_or(0.0, |r| r.view.top);
                 for &line in lines {
+                    // Its row: in a comparison the gaps put lines on later rows (F7).
+                    let row = doc.ready().map_or(line, |r| r.row_of_line(line));
                     let y0 = (area.y * self.scale).round()
-                        + metrics::line_y(line, top, m.line_h).round() as f32;
+                        + metrics::line_y(row, top, m.line_h).round() as f32;
                     let band = Rect::new(
                         area.x,
                         y0 / self.scale,
@@ -3513,8 +3529,9 @@ impl App {
         lines
             .iter()
             .map(|&line| {
+                let row = doc.ready().map_or(line, |r| r.row_of_line(line));
                 let y0 = (area.y * self.scale).round()
-                    + metrics::line_y(line, top, m.line_h).round() as f32;
+                    + metrics::line_y(row, top, m.line_h).round() as f32;
                 Rect::new(
                     area.x,
                     y0 / self.scale,
@@ -3557,6 +3574,11 @@ impl App {
     /// The window's events, without the loop they came from: `window_event` itself needs a live
     /// event loop, and a test drives the events here.
     pub(super) fn on_window_event(&mut self, event: WindowEvent) {
+        self.window_event_here(event);
+        self.popup_keeps_its_doc();
+    }
+
+    fn window_event_here(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
                 self.request(After::Exit);
@@ -3588,7 +3610,13 @@ impl App {
                 self.update_shadow(None);
                 // The window reports the surface; the app lives in the content inside the margin
                 // (the margin in force was just re-read by `update_shadow`).
+                let was = self.size;
                 self.size = self.content_size(size.width, size.height);
+                // A menu hangs from what was under it: a bar button, a tab, a status field, the
+                // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
+                if self.size != was {
+                    self.close_popup();
+                }
                 if self.motion.theme_fade.is_some() {
                     self.resize_theme_fade(
                         size.width == 0
@@ -3635,6 +3663,10 @@ impl App {
                     self.ui.hide_tip();
                     self.docs.seal();
                     self.end_held();
+                    // An open menu closes, as a system menu does when its window loses the
+                    // focus: none is left frosted when high contrast came on meanwhile (F10,
+                    // D-325).
+                    self.close_popup();
                 }
                 self.redraw();
             }

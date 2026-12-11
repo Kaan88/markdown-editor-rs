@@ -431,9 +431,7 @@ pub fn draw_title(
 
     // Tabs.
     let labels = docs.labels();
-    let avail = (right - DRAG_MIN - NEW_TAB_W - TABS_LEFT).max(0.0);
-    let natural: Vec<f32> = labels.iter().map(|l| tab_natural_width(c.p, l)).collect();
-    let widths = tab_widths(&natural, avail);
+    let (avail, widths) = tab_layout(c.p, &labels, right);
     let active = docs.active();
     let mut x = TABS_LEFT;
     // Tabs that still do not fit at the floor width are cut off rather than drawn over the buttons.
@@ -507,6 +505,25 @@ pub fn draw_title(
         c.pressed == Some(Hit::NewTab),
     );
     c.hit(Hit::NewTab, b);
+}
+
+/// The room the tabs have between the logo and the window buttons whose left edge is `right`,
+/// and each tab's width: the title row's layout, as `draw_title` draws it.
+fn tab_layout(p: &mut Painter, labels: &[String], right: f32) -> (f32, Vec<f32>) {
+    let avail = (right - DRAG_MIN - NEW_TAB_W - TABS_LEFT).max(0.0);
+    let natural: Vec<f32> = labels.iter().map(|l| tab_natural_width(p, l)).collect();
+    (avail, tab_widths(&natural, avail))
+}
+
+/// Tab `i`'s rectangle in the title row `r`, from the row's layout: where `draw_title` draws it
+/// and lays its hit, whether a frame has drawn it yet or not (a tab opened since the last frame).
+pub fn tab_rect(p: &mut Painter, docs: &Docs, r: Rect, i: usize) -> Option<Rect> {
+    let buttons = if NATIVE_FRAME { 0.0 } else { 3.0 };
+    let labels = docs.labels();
+    let (_, widths) = tab_layout(p, &labels, r.right() - buttons * WIN_BTN_W);
+    let x = TABS_LEFT + widths.get(..i)?.iter().sum::<f32>();
+    // The toolkit's `draw_tab` returns this rectangle as the tab's.
+    Some(Rect::new(x, 6.0, *widths.get(i)?, TITLE_H - 6.0))
 }
 
 // ---- command bar -----------------------------------------------------------------------------

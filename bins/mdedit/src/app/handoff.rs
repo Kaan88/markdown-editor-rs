@@ -179,8 +179,43 @@ impl App {
         }
         self.docs.links.check(Instant::now());
         // High contrast keeps the menus opaque; read here, not at launch.
-        crate::ui::set_high_contrast(mdshared_ui::platform::system_high_contrast());
+        self.ask_high_contrast();
         self.caret_reset();
+    }
+
+    /// Reads the system's high contrast on a thread of its own, which wakes the window with it
+    /// (`Wake::HighContrast`): on Linux the read asks the settings portal and may wait half a
+    /// second for it, which the window's thread must not (the review of #49, F6). Until the
+    /// answer comes the last value read holds. One read at a time.
+    pub(super) fn ask_high_contrast(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.high_contrast_asking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (read, asking, wake) = (
+            self.high_contrast_read,
+            self.high_contrast_asking.clone(),
+            self.docs.waker(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("high-contrast".into())
+            .spawn(move || {
+                let on = read();
+                asking.store(false, Ordering::Release);
+                wake(Wake::HighContrast(on));
+            });
+        if spawned.is_err() {
+            self.high_contrast_asking.store(false, Ordering::Release);
+        }
+    }
+
+    /// The system's high contrast, as read off this thread: the menus opened from now on follow
+    /// it. One open meanwhile, frosted or not by the old value, closes.
+    pub(super) fn high_contrast_came(&mut self, on: bool) {
+        if crate::ui::high_contrast() != on {
+            crate::ui::set_high_contrast(on);
+            self.close_popup();
+        }
     }
 
     /// Moves and resizes the window to `rect` (physical screen px), or says it cannot be done.
