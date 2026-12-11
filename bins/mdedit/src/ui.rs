@@ -253,6 +253,8 @@ pub enum Hit {
     StatusEncoding,
     /// The indentation field: a tooltip only.
     StatusIndent,
+    /// The notice that a big changed document has no crash copy: a tooltip only.
+    StatusNoCopy,
     /// The language field: opens the language list above it.
     StatusLanguage,
     /// The results panel: a row of its list and its close button.
@@ -363,9 +365,11 @@ impl Hit {
             | Hit::ReplaceClose
             | Hit::InSelection
             | Hit::FindOpt(_) => Region::Bar,
-            Hit::StatusEol | Hit::StatusEncoding | Hit::StatusIndent | Hit::StatusLanguage => {
-                Region::Status
-            }
+            Hit::StatusEol
+            | Hit::StatusEncoding
+            | Hit::StatusIndent
+            | Hit::StatusNoCopy
+            | Hit::StatusLanguage => Region::Status,
             Hit::ResultsRow(_)
             | Hit::ResultsClose
             | Hit::ResultsReplace
