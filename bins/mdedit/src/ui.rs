@@ -617,7 +617,7 @@ pub struct Popup {
     /// The Notes pane's row the keyboard was on when the click that opened this menu took the
     /// keyboard away: "AI task…" chosen here works on it. It goes with the menu, however the
     /// menu closes (Fable's second review of C1).
-    pub library_row: Option<usize>,
+    pub library_row: Option<crate::library_pane::RowId>,
     /// This popup's own number, new for every popup made: what names its fade as it opens.
     pub serial: u64,
     sub_serial: u64,

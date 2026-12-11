@@ -1664,7 +1664,13 @@ impl App {
         }
         // "AI task…" chosen from the menu a press on the bar opened works on the row the Notes
         // pane's keyboard was on before that press; any other choice forgets the row.
-        let row = self.ui.popup.as_ref().and_then(|p| p.library_row);
+        // The row is found by what it is: the rows may have been made again since (F25).
+        let row = self
+            .ui
+            .popup
+            .as_ref()
+            .and_then(|p| p.library_row.as_ref())
+            .and_then(|id| self.ui.library.find(id));
         self.ui.library.menu_row = None;
         self.ui.popup = None;
         if matches!(act, Act::Cmd(C::AiTaskFiles))

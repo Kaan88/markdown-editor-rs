@@ -595,6 +595,42 @@ fn two_notes_of_one_title_that_swap_places_are_drawn_again() {
     );
 }
 
+// ---- F25: the row a click on the bar remembered, the rows made again meanwhile ----------------
+
+#[test]
+fn ai_task_from_the_main_menu_works_on_the_row_remembered_after_the_rows_changed() {
+    use super::library_write_tests::{read, slash};
+    use crate::commands::CommandId as C;
+    let (mut a, l) = Two::new("rv-f25");
+    a.size = (1280, 800);
+    assert!(a.library_focus(), "the pane takes the keyboard");
+    a.ui.library.set_cur(row_of(&a, "Cherry"));
+    a.compose();
+    let r = a
+        .hit_rect(Hit::Bar(crate::ui::BarItem::More))
+        .expect("the main menu");
+    a.ui.mouse = (r.cx(), r.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ui.popup.is_some(), "the main menu is open");
+    // While it is open, another program writes a note above Cherry, and the pane reads it.
+    let text = read(&l.personal).replace(
+        "# Personal\n\n",
+        &format!("# Personal\n\n- [Avocado]({})\n", slash(&l.note["plan"])),
+    );
+    std::fs::write(&l.personal, text).unwrap();
+    super::library_order_tests::tick_and_wait(&mut a);
+    assert!(a.ui.popup.is_some(), "the menu stays");
+    a.choose(Act::Cmd(C::AiTaskFiles), false);
+    let s = a.task.as_ref().expect("the task window is open");
+    let files: Vec<_> = s.files.iter().map(|f| f.path.clone()).collect();
+    assert_eq!(
+        files,
+        vec![l.note["cherry"].clone()],
+        "Cherry's, the row it was on"
+    );
+}
+
 // ---- F23: the notes list's headers after a sort by time moved the groups ----------------------
 
 #[test]

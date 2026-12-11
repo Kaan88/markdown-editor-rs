@@ -250,8 +250,9 @@ pub struct LibraryPane {
     pub focused: bool,
     /// The row the keyboard was on when a press on AI edit or the main menu took the keyboard
     /// away (pictures plan 4.2), until the release opens that menu and it moves into the menu
-    /// (`Popup::library_row`).
-    pub menu_row: Option<usize>,
+    /// (`Popup::library_row`). Kept by what the row is, not where: the rows can be made again
+    /// while that menu is open (review of #53, F25).
+    pub menu_row: Option<RowId>,
     /// The cursor's row, and what the row is (see [`RowId`]) so that it stays on the same note
     /// or heading when the rows are made again.
     pub cur: Option<usize>,

@@ -756,6 +756,7 @@ impl App {
         // the typing after it, goes to the text (Fable's review of C1).
         self.ui.library.menu_row = if matches!(hit, Hit::Bar(BarItem::AiEdit | BarItem::More)) {
             self.library_keyboard_row()
+                .and_then(|i| self.ui.library.id_at(i))
         } else {
             None
         };
