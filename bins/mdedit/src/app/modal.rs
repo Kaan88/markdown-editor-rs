@@ -61,6 +61,8 @@ const BRIEF_SECS_LABEL: &str = "Shown for less than";
 pub const BRIEF_LAST: u32 = 28;
 pub const LIBRARY_DIR: u32 = 29;
 pub const LIBRARY_CHOOSE: u32 = 30;
+/// Why the library folder cannot change now (`library_plan_held`).
+pub const LIBRARY_HELD: &str = "Close the AI task or plan that is open first.";
 /// "Animations": motion on or off (the owner, 2026-11-25).
 pub const ANIMATIONS: u32 = 31;
 pub const AI_CONNECTION: u32 = 90;
@@ -575,7 +577,46 @@ impl App {
             .position(|p| p.name == UPDATES)
             .unwrap_or(pages.len());
         pages.splice(at..at, self.ai_pages());
+        // A plan made for the library folder, in the task window, its review or a card, would
+        // be written into another folder than the one it shows: the folder stays as it is until
+        // that plan is written or closed.
+        if self.library_plan_held() {
+            for page in &mut pages {
+                for it in &mut page.items {
+                    if it.row().id() == Some(LIBRARY_DIR) {
+                        let held = std::mem::replace(it, Item::gap());
+                        *it = held.disabled(LIBRARY_HELD);
+                    }
+                }
+            }
+        }
         pages
+    }
+
+    /// A plan for the library came or went behind Settings since its pages were made (an answer
+    /// that came in while it was open, a card closed): the library row says so before Settings
+    /// takes the next key, move or click.
+    pub(super) fn settings_sync_held(&mut self) {
+        let Some(f) = self.ui.settings.as_ref() else {
+            return;
+        };
+        let shown = f
+            .pages()
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .any(|it| it.row().id() == Some(LIBRARY_DIR) && it.is_disabled());
+        if shown != self.library_plan_held() {
+            self.ai_settings_refresh();
+        }
+    }
+
+    /// The AI task window (open, behind Settings or parked), a plan screen, a card or the filing
+    /// review holds a plan made for the library folder now.
+    pub(super) fn library_plan_held(&self) -> bool {
+        self.task.is_some()
+            || self.task_parked.is_some()
+            || self.parts_review.is_some()
+            || self.plan_card_held()
     }
 
     /// Every row the form has now, in order: what a test reads.
@@ -596,6 +637,8 @@ impl App {
         self.set_cursor(CursorIcon::Default);
         // A task window hidden behind Settings comes back, with what Settings changed.
         self.task_settings_closed();
+        // So does an AI panel: a review as it was, an instruction naming the connection now.
+        self.ai_settings_closed();
         self.modal_changed();
     }
 
@@ -606,6 +649,7 @@ impl App {
 
     /// A key while the form is open. The key that opened it closes it.
     pub(super) fn settings_key(&mut self, name: &KeyName, mods: Mods, typed: Option<&str>) {
+        self.settings_sync_held();
         let opener = keys::command_for(&keys::Key::Name(name.clone()), mods);
         let Some(f) = self.ui.settings.as_mut() else {
             return;
@@ -622,6 +666,7 @@ impl App {
     }
 
     pub(super) fn settings_pointer(&mut self, x: f32, y: f32) {
+        self.settings_sync_held();
         let moved = self
             .ui
             .settings
@@ -635,6 +680,7 @@ impl App {
     }
 
     pub(super) fn settings_press(&mut self) {
+        self.settings_sync_held();
         let (x, y) = self.ui.mouse;
         let mods = self.mods;
         if let Some(f) = self.ui.settings.as_mut() {

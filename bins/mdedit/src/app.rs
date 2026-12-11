@@ -153,6 +153,8 @@ mod replace_files;
 mod sent_card;
 #[cfg(test)]
 mod sent_card_tests;
+#[cfg(test)]
+mod settings_review_tests;
 mod split_ai;
 #[cfg(test)]
 mod split_ai_tests;
@@ -2484,7 +2486,10 @@ impl App {
                         b.draw_presence(c.p, &pal, *t);
                     }
                 }
-                if let Some(plan) = self.plan.as_mut() {
+                // Settings opened over a card or a review hides it until Settings closes, as the
+                // task window and the filing review are hidden (`plan_is_open`, `ai_panel_open`).
+                let cards_shown = self.ui.settings.is_none();
+                if let Some(plan) = self.plan.as_mut().filter(|_| cards_shown) {
                     plan.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
                 if let Some(card) = self.parts_review.as_mut().filter(|_| parts_shown) {
@@ -2507,17 +2512,17 @@ impl App {
                         }
                     }
                 }
-                if let Some(card) = self.mover.as_mut() {
+                if let Some(card) = self.mover.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h);
                 }
-                if let Some(card) = self.importer.as_mut() {
+                if let Some(card) = self.importer.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h, self.ui.caret_on);
                 }
-                if let Some(card) = self.note.as_mut() {
+                if let Some(card) = self.note.as_mut().filter(|_| cards_shown) {
                     card.draw(c.p, &pal, w, h);
                 }
                 // Last, over everything.
-                if self.ai.panel.is_some() {
+                if self.ai.panel.is_some() && cards_shown {
                     let split = matches!(
                         &self.ai.panel,
                         Some(crate::ai::Panel::Instruction(i)) if i.split.is_some()
@@ -4513,6 +4518,8 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.library_demo.clone() {
         app.library_demo(&kind);
     }
+    // Settings was opened before the demonstrations: its library row as they leave it (D-311).
+    app.settings_sync_held();
     // A plan a demonstration opened, ticked and left: the Notes pane's "Plan ready" row (5.3).
     if app.args.plan_parked && app.plan_is_open() {
         use crate::keys::{Key, KeyName};

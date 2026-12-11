@@ -16,6 +16,9 @@ use serde_json::json;
 const AI_TEXT_MAX: usize = 200_000;
 /// The saved prompts file is read up to this size.
 const PROMPTS_BYTES: u64 = 256 * 1024;
+/// Run again on a review after the AI was turned off.
+pub(super) const RUN_AGAIN_OFF: &str =
+    "The AI is off, so this cannot run again. The result is still here.";
 /// Lines the review scrolls by for Up and Down.
 const REVIEW_STEP: f32 = crate::hunks_ui::LINE_H * 3.0;
 
@@ -190,6 +193,11 @@ impl App {
             self.docs
                 .set_toast(&format!("Could not create the saved prompts file: {e}"));
             return;
+        }
+        // A review is kept, as Escape keeps it: "AI: Show the last result" (or the task
+        // window's button) brings it back once the prompts are edited.
+        if matches!(self.ai.panel, Some(Panel::Review(_))) {
+            self.ai_keep_review();
         }
         self.ai.panel = None;
         self.open(&path);
@@ -415,8 +423,25 @@ impl App {
         false
     }
 
+    /// Settings closed over an AI panel: the panel is in front again. A review is as it was
+    /// (its subtitle names the connection that answered); the instruction panel names the
+    /// connection that will.
+    pub(super) fn ai_settings_closed(&mut self) {
+        if self.ai.panel.is_none() {
+            return;
+        }
+        let via = self.ai_via();
+        if let Some(i) = self.ai.instruction() {
+            i.via = via;
+        }
+        self.ai.hover = None;
+        self.ai.pressed = None;
+        self.ai.tick += 1;
+    }
+
+    /// Settings on its AI page. A panel open now waits behind it, as it was (a review's result
+    /// was paid for).
     pub(super) fn ai_open_settings(&mut self) {
-        self.ai.panel = None;
         self.open_settings_at(super::modal::AI_SERVICE);
         self.ai_settings_needs();
     }
@@ -850,8 +875,11 @@ impl App {
 
     // ---- the panels --------------------------------------------------------------------------
 
+    /// An AI panel is open and in front. Settings opened over a review hides it until Settings
+    /// closes: the review keeps its result, ticks and scroll, but neither draws nor takes a key
+    /// or a click meanwhile, and comes back as it was.
     pub(super) fn ai_panel_open(&self) -> bool {
-        self.ai.panel.is_some()
+        self.ai.panel.is_some() && self.ui.settings.is_none()
     }
 
     pub(super) fn ai_open_instruction(&mut self) {
@@ -1095,6 +1123,13 @@ impl App {
                 self.redraw();
             }
             AiHit::RunAgain => {
+                // The AI turned off in Settings while the review waited behind it: nothing can
+                // be asked again, and the result stays.
+                if self.ai_conn() == Connection::Off {
+                    self.docs.set_toast(RUN_AGAIN_OFF);
+                    self.redraw();
+                    return;
+                }
                 let Some(rv) = self.ai.review() else { return };
                 if rv.file.is_some() {
                     self.task_review_again();

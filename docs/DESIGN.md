@@ -3589,6 +3589,27 @@ and the arrange (`notes_task::arranges`). The line under the title is drawn with
 link and takes shorter words to fit; the empty Saved prompts wraps under its label; the notice
 bar keeps to the list's top.
 
+**Settings over a review (D-311).** Whatever is in front when Settings opens waits behind it,
+untouched, and is in front again when it closes: the task window and its Write them up card
+(`task_is_open`), the File its parts review (`parts_review_open`), an AI panel — the editor's
+rewrite review and Edit each's file review, which sit over the window — (`ai_panel_open`), and the
+plan screen and the move, import and note cards (`plan_is_open`). Each of these is false while
+`ui.settings` is open, so no key, click, wheel or input method reaches them, and `compose` draws
+none of them (`cards_shown`); `plan_card_held` asks for the plan or a card whether or not it is
+behind. `ai_open_settings` (the window's "Open AI settings", AI › Settings…, the import card's
+Settings link, the AI bar) no longer drops the panel, and `ai_settings_closed` gives the
+instruction panel the connection's name again. Before, the editor's and Edit each's reviews were
+dropped by that route, and the plan screen and the cards were drawn over Settings and took its
+clicks. Two Settings changes would make a review wrong, and each is met: the library folder row
+(and its Choose…) is disabled with `LIBRARY_HELD` while `library_plan_held` (the task window open,
+behind or parked, the filing review, a plan screen or card), since their plans and run records are
+for the folder they were made in (`settings_sync_held`, at the top of every Settings key, move
+and click, makes the row current when such a plan comes or goes while Settings is open); and Run
+again on a review with the AI turned off says `RUN_AGAIN_OFF` and keeps the review. Settings ›
+AI rewrite › Saved prompts › Edit… opens the prompts file in a tab: a review behind Settings is
+kept as Escape keeps it (`ai_keep_review`), for AI › Show the last result. Tests: `app/settings_review_tests.rs`; shots `settings-library-held`
+and `import-folder-settings`, each in both themes.
+
 ## 84. Sort a folder by AI (2026-11-23, phase 4)
 
 `ai-library-plan.md` 5.7's second half, on 4a's card. The AI proposes the **headings** and the

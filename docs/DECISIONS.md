@@ -3363,3 +3363,24 @@ network. A name that resolves to a public address is refused. The AI keeps its o
 **Overturned by.** The owner.
 **From.** `docs/sync-plan.md`, section 9.
 
+## D-311 — 2026-12-11 — Settings waits in front of a review; it never takes one away
+
+**Decision.** Settings opened while an AI review is on screen (the editor's rewrite review, Edit
+each's file review, File its parts' review, Write them up's card, the plan screen, the import,
+move and note cards, or the task window itself) hides it until Settings closes, and it comes back
+exactly as it was: its ticks, scroll, renames and result. Settings is always in front; nothing
+behind it is drawn or takes a key or a click. Two changes that would make a review wrong are met
+where they happen rather than by dropping it: the library folder cannot be changed while a plan
+for it is open (the row is off, with "Close the AI task or plan that is open first."), and Run
+again with the AI turned off says it cannot and keeps the result. "Edit…" for the saved prompts
+keeps a review as Escape does. Replaces nothing; fixes the "known to be wrong" line of STATE.
+**Why.** A review holds a paid answer. `ai_open_settings` dropped the AI panel, so the window's
+"Open AI settings" and AI › Settings… threw away the editor's and Edit each's reviews; the plan
+screen and the cards were drawn over Settings and took its clicks, so a click meant for
+Settings could press a button of the plan under it (the import card's own Settings link opened
+Settings behind the card). Refusing the library row was chosen over a note on the review: a plan
+written into a folder other than the one it shows, with its run record in yet another library,
+cannot be made right by a warning.
+**Overturned by.** The owner, or a review that needs the library folder changed mid-plan.
+**From.** `docs/work-plan-2026-12.md` phase 1, item 5; `docs/ai-tasks-next-plan.md`, "Missed".
+

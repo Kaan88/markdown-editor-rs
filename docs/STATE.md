@@ -102,7 +102,8 @@ Nothing.
      setting to turn it off). Waits for an Opus review and the owner's look, 3.
    - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
      go; see the open questions.
-   - Opening Settings during a review discards the result: find the cause and fix it, about 1.
+   - Settings during a review: built on `fix/settings-during-review` (D-311), a pull request
+     waiting for a review. The review now waits behind Settings and comes back as it was.
    - Example prompts where a task has no saved prompt, 0.75.
    - "Put in…" on a part, 1.5.
    - A link from a task's report to the next task, 0.75.
@@ -140,7 +141,6 @@ Nothing.
   rechecked on the merged tree.
 - **The 512-file limit.** Past 512 `.md` files in the library folder, those that sort last drop
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
-- Opening Settings during an AI review discards the result.
 - **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
 - **A long line loses its colours**: past a point on a very long line, wrapped or not, the
   rest of it is drawn in the plain text colour (seen after an image link; the owner,
