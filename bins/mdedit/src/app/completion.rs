@@ -281,7 +281,7 @@ impl App {
             Menu::new(items, x - 14.0, y - 2.0, false).above()
         };
         menu.hover = Some(0);
-        self.ui.popup = Some(Popup::new(PopupKind::Complete, menu));
+        self.show_popup(Popup::new(PopupKind::Complete, menu));
         self.ui.hide_tip();
         self.redraw();
         true

@@ -1129,7 +1129,7 @@ impl App {
                 self.library_load();
                 // "Preview in mdview" is checked while previewing: is the viewer still there?
                 self.docs.links.check(Instant::now());
-                self.ui.popup = Some(Popup::with_cues(
+                self.show_popup(Popup::with_cues(
                     PopupKind::Tab(i),
                     overlays::tab_menu(&self.docs, i, x, y + 2.0),
                     cues,
@@ -1137,7 +1137,7 @@ impl App {
             }
             Some(Hit::Minimap | Hit::MinimapOther) => {
                 self.ui.find_focused = false;
-                self.ui.popup = Some(Popup::with_cues(
+                self.show_popup(Popup::with_cues(
                     PopupKind::Text,
                     overlays::minimap_menu(x + 2.0, y + 2.0),
                     cues,
@@ -1164,10 +1164,11 @@ impl App {
                     }
                 }
                 self.ui.find_focused = false;
-                self.ui.popup = Some(self.make_popup(
+                let popup = self.make_popup(
                     PopupKind::Text,
                     overlays::text_menu(&self.docs, x + 2.0, y + 2.0),
-                ));
+                );
+                self.show_popup(popup);
             }
             Some(h @ (Hit::Find | Hit::FindClear | Hit::Replace)) => {
                 // The box takes the focus and keeps its selection, so Cut and Copy act on it.
@@ -1564,6 +1565,8 @@ impl App {
         self.ui.hide_tip();
         self.ui.keyboard = true;
         self.redraw();
+        // A menu left for a document that is gone gets no key.
+        self.popup_keeps_its_doc();
         let name = match &key {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
@@ -1706,7 +1709,15 @@ impl App {
             }
             return;
         }
-        if self.macros.recording.is_some() {
+        // The Menu key or Shift+F10 while the left button holds a press (a button, a tab, a
+        // selection being dragged) opens nothing: the release would still act on what was
+        // pressed, under the menu opened meanwhile (the review of #49, F1).
+        if keys::opens_menu(&key, mods) && (self.ui.pressed.is_some() || self.ui.drag.is_some()) {
+            return;
+        }
+        // A key that opens a menu is left out of a macro: the menu would stop its playback,
+        // and the Escape that closed it went to the menu, unrecorded (F5).
+        if self.macros.recording.is_some() && !keys::opens_menu(&key, mods) {
             let command = keys::command_for(&key, mods);
             self.macros.note(&key, mods, typed, command);
         }
@@ -1742,6 +1753,9 @@ impl App {
             && self.text_focused()
             && self.snippet_tab(mods.shift)
         {
+            return;
+        }
+        if keys::opens_menu(&key, mods) && self.key_menu() {
             return;
         }
         if self.preview_key(name.as_ref(), keys::command_for(&key, mods)) {
@@ -1791,6 +1805,73 @@ impl App {
             self.edit(EditOp::Insert(text));
             self.completion_typed(text);
         }
+    }
+
+    /// The Menu key or Shift+F10, where no pane, box or page took it: the text's menu at the
+    /// caret while the text has the keyboard, or else (visual editing with no block open, a
+    /// tab not read yet) the active tab's menu under its tab. The window has no keyboard place
+    /// on the tab strip, so the tab's menu is the one left when the text has none. True when a
+    /// menu opened.
+    fn key_menu(&mut self) -> bool {
+        if self.ui.find_focused
+            || self.ui.results.focused
+            || self.ui.library.focused
+            || self.ui.pane_focus.focused().is_some()
+            || self.preview_focused()
+        {
+            return false;
+        }
+        if self.text_focused() && self.docs.active_ready().is_some() {
+            let area = self.areas.text;
+            let caret = self.docs.active_ready().map(|r| r.view.sel.caret);
+            let (view, scale) = (&mut self.view, self.scale);
+            let at = caret.and_then(|caret| {
+                self.docs
+                    .with_pane(0, |doc| view.point_of(doc, area, scale, caret))
+                    .flatten()
+            });
+            // What of the text shows: in visual editing the open block's box can lie partly or
+            // wholly above or below the page it is on (F4).
+            let page = self
+                .areas
+                .preview
+                .filter(|_| self.visual_on())
+                .unwrap_or(area);
+            let seen = clipped(area, page).unwrap_or(page);
+            // Under the caret's line; a caret out of sight puts it at the corner of what shows.
+            let (x, y) = at
+                .filter(|&(x, y, _)| seen.contains(x, y))
+                .map_or((seen.x + 8.0, seen.y + 8.0), |(x, y, lh)| (x, y + lh + 2.0));
+            let popup = self.make_popup(PopupKind::Text, overlays::text_menu(&self.docs, x, y));
+            self.show_popup(popup);
+            self.ui.hide_tip();
+            return true;
+        }
+        let Some(i) = self.docs.active() else {
+            return false;
+        };
+        // Its place from the title row's layout: a tab opened since the last frame has no hit
+        // yet, and the layout of a frame lays none (F11).
+        if self.areas.title.w <= 0.0 {
+            self.compose_layout_only();
+        }
+        let title = self.areas.title;
+        let tab = {
+            let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
+            crate::chrome::tab_rect(&mut p, &self.docs, title, i)
+        };
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.library_load();
+        self.docs.links.check(Instant::now());
+        self.show_popup(Popup::with_cues(
+            PopupKind::Tab(i),
+            overlays::tab_menu(&self.docs, i, tab.x, tab.bottom() + 2.0),
+            true,
+        ));
+        self.ui.hide_tip();
+        true
     }
 
     /// Editing and caret keys for the text area. True when the key was used.
@@ -2222,6 +2303,13 @@ enum TitlePress {
 /// The character an open menu reads as an access key: a printable one typed without Ctrl or Alt
 /// (the text the key produced, else the bare key). Space, Enter, Tab and the other named keys are
 /// not letters.
+/// The part of `a` inside `b`, if any.
+fn clipped(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (a.right().min(b.right()), a.bottom().min(b.bottom()));
+    (x0 < x1 && y0 < y1).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
 fn access_char(name: &Option<KeyName>, typed: Option<&str>, mods: Mods) -> Option<char> {
     if mods.ctrl || mods.alt {
         return None;

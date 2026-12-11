@@ -3659,30 +3659,147 @@ open design stop, and it would have added a third network use and a stored passw
 program resolves by losing the library list).
 **From.** The owner's answer of 2026-12-11 on speeding up the work plan.
 
-## D-320 — 2026-12-11 — Toolkit `2fe67cb`: the library's sorts and ages, and parts' new notes
+## D-320 — 2026-12-11 — Frosted menus: every popup but the completion list, a new copy only when what is under it is drawn anew
+
+**Decision.** Takes up D-314's frosted menus (toolkit `menu::Glass`, `Glass::DEFAULT`). Every
+popup of the window is frosted, not only the text, tab, notes and bar menus the work plan names:
+the status strip's two menus and the find box's menu too, so no two menus of the window look
+different. The word completion list stays opaque: it opens again on each letter typed, and each
+opening would take a blur inside the keystroke. Menus a card draws itself (the notes plan's, the
+task window's, Settings') stay opaque; they are not popups. Under high contrast every menu is
+opaque; the system's setting is read when the window gains the keyboard, not at launch.
+A menu takes its blurred copy when it opens, and again only when what is under it, or within the
+blur's reach of it, was drawn anew: a region whose content changed, the caret's lines when they
+are within reach, a whole-window frame, a dialog or Settings under it. A frame that only lights
+a row lays the copy down again. While any menu is open the caret is held still, shown, and does
+not blink (no blink deadline); it blinks again when the menu closes. So no blink frame draws the
+text under a menu again. With motion on, the frame a menu arrives on takes the copy again
+at its place (one more blur per opening), so the menu at rest is the pixels of one that did not
+fade in.
+Measured with `menu_glass_cost` (release, one thread, drawn and not presented, median of 41, the
+PC busy with other builds), the text menu over code at 1280 x 800 logical:
+
+| Scale | Menu | The frame that opens it | A frame at the caret's blink time | A frame that lights a row |
+|---|---|---|---|---|
+| 1 | opaque | 1.67 ms | 0.01 ms | 1.61 ms |
+| 1 | frosted | 4.00 ms | 0.03 ms | 1.71 ms |
+| 1.5 | opaque | 3.59 ms | 0.03 ms | 3.57 ms |
+| 1.5 | frosted | 8.82 ms | 0.03 ms | 3.68 ms |
+
+The caret column is a frame composed at the blink's time with the caret held: nothing is drawn
+again (before the hold it was 3.87 ms at scale 1 and 8.41 ms at 1.5, frosted, about twice a
+second while the menu stayed open). The app draws no such frame at all, having no blink deadline
+while a menu is open. So only the frame that opens a menu is at the 4 ms scroll-frame budget at
+scale 1 and over it, twice, at scale 1.5, once per opening. The scroll frame
+itself, the keystroke, the first frame and idle memory are not touched: nothing is blurred while
+no menu is open, and no copy exists then.
+**Why.** The owner asked for frosted menus (2026-12-11). One look for every menu; the completion
+list's cost would fall on typing.
+**Overturned by.** The owner finding the opening frame's cost too much at 1.5, or wanting the
+caret to blink under an open menu (then 8.4 ms a blink at 1.5, frosted), or a menu that should
+stay solid.
+**From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
+
+## D-321 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
+
+**Decision.** The work plan's "the menu bar joins its open menu as a tab
+(`MenuStrip::joined(true)`)" (the owner: yes, 2026-12-11) is taken as the bar's drop-downs, since
+mdedit has no menu bar of titles: its menus open from the bar's buttons. "⋯" (the main menu),
+Recent, AI edit, and the Preview button with its arrow (one tab) are drawn as the tab of the menu
+they open, with the toolkit's `Menu::draw_join_under` and `draw_join_over`, the pieces
+`MenuStrip::joined` is made of. Those menus now hang flush from their button (they stood 4 px
+below it) and fade in place with their tab, without the 6 px drop. The format bar's Markdown menu,
+the status strip's menus and the menus a menu opens stay apart. A menu taller than the room under
+its button is pushed up over the bar, as before, and drawn apart; the main menu is, in a window
+under about 830 px tall.
+**Why.** The owner's yes to the joined look; mdedit's own bar is where its menus hang.
+**Overturned by.** The owner wanting a menu bar of titles (then `MenuStrip::joined`), or the old
+look for the bar's buttons.
+**From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
+`app/menu_join_tests.rs`.
+
+## D-322 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
+
+**Decision.** The Menu key, or Shift+F10 with no Ctrl and no Alt (the toolkit's
+`keys::opens_context_menu`), pressed where no box, pane, list or the preview page takes it, opens
+the text's menu under the caret's line while the text has the keyboard, and otherwise (a tab not
+read yet, visual editing with no block open) the active tab's menu under its tab, both with their
+access-key underlines. The menu's first row is not lit, as the notes pane's menu by key is not.
+**Why.** The toolkit survey of 2026-12-02: a keyboard user could not reach Cut, Copy, Paste, the
+AI items or Close tab. The window has no keyboard place on the tab strip, so the tab's menu by key
+can only be the one left when the text has none.
+**Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
+has it).
+**From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
+
+## D-323 — 2026-12-11 — Toolkit `2fe67cb`: new notes from File its parts, and library sorts, both opt-in
 
 **Decision.** Replaces D-314's toolkit pin: every live `markdown-shared-rs` crate in the root
 `Cargo.toml` moves from `ce0a195` to `2fe67cbd8fd5492382b2a7a852de3c214df223a5`, the toolkit's
-`main` after #362 (documents only), #363 (the library's sorts, ages and manual order:
-`library::order`, `library::times`, `fmt::age`, `tree::note_drop` and `group_drop`) and #364
-(File its parts' new notes: `parts::parse_new`, run records of version 2). `docs/CHANGES.md` has
-two entries in the span. Both are opt-ins. #363 says "behaviour change: none". #364's behaviour
-change is only for what mdedit does not make yet: `Record::from_json` reads a version-2 parts
-record, and the undo sentence and question name made notes only for such a record; mdedit writes
-none until phase 4. No item was deprecated, and the build gave no warning. `Cargo.lock` changes
-only the nine `mdshared-*` entries' source (and the order two `notify` dependency lines are
-listed in); no third-party package is new or moved. Every one of the 787 shots is
-byte-identical to the old pin's but the ten `runs*` shots, which draw the clock. The exe grows
-from 11,367,424 to 11,383,808 bytes (+16 KiB). Of the new pieces, the library's are taken at
-once (D-321 to D-325). The test-only pin `mdshared-app-106` at `49de4ec` stays, for D-310's
-reason.
-**Why.** The work plan's phase 3, items 2 to 4: the model is the toolkit's (#363), and phase 4
-starts from the same pin (#364).
+`main` after #364 (13 commits: #362, the catalogue's sibling pins; #363, library sorts, ages and
+the manual order; #364, File its parts may make new notes). Its `docs/CHANGES.md` has two
+entries in that span, both opt-in: `parts::parse_new`, `SYSTEM_NEW` and `runs::start_parts_new`
+(taken at once, the next decision), and `library::order`, `library::times` and `fmt::age`
+(not taken here; phase 3's library work takes them). The one behaviour change reaches no record
+mdedit writes today: `Record::from_json` reads a version-2 parts record, and `parts_sentence`
+and the parts undo question say more only for such a record. No item was deprecated; the build
+and clippy (`-D warnings`) gave no warning. `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places, sorted by revision): no third-party
+package is new or moved. All 788 shots are byte-identical to `ce0a195`'s but `dialog-recent`,
+which shows the folder the shots were run from (the after run was taken from a copy of the
+tree). Measured on Windows, seven interleaved runs, `tools/compare-builds.py` on `sample.rs`,
+the PC busy with other agents' builds: first frame 92.8 to 108.4 ms (medians; ranges 82.3 to
+121.1 and 79.8 to 125.1, overlapping: noise, as no launch-path code changed), idle private
+memory 27.4 to 27.6 MiB, keystroke and scroll level within the noise. The exe grows from
+11,367,424 to 11,383,808 bytes (+16 KiB).
+**Why.** The work plan's phase 4, N3: the new notes of File its parts are in the toolkit from
+#364. The library builder of phase 3 pins the same revision.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
-**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`; the shots at
-both pins compared byte for byte.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`.
 
-## D-321 — 2026-12-11 — A note's row shows its age where its folder was; the search names the group
+## D-324 — 2026-12-11 — File its parts makes new notes, each worded by one title line
+
+**Decision.** Extends D-293, as `docs/ai-tasks-next-plan.md` section 3 drafted it (its D-306 and
+D-307, never entered under those numbers). The window asks with the toolkit's `SYSTEM_NEW` and
+reads the answer with `parse_new`: a part may give `new`, a new note's title, where no ticked
+note fits. The model's words reach a file as one cleaned title line, shown and renamable, and,
+cut down by the toolkit, as the file's name; the rest of the note is the source's own lines.
+File its parts runs with no note ticked: only the source is sent, the button reads "Make the
+plan for new notes", and the list's heading says every part goes to a new note (D-308's
+"cutting by topic"). The source's folder is listed once when the plan is made, names only and
+at most 100,000; a name it has gives a row that cannot be ticked, with the reason, and nothing
+is numbered. On the card a new note is a row of its own with its own tick: unticked, its lines
+stay in the source (D-308). Apply counts the parts that move, not the ticks. The write makes
+each note with `files::create_new` beside the source, never over a file, and marks it made in
+the record; a note that cannot be made, or is made and cannot be marked, keeps its lines in the
+source and the report says so. When the library lists the source, the made notes' link lines go
+into the same library file and section, through the window's library gate, before the sent
+notes are written; a refused line leaves the notes made and unlisted, with a warning. Undo of a
+parts run now uses the Recycle Bin, as every other undo does, and keeps a note a tab holds with
+changes not saved; the toolkit removes a made note only after the source is back and only with
+the run's own bytes in it. The undo question names the new notes it removes first.
+**Why.** The owner, on a wiki dump: "Bullets that match no existing file go into a new file named
+for their topic, one per topic"; the owner's go for phase 4 (2026-12-11). Undo through the bin:
+undo now deletes files for this kind too, and every other kind's deletions go to the bin (D-071).
+**Overturned by.** The owner; or new notes that prove to be noise.
+**From.** `docs/ai-tasks-next-plan.md` 3.1 to 3.9; D-030, D-071, D-293, D-297, D-308; toolkit #364.
+## D-325 — 2026-12-11 — An open menu closes when the window loses the focus or changes size
+
+**Decision.** Every popup menu closes when the window loses the focus and when its content size
+changes (a resize that keeps the size keeps it). It is not re-placed from the moved bar button,
+tab or caret, nor kept with its look changed.
+**Why.** The review of #49 (F9, F10): a bar menu kept its anchor and tab when a wider window
+moved "⋯", and a frosted menu left open across a focus loss kept its glass after high contrast
+was turned on meanwhile (D-320 says opaque). A system menu closes in both cases, so closing is
+what a user expects, and one rule covers every menu's anchor (bar buttons, tabs, status fields,
+the caret), where re-placing would need each anchor found again, and a way to move a placed menu
+that the toolkit does not offer.
+**Overturned by.** A menu that must outlive a focus change (none now), or the toolkit's own menus
+re-placing themselves on a resize.
+**From.** `app/menu_review_tests.rs` (`a_new_window_size_closes_the_menu_hung_from_the_bar`,
+`losing_the_focus_closes_the_menu`).
+
+## D-327 — 2026-12-11 — A note's row shows its age where its folder was; the search names the group
 
 **Decision.** D-307 as built in mdedit. In the Notes pane a note row shows, dimmed at its right,
 how long ago its file changed (`fmt::age`: "now", "5 min", "2 h", "3 d", "4 mo", "2 y"), where it
@@ -3703,9 +3820,12 @@ each note's hint then starts with its group's name ("Personal › Money").
 older tests' behaviour (`two_notes_with_the_same_title_are_told_apart_by_their_folders`, the
 pane-width test).
 **Overturned by.** The owner's look at the shots `library-sort-*` and `library-search`.
-**From.** `docs/work-plan-2026-12.md`, phase 3, item 3; toolkit #363.
+**From.** `docs/work-plan-2026-12.md`, phase 3, item 3; toolkit #363. On the toolkit pin
+`2fe67cb` (D-323), the shots at the old pin `ce0a195` and at `2fe67cb` before this work were
+compared byte for byte: all 787 were identical but the ten `runs*` shots, which draw the clock;
+the exe grew 16 KiB with the pin alone.
 
-## D-322 — 2026-12-11 — The library's sort is chosen in the Notes head and kept in `library.ini`
+## D-328 — 2026-12-11 — The library's sort is chosen in the Notes head and kept in `library.ini`
 
 **Decision.** A sort button left of the Notes head's plus opens a menu of the toolkit's five
 sorts, "Name", "Last changed", "Last opened", "Created" and "Manual", the one in use ticked. The
@@ -3724,7 +3844,7 @@ with no time go last, and every sort is stable on the manual order (all the tool
 rather than per library.
 **From.** Toolkit #363, `docs/features/library-sort-ages-manual.md`.
 
-## D-323 — 2026-12-11 — Opening a listed note is written in the library's `opened.ini`
+## D-329 — 2026-12-11 — Opening a listed note is written in the library's `opened.ini`
 
 **Decision.** When a tab opens a file the library lists (`App::open`: the pane, the "Notes
 library" list, Recent, the Open dialog, a drop), the open is written in `opened.ini` in the
@@ -3740,7 +3860,7 @@ order at risk.
 **Overturned by.** The owner preferring opens to stay out of a synced folder.
 **From.** Toolkit #363.
 
-## D-324 — 2026-12-11 — "Created" is the file's birth time, which a save on macOS and Linux renews
+## D-330 — 2026-12-11 — "Created" is the file's birth time, which a save on macOS and Linux renews
 
 **Decision.** The "Created" sort goes by the file system's creation time. On Windows mdedit's
 saves keep it (they replace the file with `ReplaceFileW`). On macOS and Linux a save writes a new
@@ -3753,7 +3873,7 @@ birth time, which macOS and Linux do not offer for a rename.
 reasons.
 **From.** Toolkit #363, `library/times.rs`.
 
-## D-325 — 2026-12-11 — In the manual sort, notes and groups are dragged between rows
+## D-331 — 2026-12-11 — In the manual sort, notes and groups are dragged between rows
 
 **Decision.** Extends D-130 (a note dragged onto a group or a section). In the manual sort (and
 so in any library with no `library.ini`) a held note is also dropped between two rows: in the
@@ -3771,4 +3891,3 @@ the drag the owner already knows, and every older drag test, as it was.
 **Overturned by.** The owner's look at `library-manual-drag` and `library-group-drag`.
 **From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
 3.4 ("notes only, never sections").
-

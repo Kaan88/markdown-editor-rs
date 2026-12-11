@@ -42,11 +42,20 @@ parts_review_shots() {
         shot "parts-review-min-$th" "--$th" --size 800x560 --task-demo parts-review-min
         shot "parts-review-520-$th" "--$th" --size 520x600 --task-demo parts-review-520
         shot "parts-review-520-changes-$th" "--$th" --size 520x600 --task-demo parts-review-520-changes
+        # File its parts makes new notes (ai-tasks-next-plan 3.5): a new note selected, a name the
+        # folder has refused on its row, a new note unticked, F2 renaming one, a rename to a taken
+        # name refused, and the 520 px form.
+        for name in parts-review-new parts-review-new-clash parts-review-new-off \
+            parts-review-new-rename parts-review-new-taken; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
+        shot "parts-review-new-520-$th" "--$th" --size 520x600 --task-demo parts-review-new-520
         for size in 1280x800 520x600; do
             suffix=""
             if [ "$size" = "520x600" ]; then suffix="-520"; fi
             for name in parts-review-changed parts-report parts-report-failed parts-report-none \
-                parts-report-record-failed parts-undone parts-undo-refused; do
+                parts-report-record-failed parts-undone parts-undo-refused parts-report-new \
+                parts-undo-new parts-undone-new; do
                 shot "$name$suffix-$th" "--$th" --size "$size" --task-demo "$name"
             done
             for name in runs-parts runs-undo-parts runs-undo-parts-kept; do
@@ -186,6 +195,19 @@ shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/samp
 shot menu-tab --dark --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text --light --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
+# Frosted menus (D-320): the text menu over the code at scale 1.5, in both themes (every menu
+# shot above and below is frosted too).
+shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
+shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
+# The bar's menus hang from their buttons, drawn as their tab (D-321): the main menu in a window
+# tall enough for it to hang under "⋯" (at 800 px it is pushed up over the bar and drawn apart,
+# as menu-main shows), at scale 1, 1.25 and 1.5, where the menu's edge must stay on the button's,
+# in both themes; menu-recent, preview-menu and bar-ai-menu show the others.
+shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
+shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-convert --light --select 9:1-10:20 --menu text-convert "$fx/sample.rs"
@@ -482,7 +504,7 @@ for t in "" "-dark"; do
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
-        parts-keep parts-stale parts-unblocked parts-sent-retry; do
+        parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
@@ -531,6 +553,10 @@ for t in "" "-dark"; do
     # and at 760 px, where the button gives way to keep the title its room.
     shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
     shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
+    # Its link clicked after the note was taken out of the library: the toast says why and no
+    # window opens (review of #47, 5).
+    shot "task-notes-report-gone$t" $th --size 1280x800 --task-demo notes-report \
+        --toast "!“the-kitchen.md” is not a note of the library any more."
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
@@ -877,6 +903,11 @@ for t in "" "-dark"; do
     [ -n "$t" ] && th=--dark
     shot "library-drag$t" $th --library-demo drag
     shot "library-ai-menu$t" $th --library-demo ai-menu
+    # A group's menu, its "Delete this library file…" a danger row (the section's "Remove this
+    # section…" is in library-ai-menu).
+    shot "library-group-menu$t" $th --library-demo group-menu
+    # The text menu opened by the Menu key: under the caret's line, its access keys underlined.
+    shot "menu-text-key$t" $th --goto 12:9 --menu text-key "$fx/sample.rs"
 done
 # The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
 # the temporary folder: the sort menu open; the pane in each sort, each note's age at its right

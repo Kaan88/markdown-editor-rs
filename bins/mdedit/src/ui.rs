@@ -11,7 +11,9 @@ use mdshared_ui::gfx::Painter;
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::Menu;
-use mdshared_ui::submenu::{Cascade, Node, Outcome};
+#[cfg(test)]
+use mdshared_ui::submenu::Node;
+use mdshared_ui::submenu::{Cascade, MarkedNode, Outcome};
 use mdshared_ui::textfield::TextField;
 use mdshared_ui::tree::{FileTree, Rules};
 use std::path::PathBuf;
@@ -619,6 +621,15 @@ pub struct Popup {
     /// This popup's own number, new for every popup made: what names its fade as it opens.
     pub serial: u64,
     sub_serial: u64,
+    /// What the root menu had drawn where the submenu's blur reads, when the submenu last took
+    /// its frosted copy ([`Popup::glass_over`]).
+    sub_over: u64,
+    /// The bar button the menu hangs from as its tab, when it was placed flush under it and
+    /// across it (`menu::joins`); set by each frame's layout.
+    pub tab: Option<crate::chrome::BarTab>,
+    /// The document a text or tab menu was opened for (`App::show_popup`): the menu closes
+    /// when that document stops being the one it acts on (the review of #49, F1).
+    pub doc: Option<DocId>,
 }
 
 enum PopupBody {
@@ -627,6 +638,37 @@ enum PopupBody {
 }
 
 const SUBMENU_DWELL: std::time::Duration = std::time::Duration::from_millis(300);
+
+thread_local! {
+    /// Whether the system asks for high contrast, as last read (`set_high_contrast`): the menus
+    /// are then opaque, whatever [`frosted`] says. The window's thread makes every menu.
+    static HIGH_CONTRAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Says whether the system asks for high contrast; read each time the window gains the
+/// keyboard. A menu opened after it is frosted or not by it.
+pub fn set_high_contrast(on: bool) {
+    HIGH_CONTRAST.set(on);
+}
+
+/// Whether the system asked for high contrast when it was last read.
+pub fn high_contrast() -> bool {
+    HIGH_CONTRAST.get()
+}
+
+/// Whether the popups of this kind are frosted (`menu::Glass`): every menu but the word
+/// completion list, which opens again on each letter typed and would take a new blur each time.
+pub fn frosted(kind: PopupKind) -> bool {
+    kind != PopupKind::Complete
+}
+
+/// The look of a popup of this kind: the shared menu's own, frosted where [`frosted`] says so
+/// and high contrast is off.
+pub fn popup_look(kind: PopupKind, mut look: mdshared_ui::menu::Look) -> mdshared_ui::menu::Look {
+    let on = frosted(kind) && !HIGH_CONTRAST.get();
+    look.glass = on.then_some(mdshared_ui::menu::Glass::DEFAULT);
+    look
+}
 
 pub(crate) fn overlay_serial() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -652,7 +694,8 @@ impl Popup {
         }
     }
 
-    pub fn new(kind: PopupKind, menu: Menu<Act>) -> Popup {
+    pub fn new(kind: PopupKind, mut menu: Menu<Act>) -> Popup {
+        menu.set_look(popup_look(kind, menu.look()));
         Popup {
             kind,
             body: PopupBody::Single(menu),
@@ -660,18 +703,43 @@ impl Popup {
             library_row: None,
             serial: overlay_serial(),
             sub_serial: 0,
+            sub_over: 0,
+            tab: None,
+            doc: None,
         }
+    }
+
+    /// [`cascade_marked`](Self::cascade_marked) of plain nodes, for the tests.
+    #[cfg(test)]
+    pub fn cascade(kind: PopupKind, root: Menu<Act>, nodes: Vec<Node<Act>>, cues: bool) -> Popup {
+        let nodes = nodes
+            .into_iter()
+            .map(|n| {
+                let opens = n.opens();
+                (MarkedNode::from(n), opens)
+            })
+            .collect();
+        Popup::cascade_marked(kind, root, nodes, cues)
     }
 
     /// Keep the root's own anchor (the More button is right aligned), but let shared place,
     /// open and close everything below it. Only menus with children take the cascade path.
-    pub fn cascade(kind: PopupKind, root: Menu<Act>, nodes: Vec<Node<Act>>, cues: bool) -> Popup {
+    /// Each node's rows may be danger rows or headings (`MarkedItem`); each comes with whether
+    /// it opens a submenu.
+    pub fn cascade_marked(
+        kind: PopupKind,
+        mut root: Menu<Act>,
+        nodes: Vec<(MarkedNode<Act>, bool)>,
+        cues: bool,
+    ) -> Popup {
+        root.set_look(popup_look(kind, root.look()));
         let openers: Vec<_> = nodes
             .iter()
             .enumerate()
-            .filter_map(|(i, n)| n.opens().then_some(i))
+            .filter_map(|(i, (_, opens))| opens.then_some(i))
             .collect();
-        let mut c = Cascade::at(nodes, 0.0, 0.0)
+        let nodes = nodes.into_iter().map(|(n, _)| n).collect();
+        let mut c = Cascade::new_marked(nodes, Rect::new(0.0, 0.0, 0.0, 0.0))
             .access_keys(true)
             .with_look(root.look())
             .with_delay(SUBMENU_DWELL)
@@ -685,6 +753,9 @@ impl Popup {
             library_row: None,
             serial: overlay_serial(),
             sub_serial: 0,
+            sub_over: 0,
+            tab: None,
+            doc: None,
         }
     }
 
@@ -856,6 +927,73 @@ impl Popup {
                 }
             }
         });
+    }
+
+    /// What the joined tab touches: its rectangle and the menu's shadow round it.
+    pub fn tab_bounds(&self) -> Option<Rect> {
+        let tab = self.tab?.rect;
+        let (menu, drawn) = (self.root().rect(), self.root().drawn_bounds());
+        let (l, t) = ((menu.x - drawn.x).max(0.0), (menu.y - drawn.y).max(0.0));
+        let (r, b) = (
+            (drawn.right() - menu.right()).max(0.0),
+            (drawn.bottom() - menu.bottom()).max(0.0),
+        );
+        Some(Rect::new(tab.x - l, tab.y - t, tab.w + l + r, tab.h + t + b).inset(-1.0))
+    }
+
+    /// What is drawn under the open menus was drawn anew (text typed or scrolled under them,
+    /// the caret's blink, a resize): the frosted ones take a new blurred copy at their next draw.
+    pub fn under_changed(&mut self) {
+        match &mut self.body {
+            PopupBody::Single(m) => m.under_changed(),
+            PopupBody::Cascade(c) => c.under_changed(),
+        }
+    }
+
+    /// Before the submenu is drawn and after the root is: a frosted submenu blurs what stands
+    /// under it and near it, the root menu included, so it takes a new copy when what the root
+    /// drew there changed (its lit row, its scroll, its own new copy). The root and its
+    /// submenu are drawn one by one here (`motion::draw_popup`), not by the cascade, which
+    /// would watch this itself. Read from the frame, as the toolkit's cascade reads it: the
+    /// root's rectangle where the submenu's blur reaches.
+    pub fn glass_over(&mut self, p: &Painter) {
+        use std::hash::{Hash, Hasher};
+        let root = self.root().rect();
+        let taken = self.root().glass_taken();
+        let Some(sub) = self.sub() else {
+            return;
+        };
+        let Some(glass) = sub.glass() else {
+            return;
+        };
+        let reach = 3.0 * glass.radius + mdshared_ui::menu::KEPT + 1.0;
+        let near = sub.rect().inset(-reach);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        taken.hash(&mut h);
+        let (x0, y0) = (root.x.max(near.x), root.y.max(near.y));
+        let (x1, y1) = (
+            root.right().min(near.right()),
+            root.bottom().min(near.bottom()),
+        );
+        if x1 > x0 && y1 > y0 {
+            let (dx0, dy0, dx1, dy1) = p.dev_rect(Rect::new(x0, y0, x1 - x0, y1 - y0));
+            let (w, ht) = (p.bmp.width as i32, p.bmp.height as i32);
+            let (dx0, dx1) = (dx0.clamp(0, w) as usize, dx1.clamp(0, w) as usize);
+            let (dy0, dy1) = (dy0.clamp(0, ht) as usize, dy1.clamp(0, ht) as usize);
+            let stride = p.bmp.width as usize * 4;
+            for y in dy0..dy1 {
+                if let Some(row) = p.bmp.pixels.get(y * stride + dx0 * 4..y * stride + dx1 * 4) {
+                    row.hash(&mut h);
+                }
+            }
+        }
+        let seen = h.finish();
+        if seen != self.sub_over {
+            self.sub_over = seen;
+            if let Some(sub) = self.sub_mut() {
+                sub.under_changed();
+            }
+        }
     }
 
     fn changed<R>(&mut self, f: impl FnOnce(&mut PopupBody) -> R) -> R {

@@ -336,7 +336,11 @@ pub fn draw(
                 task_ui::examples::TAG,
                 pal.faint,
             );
-            hits.push((Hit::Example(k), row));
+            // Only the part of the row inside the list takes a click: a row scrolled half out
+            // gives none over the heading or the destination row (review of #47, 2).
+            if let Some(hit) = within(row, list) {
+                hits.push((Hit::Example(k), hit));
+            }
         }
         p.restore(old);
     } else {
@@ -375,7 +379,9 @@ pub fn draw(
                 pal.muted,
                 row.w - 160.0,
             );
-            hits.push((Hit::Prompt(k), row));
+            if let Some(hit) = within(row, list) {
+                hits.push((Hit::Prompt(k), hit));
+            }
         }
         p.restore(old);
     }
@@ -606,6 +612,12 @@ pub fn draw(
                             "TEXT \u{00B7} NOT USED WITH THE AI OFF"
                         } else if *kind == FileKind::Text && s.task == TaskKind::Parts && !s.ai_on {
                             "FILED INTO · NOT SENT"
+                        } else if *kind == FileKind::Text
+                            && s.task == TaskKind::Parts
+                            && s.parts.source().is_some()
+                            && s.count() == 0
+                        {
+                            crate::task_ui::parts_state::NOTHING_TICKED
                         } else if *kind == FileKind::Text
                             && s.parts
                                 .pending
@@ -1657,6 +1669,16 @@ fn draw_options(
 
 /// The Add menu under its button (D-207): the open tabs' files, the one in front first, then
 /// "Files…". Its rows are hit before anything under them, being pushed last.
+/// The part of `r` inside `bounds`, or `None` when nothing of it is: a row of a clipped list
+/// takes a click only where it is drawn.
+pub(crate) fn within(r: Rect, bounds: Rect) -> Option<Rect> {
+    let x = r.x.max(bounds.x);
+    let y = r.y.max(bounds.y);
+    let right = r.right().min(bounds.right());
+    let bottom = r.bottom().min(bounds.bottom());
+    (right > x && bottom > y).then(|| Rect::new(x, y, right - x, bottom - y))
+}
+
 /// The width of the Add menu, under the right of Add….
 const ADD_MENU_W: f32 = 320.0;
 
@@ -1715,6 +1737,9 @@ fn draw_dest_menu(
     };
     let r = Rect::new(g.dest.x + 100.0, y, width, h);
     p.frame(r, 7.0, pal.popup, pal.popup_line);
+    // Its ground first: a click on a disabled line or between lines reaches nothing under the
+    // menu, an example or a saved prompt (review of #47, 7).
+    hits.push((Hit::Popover, r));
     for (k, (label, enabled)) in items.iter().enumerate() {
         let row = Rect::new(r.x + 4.0, r.y + 4.0 + k as f32 * row_h, r.w - 8.0, row_h);
         let hot = hover == Some(Hit::DestItem(k)) && *enabled;

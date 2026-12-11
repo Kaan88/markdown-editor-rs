@@ -112,6 +112,16 @@ mod library_tests;
 mod library_write;
 #[cfg(test)]
 mod library_write_tests;
+#[cfg(test)]
+mod menu_glass_tests;
+#[cfg(test)]
+mod menu_join_tests;
+#[cfg(test)]
+mod menu_key_tests;
+#[cfg(test)]
+mod menu_review_tests;
+#[cfg(test)]
+mod menu_rows_tests;
 pub(crate) mod modal;
 #[cfg(test)]
 mod motion_tests;
@@ -241,6 +251,8 @@ pub enum Wake {
     Highlight,
     /// An updater thread has an answer.
     Update(crate::updater::Answer),
+    /// The system's high contrast, read on its own thread when the window gained the focus.
+    HighContrast(bool),
     /// A file dialog (off Windows they run on a helper thread) was answered or cancelled.
     #[cfg(not(windows))]
     Dialog(Picked),
@@ -417,6 +429,10 @@ struct App {
     /// macOS: the left press held now was made with the Control key, which a Mac takes for a
     /// right click; its release is not a left release.
     control_click: bool,
+    /// How the system's high contrast is read (`platform::system_high_contrast`; a test puts a
+    /// slow one here), and whether a read is out on its thread (`ask_high_contrast`).
+    high_contrast_read: fn() -> bool,
+    high_contrast_asking: Arc<std::sync::atomic::AtomicBool>,
     /// A trackpad pinch on its way to the next zoom step.
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the bar's focused box: clicks, drags and the scroll past its ends
@@ -654,6 +670,8 @@ impl App {
             restart: None,
             mods: Mods::default(),
             control_click: false,
+            high_contrast_read: mdshared_ui::platform::system_high_contrast,
+            high_contrast_asking: Default::default(),
             pinch: Default::default(),
             field_pointer: mdshared_ui::textfield::Pointer::new(
                 platform::double_click_time(),
@@ -1611,6 +1629,13 @@ impl App {
         cleanup_theme: Option<ThemeChoice>,
     ) -> (Vec<(i32, i32, i32, i32)>, FrameTimes) {
         self.ai_review_sync();
+        // A menu holds the caret still, shown: no blink frame draws the lines under it again,
+        // which a frosted menu would blur again (8 ms at scale 1.5, D-320). The caret blinks
+        // again when the menu closes (`timers`).
+        if self.ui.popup.is_some() {
+            self.ui.caret_on = true;
+            self.ui.caret_due = None;
+        }
         let mut times = FrameTimes::default();
         let t0 = Instant::now();
         let frame_at = self.motion.now();
@@ -1790,9 +1815,21 @@ impl App {
                     bubbles.push((Bubble::tip(&mut p, &o.text, o.anchor, w, h), tip_t));
                 }
             }
+            // A menu that hangs flush under its bar button and across it is joined to it: the
+            // button is drawn as its tab.
+            let tab = self.ui.popup.as_ref().and_then(|popup| {
+                chrome::bar_tab(&self.docs, popup.kind, |hit| {
+                    self.hits
+                        .iter()
+                        .flatten()
+                        .find(|(h, _)| *h == hit)
+                        .map(|(_, r)| *r)
+                })
+            });
             if let Some(popup) = self.ui.popup.as_mut() {
                 let room = menu_room(self.areas.title, w, h);
                 popup.place_in(&mut p, room);
+                popup.tab = tab.filter(|t| mdshared_ui::menu::joins(t.rect, popup.root().rect()));
             }
         }
         self.toast_until = self.motion.toasts_due();
@@ -1809,6 +1846,22 @@ impl App {
             self.watch_motion();
         }
         let menus = self.motion.menus(self.ui.popup.as_ref());
+        // A frosted menu took its copy where its entrance first drew it, a few px off its place;
+        // the frame it arrives on takes it again where it rests, so a menu at rest is the same
+        // pixels whether it faded in or not.
+        if let (Some(now), Some(was), Some(popup)) =
+            (menus, self.motion.drawn, self.ui.popup.as_mut())
+        {
+            if was.main.1 < 1.0 && now.main.1 >= 1.0 {
+                popup.root_mut().under_changed();
+            }
+            if was.sub.is_some_and(|s| s.1 < 1.0)
+                && now.sub.is_some_and(|s| s.1 >= 1.0)
+                && let Some(sub) = popup.sub_mut()
+            {
+                sub.under_changed();
+            }
+        }
         let settings_t = self
             .ui
             .settings
@@ -1837,6 +1890,9 @@ impl App {
         }
         if let Some(popup) = &self.ui.popup {
             bounds.push(popup.root().presence_bounds());
+            if let Some(tab) = popup.tab_bounds() {
+                bounds.push(tab);
+            }
             if let Some(s) = popup.sub() {
                 bounds.push(s.presence_bounds());
             }
@@ -1915,7 +1971,11 @@ impl App {
             ),
             self.ui.popup.as_ref().map(|p| {
                 (
-                    p.kind,
+                    // Which menu, and where: another of the same kind and rows opened elsewhere
+                    // (a right-click in the selection after Shift+F10) is drawn, and the old
+                    // one's place drawn again (F3).
+                    (p.kind, p.serial, p.cues),
+                    (bits(Some(p.root().rect())), bits(p.sub().map(|s| s.rect()))),
                     (p.root().hover, p.root().scroll().to_bits()),
                     p.root().items.len(),
                     (p.kind == PopupKind::Ai)
@@ -2063,6 +2123,17 @@ impl App {
         if let Some((_, r)) = &self.motion.backing {
             under.push(*r);
         }
+        // The caret's lines, when the caret alone changed in the text: a frosted menu takes a
+        // new copy only when they are near it.
+        let frosted = self
+            .ui
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.root().glass().is_some());
+        let caret_bands = bands
+            .as_deref()
+            .filter(|_| frosted)
+            .map(|lines| self.band_rects(lines));
         if bands.is_some() && under.iter().any(|b| overlaps(*b, self.areas.text)) {
             bands = None;
             dirty[ti] = true;
@@ -2074,6 +2145,32 @@ impl App {
                     .region(r)
                     .is_some_and(|rr| under.iter().any(|b| overlaps(*b, rr)))
         });
+        // A frosted menu keeps a blurred copy of what is under it, taken when it opens. What
+        // is drawn there anew (text typed, scrolled or coloured under it, the caret's blink, a
+        // new AI result, a resize, a dialog or Settings under it) makes it take a new one, and
+        // the menu is drawn again over it. A frame that only lights another row of it does not.
+        let glass_under = self.ui.popup.as_ref().and_then(crate::motion::glass_reach);
+        let under_glass = glass_under.is_some_and(|reach| {
+            self.full
+                || (other_overlay_changed
+                    && (self.ui.dialog.is_some() || self.ui.settings.is_some()))
+                || REGIONS.iter().any(|&r| {
+                    if !self.areas.region(r).is_some_and(|rr| overlaps(reach, rr)) {
+                        return false;
+                    }
+                    match &caret_bands {
+                        // Only the caret's lines changed there: the caret's blink or a step of it.
+                        Some(lines) if r == Region::Text => {
+                            lines.iter().any(|line| overlaps(reach, *line))
+                        }
+                        _ => dirty[r.index()],
+                    }
+                })
+        });
+        if under_glass && let Some(popup) = self.ui.popup.as_mut() {
+            popup.under_changed();
+        }
+        let overlay_changed = overlay_changed || under_glass;
         // A menu on its way in: drawn alone over what was under it, or with everything else.
         let others = !bubbles.is_empty()
             || !toasts.is_empty()
@@ -2466,8 +2563,10 @@ impl App {
                 let m = self.view.metrics(self.scale);
                 let top = doc.ready().map_or(0.0, |r| r.view.top);
                 for &line in lines {
+                    // Its row: in a comparison the gaps put lines on later rows (F7).
+                    let row = doc.ready().map_or(line, |r| r.row_of_line(line));
                     let y0 = (area.y * self.scale).round()
-                        + metrics::line_y(line, top, m.line_h).round() as f32;
+                        + metrics::line_y(row, top, m.line_h).round() as f32;
                     let band = Rect::new(
                         area.x,
                         y0 / self.scale,
@@ -3427,6 +3526,35 @@ fn backup_dir_of(session: &Path) -> Option<PathBuf> {
     session.parent().map(|d| d.join("backup"))
 }
 
+impl App {
+    /// The rectangles of the active text's lines `lines` in the text area, as a frame that
+    /// draws only the caret's lines draws them.
+    fn band_rects(&mut self, lines: &[usize]) -> Vec<Rect> {
+        let Some(i) = self.docs.active() else {
+            return Vec::new();
+        };
+        let rect = self.areas.text;
+        let doc = &self.docs.tabs[i];
+        let area = view::text_area(doc, rect);
+        let m = self.view.metrics(self.scale);
+        let top = doc.ready().map_or(0.0, |r| r.view.top);
+        lines
+            .iter()
+            .map(|&line| {
+                let row = doc.ready().map_or(line, |r| r.row_of_line(line));
+                let y0 = (area.y * self.scale).round()
+                    + metrics::line_y(row, top, m.line_h).round() as f32;
+                Rect::new(
+                    area.x,
+                    y0 / self.scale,
+                    area.w,
+                    m.line_h as f32 / self.scale,
+                )
+            })
+            .collect()
+    }
+}
+
 fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
@@ -3458,6 +3586,11 @@ impl App {
     /// The window's events, without the loop they came from: `window_event` itself needs a live
     /// event loop, and a test drives the events here.
     pub(super) fn on_window_event(&mut self, event: WindowEvent) {
+        self.window_event_here(event);
+        self.popup_keeps_its_doc();
+    }
+
+    fn window_event_here(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
                 self.request(After::Exit);
@@ -3489,7 +3622,13 @@ impl App {
                 self.update_shadow(None);
                 // The window reports the surface; the app lives in the content inside the margin
                 // (the margin in force was just re-read by `update_shadow`).
+                let was = self.size;
                 self.size = self.content_size(size.width, size.height);
+                // A menu hangs from what was under it: a bar button, a tab, a status field, the
+                // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
+                if self.size != was {
+                    self.close_popup();
+                }
                 if self.motion.theme_fade.is_some() {
                     self.resize_theme_fade(
                         size.width == 0
@@ -3536,6 +3675,10 @@ impl App {
                     self.ui.hide_tip();
                     self.docs.seal();
                     self.end_held();
+                    // An open menu closes, as a system menu does when its window loses the
+                    // focus: none is left frosted when high contrast came on meanwhile (F10,
+                    // D-325).
+                    self.close_popup();
                 }
                 self.redraw();
             }
@@ -4372,6 +4515,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
                 app.right_press();
             }
         }
+        Some(ShotMenu::TextKey) => app.key_pressed(crate::keys::Key::Menu, None),
         Some(ShotMenu::Text) => {
             app.ui.mouse = (
                 text.x + text.w * app.args.menu_at.unwrap_or(0.3),

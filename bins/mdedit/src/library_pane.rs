@@ -256,7 +256,7 @@ pub struct LibraryPane {
     /// Never set together with [`LibraryPane::drop`], and never where nothing would move.
     pub gap: Option<usize>,
     /// The note rows whose title another note of the same group has: they show their folder,
-    /// which tells them apart, in place of their age (D-321).
+    /// which tells them apart, in place of their age (D-327).
     twins: HashSet<usize>,
 }
 
@@ -1090,7 +1090,7 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
             // A note's age (D-307), or where a group's new notes go, dimmed at the right: how
             // fresh this note is, and where the next note of this group lands.
             // A narrow pane leaves both out, as it always left the folder: the titles need
-            // the room. Two notes of one title in a group keep their folders (D-321).
+            // the room. Two notes of one title in a group keep their folders (D-327).
             let (shown, w) = match &row.kind {
                 Kind::Note { .. } if r.w < FOLDER_MIN_PANE => (String::new(), 0.0),
                 Kind::Note { path, .. } if lib.twins.contains(&i) => match folder_of(path) {

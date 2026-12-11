@@ -1026,7 +1026,7 @@ pub fn draw(c: &mut Ctx, ui: &mut Ui, r: Rect) {
         r.y + HEAD / 2.0 + 1.0,
         &title,
         pal.text,
-        (controls - 12.0 - (r.x + 16.0)).min(r.w - 64.0),
+        (controls - crate::replace_ui::TITLE_GAP - (r.x + 16.0)).min(r.w - 64.0),
     );
     let b = Rect::new(r.right() - 36.0, r.y + 4.0, 26.0, 26.0);
     if let Some(fill) = c.fill_for(Hit::ResultsClose, false, false) {
