@@ -91,7 +91,7 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 - Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `2fe67cb`, the
   toolkit's `main` of 2026-12-11 after the library's sorts and ages (#363) and File its parts'
-  new notes (#364) (D-320, which follows D-314's `ce0a195` and D-310's `0251158` of the same
+  new notes (#364) (D-323, which follows D-314's `ce0a195` and D-310's `0251158` of the same
   day), past 1.7.1's pin `7613c96` (D-304: DirectWrite glyphs
   on Windows, the opt-ins for `MDV_ENGINE`, the update manifest variable and private image
   addresses). The toolkit's change log for applications is its `docs/CHANGES.md`; read it from
