@@ -1241,7 +1241,10 @@ pub fn draw(
         draw_options(p, pal, s, &mut hits, hover);
     }
     if s.history_open && history_button.is_some() {
-        draw_history(p, pal, s, field, &mut hits, hover);
+        let place = task_ui::history_place(field, s.history.len(), s.history_top, s.win.1);
+        s.history_top = place.first;
+        s.history_rows = place.rows;
+        draw_history(p, pal, s, place, &mut hits, hover);
     }
     let picker_room = Rect::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, g.footer.y - r.y - 12.0);
     mdshared_ui::dropdown::draw_dropdown_menu(p, pal, &mut s.parts.picker, picker_room);
@@ -1686,28 +1689,48 @@ fn draw_dest_menu(
 /// The prompt history (D-312), open under the instruction box and as wide as it: RECENT and the
 /// task's name, its last instructions newest first with when each ran (no dates in a narrow
 /// window), then "Save this one…" and "Clear this list". Above the box when there is no room
-/// under it. Its hits are pushed last, over everything under it.
+/// under it; in a window too short for every line, as many as fit, the heading saying which.
+/// Its hits are pushed last, over everything under it.
 fn draw_history(
     p: &mut Painter,
     pal: &Palette,
     s: &TaskScreen,
-    field: Rect,
+    place: task_ui::HistoryPlace,
     hits: &mut Vec<(Hit, Rect)>,
     hover: Option<Hit>,
 ) {
-    let r = task_ui::history_rect(field, s.history.len(), s.win.1);
+    let r = place.rect;
     p.frame(r, 7.0, pal.popup, pal.popup_line);
     hits.push((Hit::HistoryList, r));
     let inner = r.inset(4.0);
+    let head_y = inner.y + task_ui::HISTORY_HEAD_H / 2.0;
+    let mut head_w = inner.w - 20.0;
+    if place.rows < s.history.len() {
+        let which = format!(
+            "{}\u{2013}{} of {}",
+            place.first + 1,
+            place.first + place.rows,
+            s.history.len()
+        );
+        p.text_right(
+            Face::Ui,
+            11.5,
+            inner.right() - 10.0,
+            head_y,
+            &which,
+            pal.muted,
+        );
+        head_w -= p.measure(Face::Ui, 11.5, &which) + 12.0;
+    }
     let head = format!("RECENT \u{00B7} {}", s.task.label().to_uppercase());
     p.text(
         Face::Semibold,
         11.0,
         inner.x + 10.0,
-        inner.y + task_ui::HISTORY_HEAD_H / 2.0,
+        head_y,
         &head,
         pal.muted,
-        inner.w - 20.0,
+        head_w.max(0.0),
     );
     let top = inner.y + task_ui::HISTORY_HEAD_H;
     if s.history.is_empty() {
@@ -1724,10 +1747,16 @@ fn draw_history(
     }
     let dates = s.win.0 > task_ui::HISTORY_NO_DATES_W;
     let (now, offset) = s.history_now;
-    for (k, e) in s.history.iter().enumerate() {
+    for (k, e) in s
+        .history
+        .iter()
+        .enumerate()
+        .skip(place.first)
+        .take(place.rows)
+    {
         let row = Rect::new(
             inner.x,
-            top + k as f32 * task_ui::HISTORY_ROW_H,
+            top + (k - place.first) as f32 * task_ui::HISTORY_ROW_H,
             inner.w,
             task_ui::HISTORY_ROW_H,
         );
@@ -1756,7 +1785,7 @@ fn draw_history(
         );
         hits.push((Hit::HistoryRow(k), row));
     }
-    let sep_y = top + s.history.len() as f32 * task_ui::HISTORY_ROW_H + 4.0;
+    let sep_y = top + place.rows as f32 * task_ui::HISTORY_ROW_H + 4.0;
     p.fill(
         Rect::new(inner.x + 8.0, sep_y, inner.w - 16.0, 1.0),
         pal.line,

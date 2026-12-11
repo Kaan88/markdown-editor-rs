@@ -12,11 +12,18 @@ use crate::ai::PromptKind;
 pub const FILE: &str = "prompt-history.txt";
 /// The most instructions kept for one kind.
 pub const MAX: usize = 10;
-/// The file is read up to this size; a larger one reads as empty.
-pub const MAX_BYTES: u64 = 64 * 1024;
+/// The file is read up to this size; a larger one reads as empty. It is above the most a full
+/// history can take ([`MAX`] lines of [`MAX_LINE`] for each kind, and the header: about 392 KiB),
+/// so a history this code wrote always reads back.
+pub const MAX_BYTES: u64 = 512 * 1024;
 /// The most characters of one instruction kept.
 const MAX_CHARS: usize = 2000;
+/// The most bytes one line of the file can take: the longest kind word ("rewrite"), a tab, the
+/// longest number (`i64::MIN`), a tab, the text (a character is at most four bytes, escaped or
+/// not) and the line break.
+const MAX_LINE: usize = 7 + 1 + 20 + 1 + 4 * MAX_CHARS + 1;
 const HEADER: &str = "# mdedit prompt history: kind, seconds since 1970, instruction; newest first";
+const _: () = assert!((KINDS.len() * MAX * MAX_LINE + HEADER.len() + 1) as u64 <= MAX_BYTES);
 
 /// The kinds a history is kept for, in the file's order.
 const KINDS: [PromptKind; 5] = [
@@ -296,6 +303,39 @@ mod tests {
         let _ = History::parse(&String::from_utf8_lossy(&bytes));
         let _ = when(i64::MIN, i64::MAX, i32::MIN);
         let _ = when(i64::MAX, i64::MIN, i32::MAX);
+    }
+
+    /// The worst a full history can be: every list full, every line the longest kind word and
+    /// number and the most characters, each four bytes. It reads back whole.
+    fn worst_case() -> History {
+        let mut h = History::default();
+        for kind in KINDS {
+            for i in 0..MAX {
+                let first = char::from_u32(0x1F600 + i as u32).unwrap_or('x');
+                let text: String = std::iter::once(first)
+                    .chain(std::iter::repeat_n('\u{1F642}', MAX_CHARS - 1))
+                    .collect();
+                assert!(h.record(kind, &text, i64::MIN));
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn a_full_history_of_long_instructions_fits_the_size_read() {
+        let h = worst_case();
+        for kind in KINDS {
+            assert_eq!(h.list(kind).len(), MAX);
+        }
+        let text = h.to_text();
+        assert!(text.len() > 64 * 1024, "the case is past the old limit");
+        assert!(text.len() as u64 <= MAX_BYTES, "{} bytes", text.len());
+        assert_eq!(History::parse(&text), h);
+        // Escaped characters take two bytes each, fewer than the four above.
+        let mut e = History::default();
+        e.record(PromptKind::Rewrite, &"\\".repeat(MAX_CHARS), i64::MIN);
+        let line = e.to_text().lines().nth(1).map_or(0, |l| l.len() + 1);
+        assert!(line <= MAX_LINE);
     }
 
     #[test]

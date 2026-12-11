@@ -98,6 +98,8 @@ impl App {
             s.history = h.list(s.task.prompt_kind()).to_vec();
             s.history_open = true;
             s.history_sel = None;
+            s.history_top = 0;
+            s.history_wheel = 0.0;
             s.history_now = (now, offset);
             s.dest_open = false;
             s.add_open = false;
@@ -181,9 +183,10 @@ impl App {
         self.redraw();
     }
 
-    /// "Save this one…": the highlighted line (the newest when none is) becomes a saved prompt
-    /// of the task's kind, at the end of ai-prompts.md, as Save prompt adds one; the window
-    /// says under which name.
+    /// "Save this one…": the line the keys are on (the newest when none is) becomes a saved
+    /// prompt of the task's kind, at the end of ai-prompts.md, as Save prompt adds one; the
+    /// window says under which name. The pointer on its way to the link lights lines up but
+    /// never chooses one, so the mouse saves what the keys chose, or the newest.
     pub(super) fn task_history_save(&mut self) {
         let Some((text, task)) = self.task.as_ref().and_then(|s| {
             let k = s.history_sel.unwrap_or(0);
@@ -223,12 +226,19 @@ impl App {
                     && let Some(s) = self.task.as_mut()
                 {
                     let down = *name == KeyName::Down;
-                    s.history_sel = Some(match sel {
+                    let k = match sel {
                         None if down => 0,
                         None => n - 1,
                         Some(k) if down => (k + 1).min(n - 1),
                         Some(k) => k.saturating_sub(1),
-                    });
+                    };
+                    s.history_sel = Some(k);
+                    // In a window too short for every line, the list follows the keys.
+                    if k < s.history_top {
+                        s.history_top = k;
+                    } else if s.history_rows > 0 && k >= s.history_top + s.history_rows {
+                        s.history_top = k + 1 - s.history_rows;
+                    }
                     s.tick += 1;
                     self.redraw();
                 }
@@ -255,6 +265,34 @@ impl App {
                 self.task_history_close();
                 false
             }
+        }
+    }
+
+    /// The wheel while the list is open: it moves through the lines a short window has no
+    /// room for, a line for each line's height of movement.
+    pub(super) fn task_history_wheel(&mut self, dy: f32) {
+        let Some(s) = self.task.as_mut() else { return };
+        let n = s.history.len();
+        if s.history_rows >= n || !dy.is_finite() {
+            s.history_wheel = 0.0;
+            return;
+        }
+        s.history_wheel += dy;
+        let lines = (s.history_wheel / crate::task_ui::HISTORY_ROW_H).trunc();
+        if lines == 0.0 {
+            return;
+        }
+        s.history_wheel -= lines * crate::task_ui::HISTORY_ROW_H;
+        let last = n - s.history_rows;
+        let top = if lines > 0.0 {
+            s.history_top.saturating_add(lines as usize).min(last)
+        } else {
+            s.history_top.saturating_sub((-lines) as usize)
+        };
+        if top != s.history_top {
+            s.history_top = top;
+            s.tick += 1;
+            self.redraw();
         }
     }
 

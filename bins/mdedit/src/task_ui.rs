@@ -812,22 +812,59 @@ pub const HISTORY_FOOT_H: f32 = 30.0;
 /// At this window width and under it the list says no dates.
 pub const HISTORY_NO_DATES_W: f32 = 600.0;
 
+/// Where the open list goes and which of its lines it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HistoryPlace {
+    pub rect: Rect,
+    /// The first line shown.
+    pub first: usize,
+    /// How many lines are shown from `first`: all of them when the window has room.
+    pub rows: usize,
+}
+
 /// Where the open list goes: under the box and as wide as it, or above it when the window has
-/// no room under it. `lines` is how many instructions it lists.
-pub fn history_rect(field: Rect, lines: usize, win_h: f32) -> Rect {
+/// room for all of it only there. When neither side has room for every line, the side with more
+/// room shows as many as fit, from `top` (clamped), and the list stays inside the window, so its
+/// heading and its foot are always seen. `lines` is how many instructions it lists.
+pub fn history_place(field: Rect, lines: usize, top: usize, win_h: f32) -> HistoryPlace {
     let foot = if lines == 0 {
         0.0
     } else {
         9.0 + HISTORY_FOOT_H
     };
-    let h = 8.0 + HISTORY_HEAD_H + lines.max(1) as f32 * HISTORY_ROW_H + foot;
+    let fixed = 8.0 + HISTORY_HEAD_H + foot;
     let below = field.bottom() + 4.0;
-    let y = if below + h <= win_h - 8.0 {
+    let room_below = win_h - 8.0 - below;
+    let room_above = field.y - 4.0 - 8.0;
+    let fits = |room: f32| {
+        let n = ((room - fixed) / HISTORY_ROW_H).floor();
+        if n.is_finite() && n > 0.0 {
+            n as usize
+        } else {
+            0
+        }
+    };
+    // "Nothing yet" takes the room of one line.
+    let want = lines.max(1);
+    let (under, rows) = match (fits(room_below), fits(room_above)) {
+        (b, _) if b >= want => (true, want),
+        (_, a) if a >= want => (false, want),
+        (b, a) if b >= a => (true, b),
+        (_, a) => (false, a),
+    };
+    let rows = if lines == 0 { 1 } else { rows.min(lines) };
+    let h = fixed + rows as f32 * HISTORY_ROW_H;
+    let y = if under {
         below
     } else {
         (field.y - 4.0 - h).max(8.0)
     };
-    Rect::new(field.x, y, field.w, h)
+    let first = if lines == 0 { 0 } else { top.min(lines - rows) };
+    HistoryPlace {
+        rect: Rect::new(field.x, y, field.w, h),
+        first,
+        rows: if lines == 0 { 0 } else { rows },
+    }
 }
 
 /// The list's scroll and the places the last draw put its rows.
@@ -986,8 +1023,15 @@ pub struct TaskScreen {
     /// The open list's lines: the task's last instructions run, newest first, read from the file
     /// when the list opened.
     pub history: Vec<mdedit_core::prompt_history::Entry>,
-    /// The line the keys or the pointer are on.
+    /// The line the keys are on: what Enter fills the box with, Delete takes out and "Save this
+    /// one…" saves. The pointer only lights a line up (`hover`); it never moves this.
     pub history_sel: Option<usize>,
+    /// The first line shown when the window has no room for all of them, and how many the last
+    /// draw had room for: the keys and the wheel move through the rest.
+    pub history_top: usize,
+    pub history_rows: usize,
+    /// The wheel's movement not yet a whole line, in logical px.
+    pub history_wheel: f32,
     /// The moment the list opened and the local clock's offset from UTC in minutes: its dates
     /// are told from them.
     pub history_now: (i64, i32),
@@ -1076,6 +1120,9 @@ impl TaskScreen {
             history_open: false,
             history: Vec::new(),
             history_sel: None,
+            history_top: 0,
+            history_rows: 0,
+            history_wheel: 0.0,
             history_now: (0, 0),
         }
     }
@@ -1506,6 +1553,8 @@ impl TaskScreen {
         let was = self.history_open;
         self.history_open = false;
         self.history_sel = None;
+        self.history_top = 0;
+        self.history_wheel = 0.0;
         if was {
             self.tick += 1;
         }

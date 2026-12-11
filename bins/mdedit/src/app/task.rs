@@ -98,6 +98,8 @@ impl App {
             t.recount_limit();
             t.tick += 1;
             self.task = Some(t);
+            // Settings may have changed while the window was parked.
+            self.task_history_sync();
             self.task_read_again(before);
             self.task_add_paths(add);
             self.task_finish_open();
@@ -220,9 +222,11 @@ impl App {
             return;
         };
         if !paths.is_empty() {
-            // The header's "from the Notes pane" is no longer the whole of it.
+            // The header's "from the Notes pane" is no longer the whole of it, and the prompt
+            // history closes, as a menu does when the window changes under it.
             if let Some(s) = self.task.as_mut() {
                 s.from = None;
+                s.close_history();
             }
         }
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -1387,19 +1391,12 @@ impl App {
         }
         let entry = self.task.as_ref().and_then(|s| s.hit_box_at(x, y));
         let history_open = self.task.as_ref().is_some_and(|s| s.history_open);
-        // While the prompt history is open nothing under it lights up.
+        // While the prompt history is open nothing under it lights up. A line under the pointer
+        // lights up as `hover`; the line the keys are on stays where it is (D-312).
         let hit = entry
             .map(|(h, _)| h)
             .filter(|h| !matches!(h, Hit::Card | Hit::Body))
             .filter(|h| !history_open || h.is_history());
-        if let (true, Some(Hit::HistoryRow(k))) = (history_open, hit)
-            && let Some(s) = self.task.as_mut()
-            && s.history_sel != Some(k)
-        {
-            s.history_sel = Some(k);
-            s.tick += 1;
-            self.redraw();
-        }
         let tip = match entry {
             Some((Hit::Kind(kind), r))
                 if self
@@ -1836,8 +1833,10 @@ impl App {
         if self.sent_card_open() {
             return self.sent_card_wheel(dy);
         }
-        // The open prompt history holds ten lines and does not scroll; nothing under it does.
+        // The open prompt history scrolls its lines when the window is too short for all of
+        // them; nothing under it scrolls.
         if self.task.as_ref().is_some_and(|s| s.history_open) {
+            self.task_history_wheel(dy);
             return;
         }
         if self.task_field_wheel(dy) {
@@ -2761,10 +2760,16 @@ impl App {
         self.task_plan = Some(index);
         self.plan_open(screen);
         if !instruction.is_empty() && self.ai_conn() != Connection::Off {
+            let before = self.ai.split.as_ref().map(|r| r.id);
             self.split_start(Spec {
                 title: "Split".into(),
-                instruction,
+                instruction: instruction.clone(),
             });
+            // The window is parked, so `task_run` cannot see that the request went out: the
+            // instruction is kept here once it has (D-312).
+            if self.ai.split.as_ref().is_some_and(|r| Some(r.id) != before) {
+                self.task_history_record(TaskKind::Split, &instruction);
+            }
         }
         self.redraw();
     }
@@ -2796,6 +2801,8 @@ impl App {
         t.tick += 1;
         let more = written && t.task == TaskKind::Split && !t.taking_part().is_empty();
         self.task = Some(t);
+        // Settings may have changed while the window was parked behind the plan.
+        self.task_history_sync();
         if more {
             // Cut into notes is one plan per file: the next opens when this one is written.
             self.task_split_start();
@@ -3677,6 +3684,7 @@ impl App {
                 | "parts-switch"
                 | "parts-field-menu"
                 | "parts-history-open"
+                | "parts-history-full"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3779,7 +3787,7 @@ impl App {
                     review = Some((plan, input));
                 }
             }
-            "parts-history-open" => {
+            "parts-history-open" | "parts-history-full" => {
                 // The owner's approved picture (D-312): 2026-12-01 at noon, UTC, so the dates
                 // are the same on every run.
                 let now = 1_796_126_400;
@@ -3792,6 +3800,15 @@ impl App {
                 ]
                 .map(|(text, at)| mdedit_core::prompt_history::Entry { text: text.into(), at })
                 .to_vec();
+                // A full list of ten, for the window too short to show it all.
+                if name == "parts-history-full" {
+                    for k in 4..10 {
+                        s.history.push(mdedit_core::prompt_history::Entry {
+                            text: format!("An older instruction, number {}", k + 1),
+                            at: now - (k as i64) * day,
+                        });
+                    }
+                }
                 s.instruction.set_text(&s.history[0].text.clone());
                 s.history_open = true;
                 s.history_sel = Some(0);

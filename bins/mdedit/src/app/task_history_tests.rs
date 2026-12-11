@@ -207,8 +207,9 @@ fn with_the_setting_off_nothing_is_kept_and_the_box_has_no_button() {
     ready_to_run(&mut a, &dir);
     draw(&mut a, 1000, 700);
     assert!(hit_rect(&a, Hit::HistoryButton).is_some(), "on by default");
+    // Turned off in Settings while the window is open behind it.
     a.docs.prefs.ai_history = false;
-    a.task_history_sync();
+    a.task_settings_closed();
     draw(&mut a, 1000, 700);
     assert!(hit_rect(&a, Hit::HistoryButton).is_none());
     alt_down(&mut a);
@@ -381,11 +382,238 @@ fn the_dates_go_in_a_narrow_window() {
     };
     let wide = draw(&mut a, 1000, 700);
     assert!(!plain(&wide, date_room(&a)), "a wide window says when");
-    let narrow = draw(&mut a, 520, 600);
-    assert!(plain(&narrow, date_room(&a)), "at 520 px it does not");
+    let past = draw(&mut a, history_no_dates() + 1, 600);
+    assert!(
+        !plain(&past, date_room(&a)),
+        "just over 600 px it says when"
+    );
+    let narrow = draw(&mut a, history_no_dates(), 600);
+    assert!(plain(&narrow, date_room(&a)), "at 600 px it does not");
+    let narrower = draw(&mut a, 520, 600);
+    assert!(plain(&narrower, date_room(&a)), "nor at 520 px");
     // The list is as wide as the box, its button included.
     let field = hit_rect(&a, Hit::Field).expect("field");
     let button = hit_rect(&a, Hit::HistoryButton).expect("button");
     let list = hit_rect(&a, Hit::HistoryList).expect("list");
     assert!((list.x - field.x).abs() < 0.5 && (list.right() - button.right()).abs() < 0.5);
+}
+
+/// The width at and under which the list says no dates: 600 px (the mock-up said 520).
+fn history_no_dates() -> u32 {
+    let w = crate::task_ui::HISTORY_NO_DATES_W;
+    assert_eq!(w, 600.0);
+    w as u32
+}
+
+/// A Markdown file with headings, for Cut into notes.
+fn trip(dir: &Path) -> PathBuf {
+    let p = dir.join("kyoto.md");
+    std::fs::write(
+        &p,
+        "# Kyoto\n\nintro\n\n## Old town\n\nthe lanes\n\n## Hills\n\nthe view\n",
+    )
+    .expect("trip");
+    p
+}
+
+/// Fable's review, 1: Cut into notes parks the window behind the plan before its request goes
+/// out, so the run itself cannot see it; the instruction is kept once the request has gone.
+#[test]
+fn cut_into_notes_keeps_its_instruction_when_its_request_goes_out() {
+    let (mut a, dir) = open("hist-split", TaskKind::Split, true);
+    a.task_add_paths(vec![trip(&dir)]);
+    a.task
+        .as_mut()
+        .expect("open")
+        .instruction
+        .set_text("SPLITSLOW one note per heading");
+    a.task_run();
+    assert!(a.plan.is_some(), "the file's plan");
+    assert!(a.ai.split.is_some(), "the request went out");
+    assert_eq!(
+        texts(&kept(&dir), PromptKind::Split),
+        ["SPLITSLOW one note per heading"]
+    );
+    // The window, back from the plan, lists it under its ▾.
+    a.ai.cancel_split();
+    a.plan_close();
+    assert!(a.task.is_some(), "the window is back");
+    a.task_history_open();
+    assert_eq!(shown(&a), ["SPLITSLOW one note per heading"]);
+}
+
+#[test]
+fn cut_into_notes_by_hand_keeps_nothing() {
+    // The AI is off: the plan opens to be cut by hand, and nothing is sent.
+    let (mut a, dir) = open("hist-split-hand", TaskKind::Split, false);
+    a.task_add_paths(vec![trip(&dir)]);
+    a.task
+        .as_mut()
+        .expect("open")
+        .instruction
+        .set_text("one note per heading");
+    a.task_run();
+    assert!(a.plan.is_some());
+    assert!(!file(&dir).exists());
+}
+
+/// Fable's review, 3: the pointer on its way to "Save this one…" passes over the lines under
+/// it; Save saves the line the keys chose, or the newest, never the last one passed over.
+#[test]
+fn save_with_the_mouse_saves_the_keys_line_not_the_one_passed_over() {
+    let (mut a, dir) = open("hist-save-mouse", TaskKind::Parts, false);
+    seed(&dir, PromptKind::Parts, &["one", "two", "three"]);
+    let saved = |dir: &Path| {
+        let text =
+            std::fs::read_to_string(dir.join(mdedit_core::ai::PROMPTS_FILE)).unwrap_or_default();
+        mdedit_core::ai::parse_prompts(&text)
+            .into_iter()
+            .map(|p| p.instruction)
+            .filter(|t| ["one", "two", "three"].contains(&t.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let save_by_mouse = |a: &mut App| {
+        draw(a, 1000, 700);
+        for k in 0..3 {
+            let r = hit_rect(a, Hit::HistoryRow(k)).expect("a line");
+            a.ui.mouse = (r.cx(), r.cy());
+            a.task_pointer(r.cx(), r.cy());
+        }
+        assert_eq!(
+            a.task.as_ref().unwrap().hover,
+            Some(Hit::HistoryRow(2)),
+            "the line under the pointer lights up"
+        );
+        let save = hit_rect(a, Hit::HistorySave).expect("Save this one");
+        a.ui.mouse = (save.cx(), save.cy());
+        a.task_pointer(save.cx(), save.cy());
+        a.task_press();
+        a.task_release();
+    };
+    alt_down(&mut a);
+    save_by_mouse(&mut a);
+    assert_eq!(saved(&dir), ["one"], "none chosen: the newest");
+    alt_down(&mut a);
+    key(&mut a, KeyName::Down);
+    key(&mut a, KeyName::Down);
+    save_by_mouse(&mut a);
+    assert_eq!(saved(&dir), ["one", "two"], "the line the keys are on");
+}
+
+/// Fable's review, 4: five full lists of the longest instructions, in four-byte characters,
+/// read back whole; the old 64 KB limit read them as empty.
+#[test]
+fn a_full_history_of_long_instructions_reads_back() {
+    let (mut a, dir) = open("hist-full", TaskKind::Parts, false);
+    let mut h = History::default();
+    for kind in [
+        PromptKind::Notes,
+        PromptKind::File,
+        PromptKind::Split,
+        PromptKind::Rewrite,
+        PromptKind::Parts,
+    ] {
+        for i in 0..history::MAX {
+            let first = char::from_u32(0x1F600 + i as u32).unwrap_or('x');
+            let text: String = std::iter::once(first)
+                .chain(std::iter::repeat_n('\u{1F642}', 1999))
+                .collect();
+            h.record(kind, &text, i64::MIN);
+        }
+    }
+    let text = h.to_text();
+    assert!(text.len() > 64 * 1024);
+    std::fs::write(file(&dir), &text).expect("full");
+    alt_down(&mut a);
+    assert_eq!(shown(&a).len(), history::MAX);
+    // A run keeps every other list as it was.
+    a.task_history_record(TaskKind::Parts, "a new one");
+    let back = kept(&dir);
+    assert_eq!(back.list(PromptKind::Rewrite), h.list(PromptKind::Rewrite));
+    assert_eq!(texts(&back, PromptKind::Parts)[0], "a new one");
+}
+
+/// Fable's review, 7: Settings changed while the window was parked behind a plan; the window
+/// that comes back has its ▾ as the setting now says.
+#[test]
+fn a_window_back_from_its_plan_follows_the_setting() {
+    for reopen in [false, true] {
+        let (mut a, dir) = open(&format!("hist-parked-{reopen}"), TaskKind::Split, false);
+        a.task_add_paths(vec![trip(&dir)]);
+        assert!(a.task.as_ref().unwrap().history_on);
+        a.task_run();
+        assert!(a.task.is_none() && a.task_parked.is_some(), "parked");
+        a.docs.prefs.ai_history = false;
+        if reopen {
+            // "AI task…" again while the window is parked brings it back.
+            a.task_open(TaskKind::Split, Vec::new());
+        } else {
+            a.plan_close();
+        }
+        let s = a.task.as_ref().expect("back");
+        assert!(!s.history_on, "no ▾ (reopen: {reopen})");
+    }
+}
+
+/// Fable's review, 8: files arriving close the open list.
+#[test]
+fn files_added_close_the_list() {
+    let (mut a, dir) = open("hist-add", TaskKind::Parts, false);
+    seed(&dir, PromptKind::Parts, &["one"]);
+    alt_down(&mut a);
+    assert!(is_open(&a));
+    let note = dir.join("pasta.md");
+    std::fs::write(&note, "# Pasta\n\nBoil it.\n").expect("pasta");
+    a.task_add_paths(vec![note]);
+    assert!(!is_open(&a));
+}
+
+/// Fable's review, 9: in a window too short for every line the list stays inside the window
+/// and off the box, its foot always seen; the keys and the wheel move through the rest.
+#[test]
+fn a_short_window_shows_fewer_lines_and_its_foot() {
+    let (mut a, dir) = open("hist-short", TaskKind::Parts, false);
+    let lines: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    seed(&dir, PromptKind::Parts, &refs);
+    alt_down(&mut a);
+    for h in [700u32, 460, 400, 340] {
+        draw(&mut a, 1000, h);
+        let field = hit_rect(&a, Hit::Field).expect("the box");
+        let list = hit_rect(&a, Hit::HistoryList).expect("the list");
+        assert!(list.y >= 0.0 && list.bottom() <= h as f32, "{h}: {list:?}");
+        assert!(
+            list.bottom() <= field.y || list.y >= field.bottom(),
+            "{h}: off the box: {list:?} {field:?}"
+        );
+        for foot in [Hit::HistorySave, Hit::HistoryClear] {
+            let r = hit_rect(&a, foot).expect("the foot");
+            assert!(
+                r.y >= list.y && r.bottom() <= list.bottom(),
+                "{h}: {foot:?}"
+            );
+        }
+    }
+    // At 400 px not all ten fit.
+    draw(&mut a, 1000, 400);
+    let rows = a.task.as_ref().unwrap().history_rows;
+    assert!((1..10).contains(&rows), "{rows} lines");
+    assert!(hit_rect(&a, Hit::HistoryRow(0)).is_some());
+    assert!(hit_rect(&a, Hit::HistoryRow(9)).is_none());
+    // The keys go down to the last line and the list follows them.
+    for _ in 0..10 {
+        key(&mut a, KeyName::Down);
+    }
+    draw(&mut a, 1000, 400);
+    assert_eq!(a.task.as_ref().unwrap().history_sel, Some(9));
+    assert!(hit_rect(&a, Hit::HistoryRow(9)).is_some());
+    assert!(hit_rect(&a, Hit::HistoryRow(0)).is_none());
+    // The wheel goes back up; it never moves the keys' line.
+    a.task_wheel(-1000.0);
+    draw(&mut a, 1000, 400);
+    assert!(hit_rect(&a, Hit::HistoryRow(0)).is_some());
+    assert_eq!(a.task.as_ref().unwrap().history_sel, Some(9));
+    a.task_wheel(1000.0);
+    draw(&mut a, 1000, 400);
+    assert!(hit_rect(&a, Hit::HistoryRow(9)).is_some());
 }
