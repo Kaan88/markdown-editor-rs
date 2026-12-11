@@ -222,6 +222,18 @@ pub struct Restored {
     pub tabs: Vec<Option<DocId>>,
 }
 
+/// Whether a document of this kind and size is given a crash copy. The one place that says so:
+/// `Recovery::poll` writes by it and the status strip's notice reads it, so they cannot disagree.
+pub fn gets_copy(read_only: bool, lossy: bool, len_bytes: usize) -> bool {
+    !read_only && !lossy && len_bytes <= RECOVERY_MAX_BYTES
+}
+
+/// A changed document that gets no crash copy only because of its size: what the strip warns of.
+pub fn too_big_for_copy(changed: bool, read_only: bool, lossy: bool, len_bytes: usize) -> bool {
+    // It would have had a copy at any smaller size.
+    changed && !gets_copy(read_only, lossy, len_bytes) && gets_copy(read_only, lossy, 0)
+}
+
 pub struct Recovery {
     dir: Option<PathBuf>,
     /// Names this run's files: no earlier file can have the same name.
@@ -452,9 +464,9 @@ impl Recovery {
             if d.restore.is_some() {
                 continue;
             }
-            let ready = d.ready().filter(|r| {
-                !r.read_only && !r.info.lossy && r.buffer.len_bytes() <= RECOVERY_MAX_BYTES
-            });
+            let ready = d
+                .ready()
+                .filter(|r| gets_copy(r.read_only, r.info.lossy, r.buffer.len_bytes()));
             let (Some(r), true) = (ready, d.has_changes()) else {
                 if self.slots.remove(&d.id).is_some_and(|s| s.on_disk) {
                     jobs.push(Job::Remove(self.name(d.id)));
@@ -1235,6 +1247,26 @@ mod tests {
         again.finish(&f, false);
         assert!(files(&dir).is_empty(), "{:?}", files(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_size_notice_follows_the_copy_rule() {
+        let big = RECOVERY_MAX_BYTES + 1;
+        assert!(too_big_for_copy(true, false, false, big));
+        assert!(!too_big_for_copy(false, false, false, big), "saved");
+        assert!(
+            !too_big_for_copy(true, false, false, RECOVERY_MAX_BYTES),
+            "at the cap"
+        );
+        assert!(!too_big_for_copy(true, true, false, big), "read-only");
+        assert!(!too_big_for_copy(true, false, true, big), "lossy");
+        // Whatever gets no copy for size is exactly what the notice names.
+        for (ro, lossy, n) in [(false, false, big), (false, false, 5), (true, false, big)] {
+            assert_eq!(
+                too_big_for_copy(true, ro, lossy, n),
+                !gets_copy(ro, lossy, n) && !ro && !lossy
+            );
+        }
     }
 
     #[test]

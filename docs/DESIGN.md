@@ -1995,6 +1995,14 @@ removed): rewriting it every half minute would cost more than it is worth. Above
 the unsaved text, as before; a normal close still keeps it through the session's backup.
 Read-only tabs (a comparison's saved side) and documents read lossily get none.
 
+**The size notice.** A changed document over the limit says so, so its missing protection is not
+silent: while the status strip's left side has nothing else to say, it reads "No crash copy: over
+64 MiB", with a tooltip (`Hit::StatusNoCopy`) that unsaved text would not survive a crash, only a
+normal close. It goes when the document is saved or shrinks under the limit. Read-only and lossy
+documents never show it (they get no copy for another reason). `recovery::gets_copy` is the one
+rule: `Recovery::poll` writes by it and `recovery::too_big_for_copy` (the notice) is built on it,
+so they cannot disagree. Cost: `len_bytes()` of the rope, O(1), per frame.
+
 **Normal exit and crash.** The session already keeps unsaved text on a normal close
 (`write_backups`, section 19). That is unchanged and is separate from the recovery store except
 that both are put back by the same path (`Doc::restore`, `put_back`). Because a normal exit

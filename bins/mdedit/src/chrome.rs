@@ -338,6 +338,7 @@ pub fn tooltip(hit: Hit, docs: &Docs, maximized: bool) -> Option<String> {
         Hit::StatusEol => "Line endings (click to change)".into(),
         Hit::StatusEncoding => "Encoding (click to change)".into(),
         Hit::StatusIndent => crate::status::indent_tip(docs)?,
+        Hit::StatusNoCopy => strings::NO_CRASH_COPY_TIP.into(),
         Hit::StatusLanguage => "Language (click to change)".into(),
         Hit::FilesFolder => with("Open folder", CommandId::OpenFolder),
         Hit::LibraryAdd => "Add to the notes library".into(),

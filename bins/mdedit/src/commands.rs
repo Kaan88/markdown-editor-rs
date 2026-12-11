@@ -541,6 +541,8 @@ pub mod strings {
     /// What a run whose links did not go in can do next, at the end of its toast (audit 3 C4,
     /// audit 4 F3).
     pub const LINKS_PENDING_NEXT: &str = "AI runs can finish it or undo it.";
+    pub const NO_CRASH_COPY: &str = "No crash copy: over 64 MiB";
+    pub const NO_CRASH_COPY_TIP: &str = "This document is over 64 MiB, so no crash copy of its unsaved text is kept. A crash would lose it; saving or a normal close keeps it.";
     pub const AI_RESULT_READY: &str = "AI result ready";
     pub const LIBRARY_PANE_NO_FOLDER: &str = "No library folder yet";
     pub const LIBRARY_NEW_GROUP_BUTTON: &str = "New group\u{2026}";

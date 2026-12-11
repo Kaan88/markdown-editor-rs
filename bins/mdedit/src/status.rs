@@ -105,6 +105,17 @@ pub fn loading_text(done: u64, total: u64) -> String {
     format!("Loading {pct}%")
 }
 
+/// A changed document with no crash copy because it is too big (`recovery::gets_copy`).
+fn no_crash_copy(changed: bool, no_restore: bool, r: &crate::docs::Ready) -> bool {
+    no_restore
+        && crate::recovery::too_big_for_copy(
+            changed,
+            r.read_only,
+            r.info.lossy,
+            r.buffer.len_bytes(),
+        )
+}
+
 /// What the strip shows for the active tab: left text and right-aligned fields, left to right.
 pub fn fields(docs: &Docs) -> (String, Vec<String>) {
     let Some(doc) = docs.active_doc() else {
@@ -147,6 +158,13 @@ pub fn fields(docs: &Docs) -> (String, Vec<String>) {
                 .clone()
                 .or_else(|| docs.ai_kept.then(|| strings::AI_RESULT_READY.to_string()))
                 .unwrap_or(left);
+            // Nothing else to say on the left: warn that this document has no crash copy.
+            let left =
+                if left.is_empty() && no_crash_copy(doc.has_changes(), doc.restore.is_none(), r) {
+                    strings::NO_CRASH_COPY.to_string()
+                } else {
+                    left
+                };
             let mut right = Vec::new();
             if docs.recording {
                 right.push("Recording".to_string());
@@ -317,6 +335,15 @@ pub fn draw(c: &mut Ctx, docs: &Docs, r: Rect) {
         x -= w;
     }
     if !left.is_empty() {
+        if left == strings::NO_CRASH_COPY {
+            let w =
+                c.p.measure(Face::Ui, 12.0, &left)
+                    .min((x - r.x - 32.0).max(0.0));
+            c.hit(
+                Hit::StatusNoCopy,
+                Rect::new(r.x + 8.0, r.y + 3.0, w + 16.0, r.h - 5.0),
+            );
+        }
         c.p.text(
             Face::Ui,
             12.0,
@@ -413,5 +440,22 @@ mod tests {
         assert_eq!(loading_text(50, 200), "Loading 25%");
         assert_eq!(loading_text(5, 0), "Loading 0%");
         assert_eq!(loading_text(500, 200), "Loading 100%");
+    }
+
+    #[test]
+    fn a_big_changed_document_says_it_has_no_crash_copy() {
+        use crate::docs::EditOp;
+        use mdedit_core::limits::RECOVERY_MAX_BYTES;
+        let mut d = Docs::new(1254, std::sync::Arc::new(|_| {}));
+        let n = d.new_untitled();
+        d.activate(n);
+        assert!(d.edit(EditOp::Insert("small"), None));
+        assert_eq!(fields(&d).0, "", "small: nothing said");
+        let big = "0123456789abcdef".repeat(RECOVERY_MAX_BYTES / 16 + 1);
+        assert!(d.edit(EditOp::Insert(&big), None));
+        assert_eq!(fields(&d).0, strings::NO_CRASH_COPY);
+        // Undone back under the cap (and back to the saved text): it goes away.
+        assert!(d.edit(EditOp::Undo, None));
+        assert_eq!(fields(&d).0, "");
     }
 }
