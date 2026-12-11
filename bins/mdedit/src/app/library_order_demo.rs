@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::library_pane::read_library;
-use crate::ui::PaneFace;
+use crate::ui::{Drag, PaneFace};
 use mdshared_app::library::order::Sort;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -101,15 +101,17 @@ fn write_library(now: SystemTime) -> std::io::Result<PathBuf> {
 }
 
 impl App {
-    /// `--library-demo sort-menu|sort-<name, changed, opened, created, manual>|search`: the notes pane over the demonstration's library, with the sort menu
-    /// open, in each sort, or the notes library's list searched. False for a name it does not know.
+    /// `--library-demo sort-menu|sort-<name, changed, opened, created, manual>|manual-drag|
+    /// group-drag|search`: the notes pane over the demonstration's library, with the sort menu
+    /// open, in each sort, with a note or a group held between two rows in the manual sort, or
+    /// the notes library's list searched. False for a name it does not know.
     pub(super) fn library_order_demo(&mut self, name: &str) -> bool {
         let sort = match name {
             "sort-name" => Sort::Name,
             "sort-changed" => Sort::Changed,
             "sort-opened" => Sort::Opened,
             "sort-created" => Sort::Created,
-            "sort-menu" | "sort-manual" | "search" => Sort::Manual,
+            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" => Sort::Manual,
             _ => return false,
         };
         let now = SystemTime::now();
@@ -131,6 +133,8 @@ impl App {
                     self.library_sort_menu(r.right(), r.bottom() + 4.0, false);
                 }
             }
+            "manual-drag" => self.demo_hold_between("Inbox", "Packing list"),
+            "group-drag" => self.demo_hold_between("Work", "Japan 2025"),
             "search" => {
                 self.palette
                     .open_library(&self.docs, &self.ui, &mut self.macros);
@@ -143,5 +147,30 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    /// The row labelled `held` pressed and carried, moving, to just above the row labelled
+    /// `above` (its top quarter), as a drag in the manual sort leaves it before the release.
+    fn demo_hold_between(&mut self, held: &str, above: &str) {
+        let at = |label: &str| self.ui.library.rows.iter().position(|r| r.label == label);
+        let (Some(from), Some(to)) = (at(held), at(above)) else {
+            return;
+        };
+        let (Some(row), Some(area)) = (
+            self.hit_rect(Hit::LibraryRow(to)),
+            self.areas.files.map(crate::library_pane::list),
+        ) else {
+            return;
+        };
+        self.ui.library.hold(from);
+        self.ui.mouse = (row.x + 90.0, row.y + 2.0);
+        let (x, y) = self.ui.mouse;
+        self.ui.library.aim(x, y, area, true);
+        self.ui.drag = Some(Drag::LibraryNote {
+            row: from,
+            x,
+            y: y - 40.0,
+            moving: true,
+        });
     }
 }

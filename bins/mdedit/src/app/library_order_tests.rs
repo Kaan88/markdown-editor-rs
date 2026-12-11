@@ -1,11 +1,13 @@
-//! The library's sorts, the age beside a note (D-307), and the record of opens (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
+//! The library's sorts, the age beside a note (D-307), the record of opens and the manual
+//! sort's drags (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
 
 use super::files_tests::{app, open_now, scratch, type_text};
 use super::library_write_tests::{press, read, slash};
 use super::*;
 use crate::commands::CommandId as C;
-use crate::keys::KeyName;
-use crate::ui::{Act, Hit, PopupKind};
+use crate::keys::{Key, KeyName};
+use crate::library_pane::Kind;
+use crate::ui::{Act, Drag, Hit, PopupKind};
 use mdshared_app::library::order::{FILE, Sort};
 use mdshared_app::library::times::OPENED_FILE;
 use std::time::{Duration, SystemTime};
@@ -383,4 +385,198 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
             "Personal", "Cherry", "Banana", "apple", "Money", "Taxes", "Work", "Plan"
         ]
     );
+}
+
+// ---- the manual sort's drags ------------------------------------------------------------------
+
+/// Presses row `from` and carries it to `(x, y)`, moving, without letting go.
+fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
+    a.compose();
+    let from = row_of(a, from);
+    let source = a.hit_rect(Hit::LibraryRow(from)).expect("the row");
+    a.ui.mouse = (source.cx(), source.cy());
+    a.left_press();
+    assert!(
+        matches!(a.ui.drag, Some(Drag::LibraryNote { .. })),
+        "a press on the row is a drag waiting to move"
+    );
+    a.ui.mouse = (x, y);
+    a.drag_to(a.ui.drag.unwrap(), x, y);
+}
+
+/// The top edge of row `i`, inside it: the gap above it.
+fn top_of(a: &App, i: usize) -> (f32, f32) {
+    let r = a.hit_rect(Hit::LibraryRow(i)).unwrap();
+    (r.cx(), r.y + 2.0)
+}
+
+fn drop_above(a: &mut App, from: &str, above: &str) {
+    a.compose();
+    let above = row_of(a, above);
+    let (x, y) = top_of(a, above);
+    hold_at(a, from, x, y);
+    assert_eq!(
+        a.ui.library.gap,
+        Some(above),
+        "the gap above the row is marked"
+    );
+    a.left_release();
+}
+
+#[test]
+fn a_note_dropped_above_another_in_its_group_is_written_above_it() {
+    let (mut a, l) = Two::new("lord-gap");
+    drop_above(&mut a, "Cherry", "Banana");
+    let text = read(&l.personal);
+    let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} gone: {text}"));
+    assert!(
+        at("[Cherry]") < at("[Banana]") && at("[Banana]") < at("[apple]"),
+        "{text}"
+    );
+    assert_eq!(text.matches("[Cherry]").count(), 1);
+    assert_eq!(labels(&a)[3..6], ["Cherry", "Banana", "apple"]);
+}
+
+#[test]
+fn a_note_dropped_above_a_note_of_another_group_is_moved_there() {
+    let (mut a, l) = Two::new("lord-gap-cross");
+    drop_above(&mut a, "apple", "Plan");
+    let work = read(&l.work);
+    assert!(
+        work.find("[apple]").unwrap() < work.find("[Plan]").unwrap(),
+        "{work}"
+    );
+    assert!(
+        !read(&l.personal).contains("[apple]"),
+        "taken out of Personal"
+    );
+    assert_eq!(labels(&a)[..3], ["Work", "apple", "Plan"]);
+}
+
+#[test]
+fn a_group_dropped_above_another_is_kept_in_library_ini() {
+    let (mut a, l) = Two::new("lord-group");
+    drop_above(&mut a, "Personal", "Work");
+    assert_eq!(labels(&a)[0], "Personal");
+    let kept = read(&l.lib.join(FILE));
+    assert!(
+        kept.find("group=b-personal.md").unwrap() < kept.find("group=a-work.md").unwrap(),
+        "{kept}"
+    );
+    assert!(read(&l.work).starts_with("# Work"), "no group file written");
+}
+
+#[test]
+fn the_middle_of_a_note_row_is_still_its_heading_in_the_manual_sort() {
+    let (mut a, l) = Two::new("lord-middle");
+    let r = a
+        .hit_rect(Hit::LibraryRow(row_of(&a, "Taxes")))
+        .unwrap_or_else(|| {
+            a.compose();
+            a.hit_rect(Hit::LibraryRow(row_of(&a, "Taxes"))).unwrap()
+        });
+    hold_at(&mut a, "Banana", r.cx(), r.cy());
+    assert_eq!(a.ui.library.drop, Some(row_of(&a, "Money")));
+    assert_eq!(a.ui.library.gap, None);
+    a.left_release();
+    let text = read(&l.personal);
+    assert!(
+        text.find("[Banana]").unwrap() > text.find("## Money").unwrap(),
+        "{text}"
+    );
+}
+
+#[test]
+fn no_gap_is_offered_outside_the_manual_sort_and_no_group_is_held() {
+    let (mut a, l) = Two::new("lord-nogap");
+    a.act(Act::LibrarySort(Sort::Name));
+    a.compose();
+    let (x, y) = top_of(&a, row_of(&a, "apple"));
+    hold_at(&mut a, "Cherry", x, y);
+    assert_eq!(a.ui.library.gap, None, "between rows is nothing in a sort");
+    a.left_release();
+    assert_eq!(
+        read(&l.personal).find("[Banana]").unwrap() < read(&l.personal).find("[Cherry]").unwrap(),
+        true
+    );
+    // A press on a group row is a click (it folds), not a drag.
+    a.compose();
+    let g = a.hit_rect(Hit::LibraryRow(0)).unwrap();
+    a.ui.mouse = (g.cx(), g.cy());
+    a.left_press();
+    assert!(
+        a.ui.drag.is_none(),
+        "no group is held outside the manual sort"
+    );
+    a.left_release();
+}
+
+#[test]
+fn a_drop_on_its_own_place_writes_nothing() {
+    let (mut a, l) = Two::new("lord-same");
+    let before = read(&l.personal);
+    a.compose();
+    // Above itself and above the note after it: where it is already.
+    for above in ["apple", "Cherry"] {
+        let (x, y) = top_of(&a, row_of(&a, above));
+        hold_at(&mut a, "apple", x, y);
+        assert_eq!(a.ui.library.gap, None, "above {above}");
+        a.left_release();
+    }
+    assert_eq!(read(&l.personal), before);
+    assert!(!l.lib.join(FILE).exists());
+}
+
+#[test]
+fn escape_and_a_lost_press_put_a_held_note_or_group_back() {
+    let (mut a, l) = Two::new("lord-cancel");
+    let before = read(&l.personal);
+    for lose in [false, true] {
+        a.compose();
+        let (x, y) = top_of(&a, row_of(&a, "Banana"));
+        hold_at(&mut a, "Cherry", x, y);
+        assert!(a.ui.library.gap.is_some());
+        if lose {
+            a.end_held();
+        } else {
+            a.key_pressed(Key::Name(KeyName::Escape), None);
+        }
+        assert!(a.ui.drag.is_none(), "the drag is gone");
+        assert_eq!(a.ui.library.gap, None, "and its mark");
+        a.left_release();
+        assert_eq!(read(&l.personal), before, "nothing written");
+    }
+    // A held group too.
+    a.compose();
+    let (x, y) = top_of(&a, 0);
+    hold_at(&mut a, "Personal", x, y);
+    assert_eq!(a.ui.library.gap, Some(0));
+    a.end_held();
+    a.left_release();
+    assert!(!l.lib.join(FILE).exists(), "no order written");
+    assert_eq!(labels(&a)[0], "Work");
+}
+
+#[test]
+fn the_gap_a_held_note_would_go_into_is_drawn() {
+    let (mut a, _l) = Two::new("lord-gap-px");
+    a.compose();
+    let banana = a.hit_rect(Hit::LibraryRow(row_of(&a, "Banana"))).unwrap();
+    let line = mdshared_ui::gfx::Rect::new(banana.x + 40.0, banana.y - 3.0, 60.0, 6.0);
+    let before = region(&mut a, line);
+    let (x, y) = top_of(&a, row_of(&a, "Banana"));
+    hold_at(&mut a, "Cherry", x, y);
+    assert_ne!(region(&mut a, line), before, "the insert line is drawn");
+    a.key_pressed(Key::Name(KeyName::Escape), None);
+}
+
+#[test]
+fn a_drag_is_offered_on_a_group_row_only_in_the_manual_sort() {
+    let (mut a, _l) = Two::new("lord-group-row");
+    assert!(a.library_drag_row(0), "Work, in the manual sort");
+    assert!(a.library_drag_row(1), "a note always");
+    a.act(Act::LibrarySort(Sort::Created));
+    let work = row_of(&a, "Work");
+    assert!(!a.library_drag_row(work));
+    assert!(matches!(a.ui.library.rows[work].kind, Kind::Group));
 }

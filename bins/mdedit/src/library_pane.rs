@@ -12,9 +12,10 @@ use mdshared_app::library::Library;
 use mdshared_app::library::order::{Order, Sort};
 use mdshared_app::library::times::Times;
 pub use mdshared_app::library::tree::{
-    Empty, Kind, Row, empty_state, folder_of, key_of, link_path, listing, lists, omitted_label,
-    rows, same_note, without_notes,
+    Empty, Kind, Row, empty_state, folder_of, group_drop, key_of, link_path, listing, lists,
+    note_drop, omitted_label, rows, same_note, without_notes,
 };
+use mdshared_ui::dnd::place::{Place, in_rows};
 use mdshared_ui::gfx::{Face, Rect, mix};
 use mdshared_ui::pane::{HEAD, ROW, ROW_H, draw_row_fill};
 use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
@@ -241,9 +242,20 @@ pub struct LibraryPane {
     /// That note's row in the rows as they are now; `None` while nothing is held, and when the
     /// note held is no longer in the rows, so a release then moves and opens nothing.
     pub held_at: Option<usize>,
+    /// In the manual sort, the place between two rows a held note or group would go: the row
+    /// it would go above (the count of rows: after the last), where the insert line is drawn.
+    /// Never set together with [`LibraryPane::drop`], and never where nothing would move.
+    pub gap: Option<usize>,
     /// The note rows whose title another note of the same group has: they show their folder,
     /// which tells them apart, in place of their age (D-321).
     twins: HashSet<usize>,
+}
+
+/// Where a drop lands in the manual sort: into a heading, or between two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    Into(usize),
+    Gap(usize),
 }
 
 /// Whether two places in a library are the same one: the same file, and the same heading path
@@ -498,6 +510,7 @@ impl LibraryPane {
         self.held = self.id_at(i);
         self.held_at = self.held.as_ref().map(|_| i);
         self.drop = None;
+        self.gap = None;
     }
 
     /// The press is over, or abandoned: nothing is held and nothing is marked.
@@ -505,6 +518,61 @@ impl LibraryPane {
         self.held = None;
         self.held_at = None;
         self.drop = None;
+        self.gap = None;
+    }
+
+    /// Whether a group row is held (only the manual sort lets one be).
+    pub fn holds_group(&self) -> bool {
+        self.held_at
+            .and_then(|at| self.rows.get(at))
+            .is_some_and(|r| r.kind == Kind::Group)
+    }
+
+    /// Where a drop at `(x, y)` lands in the manual sort. For a held note, a row's middle half
+    /// is what it is in every sort: into the group or section, or into the heading a note row
+    /// is written under; the quarters at a row's top and bottom are the gap between two rows,
+    /// which must move the note. A held group goes only between groups, by halves: the gap is
+    /// the row of the group it would go above. `None` off the list and where nothing would
+    /// change.
+    pub fn aim_manual(&self, x: f32, y: f32, area: Rect) -> Option<Aim> {
+        let held = self.held_at?;
+        let group = self.rows.get(held)?.kind == Kind::Group;
+        let into = !group;
+        let model = mdshared_ui::rows::Rows {
+            row_h: ROW,
+            view: area.h,
+            count: self.rows.len(),
+            scroll: self.scroll,
+        };
+        let spot = in_rows(&model, area, x, y, into)?;
+        match spot.place {
+            Place::Onto(_) => self
+                .drop_place(x, y, area)
+                .filter(|&at| self.drop_ok(at))
+                .map(Aim::Into),
+            Place::Before(at) if group => {
+                let to = group_drop(&self.rows, at);
+                let next = group_drop(&self.rows, held + 1);
+                (to != Some(held) && to != next).then(|| Aim::Gap(to.unwrap_or(self.rows.len())))
+            }
+            place @ Place::Before(at) => (place.moves(held).is_some()
+                && note_drop(&self.rows, at).is_some())
+            .then_some(Aim::Gap(at)),
+        }
+    }
+
+    /// Marks where a drop at `(x, y)` would land: in the manual sort a heading or a gap between
+    /// rows, in every other sort a heading only.
+    pub fn aim(&mut self, x: f32, y: f32, area: Rect, manual: bool) {
+        (self.drop, self.gap) = if manual {
+            match self.aim_manual(x, y, area) {
+                Some(Aim::Into(i)) => (Some(i), None),
+                Some(Aim::Gap(at)) => (None, Some(at)),
+                None => (None, None),
+            }
+        } else {
+            (self.drop_row(x, y, area), None)
+        };
     }
 
     /// The row that is what `id` names, if the rows have it.
@@ -687,6 +755,9 @@ impl LibraryPane {
             self.drop = marked
                 .and_then(|id| self.find(&id))
                 .filter(|&at| self.drop_ok(at));
+            // A gap is between two rows that may no longer be neighbours: the next move of the
+            // pointer finds it again.
+            self.gap = None;
         }
     }
 }
@@ -864,6 +935,7 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         _ => None,
     };
     let target = dragged.and(ui.library.drop);
+    let gap = dragged.and(ui.library.gap);
     // One clock for every row's age in this frame; the ages are looked up, never read from disk.
     let now = SystemTime::now();
     let times = &docs.library_times;
@@ -1032,6 +1104,22 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
             c.p.text(face, 12.5, x, cy, &row.label, color, max);
         }
     }
+    // Where a held note or group goes in the manual sort: a line in the accent colour between
+    // the two rows.
+    if let Some(at) = gap {
+        let y = area.y + at as f32 * ROW - scroll;
+        let depth = lib
+            .rows
+            .get(at)
+            .or_else(|| lib.rows.get(at.wrapping_sub(1)))
+            .map_or(0, |row| if lib.holds_group() { 0 } else { row.depth });
+        let x = r.x + 14.0 + depth as f32 * 14.0;
+        c.p.rbox(
+            Rect::new(x, y - 1.0, (r.right() - 8.0 - x).max(0.0), 2.0),
+            1.0,
+            pal.accent,
+        );
+    }
     c.p.restore(old);
     let thumb_hit = Hit::ScrollBar(Scroller::Files);
     if let Some((track, thumb)) = scrollbar(area, lib.content, area.h, scroll) {
@@ -1113,7 +1201,12 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
             .max(r.y + HEAD + 2.0);
         let chip = Rect::new(x, y, w, ROW_H);
         c.p.frame(chip, 6.0, pal.popup, pal.accent);
-        c.p.icon(glyph::DOC, 13.0, chip.x + 14.0, chip.cy(), pal.muted);
+        let (icon, ink) = if row.kind == Kind::Group {
+            (glyph::BOOKMARK, pal.folder)
+        } else {
+            (glyph::DOC, pal.muted)
+        };
+        c.p.icon(icon, 13.0, chip.x + 14.0, chip.cy(), ink);
         c.p.text(
             Face::Ui,
             12.5,

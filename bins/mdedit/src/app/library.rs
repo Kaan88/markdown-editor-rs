@@ -548,6 +548,12 @@ impl App {
         self.redraw();
     }
 
+    /// Whether the library is shown in the order dragged by hand, the one sort a drag between
+    /// rows is offered in.
+    pub(super) fn library_manual(&self) -> bool {
+        self.docs.library_order.sort == library::order::Sort::Manual
+    }
+
     /// A tab opened `path`: when the library lists it, the open is written in the library's
     /// `opened.ini` on a thread of its own (a read, a write and an fsync), and the times held
     /// know it at once, for the "Last opened" sort. Nothing is written for a file the library

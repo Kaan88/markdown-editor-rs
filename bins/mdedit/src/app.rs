@@ -1359,7 +1359,7 @@ impl App {
                     Some(Drag::LibraryNote { row, x, y, moving }) => Some((
                         row,
                         moving,
-                        ui.library.drop,
+                        (ui.library.drop, ui.library.gap),
                         x.to_bits(),
                         y.to_bits(),
                         ui.mouse.0.to_bits(),
