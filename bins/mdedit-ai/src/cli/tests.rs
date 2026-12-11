@@ -201,7 +201,11 @@ fn marking_program(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let program = {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("claude");
-        std::fs::write(&p, format!("#!/bin/sh\necho started > '{}'\n", mark.display())).unwrap();
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\necho started > '{}'\n", mark.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     };

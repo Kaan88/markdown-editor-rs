@@ -431,7 +431,11 @@ fn a_file_added_during_a_run_waits_for_the_next_run() {
     a.task_run();
     assert_eq!(a.task_sent.requests, 1);
     a.dropped(added.clone());
-    assert_eq!(a.task.as_ref().map(|s| s.files.len()), Some(2), "in the window");
+    assert_eq!(
+        a.task.as_ref().map(|s| s.files.len()),
+        Some(2),
+        "in the window"
+    );
     wait(&mut a, |a| reviewed(a) == Some(0));
     pump(&mut a, 100);
     assert!(ahead(&a).is_none(), "not asked for ahead");
@@ -481,11 +485,20 @@ fn an_answer_that_comes_while_settings_is_open_asks_nothing_ahead() {
     a.docs.prefs.ai_connection = Connection::OpenAi;
     wait(&mut a, |a| reviewed(a) == Some(0));
     pump(&mut a, 100);
-    assert_eq!(a.task_sent.requests, 2, "nothing sent while Settings is open");
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "nothing sent while Settings is open"
+    );
     assert_eq!(ahead_id(&a), Some(first), "the request ahead is as it was");
     a.close_settings();
-    assert!(ahead(&a).is_none(), "dropped: it was asked of another connection");
-    assert_eq!(a.task_sent.requests, 2, "and not asked again until its turn");
+    assert!(
+        ahead(&a).is_none(),
+        "dropped: it was asked of another connection"
+    );
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "and not asked again until its turn"
+    );
     a.task_review_apply();
     assert_eq!(a.task_sent.requests, 3, "its turn asks for it");
     let s = a.task.as_ref().expect("the window");
@@ -565,7 +578,10 @@ fn an_unchanged_answer_for_a_file_changed_since_it_was_sent_is_not_passed_over()
     let edited = "# Done\n\nEdited meanwhile.\n";
     std::fs::write(&paths[1], edited).expect("edit");
     a.task_review_apply();
-    assert!(a.ai.panel.is_none(), "no review: the answer changed nothing");
+    assert!(
+        a.ai.panel.is_none(),
+        "no review: the answer changed nothing"
+    );
     let s = a.task.as_ref().expect("the window: the run stops at it");
     assert!(!s.files[1].done, "not passed over");
     assert!(s.asking.is_none() && s.ahead.is_none(), "nothing out");
@@ -577,7 +593,11 @@ fn an_unchanged_answer_for_a_file_changed_since_it_was_sent_is_not_passed_over()
     // The next press asks for it as it is now.
     a.task_run();
     let s = a.task.as_ref().expect("the window");
-    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1), "asked for again");
+    assert_eq!(
+        s.asking.as_ref().map(|q| q.index),
+        Some(1),
+        "asked for again"
+    );
     assert_eq!(ahead(&a).map(|h| h.0), Some(2), "and the next ahead of it");
     wait(&mut a, |a| reviewed(a) == Some(1));
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
@@ -648,7 +668,10 @@ fn an_answer_ahead_read_with_the_engines_end_is_kept() {
     assert!(kept, "the answer ahead is kept, not the engine's end");
     a.task_review_apply();
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
-        panic!("the second file's review: {:?}", a.task.as_ref().and_then(|s| s.blocked.clone()));
+        panic!(
+            "the second file's review: {:?}",
+            a.task.as_ref().and_then(|s| s.blocked.clone())
+        );
     };
     assert_eq!(rv.result, "# Done\n");
 }
@@ -672,7 +695,11 @@ fn a_request_that_cannot_be_sent_ahead_strands_nothing() {
     a.ai.break_input();
     a.task_review_apply();
     let s = a.task.as_ref().expect("the window");
-    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1), "its turn waits");
+    assert_eq!(
+        s.asking.as_ref().map(|q| q.index),
+        Some(1),
+        "its turn waits"
+    );
     assert!(s.ahead.is_none(), "the third could not be sent");
     wait(&mut a, |a| {
         a.task.as_ref().is_some_and(|s| s.asking.is_none())
@@ -815,7 +842,11 @@ fn the_record_counts_the_request_ahead_at_close() {
     // ahead after the last file written included.
     let (mut a, dir, _paths) = edit_each(
         "ahead-record-count",
-        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", "# Soup\n\nAHEADHANG\n")],
+        &[
+            ("a.md", PASTA),
+            ("b.md", BREAD),
+            ("c.md", "# Soup\n\nAHEADHANG\n"),
+        ],
     );
     a.task_run();
     wait(&mut a, |a| {
@@ -850,7 +881,11 @@ fn the_record_names_the_connection_the_requests_went_to() {
     a.task_review_apply();
     let runs = runs::list(&dir.join("library"));
     let sent = runs[0].record.sent.clone().expect("sent");
-    assert_eq!(sent.connection, Connection::ClaudeApi.key(), "where they went");
+    assert_eq!(
+        sent.connection,
+        Connection::ClaudeApi.key(),
+        "where they went"
+    );
     assert_eq!(sent.requests, 2);
     // The second is asked anew of the connection chosen now.
     wait(&mut a, |a| reviewed(a) == Some(1));
@@ -859,7 +894,11 @@ fn the_record_names_the_connection_the_requests_went_to() {
     let runs = runs::list(&dir.join("library"));
     let sent = runs[0].record.sent.clone().expect("sent");
     assert_eq!(sent.requests, made);
-    assert_eq!(sent.connection, Connection::OpenAi.key(), "where the last went");
+    assert_eq!(
+        sent.connection,
+        Connection::OpenAi.key(),
+        "where the last went"
+    );
 }
 
 #[test]

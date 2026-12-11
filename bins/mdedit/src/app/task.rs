@@ -4401,8 +4401,12 @@ impl App {
         }
         names.sort();
         let kind = match name {
-            "files-other" | "files-other-off" | "edit-asking" | "edit-stopped-ahead"
-            | "edit-added-wait" | "edit-changed-since-sent" => TaskKind::Rewrite,
+            "files-other"
+            | "files-other-off"
+            | "edit-asking"
+            | "edit-stopped-ahead"
+            | "edit-added-wait"
+            | "edit-changed-since-sent" => TaskKind::Rewrite,
             _ => TaskKind::File,
         };
         let ai_on = !matches!(name, "files-off" | "files-other-off");
@@ -4565,7 +4569,11 @@ impl App {
                 f.done = true;
                 f.ticked = false;
             }
-            let name = s.files.get(last).map(|f| f.name.clone()).unwrap_or_default();
+            let name = s
+                .files
+                .get(last)
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
             let label = s.primary_label();
             s.notice = Some(added_wait(1, &name, &label));
         }
