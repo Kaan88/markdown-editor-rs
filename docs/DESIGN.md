@@ -4161,7 +4161,12 @@ it, a password or a face included." (pref `ai_pictures_told`, D-229).
 `notes_plan_ui.rs` (state, edits, the read view), `notes_plan_draw.rs`, `app/notes_plan.rs`.
 When the plan is read, a card replaces the task window: on the left the group, its sections, the
 notes and their pictures (thumbnail, copy name, what the model said), and NOT USED; on the right
-the note selected "As it will read" or as Markdown (`compose`, word for word). Every edit is made
+the note selected "As it will read" or as Markdown (`compose`, word for word). Each of the two
+lists scrolls on the toolkit's `scroll::BarPointer` (`tree_bar`, `page_bar`, one per bar): a press
+on the thumb takes it, one on the track pages a tenth of the view less and, held, pages again
+after 200 ms then every 50 ms until the thumb reaches the pointer (the repeat is a deadline of
+`timers`, `notes_plan_bar_tick`), the drag is worked out in `f64`, and a lost focus calls
+`cancel`. Every edit is made
 on `run.arranged` at once, which is what the write reads: tick a note or a picture in or out, F2
 renames a note, a section (in every note under it) or a copy (`run.copy_names`), the row menu's
 "Put in…" and "Join with…". A rename that would make two notes one file is refused.

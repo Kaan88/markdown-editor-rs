@@ -1069,7 +1069,8 @@ impl App {
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
         }
         if let Some(c) = self.parts_review.as_mut() {
             c.let_go();

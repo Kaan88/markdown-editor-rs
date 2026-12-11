@@ -2662,6 +2662,11 @@ impl App {
         {
             at(due);
         }
+        if self.notes_plan_open()
+            && let Some(due) = self.notes_plan_bar_tick(now)
+        {
+            at(due);
+        }
         if let Some(until) = self.toast_until {
             if now >= until {
                 self.toast_until = None;
