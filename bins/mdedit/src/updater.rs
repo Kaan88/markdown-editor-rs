@@ -386,8 +386,32 @@ mod tests {
         (dir, app)
     }
 
+    /// Every URL the test's own transport was asked for.
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    const ENGINE_BYTES: &[u8] = b"engine";
+
+    /// A transport that serves, from memory, the manifest of this version listing the engine, and
+    /// the engine itself, and records every URL it is asked for.
+    fn serve_manifest_and_engine(url: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
+        ASKED.lock().unwrap().push(url.to_string());
+        if url.ends_with("/engine") {
+            return Ok(ENGINE_BYTES.to_vec());
+        }
+        let key = "windows-x86_64";
+        let sha = mdshared_app::update::sha256_hex(ENGINE_BYTES);
+        Ok(format!(
+            "manifest: 1\nversion: {}\nnotes: x\n{key}.asset: mdedit.exe\n\
+             {key}.url: https://example.invalid/mdedit.exe\n{key}.sha256: {}\n\
+             {key}.engine.url: https://example.invalid/engine\n{key}.engine.sha256: {sha}\n",
+            env!("CARGO_PKG_VERSION"),
+            "0".repeat(64)
+        )
+        .into_bytes())
+    }
+
     /// Audit 2, now the toolkit's lock: a repair and an update write the same files; while another
     /// holder has the installation, a repair leaves them alone, and so does an install (`Busy`).
+    /// No real network: the repair's transport is the test's own, and it records what is asked.
     #[cfg(windows)]
     #[test]
     fn a_repair_and_an_install_leave_the_files_alone_while_another_copy_holds_them() {
@@ -408,7 +432,16 @@ mod tests {
             .open(dir.join("mdedit.exe.lck"))
             .unwrap();
         lock.try_lock().unwrap();
-        assert_eq!(repair(&session), Ok(false));
+        ASKED.lock().unwrap().clear();
+        assert_eq!(repair_with(&session, serve_manifest_and_engine), Ok(false));
+        // The manifest is read first (the toolkit takes the lock after it); nothing else is.
+        let asked = ASKED.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            [repair_manifest_url()],
+            "only the manifest is fetched"
+        );
+        assert!(!dir.join("mdview-engine.exe").exists());
         assert_eq!(
             session
                 .guarded
@@ -417,6 +450,15 @@ mod tests {
         );
         drop(lock);
         assert!(!dir.join("mdview-engine.exe").exists());
+        // Control: with the lock free, the same repair fetches the engine and writes it, so the
+        // assertions above are about the lock and not about a transport that serves nothing.
+        ASKED.lock().unwrap().clear();
+        assert_eq!(repair_with(&session, serve_manifest_and_engine), Ok(true));
+        assert_eq!(ASKED.lock().unwrap().len(), 2);
+        assert_eq!(
+            std::fs::read(dir.join("mdview-engine.exe")).unwrap(),
+            ENGINE_BYTES
+        );
         _ = std::fs::remove_dir_all(&dir);
     }
 
