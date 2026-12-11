@@ -1295,3 +1295,77 @@ fn ctrl_z_in_the_ai_instruction_box_undoes_its_text() {
     assert_eq!(text(&a), "text\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The bytes of the whole allocation of `s`, its spare room too (a wiped string keeps it).
+fn allocation(s: &String) -> Vec<u8> {
+    // SAFETY: `wipe` fills the buffer to its capacity, and typing fills the length, so every byte
+    // of the allocation was written before it is read here.
+    unsafe { std::slice::from_raw_parts(s.as_ptr(), s.capacity()) }.to_vec()
+}
+
+#[test]
+fn wipe_overwrites_the_whole_allocation_and_leaves_the_string_empty() {
+    let mut s = String::with_capacity(64);
+    s.push_str("sk-secret-key-0123");
+    let room = s.capacity();
+    crate::ai::wipe(&mut s);
+    assert!(s.is_empty());
+    assert!(s.capacity() >= room, "the allocation is kept");
+    assert!(
+        allocation(&s).iter().all(|b| *b == 0),
+        "{:?}",
+        allocation(&s)
+    );
+    let mut none = String::new();
+    crate::ai::wipe(&mut none);
+    assert!(none.is_empty());
+}
+
+/// No copy of a typed API key stays in the app's state: closing Settings wipes the draft, and so
+/// does saving it, and a draft replaced by typing is wiped first.
+#[test]
+fn a_typed_api_key_is_wiped_when_settings_closes_or_the_key_is_saved() {
+    use super::modal::{AI_KEY, AI_KEY_SAVE};
+    let key = "sk-test-key-for-wiping";
+    let find = |bytes: &[u8]| bytes.windows(key.len()).any(|w| w == key.as_bytes());
+    let (mut a, dir) = ai_app("t\n");
+    a.session_path = Some(dir.join("settings.ini"));
+    a.command(C::AiSettings);
+    wait(&mut a, |a| {
+        a.ai.models
+            .values()
+            .any(|m| m.as_ref().is_ok_and(|l| !l.is_empty()))
+    });
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY));
+    type_chars(&mut a, key);
+    assert_eq!(a.ai.key_draft, key);
+    // Closing Settings: the draft is empty, and its memory holds no key.
+    let (ptr, room) = (a.ai.key_draft.as_ptr(), a.ai.key_draft.capacity());
+    assert!(find(&allocation(&a.ai.key_draft)));
+    a.close_settings();
+    assert!(a.ui.settings.is_none());
+    assert!(a.ai.key_draft.is_empty());
+    assert_eq!(
+        (a.ai.key_draft.as_ptr(), a.ai.key_draft.capacity()),
+        (ptr, room)
+    );
+    assert!(allocation(&a.ai.key_draft).iter().all(|b| *b == 0));
+    // Saving it: the same.
+    a.command(C::AiSettings);
+    wait(&mut a, |a| {
+        a.ai.models
+            .values()
+            .any(|m| m.as_ref().is_ok_and(|l| !l.is_empty()))
+    });
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY));
+    type_chars(&mut a, key);
+    assert!(find(&allocation(&a.ai.key_draft)));
+    let f = a.ui.settings.as_mut().unwrap();
+    assert!(f.focus_row(AI_KEY_SAVE));
+    a.key_pressed(keys::Key::Name(KeyName::Enter), None);
+    assert!(a.ai.key_draft.is_empty(), "sent to the store");
+    assert!(allocation(&a.ai.key_draft).iter().all(|b| *b == 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

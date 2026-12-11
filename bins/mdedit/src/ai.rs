@@ -708,7 +708,53 @@ pub struct Ai {
     pub prompts_stamp: Option<Option<(Option<std::time::SystemTime>, u64)>>,
 }
 
+/// Overwrites the whole allocation of `s` (its spare room too) with zeros and leaves it empty,
+/// so the text it held is not left in memory that is freed or reused. For an API key and the
+/// copies of one. The toolkit wipes the copies it owns (the settings form's row and its field);
+/// the app owns every `String` it is handed or makes.
+pub fn wipe(s: &mut String) {
+    let mut bytes = std::mem::take(s).into_bytes();
+    bytes.fill(0);
+    let room = bytes.capacity();
+    bytes.resize(room, 0);
+    // The zeros must be written before the buffer is freed: tell the optimizer it is read.
+    std::hint::black_box(&mut bytes);
+    bytes.clear();
+    // The buffer was zero and empty, so it is valid text; it keeps its allocation, now blank.
+    *s = String::from_utf8(bytes).unwrap_or_default();
+}
+
+/// A copy of a secret, wiped when it is dropped: the key the Save button sends.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: &str) -> Secret {
+        Secret(text.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
 impl Ai {
+    /// The key typed in Settings, wiped: it is gone from memory, not only from the field.
+    pub fn wipe_key_draft(&mut self) {
+        wipe(&mut self.key_draft);
+    }
+
+    /// Takes the text of the key box as the draft, wiping the one it replaces.
+    pub fn set_key_draft(&mut self, text: String) {
+        wipe(&mut self.key_draft);
+        self.key_draft = text;
+    }
+
     pub fn running(&self) -> bool {
         self.run.is_some()
             || self.split.is_some()

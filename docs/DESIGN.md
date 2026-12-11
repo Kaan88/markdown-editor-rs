@@ -4699,3 +4699,17 @@ instruction box takes them in `handle_key`. The document's undo is not reached w
 the keyboard (`command` still refuses `Undo` then). A text put in by the app (a remembered query
 chosen with Up) forgets the box's history, as `set_text` does. The boxes' right-click menus
 have no Undo entry yet.
+
+## The API key is wiped from memory (2026-12-11)
+
+`ai.rs` (`wipe`, `Secret`, `Ai::wipe_key_draft`, `Ai::set_key_draft`), `app/modal.rs`. The key
+row of Settings is a toolkit secret row, which wipes its own copies (edits, replacement, rebuilt
+pages, drop). The app owns the rest: `Ai::key_draft` (the text each keystroke hands back), and the
+copy Save sends. `wipe` overwrites a string's whole allocation, spare room included, and leaves
+it empty; `key_draft` is wiped when Settings closes, when a draft replaces another, when the
+connection or provider changes, and when Save sends it; `Secret` is the copy Save makes, wiped
+when it goes out of scope. Not covered, as in the toolkit's note: the `serde_json::Value` of the
+`key_set` request, which the engine's writer thread owns once sent, the clipboard, IME and
+winit's own event text, and stack or swap. The toolkit's own `wipe_string` is crate private; the
+app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the optimizer with
+`black_box`), as no `unsafe` is added to the app.

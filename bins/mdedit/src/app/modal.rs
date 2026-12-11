@@ -518,7 +518,7 @@ impl App {
         // Mac the app menu's Settings comes in the middle of one) is let go, not kept for the
         // next move after Settings closes.
         self.end_held();
-        self.ai.key_draft.clear();
+        self.ai.wipe_key_draft();
         self.ai.key_error = None;
         let pages = self.settings_pages();
         let mut form = Form::new("Settings", pages);
@@ -683,7 +683,9 @@ impl App {
             // A theme snapshot may contain the dialog. Closing must not leave its image behind.
             self.drop_theme_fade();
         }
+        // The form wipes its own copy of a typed key as it drops; the draft is the app's.
         self.ui.settings = None;
+        self.ai.wipe_key_draft();
         self.ui.pressed = None;
         self.ui.hover = None;
         self.set_cursor(CursorIcon::Default);
@@ -1356,7 +1358,7 @@ impl App {
         match (id, value) {
             (AI_CONNECTION, Value::Choice(i)) => {
                 p.ai_connection = Connection::ALL.get(i).copied().unwrap_or_default();
-                self.ai.key_draft.clear();
+                self.ai.wipe_key_draft();
                 self.ai.key_error = None;
                 self.ai.model_other = false;
                 ask = true;
@@ -1393,7 +1395,7 @@ impl App {
                 if p.ai_parallel_default(c) != parallel_default {
                     p.set_ai_parallel(c, p.ai_parallel_default(c));
                 }
-                self.ai.key_draft.clear();
+                self.ai.wipe_key_draft();
                 self.ai.key_error = None;
                 self.ai.model_other = false;
                 ask = true;
@@ -1411,7 +1413,7 @@ impl App {
                 self.ai.url_due = Some(std::time::Instant::now() + AI_URL_DELAY);
             }
             (AI_KEY, Value::Text(t)) => {
-                self.ai.key_draft = t;
+                self.ai.set_key_draft(t);
                 self.ai.key_draft_slot = self.ai_key_slot();
                 self.ai_settings_refresh();
                 return;
@@ -1446,7 +1448,7 @@ impl App {
         self.set_prefs(p);
         // A key typed for one endpoint is never kept for another.
         if !self.ai.key_draft.is_empty() && self.ai.key_draft_slot != self.ai_key_slot() {
-            self.ai.key_draft.clear();
+            self.ai.wipe_key_draft();
             self.ai.key_draft_slot = None;
             self.ai.key_error = None;
         }
@@ -1474,9 +1476,10 @@ impl App {
                 let Some(slot) = self.ai_key_slot() else {
                     return;
                 };
-                let key = self.ai.key_draft.trim().to_string();
+                let key = crate::ai::Secret::new(self.ai.key_draft.trim());
+                let key = key.as_str();
                 if !key.is_empty() && self.ai.key_draft_slot.as_ref() != Some(&slot) {
-                    self.ai.key_draft.clear();
+                    self.ai.wipe_key_draft();
                     self.ai_settings_refresh();
                     return;
                 }
@@ -1496,7 +1499,7 @@ impl App {
                 let wake = self.docs.waker();
                 match self.ai.ask(&wake, Ask::Key(slot.clone()), req) {
                     Ok(_) => {
-                        self.ai.key_draft.clear();
+                        self.ai.wipe_key_draft();
                         self.ai.key_error = None;
                         self.ai.keys.remove(&slot);
                         // The list is fetched again with the new key.
@@ -1537,7 +1540,7 @@ impl App {
                     p.ai_preset = "openai".into();
                 }
                 p.ai_custom = p.ai_custom.min(p.ai_customs.len().saturating_sub(1));
-                self.ai.key_draft.clear();
+                self.ai.wipe_key_draft();
                 self.ai.key_draft_slot = None;
                 self.ai.key_error = None;
                 self.ai.model_other = false;
