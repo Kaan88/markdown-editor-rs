@@ -10,6 +10,8 @@ use crate::preview_pane::Pane;
 use mdedit_core::ai::{self as core_ai, Connection, PromptKind, SavedPrompt};
 use mdedit_core::hunks::Hunks;
 use mdshared_ui::infobar::Severity;
+use mdshared_ui::scroll::Bars;
+use mdshared_ui::viewport::Viewport;
 use serde_json::json;
 
 /// The most text one rewrite takes: models answer slowly and lose the thread on more.
@@ -817,7 +819,6 @@ impl App {
             panes: None,
             sent: 0,
             due: None,
-            grab: None,
             base_dir,
             file: None,
         }));
@@ -1415,30 +1416,52 @@ impl App {
         self.redraw();
     }
 
-    /// A drag of the list's scrollbar thumb: the list goes where the thumb is.
-    fn ai_drag_thumb(&mut self, y: f32) -> bool {
+    /// The repeat of a held track on the review list's bar, when it is due; the deadline to
+    /// wake for next.
+    pub(super) fn ai_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut paged = false;
+        let next = {
+            let rv = self.ai.review()?;
+            let due = rv.list.bar.deadline()?;
+            if now < due {
+                return Some(due);
+            }
+            let (bars, mut vp) = (ai_list_bars(rv), ai_list_vp(rv));
+            let out = rv.list.bar.tick(&mut vp, bars, now);
+            if out.scrolled {
+                rv.list.scroll = vp.at().1 as f32;
+                paged = true;
+            }
+            rv.list.bar.deadline()
+        };
+        if paged {
+            self.ai.tick += 1;
+            self.redraw();
+        }
+        next
+    }
+
+    /// A move with the review list's bar held: the thumb follows the pointer, or a held track's
+    /// repeat learns where it is. False when no bar is held.
+    fn ai_bar_drag(&mut self, x: f32, y: f32) -> bool {
         let Some(rv) = self.ai.review() else {
             return false;
         };
-        let Some(grab) = rv.grab else { return false };
-        let area = rv.list.area;
-        if let Some((track, thumb)) = crate::hunks_ui::bar(area, &rv.list) {
-            let to = mdshared_ui::scroll::offset_for_thumb(
-                track,
-                thumb.h,
-                y - grab,
-                rv.list.content,
-                rv.list.view,
-            );
-            rv.list.scroll = to.clamp(0.0, rv.list.max_scroll());
+        if rv.list.bar.held().is_none() {
+            return false;
         }
-        self.ai.tick += 1;
-        self.redraw();
+        let (bars, mut vp) = (ai_list_bars(rv), ai_list_vp(rv));
+        let out = rv.list.bar.pointer_move(&mut vp, bars, x, y);
+        if out.scrolled {
+            rv.list.scroll = vp.at().1 as f32;
+            self.ai.tick += 1;
+            self.redraw();
+        }
         true
     }
 
     pub(super) fn ai_pointer(&mut self, x: f32, y: f32) {
-        if self.ai_drag_thumb(y) {
+        if self.ai_bar_drag(x, y) {
             return;
         }
         let hit = self
@@ -1469,19 +1492,21 @@ impl App {
             return;
         }
         self.ai.pressed = hit.filter(|h| !matches!(h, AiHit::Card | AiHit::Body | AiHit::Field));
-        // The list's scrollbar: a press on the thumb takes it, one on the track brings the thumb
-        // there and takes it.
+        // The list's scroll bar: a press on the thumb takes it, one on the track pages towards
+        // it and holds it.
         if hit == Some(AiHit::List(crate::hunks_ui::Hit::Track))
             && let Some(rv) = self.ai.review()
-            && let Some((_, thumb)) = crate::hunks_ui::bar(rv.list.area, &rv.list)
         {
-            rv.grab = Some(if thumb.contains(x, y) {
-                y - thumb.y
-            } else {
-                thumb.h / 2.0
-            });
-            self.ai_drag_thumb(y);
-            self.ai.pressed = None;
+            let (bars, mut vp) = (ai_list_bars(rv), ai_list_vp(rv));
+            // A page keeps a tenth of the view, as the main window's other scrollers.
+            rv.list.bar = rv.list.bar.overlap(f64::from(rv.list.area.h) * 0.1);
+            let out = rv.list.bar.press(&mut vp, bars, x, y, Instant::now());
+            if out.scrolled {
+                rv.list.scroll = vp.at().1 as f32;
+            }
+            if out.taken() {
+                self.ai.pressed = None;
+            }
         }
         self.ai.tick += 1;
         self.redraw();
@@ -1490,7 +1515,9 @@ impl App {
     pub(super) fn ai_release(&mut self) {
         let (x, y) = self.ui.mouse;
         if let Some(rv) = self.ai.review() {
-            rv.grab = None;
+            // The release is forwarded even when the bar did not take the press, so its hover
+            // works again.
+            let _ = rv.list.bar.release(ai_list_bars(rv), x, y);
         }
         let Some(pressed) = self.ai.pressed.take() else {
             return;
@@ -1799,4 +1826,20 @@ fn file_stem(p: &Path) -> String {
     p.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The review list's bar pair, as the list was last drawn.
+fn ai_list_bars(rv: &Review) -> Bars {
+    (crate::hunks_ui::bar(rv.list.area, &rv.list), None)
+}
+
+/// The review list as `BarPointer` sees it: the content and the view down, the scroll as the
+/// offset (the view as the bar draws it, the area's height).
+fn ai_list_vp(rv: &Review) -> Viewport {
+    let mut vp = Viewport::new(
+        (0.0, f64::from(rv.list.content)),
+        (0.0, f64::from(rv.list.area.h)),
+    );
+    vp.offset = (0.0, f64::from(rv.list.scroll));
+    vp
 }

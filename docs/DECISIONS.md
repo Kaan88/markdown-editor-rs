@@ -3981,8 +3981,35 @@ changes mid-way goes one file at a time until the next press.
 **Overturned by.** The owner; or a run that goes one file at a time after a change of Settings
 being slower than the owner will have.
 **From.** D-326; the review of #54.
+## D-334 — 2026-12-12 — The six card lists' scroll bars are the toolkit's `BarPointer`, one per bar where a card has two
 
-## D-334 — 2026-12-11 — The log of opens has one writer; an open before the library is read waits
+**Decision.** The card lists over the window (the AI review's changes, the task window's files,
+the plan card's group and page, the filing review's rows and comparison, the "what is sent"
+card) keep the toolkit's `scroll::BarPointer`, not a hand-written grab. Where the pointer lives
+follows the card: in `hunks_ui::ListState::bar` for the two lists drawn by `hunks_ui` (the AI
+review and the filing review's comparison), in `task_ui::ListState::bar` and
+`crate::sent_card::SentCard::bar` for their cards, and in `notes_plan_ui::NotesPlan` as two
+(`tree_bar`, `page_bar`), because a `BarPointer` holds one press and says only `Down` or
+`Across`, so one pointer on the plan card's two vertical tracks could not tell the tick and the
+drawing which of them was held. The filing review's rows take their presses through the
+`ScrollArea`'s own pointer (`pointer_press` and the rest) rather than a second bare one: the
+area already owns the viewport the pointer works on, and its page keeps a line in view where
+the bare pointers keep a tenth of the view, as the main window's other scrollers do.
+**Why.** The audit row of `docs/toolkit-suggestions-2026-12.md` (2026-12-05, #220) named the six
+copies of the same thumb code; the main window's bars had moved to `BarPointer` in #46 and the
+cards kept paging by jumping the thumb to the pointer, with no repeat and a drag worked out in
+`f32`. The task window's list gained a working thumb press: its `Hit::Thumb` hit won the hit
+test, so the branch that grabbed the thumb was never reached and the thumb could not be dragged
+at all.
+**Overturned by.** A toolkit where one `BarPointer` can say which of several vertical bars it
+holds (a held-bar id the caller chooses): the plan card's two would become one, and the
+`ScrollArea`'s overlap might do for every card list.
+**From.** `docs/toolkit-suggestions-2026-12.md`, the 2026-12-05 row "Six more copies of the same
+thumb pointer in the card lists"; #46's `app/bars.rs` for the shape of the wiring. Built and run
+on Windows; the paging, the repeat and the focus loss have a test per card list, each seen to
+fail with that card's wiring undone.
+
+## D-335 — 2026-12-11 — The log of opens has one writer; an open before the library is read waits
 
 **Decision.** `opened.ini` is written by one thread of the window, in the order the opens came,
 in place of a thread per open: two opens close together each read the log and the second write
@@ -3997,7 +4024,7 @@ would put a read of every group file on the launch path.
 writers could share.
 **From.** Review of #53, F11 and F12; `app/library_opens.rs`.
 
-## D-335 — 2026-12-11 — The notes' times are read again when the pane shows, a sort is chosen, or the window comes back
+## D-336 — 2026-12-11 — The notes' times are read again when the pane shows, a sort is chosen, or the window comes back
 
 **Decision.** Nothing watches the notes themselves (D-329's times are one look per note). The
 times are read again, on their thread, when the notes pane is shown again, when a sort is chosen,
@@ -4009,7 +4036,7 @@ another program changed it, or undone by a read that began before an open.
 **Overturned by.** A watch of the notes' folders, if one is ever wanted for other reasons.
 **From.** Review of #53, F10 and F13.
 
-## D-336 — 2026-12-11 — A press in the notes pane that has not moved yet is let go of as a moving one is
+## D-337 — 2026-12-11 — A press in the notes pane that has not moved yet is let go of as a moving one is
 
 **Decision.** A note or group pressed in the notes pane is let go of, moving or not, by `Esc`, a
 pane switched or shut, a new window size, a new library folder, and the palette or any other
@@ -4022,7 +4049,7 @@ a drop or an open later.
 **Overturned by.** The owner's word.
 **From.** Review of #53, F9.
 
-## D-337 — 2026-12-11 — On a narrow pane the notes head's two buttons share the room left
+## D-338 — 2026-12-11 — On a narrow pane the notes head's two buttons share the room left
 
 **Decision.** In the notes head the switches show their names only where they fit beside both
 buttons (sort and plus). On a pane too narrow for two 28 px buttons right of the three icon

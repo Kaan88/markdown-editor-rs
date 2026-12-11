@@ -8,7 +8,9 @@ use super::*;
 use crate::keys::{Key, KeyName};
 use crate::notes_plan_ui::{self as ui, Act, Bar, Hit, NotesPlan, RowMenu, Sel};
 use mdshared_ui::menu::{Item, Menu};
+use mdshared_ui::scroll::Bars;
 use mdshared_ui::textfield::TextField;
+use mdshared_ui::viewport::Viewport;
 
 impl App {
     /// The card is on screen over the task window.
@@ -34,7 +36,8 @@ impl App {
             c.shown = true;
             c.hover = None;
             c.pressed = None;
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
             c.tick += 1;
         }
         if let Some(s) = self.task.as_mut() {
@@ -72,7 +75,8 @@ impl App {
             c.menu = None;
             c.again = None;
             c.edit = None;
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
             s.tick += 1;
@@ -594,24 +598,23 @@ impl App {
         let Some(c) = self.notes_plan.as_mut() else {
             return;
         };
-        if let Some((bar, grab)) = c.grab {
-            let (area, content, view) = match bar {
-                Bar::Tree => (c.tree_area, c.tree_content, c.tree_area.h),
-                Bar::Page => (c.page_area, c.page_content, c.page_area.h),
+        // A held bar takes the move: the thumb follows the pointer, or a held track's repeat
+        // learns where it is. Nothing under it acts meanwhile.
+        for which in [Bar::Tree, Bar::Page] {
+            let held = match which {
+                Bar::Tree => c.tree_bar.held().is_some(),
+                Bar::Page => c.page_bar.held().is_some(),
             };
-            let offset = match bar {
-                Bar::Tree => c.tree_scroll,
-                Bar::Page => c.page_scroll,
+            if !held {
+                continue;
+            }
+            let (bars, mut vp) = plan_bars(c, which);
+            let out = match which {
+                Bar::Tree => c.tree_bar.pointer_move(&mut vp, bars, x, y),
+                Bar::Page => c.page_bar.pointer_move(&mut vp, bars, x, y),
             };
-            if let Some((track, thumb)) =
-                mdshared_ui::scroll::scrollbar(area, content, view, offset)
-            {
-                let to =
-                    mdshared_ui::scroll::offset_for_thumb(track, thumb.h, y - grab, content, view);
-                match bar {
-                    Bar::Tree => c.tree_scroll = to,
-                    Bar::Page => c.page_scroll = to,
-                }
+            if out.scrolled {
+                plan_apply(c, which, &vp);
                 c.tick += 1;
                 self.redraw();
             }
@@ -652,25 +655,32 @@ impl App {
             return;
         }
         let hit = c.hit_at(x, y);
-        // A scrollbar: a press on the thumb takes it, one on the track brings it there.
+        // A scroll bar: a press on the thumb takes it, one on the track pages towards it and
+        // holds it.
         let bar = match hit {
-            Some(Hit::TreeTrack) => Some((Bar::Tree, c.tree_area, c.tree_content, c.tree_scroll)),
-            Some(Hit::PageTrack) => Some((Bar::Page, c.page_area, c.page_content, c.page_scroll)),
+            Some(Hit::TreeTrack) => Some(Bar::Tree),
+            Some(Hit::PageTrack) => Some(Bar::Page),
             _ => None,
         };
-        if let Some((which, area, content, offset)) = bar
-            && let Some((_, thumb)) = mdshared_ui::scroll::scrollbar(area, content, area.h, offset)
-        {
-            c.grab = Some((
-                which,
-                if thumb.contains(x, y) {
-                    y - thumb.y
-                } else {
-                    thumb.h / 2.0
-                },
-            ));
-            self.notes_plan_pointer(x, y);
-            return;
+        if let Some(which) = bar {
+            let view = match which {
+                Bar::Tree => c.tree_area.h,
+                Bar::Page => c.page_area.h,
+            };
+            let (bars, mut vp) = plan_bars(c, which);
+            // A page keeps a tenth of the view, as the main window's other scrollers.
+            let pointer = match which {
+                Bar::Tree => &mut c.tree_bar,
+                Bar::Page => &mut c.page_bar,
+            };
+            *pointer = pointer.overlap(f64::from(view) * 0.1);
+            let out = pointer.press(&mut vp, bars, x, y, Instant::now());
+            if out.taken() {
+                if out.scrolled {
+                    plan_apply(c, which, &vp);
+                }
+                return;
+            }
         }
         // A name being typed is kept when the press is elsewhere.
         if c.edit.is_some() {
@@ -692,7 +702,10 @@ impl App {
         let Some(c) = self.notes_plan.as_mut() else {
             return;
         };
-        c.grab = None;
+        // Each release is forwarded even when the bar did not take the press, so its hover
+        // works.
+        let _ = c.tree_bar.release(plan_bars(c, Bar::Tree).0, x, y);
+        let _ = c.page_bar.release(plan_bars(c, Bar::Page).0, x, y);
         if let Some(m) = c.menu.as_ref() {
             if m.menu.contains(x, y)
                 && let Some(act) = m.menu.chosen()
@@ -768,5 +781,77 @@ impl App {
             return f.set_preedit(pre);
         }
         false
+    }
+
+    /// The repeat of a held track on either of the card's bars, when it is due; the deadline to
+    /// wake for next.
+    pub(super) fn notes_plan_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut paged = false;
+        let next = {
+            let c = self.notes_plan.as_mut()?;
+            let mut next = None;
+            for which in [Bar::Tree, Bar::Page] {
+                let due = match which {
+                    Bar::Tree => c.tree_bar.deadline(),
+                    Bar::Page => c.page_bar.deadline(),
+                };
+                let Some(due) = due else {
+                    continue;
+                };
+                if now < due {
+                    next = Some(next.map_or(due, |n: Instant| n.min(due)));
+                    continue;
+                }
+                let (bars, mut vp) = plan_bars(c, which);
+                let out = match which {
+                    Bar::Tree => c.tree_bar.tick(&mut vp, bars, now),
+                    Bar::Page => c.page_bar.tick(&mut vp, bars, now),
+                };
+                if out.scrolled {
+                    plan_apply(c, which, &vp);
+                    c.tick += 1;
+                    paged = true;
+                }
+                let after = match which {
+                    Bar::Tree => c.tree_bar.deadline(),
+                    Bar::Page => c.page_bar.deadline(),
+                };
+                if let Some(after) = after {
+                    next = Some(next.map_or(after, |n: Instant| n.min(after)));
+                }
+            }
+            next
+        };
+        if paged {
+            self.redraw();
+        }
+        next
+    }
+}
+
+/// The card's bar pair and viewport for `which`, as the card was last drawn: the content and
+/// the view down, the scroll as the offset.
+fn plan_bars(c: &NotesPlan, which: Bar) -> (Bars, Viewport) {
+    let (area, content, view, offset) = match which {
+        Bar::Tree => (c.tree_area, c.tree_content, c.tree_area.h, c.tree_scroll),
+        Bar::Page => (c.page_area, c.page_content, c.page_area.h, c.page_scroll),
+    };
+    let mut vp = Viewport::new((0.0, f64::from(content)), (0.0, f64::from(view)));
+    vp.offset = (0.0, f64::from(offset));
+    (
+        (
+            mdshared_ui::scroll::scrollbar(area, content, view, offset),
+            None,
+        ),
+        vp,
+    )
+}
+
+/// Writes what moved in `vp` back to the scroll of `which`.
+fn plan_apply(c: &mut NotesPlan, which: Bar, vp: &Viewport) {
+    let (_, y) = vp.at();
+    match which {
+        Bar::Tree => c.tree_scroll = y as f32,
+        Bar::Page => c.page_scroll = y as f32,
     }
 }

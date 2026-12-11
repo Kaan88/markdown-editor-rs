@@ -352,7 +352,7 @@ fn draw_tree(
     }
     p.restore(old);
     if let Some((track, thumb)) = bar {
-        let active = matches!(c.grab, Some((Bar::Tree, _))) || c.hover == Some(Hit::TreeTrack);
+        let active = c.tree_bar.held().is_some() || c.hover == Some(Hit::TreeTrack);
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::TreeTrack, track));
     }
@@ -473,7 +473,7 @@ fn draw_note(
     p.restore(old);
     c.page_content = y - top + PAGE_PAD;
     if let Some((track, thumb)) = scrollbar(page, c.page_content, page.h, c.page_scroll) {
-        let active = matches!(c.grab, Some((Bar::Page, _))) || c.hover == Some(Hit::PageTrack);
+        let active = c.page_bar.held().is_some() || c.hover == Some(Hit::PageTrack);
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::PageTrack, track));
     }

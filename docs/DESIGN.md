@@ -3110,8 +3110,11 @@ words that differ in a changed pair of lines come from `Diff::intra_line` (pairs
 only, as in Compare) and are tinted. A change that is not ticked is drawn dimmed (its tints and its
 text half way to the ground) and its header reads "not taken · the old text stays"; the current
 change has a 3 px accent stripe and a tinted header, and "Space ticks or unticks". The scrollbar is
-the shared overlay one: a press on its track brings the thumb there and takes it (`Review::grab`),
-a drag on the thumb scrolls, both by `scroll::offset_for_thumb`.
+the shared overlay one on the toolkit's `scroll::BarPointer`, kept in the list's `hunks_ui::ListState::bar`
+(the same state the filing review's diff uses): a press on the thumb takes it, one on the track
+pages a tenth of the view less and, held, pages again after 200 ms then every 50 ms until the thumb
+reaches the pointer (the repeat is a deadline of `timers`, `ai_bar_tick`), the drag is worked out in
+`f64`, and a lost focus calls `cancel`. The bar draws wide while held, as the main window's do.
 
 **The window** (`ai_ui.rs`, `app/ai_events.rs`). Card 1040 x 736. Under the header (title, "file ·
 scope · via", the Changes / Preview switch, the totals) a 46 px bar: previous and next change,
@@ -3418,7 +3421,11 @@ that can file, split or **rewrite files in place** (D-074, D-076). The drawing i
 window). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write them up |
 File them | Cut into notes | Edit each | File its parts`, D-299), the 36 px instruction field, the saved prompts
 of the chosen kind (96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
-headings, and a footer with "Show what is sent" and the primary button. A review of a file
+headings, and a footer with "Show what is sent" and the primary button. The list's scrollbar is
+the toolkit's `scroll::BarPointer`, kept in `ListState::bar`: a press on the thumb takes it, one
+on the track pages a tenth of the view less and, held, pages again after 200 ms then every 50 ms
+until the thumb reaches the pointer (the repeat is a deadline of `timers`, `task_bar_tick`), the
+drag is worked out in `f64`, and a lost focus calls `cancel`. A review of a file
 (R2's list) is drawn over it as the front panel; keys, pointer, wheel and right click reach the
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
 and in the full-window bounds, so every change paints.
@@ -3656,6 +3663,20 @@ the tab by id. `notes_run_requests` / `notes_failed_note` number a failed look o
 and the arrange (`notes_task::arranges`). The line under the title is drawn with the footer's
 link and takes shorter words to fit; the empty Saved prompts wraps under its label; the notice
 bar keeps to the list's top.
+
+**The line over the list's foot is read whole, and the list ends above it (2026-12-12).** At
+520 px a notice of Edit each was cut before it said what to do, and the bar was drawn over the
+list's last row. `draw` now measures the line over the list's foot before the list: a notice is
+wrapped (`notice_lines`, `hunks_ui::wrap` at the bar's text width) and the bar is 32 px for one
+line and 16 px more for each line after (`NOTICE_H`, `NOTICE_LINE`); in a list too low for them
+all, the last line it has room for takes the rest of the words and is cut at its end. The
+question a folder add asks keeps its 32 px (58 stacked). The list's area (`list.area`,
+`list.view`) then ends at the bar's top, so its rows scroll above it and none is drawn under it;
+the Parts reason band and the "sent whole" band keep to the whole list's foot, as before.
+`TaskScreen::foot` holds the bar and its lines as last drawn. Tests (`app/task_tests.rs`):
+`every_edit_each_notice_is_drawn_whole_and_the_list_ends_above_it` (the three Edit each demos and
+three long notices at 520, 640, 800 and 1280 px), failing with the list's shrink undone and,
+apart, with the bar held at one line; `the_stopped_ahead_demo_names_the_file_after_the_one_in_front`.
 
 **Settings over a review (D-311).** Whatever is in front when Settings opens waits behind it
 and is in front again when it closes: the task window and its Write them up card
@@ -4145,7 +4166,11 @@ opens a card over the window (the other tasks keep the text tab): a tab per requ
 format, pixels, bytes, what was done, size on disk), read from the window's files at each draw,
 then the request's text word for word, selectable (drag, Shift+click, Ctrl+A, Ctrl+C; nothing
 selected copies all). The arrange tab says no picture is in it and gives its text with the
-group's sections. "Open the text in a tab" does what the old button did. With the AI off the
+group's sections. Its scrollbar is the toolkit's `scroll::BarPointer`, kept in `SentCard::bar`: a
+press on the thumb takes it, one on the track pages a tenth of the view less and, held, pages
+again after 200 ms then every 50 ms until the thumb reaches the pointer (the repeat is a deadline
+of `timers`, `sent_card_bar_tick`), the drag is worked out in `f64`, and a lost focus calls
+`cancel`. "Open the text in a tab" does what the old button did. With the AI off the
 card is a short one saying nothing is sent. The first Write them up window with a picture and
 the AI on says once, in a band above the button: "A picture is sent whole: everything visible in
 it, a password or a face included." (pref `ai_pictures_told`, D-229).
@@ -4155,7 +4180,12 @@ it, a password or a face included." (pref `ai_pictures_told`, D-229).
 `notes_plan_ui.rs` (state, edits, the read view), `notes_plan_draw.rs`, `app/notes_plan.rs`.
 When the plan is read, a card replaces the task window: on the left the group, its sections, the
 notes and their pictures (thumbnail, copy name, what the model said), and NOT USED; on the right
-the note selected "As it will read" or as Markdown (`compose`, word for word). Every edit is made
+the note selected "As it will read" or as Markdown (`compose`, word for word). Each of the two
+lists scrolls on the toolkit's `scroll::BarPointer` (`tree_bar`, `page_bar`, one per bar): a press
+on the thumb takes it, one on the track pages a tenth of the view less and, held, pages again
+after 200 ms then every 50 ms until the thumb reaches the pointer (the repeat is a deadline of
+`timers`, `notes_plan_bar_tick`), the drag is worked out in `f64`, and a lost focus calls
+`cancel`. Every edit is made
 on `run.arranged` at once, which is what the write reads: tick a note or a picture in or out, F2
 renames a note, a section (in every note under it) or a copy (`run.copy_names`), the row menu's
 "Put in…" and "Join with…". A rename that would make two notes one file is refused.
@@ -4556,7 +4586,12 @@ draws last. While renaming, a frame of the card alone repaints its body and foot
 draws the menu again over them, when the menu last drawn lay wholly inside that body (or none
 was drawn); a menu that reached past it would lay its shadow on its own old pixels, so that
 frame is whole (D-302). `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
-the same geometry is used for painting and dragging. Under 900 logical px,
+the same geometry is used for painting and dragging. Both of the card's bars are on the
+toolkit's pointer now (D-334): the rows on the `ScrollArea`'s own `scroll::BarPointer`
+(`pointer_press`, `pointer_move`, `pointer_release`, `cancel`, its `tick` woken from `timers`),
+whose page is the view less a line, and the comparison on the plain `BarPointer` of
+`hunks_ui::ListState::bar`, whose page is the view less a tenth. A press on the thumb takes it,
+one on the track pages towards it and, held, repeats; a lost focus calls `cancel`. Under 900 logical px,
 the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
 the rows; **Back** or Esc returns to the task with its plan kept.
 

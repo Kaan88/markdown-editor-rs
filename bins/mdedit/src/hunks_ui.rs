@@ -11,7 +11,7 @@
 use mdedit_core::hunks::{Hunks, Seg};
 use mdshared_ui::check::{TICK, Tick, draw_tick};
 use mdshared_ui::gfx::{Face, Painter, Rect, mix};
-use mdshared_ui::scroll::{draw_scrollbar, scrollbar};
+use mdshared_ui::scroll::{BarPointer, draw_scrollbar, scrollbar};
 use mdshared_ui::theme::Palette;
 use std::ops::Range;
 
@@ -377,6 +377,9 @@ pub struct ListState {
     pub current: usize,
     /// Where the list was drawn, for the scrollbar's drag.
     pub area: Rect,
+    /// The mouse on the list's scroll bar, the toolkit's `BarPointer`: a thumb taken, a track
+    /// that pages once and, held, repeats.
+    pub bar: BarPointer,
     /// A change to scroll to when the list is next drawn (its layout may not be made yet).
     go_to: Option<usize>,
     layout: Option<Layout>,
@@ -740,7 +743,7 @@ fn draw_list(
     hits.extend(block_hits);
     hits.extend(tick_hits);
     if let Some((track, thumb)) = bar(area, st) {
-        let active = hover == Some(Hit::Track);
+        let active = hover == Some(Hit::Track) || st.bar.held().is_some();
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::Track, track));
     }

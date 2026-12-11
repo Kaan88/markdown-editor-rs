@@ -19,6 +19,8 @@ use mdedit_core::import;
 use mdedit_core::runs::{self, Sent};
 use mdshared_app::parts;
 use mdshared_ui::dropdown::{Dropdown, Outcome as DropOutcome};
+use mdshared_ui::scroll::Bars;
+use mdshared_ui::viewport::Viewport;
 use serde_json::json;
 use std::collections::HashSet;
 use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
@@ -1464,7 +1466,7 @@ impl App {
         if self.sent_card_open() {
             return self.sent_card_pointer(x, y);
         }
-        if self.task_drag_thumb(y) {
+        if self.task_bar_drag(x, y) {
             return;
         }
         if self.task_field_pointer((x, y)) {
@@ -1606,51 +1608,79 @@ impl App {
         if self.task_parts_picker(|picker, field| picker.press(field, x, y)) {
             return;
         }
-        let mut dragged = false;
+        let mut bar_took = false;
         if let Some(s) = self.task.as_mut() {
             s.pressed = hit.filter(|h| !matches!(h, Hit::Card | Hit::Body | Hit::Thumb));
-            // The list's scrollbar: a press on the thumb takes it, one on the track brings it
-            // there and takes it.
-            if hit == Some(Hit::Track)
-                && let Some((_, thumb)) = s.list.bar()
-            {
-                s.list.grab = Some(if thumb.contains(x, y) {
-                    y - thumb.y
-                } else {
-                    thumb.h / 2.0
-                });
-                s.pressed = None;
-                dragged = true;
+            // The list's scroll bar: a press on the thumb takes it, one on the track pages
+            // towards it and holds it.
+            if matches!(hit, Some(Hit::Track | Hit::Thumb)) {
+                let (bars, mut vp) = (task_list_bars(s), task_list_vp(s));
+                // A page keeps a tenth of the view, as the main window's other scrollers.
+                s.list.bar = s.list.bar.overlap(f64::from(s.list.view) * 0.1);
+                let out = s.list.bar.press(&mut vp, bars, x, y, Instant::now());
+                if out.scrolled {
+                    s.list.scroll = vp.at().1 as f32;
+                }
+                if out.taken() {
+                    s.pressed = None;
+                    bar_took = true;
+                }
             }
             s.tick += 1;
         }
-        if dragged {
-            self.task_drag_thumb(y);
+        if bar_took {
+            self.redraw();
         }
         self.redraw();
     }
 
-    /// A drag of the list's scrollbar thumb: the list goes where the thumb is.
-    fn task_drag_thumb(&mut self, y: f32) -> bool {
+    /// A move with the list's bar held: the thumb follows the pointer, or a held track's repeat
+    /// learns where it is. False when no bar is held.
+    fn task_bar_drag(&mut self, x: f32, y: f32) -> bool {
         let Some(s) = self.task.as_mut() else {
             return false;
         };
-        let Some(grab) = s.list.grab else {
+        if s.list.bar.held().is_none() {
             return false;
-        };
-        if let Some((track, thumb)) = s.list.bar() {
-            let to = mdshared_ui::scroll::offset_for_thumb(
-                track,
-                thumb.h,
-                y - grab,
-                s.list.content,
-                s.list.view,
-            );
-            s.list.scroll = to.clamp(0.0, s.list.max_scroll());
         }
-        s.tick += 1;
-        self.redraw();
+        let (bars, mut vp) = (task_list_bars(s), task_list_vp(s));
+        let out = s.list.bar.pointer_move(&mut vp, bars, x, y);
+        if out.scrolled {
+            s.list.scroll = vp.at().1 as f32;
+            s.tick += 1;
+            self.redraw();
+        }
         true
+    }
+
+    /// The repeat of a held track on the list's bar, or the sent card's, when it is due; the
+    /// deadline to wake for next.
+    pub(super) fn task_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.sent_card_open() {
+            return self.sent_card_bar_tick(now);
+        }
+        let mut paged = false;
+        let next = {
+            let s = self.task.as_mut()?;
+            let due = s.list.bar.deadline()?;
+            if now < due {
+                return Some(due);
+            }
+            let (bars, mut vp) = (task_list_bars(s), task_list_vp(s));
+            let out = s.list.bar.tick(&mut vp, bars, now);
+            if out.scrolled {
+                s.list.scroll = vp.at().1 as f32;
+                paged = true;
+            }
+            s.list.bar.deadline()
+        };
+        if paged && let Some(s) = self.task.as_mut() {
+            s.tick += 1;
+        }
+        if paged {
+            self.redraw();
+        }
+        next
     }
 
     pub(super) fn task_release(&mut self) {
@@ -1665,7 +1695,8 @@ impl App {
             return;
         }
         let Some(s) = self.task.as_mut() else { return };
-        s.list.grab = None;
+        // The release is forwarded even when the bar did not take the press, so its hover works.
+        let _ = s.list.bar.release(task_list_bars(s), x, y);
         let Some(pressed) = s.pressed.take() else {
             return;
         };
@@ -3456,7 +3487,6 @@ impl App {
             panes: None,
             sent: 0,
             due: None,
-            grab: None,
             base_dir: path.parent().map(Path::to_path_buf),
             file: Some(FileReview {
                 path,
@@ -4602,7 +4632,14 @@ impl App {
         if name == "edit-stopped-ahead" {
             // Stop on Edit each with the next file asked for ahead (D-326): the window says that
             // file was not written. Shots `task-edit-stopped-ahead` and its 520 px form.
-            s.notice = Some(stopped_ahead("bread.md"));
+            // The file ahead is the one after the file in front: the second that holds text.
+            let ahead = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .nth(1)
+                .and_then(|i| s.files.get(i))
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            s.notice = Some(stopped_ahead(&ahead));
         }
         if name == "edit-added-wait" {
             // Edit each's run is done with its files, and one dropped in during it waits for the
@@ -4711,7 +4748,6 @@ impl App {
                 panes: None,
                 sent: 0,
                 due: None,
-                grab: None,
                 base_dir: path.parent().map(Path::to_path_buf),
                 file: Some(FileReview {
                     path,
@@ -5124,4 +5160,20 @@ pub(super) fn path_key(path: &Path) -> String {
         }
     }
     out
+}
+
+/// The list's bar pair, as the list was last drawn.
+fn task_list_bars(s: &task_ui::TaskScreen) -> Bars {
+    (s.list.bar(), None)
+}
+
+/// The list as `BarPointer` sees it: the content and the view down, the scroll as the offset
+/// (the view as the bar draws it, `ListState::view`).
+fn task_list_vp(s: &task_ui::TaskScreen) -> Viewport {
+    let mut vp = Viewport::new(
+        (0.0, f64::from(s.list.content)),
+        (0.0, f64::from(s.list.view)),
+    );
+    vp.offset = (0.0, f64::from(s.list.scroll));
+    vp
 }
