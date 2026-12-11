@@ -13,7 +13,7 @@
 
 pub use mdshared_highlight::incremental::{Language, Limits, Span, foreground};
 
-use mdshared_highlight::incremental::{LineHighlighter, Lines};
+use mdshared_highlight::incremental::{LONG_LINE_CHARS, LineHighlighter, Lines};
 use ropey::Rope;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -276,9 +276,11 @@ struct Slot {
     view: Option<Range<usize>>,
     /// The request in `view` has not been answered.
     pending: bool,
-    /// The time the next try at the request gets. A try that runs out starts again from the
-    /// request's first line, so each one gets twice the time of the one before: a request too
-    /// long for one slice is still answered.
+    /// The time the next try at the request gets; each one gets twice the time of the one
+    /// before, so a request too long for one slice is still answered. A try that runs out keeps
+    /// its work (the highlighter's `long_lines` opt-in), and the next try at the same lines goes
+    /// on from where it stopped; a request for other lines in between starts again from its
+    /// first line, but the long lines made so far are kept.
     slice: Duration,
     /// The lines the minimap last asked for, and whether that is still unanswered.
     map: Option<Range<usize>>,
@@ -385,9 +387,15 @@ impl Worker {
                 dark,
             } => {
                 // Made here, so syntect's first-use work (its lazily compiled regexes) happens on
-                // this thread.
+                // this thread. Lines over the language's limit (200 characters of Markdown,
+                // 1,000 of code) are coloured too, up to their first `LONG_LINE_CHARS`, in
+                // pieces: a 50,000 character line of code costs this thread about 120 to 220 ms
+                // the first time it is shown, and is kept until an edit reaches it. A try stopped
+                // by its deadline keeps what it made and every try colours at least one line, so
+                // the doubling slices of `work` and `work_map` always end.
                 let highlighter =
-                    LineHighlighter::new(language, dark, rope.len_lines(), rope.len_bytes());
+                    LineHighlighter::new(language, dark, rope.len_lines(), rope.len_bytes())
+                        .long_lines(LONG_LINE_CHARS);
                 self.docs.insert(
                     doc,
                     Doc {
@@ -640,6 +648,132 @@ mod tests {
 
     fn within(secs: u64) -> Instant {
         Instant::now() + Duration::from_secs(secs)
+    }
+
+    fn markdown() -> Language {
+        Language::by_token("md").unwrap()
+    }
+
+    /// The colours of one line, asked for alone, through the service.
+    fn colours_of(text: &str, language: Language, line: usize) -> Vec<Span> {
+        let f = fixture();
+        f.service.open(1, 0, Rope::from_str(text), language, false);
+        f.service.view(1, 0, line..line + 1);
+        let got = f.service.wait(within(20));
+        assert_eq!(got.len(), 1, "the view is answered");
+        got[0].lines[0].clone()
+    }
+
+    /// Bytes of `line` from `from` on that some span gives a colour other than the plain text's.
+    fn coloured_after(spans: &[Span], from: usize) -> usize {
+        let plain = foreground(false);
+        spans
+            .iter()
+            .filter(|s| s.color != plain && s.end as usize > from)
+            .map(|s| s.end as usize - (s.start as usize).max(from))
+            .sum()
+    }
+
+    #[test]
+    fn a_long_markdown_line_is_coloured_past_the_old_cut() {
+        // The owner's report: a Markdown line of 210 characters lost its colours, all of them,
+        // since Markdown lines over 200 characters stayed plain. The markup after the 200th
+        // character is coloured too.
+        let mut line = String::from("Some **bold** words and a [link](https://example.com/a) ");
+        while line.len() < 180 {
+            line.push_str("plain prose ");
+        }
+        line.push_str("then ![an image](img/a.png) and **late bold** `code`");
+        assert!(line.chars().count() > 200, "{}", line.chars().count());
+        let text = format!("# Title\n\n{line}\n\nAfter **it**.\n");
+        let spans = colours_of(&text, markdown(), 2);
+        assert!(
+            coloured_after(&spans, 0) > 0,
+            "the line has colours: {spans:?}"
+        );
+        assert!(
+            coloured_after(&spans, 200) > 0,
+            "colours past the 200th character: {spans:?}"
+        );
+        // The line after it is coloured as it was.
+        let after = colours_of(&text, markdown(), 4);
+        assert!(coloured_after(&after, 0) > 0);
+    }
+
+    #[test]
+    fn a_long_code_line_is_coloured_past_the_old_cut() {
+        // A 5,000-character line of code, over the 1,000 of code's limit.
+        let mut line = String::new();
+        let mut n = 0;
+        while line.len() < 5000 {
+            line.push_str(&format!("let v{n} = \"s{n}\"; "));
+            n += 1;
+        }
+        let text = format!("fn main() {{\n{line}\n}}\n");
+        let spans = colours_of(&text, rust(), 1);
+        assert!(
+            coloured_after(&spans, 4000) > 0,
+            "colours past the 4,000th character: {}",
+            spans.len()
+        );
+        // The keywords and strings near its end are coloured, not only its start.
+        let last = spans.iter().map(|s| s.end).max().unwrap_or(0) as usize;
+        assert!(
+            last + 20 >= line.len(),
+            "spans reach {last} of {}",
+            line.len()
+        );
+    }
+
+    #[test]
+    fn a_keystroke_never_waits_for_long_lines_to_be_coloured() {
+        // Long lines are coloured on the worker, never on the thread that types: while the
+        // worker colours many of them, what the shell does on a keystroke (send the new text,
+        // ask for the view again) returns at once, and the newest text is answered in colour.
+        let (count, chars) = if cfg!(debug_assertions) {
+            (4, 5_000)
+        } else {
+            (12, 50_000)
+        };
+        let mut line = String::new();
+        let mut n = 0;
+        while line.len() < chars {
+            line.push_str(&format!("let v{n} = \"s{n}\"; "));
+            n += 1;
+        }
+        let text = format!("fn main() {{\n{}}}\n", format!("{line}\n").repeat(count));
+        let rope = Rope::from_str(&text);
+        let f = fixture();
+        f.service.open(1, 0, rope.clone(), rust(), false);
+        f.service.view(1, 0, 0..count + 2);
+        // The worker is inside the long lines now.
+        std::thread::sleep(Duration::from_millis(30));
+        let mut texts = Vec::new();
+        let mut typed = rope;
+        for _ in 0..20 {
+            typed.insert(typed.line_to_char(1), "x");
+            texts.push(typed.clone());
+        }
+        let mut slowest = Duration::ZERO;
+        for (i, t) in texts.into_iter().enumerate() {
+            let at = Instant::now();
+            f.service.edit(1, i as u64 + 1, t, 1, 0);
+            f.service.view(1, i as u64 + 1, 0..count + 2);
+            slowest = slowest.max(at.elapsed());
+        }
+        assert!(
+            slowest < Duration::from_millis(20),
+            "a keystroke waited {slowest:?}"
+        );
+        let deadline = within(60);
+        let answer = loop {
+            let got = f.service.wait(deadline);
+            assert!(!got.is_empty(), "the newest text is answered");
+            if let Some(c) = got.into_iter().find(|c| c.revision == 20) {
+                break c;
+            }
+        };
+        assert!(coloured_after(&answer.lines[1], chars - 1_000) > 0);
     }
 
     fn lines_of(rope: &Rope) -> Vec<String> {

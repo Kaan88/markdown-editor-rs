@@ -91,6 +91,37 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write("\n".join(lines) + 
 EOF
 fi
 
+# One line of minified JavaScript over 5,000 characters, for its colours past code's old limit.
+if [ ! -f "$data/long-line.js" ]; then
+    "$py" - "$data/long-line.js" <<'EOF'
+import sys
+parts = []
+k = 0
+while len("".join(parts)) < 5200:
+    parts.append('var a%d=function(b,c){return b+c*%d};if(x>%d){y="s%d t"}else{y=null};/*c%d*/' % (k, k, k, k, k))
+    k += 1
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write("".join(parts) + "\n")
+EOF
+fi
+
+# Markdown lines over the old limit of 200 characters: one of 210, as the owner's report, with
+# markup across the 200th character, and one of 500.
+if [ ! -f "$data/long-lines.md" ]; then
+    "$py" - "$data/long-lines.md" <<'EOF'
+import sys
+head = ("A paragraph on one line, as many notes are: **bold words**, a [link](https://example.com/notes) "
+        "and `inline code` early on, then plain prose to the old limit, ")
+tail = "then **bold** `code`."
+first = head + ("and so on " * 10)[:210 - len(head) - len(tail)] + tail
+second = "A second, longer line: " + " ".join(
+    "word%d **strong%d** `c%d` [l%d](u%d)" % (i, i, i, i, i) for i in range(14)) + " and the end."
+text = "\n\n".join(["# Long lines keep their colours", first,
+                   "A short line with **bold** and `code`, as before.", second,
+                   "## After them", "- a list item with *emphasis*"]) + "\n"
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+EOF
+fi
+
 parts_review_shots
 shot rs-light --light "$fx/sample.rs"
 shot files-keyboard-focus-light --light --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
@@ -188,6 +219,12 @@ shot bracket --light --goto 17:41 "$fx/sample.rs"
 shot twins-dark --dark --select 28:19-28:23 "$fx/sample.rs"
 shot whitespace --light --whitespace "$fx/tabs-controls.txt"
 shot wrap --light --wrap --size 700x600 "$fx/sample.md"
+# Lines over the old limits keep their colours (D-315): a Markdown line of 210 characters and
+# one of 500, and a line of code past its 4,000th character.
+shot long-lines-md-light --light --wrap --size 900x500 "$data/long-lines.md"
+shot long-lines-md-dark --dark --wrap --size 900x500 "$data/long-lines.md"
+shot long-line-js-light --light --wrap --size 900x500 --goto 1:4200 "$data/long-line.js"
+shot long-line-js-dark --dark --wrap --size 900x500 --goto 1:4200 "$data/long-line.js"
 shot bookmarks --light --bookmark 3 --bookmark 12 --goto 12:1 "$fx/sample.rs"
 shot fold --light --fold 10 --fold 27 --goto 5:1 "$fx/sample.rs"
 shot fold-dark --dark --wrap --whitespace --size 520x600 --fold 10 --fold 17 "$fx/sample.rs"

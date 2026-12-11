@@ -3532,3 +3532,41 @@ toolkit from #358, and the frosted menus of #349 are to be adopted in item 2.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
 **From.** The toolkit's `docs/CHANGES.md` and commits from `0251158` to `ce0a195`.
 
+## D-315 — 2026-12-11 — Long lines are coloured, up to 50,000 characters, on the worker
+
+**Decision.** mdedit's highlight worker makes every highlighter with
+`LineHighlighter::new(..).long_lines(LONG_LINE_CHARS)` (toolkit #358, D-314). A line over the
+language's limit, 200 characters of Markdown or 1,000 of code, which stayed plain until now, is
+coloured in pieces of up to 10,000 characters up to its first 50,000; the rest of it is plain.
+The cost stays on the worker: the first time the line's spans are asked for (about 2.5 to 4.5 µs
+a character for code, 0.1 to 1.6 µs for Markdown, 10 to 20 ms for the first line of a long
+Markdown paragraph), then kept until an edit reaches the line or the theme changes. The worker's
+doubling slices (8 ms up to 2 s for a view, 2 ms up for the minimap) need no change: a try
+stopped by its deadline keeps what it made, the next try at the same lines goes on from there,
+and every try colours at least one line, so a request always ends and the worker never spins;
+when nothing is asked it sleeps on its channel as before. The UI thread never colours. Its one
+new cost, the number of spans, is bounded by taking for each drawn chunk only the spans that
+reach into it (`chunk_spans`): typing on a file of 300 lines of 5,000 characters of minified
+JavaScript had a keystroke p50 of 4.8 ms with the lines plain, 8.6 and 10.0 ms coloured
+without it, and 4.4 ms with it (single runs). Measured with `tools/compare-builds.py` against
+the pin alone, seven interleaved runs, wrap off (five with wrap on), on a 282 KB Markdown file
+whose 600 paragraphs are each one line
+of 210 to 900 characters and on that JavaScript file: keystroke p50 0.92 to 1.19 ms and 3.16 to
+4.35 ms, p95 1.52 to 1.93 and 4.76 to 6.58 ms; scroll p50 1.00 to 0.99 and 3.67 to 3.84 ms,
+p95 1.48 to 1.73 and 5.08 to 6.19 ms (the JavaScript file's scroll p95 was over the 4 ms budget
+before, drawing its long lines plain; with wrap on every figure is under 3 ms). Idle private
+memory 30.4 to 34.6 MiB and 21.0 to 38.6 MiB: the spans of the lines shown, kept by the worker,
+the view and the layouts. First frame 97 to 122 ms and 103 to 129 ms: the first frame waits up to
+80 ms from launch for the first screen's colours (`COLOUR_WAIT`), which a screen of long lines
+now uses up before it is drawn plain, the colours following. A 3.8 KB note of twelve long
+paragraphs goes from about 90 to about 118 ms and from 29.7 to 33.2 MiB, which is what
+`fixtures/sample.md` costs on either build (115 to 120 ms, 37 MiB). `sample.rs` and the 100 MB
+file have no long lines and are unchanged. The exe does not grow.
+**Why.** The owner, 2026-12-07: a long line loses its colours (a Markdown line of 210 characters
+went plain); the work plan's phase 1, item 4.
+**Overturned by.** The owner finding the first frame of long-paragraph notes, or the memory of
+files of long lines, too costly: then the first frame stops waiting for colours when a line on
+screen is over the limit, or the cap is lowered.
+**From.** The toolkit's `docs/features/highlight-long-lines.md` at `ce0a195`; the measurements
+above, made on builds at `36b55c0`, whose highlighter and drawing are the same.
+

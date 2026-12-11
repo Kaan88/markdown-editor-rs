@@ -146,9 +146,8 @@ corrected 2026-12-11 (D-310, D-314).
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
 - Opening Settings during an AI review discards the result.
 - **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
-- **A long line loses its colours**: past a point on a very long line, wrapped or not, the
-  rest of it is drawn in the plain text colour (seen after an image link; the owner,
-  2026-12-07).
+- Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
+  a long string's can stop at a cut between two pieces of 10,000 characters.
 - **Deleting a library file orphans its notes.** It removes the list, never a note, so the folder
   keeps every note unlisted, and splitting that document again writes nothing (every note reads
   "already there" and comes unticked). The question now says the notes are kept on disk; deleting
@@ -179,8 +178,9 @@ cannot restore an original (D-071).
 
 - Shared crates and embedded preview: `ce0a195` (D-314), the toolkit's main of 2026-12-11 after
   #349 (frosted menus), #358 (long-line colours) and #359 (cargo builds told from installs);
-  `0251158` (D-310) before it; 1.7.1 shipped on `7613c96` (D-304), 1.7.0 on `e7342ff`. None of the toolkit's new pieces is taken yet (phase 1,
-  item 2). The 1.0.6 updater test pin `49de4ec` stays.
+  `0251158` (D-310) before it; 1.7.1 shipped on `7613c96` (D-304), 1.7.0 on `e7342ff`. Of the
+  toolkit's new pieces only the long-line colours are taken (D-315); the rest wait for phase 1,
+  item 2. The 1.0.6 updater test pin `49de4ec` stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local

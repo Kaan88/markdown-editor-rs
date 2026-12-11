@@ -516,6 +516,16 @@ pub struct DrawState {
     pub arrow_right: bool,
 }
 
+/// The spans of a line that reach into its bytes `from..to`, the part a chunk draws. A line's
+/// spans are sorted and do not overlap (stale ones after an edit too), so this is two binary
+/// searches: a long line has thousands of spans (D-315), and each frame looks at the spans of
+/// every chunk on screen for its cache key.
+fn chunk_spans(spans: &[Span], from: usize, to: usize) -> &[Span] {
+    let a = spans.partition_point(|s| (s.end as usize) <= from);
+    let b = spans.partition_point(|s| (s.start as usize) < to).max(a);
+    &spans[a..b]
+}
+
 fn spans_hash(spans: Option<&[Span]>) -> u64 {
     let Some(spans) = spans.filter(|s| !s.is_empty()) else {
         return 0;
@@ -834,11 +844,16 @@ impl View {
     fn shaped(&mut self, r: &mut Ready, line: usize, ch: Chunk, dark: bool) -> Rc<Shaped> {
         let range = r.buffer.line_range(line);
         let (c, end) = (ch.start, ch.end);
-        let spans = r.view.colors.line(line, dark).filter(|s| !s.is_empty());
         let mut source = std::mem::take(&mut self.scratch);
         source.clear();
         r.buffer.text(c.offset..end, &mut source);
         let in_line = c.offset - range.start;
+        let spans = r
+            .view
+            .colors
+            .line(line, dark)
+            .map(|s| chunk_spans(s, in_line, in_line + source.len()))
+            .filter(|s| !s.is_empty());
         let key = LineKey {
             text: text_hash(&source),
             len: source.len(),
@@ -1804,5 +1819,37 @@ mod tests {
         assert_eq!(spans_hash(Some(&[])), 0);
         assert_ne!(spans_hash(Some(&a)), 0);
         assert_ne!(spans_hash(Some(&a)), spans_hash(Some(&b)));
+    }
+
+    #[test]
+    fn a_chunk_reads_only_the_spans_over_it() {
+        let span = |start, end| Span {
+            start,
+            end,
+            color: [start as u8, 0, 0],
+        };
+        // A long line's spans, ten bytes each.
+        let line: Vec<Span> = (0..10_000).map(|i| span(i * 10, i * 10 + 10)).collect();
+        // The chunk of bytes 1,024 to 2,049 sees the span it starts inside, through the one it
+        // ends inside, and no other.
+        let got = chunk_spans(&line, 1024, 2049);
+        assert_eq!((got[0].start, got.last().unwrap().end), (1020, 2050));
+        assert_eq!(got.len(), 103);
+        // A span that ends where the chunk starts, or starts where it ends, is not in it.
+        assert_eq!(chunk_spans(&line, 1020, 1030), &line[102..103]);
+        // The whole line sees every span; past the end, an empty chunk, none.
+        assert_eq!(chunk_spans(&line, 0, 100_000).len(), 10_000);
+        assert!(chunk_spans(&line, 100_000, 100_500).is_empty());
+        assert!(chunk_spans(&line, 500, 500).is_empty());
+        assert!(chunk_spans(&[], 0, 10).is_empty());
+        // Every span the drawing would cut to the chunk and keep is there, and only those.
+        for (from, to) in [(0, 7), (5, 5_000), (99_995, 100_010), (37, 38)] {
+            let kept: Vec<Span> = line
+                .iter()
+                .filter(|s| (s.end as usize) > from && (s.start as usize) < to)
+                .copied()
+                .collect();
+            assert_eq!(chunk_spans(&line, from, to), &kept[..], "{from}..{to}");
+        }
     }
 }
