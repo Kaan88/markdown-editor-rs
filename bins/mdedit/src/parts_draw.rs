@@ -359,7 +359,7 @@ fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
             pal,
             track,
             thumb,
-            c.hover == Some(Hit::ListBar) || c.grab.is_some(),
+            c.hover == Some(Hit::ListBar) || c.list.held().is_some(),
         );
         hits.push((Hit::ListBar, track));
     }
@@ -674,8 +674,7 @@ fn draw_list(
     }
     p.restore(old);
     if let Some((track, thumb)) = c.list_bar() {
-        let active = c.hover == Some(Hit::ListBar)
-            || matches!(c.grab, Some((crate::parts_ui::Bar::List, _)));
+        let active = c.hover == Some(Hit::ListBar) || c.list.held().is_some();
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::ListBar, track));
     }

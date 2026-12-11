@@ -4567,7 +4567,12 @@ draws last. While renaming, a frame of the card alone repaints its body and foot
 draws the menu again over them, when the menu last drawn lay wholly inside that body (or none
 was drawn); a menu that reached past it would lay its shadow on its own old pixels, so that
 frame is whole (D-302). `parts_draw.rs` uses the shared scroll area's vertical track and thumb for the rows;
-the same geometry is used for painting and dragging. Under 900 logical px,
+the same geometry is used for painting and dragging. Both of the card's bars are on the
+toolkit's pointer now (D-333): the rows on the `ScrollArea`'s own `scroll::BarPointer`
+(`pointer_press`, `pointer_move`, `pointer_release`, `cancel`, its `tick` woken from `timers`),
+whose page is the view less a line, and the comparison on the plain `BarPointer` of
+`hunks_ui::ListState::bar`, whose page is the view less a tenth. A press on the thumb takes it,
+one on the track pages towards it and, held, repeats; a lost focus calls `cancel`. Under 900 logical px,
 the rows and changes take turns. **Back to parts** returns from the narrow changes pane to
 the rows; **Back** or Esc returns to the task with its plan kept.
 

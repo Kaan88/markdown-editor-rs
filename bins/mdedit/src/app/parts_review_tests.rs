@@ -91,7 +91,7 @@ fn grab_vertical_thumb(a: &mut App) -> (Rect, Rect) {
     let (track, thumb) = vertical_bar(a);
     a.pointer_moved(thumb.cx(), thumb.cy());
     a.left_press();
-    assert!(matches!(review(a).grab, Some((Bar::List, _))));
+    assert!(review(a).list.held().is_some(), "the thumb is taken");
     (track, thumb)
 }
 
@@ -119,7 +119,7 @@ fn losing_focus_releases_the_list_thumb_without_scrolling_again() {
     let (track, thumb) = grab_vertical_thumb(&mut a);
     let before = review(&a).list.offset();
     a.end_held();
-    assert!(review(&a).grab.is_none());
+    assert!(review(&a).list.held().is_none());
     a.pointer_moved(thumb.cx(), track.bottom());
     a.left_release();
     assert_eq!(review(&a).list.offset(), before);
@@ -717,4 +717,148 @@ fn discard_closes_the_review_without_leaving_it_parked() {
     click_hit(&mut a, Hit::Discard);
     assert!(!a.parts_review_open());
     assert_eq!(a.parts_review_label(), None);
+}
+
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
+/// A window on the bench fixture (a 200000-byte note), so the lists have pages to turn.
+fn bench(w: u32, h: u32) -> App {
+    let mut a = app();
+    a.size = (w, h);
+    assert!(a.parts_demo("parts-review-bench"));
+    a.compose();
+    a
+}
+
+/// The filing review of a note of 300 lines with every other line filed: the comparison has
+/// changes down its whole length, so its diff overflows by pages.
+fn long_diff(w: u32, h: u32) -> App {
+    use crate::parts_ui::File;
+    let mut a = app();
+    a.size = (w, h);
+    // The source carries fifty parts; the note has a heading for each of them to be filed
+    // under, so the composed note, and with it the diff, grows by fifty parts.
+    let mut source = String::new();
+    for k in 0..50usize {
+        source.push_str(&format!(
+            "Intro line {k} one.\nIntro line {k} two.\n\n## Source section {k}\n\nA line of the section.\n\n"
+        ));
+    }
+    let mut note = String::new();
+    for k in 0..50usize {
+        note.push_str(&format!("## Section {k}\n\nExisting text {k}.\n\n"));
+    }
+    let parts: Vec<String> = (0..50usize)
+        .map(|k| {
+            format!(
+                "{{\"from\":{},\"to\":{},\"note\":0,\"under\":{},\"confidence\":0.9}}",
+                7 * k + 1,
+                7 * k + 2,
+                5 * k + 1
+            )
+        })
+        .collect();
+    let answer = format!("{{\"version\":1,\"parts\":[{}]}}", parts.join(","));
+    let files = crate::parts_ui::Files {
+        source: File::new("src.md".into(), "src.md".into(), source),
+        notes: vec![File::new("note.md".into(), "note.md".into(), note)],
+        take: true,
+        instruction: String::new(),
+    };
+    let plan = files.parse(&answer).expect("the plan parses");
+    a.parts_open_review(plan, files);
+    a.compose();
+    a
+}
+
+/// A held track on the rows list pages once at the press, again 200 ms later, and the release
+/// stops it (the fixture's list is two pages long, so the third page has no room). Time is the
+/// `now` the timers are given, as `bars_tests.rs` does. The list is the toolkit's `ScrollArea`,
+/// whose own `BarPointer` takes the press.
+#[test]
+fn the_parts_list_track_pages_again_while_held_and_stops_at_release() {
+    let mut a = bench(520, 400);
+    let (track, thumb) = vertical_bar(&a);
+    let page = review(&a).list.view().1 - mdshared_ui::scrollarea::LINE;
+    assert!(
+        review(&a).list.max().1 >= 2.0 * page,
+        "{:?} has two pages of room",
+        review(&a).list.max()
+    );
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    a.pointer_moved(track.cx(), track.bottom() - 4.0);
+    a.left_press();
+    let offset = |a: &App| review(a).list.offset().1;
+    near(offset(&a), page, "one page at the press");
+    let due = review(&a).list.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(offset(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(offset(&a), 2.0 * page, "a page at 200 ms");
+    // Let go: the repeat ends and no wake is asked for.
+    a.left_release();
+    assert!(
+        review(&a).list.deadline().is_none() && review(&a).list.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(offset(&a), 2.0 * page, "nothing after the release");
+}
+
+/// The same held-track paging on the comparison's bar, the plain `BarPointer` of the diff list.
+/// The review is of a note of 300 lines, every other one filed, so the comparison has changes
+/// down its whole length and the diff has pages to turn.
+#[test]
+fn the_parts_diff_track_pages_again_while_held_and_stops_at_release() {
+    let mut a = long_diff(1280, 800);
+    let (track, thumb) = {
+        let c = review(&a);
+        hunks_ui::bar(c.diff.area, &c.diff).unwrap_or_else(|| {
+            panic!(
+                "no diff bar: area {:?}, content {}, view {}, parts {}, changes {}, comparison {}",
+                c.diff.area,
+                c.diff.content,
+                c.diff.view,
+                c.plan.parts().len(),
+                c.change_count(),
+                c.comparison().map_or(0, |(h, _)| h.len()),
+            )
+        })
+    };
+    let page = f64::from(review(&a).diff.area.h) * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    a.pointer_moved(track.cx(), track.bottom() - 4.0);
+    a.left_press();
+    let scroll = |a: &App| f64::from(review(a).diff.scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = review(&a).diff.bar.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        review(&a).diff.bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    // Let go: the repeat ends and no wake is asked for.
+    a.left_release();
+    assert!(
+        review(&a).diff.bar.deadline().is_none() && review(&a).diff.bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
 }

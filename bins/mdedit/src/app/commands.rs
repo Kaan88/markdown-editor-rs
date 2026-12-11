@@ -2667,6 +2667,11 @@ impl App {
         {
             at(due);
         }
+        if self.parts_review_open()
+            && let Some(due) = self.parts_bar_tick(now)
+        {
+            at(due);
+        }
         if let Some(until) = self.toast_until {
             if now >= until {
                 self.toast_until = None;

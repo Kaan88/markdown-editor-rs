@@ -72,12 +72,6 @@ pub struct Report {
     pub undo_refusal: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bar {
-    List,
-    Diff,
-}
-
 pub struct Rename {
     pub id: usize,
     pub hashes: String,
@@ -127,7 +121,6 @@ pub struct Review {
     pub hits: Vec<(Hit, Rect)>,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
-    pub grab: Option<(Bar, f32)>,
     pub rename: Option<Rename>,
     pub notice: Option<&'static str>,
     pub write_error: Option<String>,
@@ -175,7 +168,6 @@ impl Review {
             hits: Vec::new(),
             hover: None,
             pressed: None,
-            grab: None,
             rename: None,
             notice: None,
             write_error: None,
@@ -706,7 +698,9 @@ impl Review {
     }
 
     pub fn let_go(&mut self) {
-        self.grab = None;
+        // A held bar lets go, with its repeat; the offset stays where it was dragged to.
+        let _ = self.list.cancel();
+        let _ = self.diff.bar.cancel();
         self.pressed = None;
         self.hover = None;
         if let Some(edit) = &mut self.rename {
