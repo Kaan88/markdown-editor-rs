@@ -4867,22 +4867,38 @@ app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the opt
 
 ## The main window's scroll bars (`BarPointer`, 2026-12-11)
 
-`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `drag_to`, `left_release`, `end_held`),
-`app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_target`). The text of both panes (down
-and across), the files pane, the dialogs' list, the results list and the visual editing page use
-the toolkit's `scroll::BarPointer`. Each call builds the bars and a `Viewport` from the
-geometry (the text in rows down and px across, kept in `view.top` and `view.left`, written back
-with `view::scroll_to` and `clamp_left` after each outcome that scrolled). A press on a thumb
-holds it and moves nothing; the drag is worked out in `f64` from the bars as they are, also
-outside the bar. A press on the track pages once (a row less than the view in the text, a tenth
-less elsewhere and sideways, as before) and, held, pages again after 200 ms and then every 50 ms
-until the thumb reaches the pointer. The next page is a deadline of `timers`, so an idle window
-has none and no wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets
-`Drag::Thumb` as it always did, which the drawing and the other holders know it by; the panes
-that set `Drag::Thumb` themselves (the outline, the library, the minimap's neighbours) still drag
-by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
-task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
-yet moved.
+`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `left_press`, `drag_to`, `left_release`,
+`end_held`), `app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_hold`, `BarHold`,
+`Shown`); tests in `app/bars_tests.rs` and, for the visual editing page, `app/preview.rs`. The
+text of both panes (down and across), the files pane (and the outline and notes lists in its
+place), the dialogs' list, the results list and the visual editing page use the toolkit's
+`scroll::BarPointer`. Each call builds the bars and a `Viewport` from the geometry (the text in
+rows down and px across, kept in `view.top` and `view.left`, written back with `view::scroll_to`
+and `clamp_left` after each outcome that scrolled). A press on a thumb holds it and moves
+nothing; the drag is worked out in `f64` from the bars as they are, also outside the bar. A
+press on the track pages once (a row less than the view in the text, a tenth less elsewhere and
+sideways, as before) and, held, pages again after 200 ms and then every 50 ms until the thumb
+reaches the pointer. The next page is a deadline of `timers`, so an idle window has none and no
+wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets `Drag::Thumb`,
+which the drawing knows it by; nothing else sets it. The hover of the bars is still the app's.
+The card lists over the window keep a `BarPointer` each (D-334).
+
+**A press is the bar's until its release.** `Ui::bar_hold` is set by a press the bar took and
+cleared by the release or a cancel, apart from `BarPointer::held()`: when a resize takes the held
+thumb's bar away (the text now fits), the toolkit lets go of the thumb and waits for the
+release, and the moves meanwhile still go to it (they move nothing), so a bar that comes back
+does not jump to the pointer, and the release always reaches it. A cancel drops `Drag::Thumb`
+with the hold.
+
+**A held bar keeps what the window showed (D-339).** `BarHold::shown` is what the window showed
+at the press (`ui::Shown`: the active tab, the second pane's tab and its side, whether both
+panes show one document, which list the left pane shows), because the bars are named by pane
+(`Scroller::Text` is the pane with the keyboard). A move, a due repeat and the release compare
+it with what the window shows now; when they differ (Ctrl+Tab, a tab clicked or closed, a file
+opened or dropped, F8 or a click giving the other pane the keyboard), the hold, its repeat and
+the drag are let go and nothing scrolls. A left press while a bar is still held (its release
+was lost) lets the bar go first. Until the next move or due repeat, a hold after such a change
+still draws its bar active.
 
 **The AI bar in a narrow window (2026-12-11).** The toolkit's `InfoBar` keeps the action on the
 title row only while the title has `MIN_INLINE_TEXT` (160 px) beside it; below that it puts the
