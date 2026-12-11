@@ -844,6 +844,29 @@ mod tests {
     }
 
     #[test]
+    fn a_document_of_short_lines_answers_its_first_view_once_and_in_full() {
+        let f = fixture();
+        // Every line under the Markdown limit (200 characters), so nothing is passed over and
+        // the first view request of a new document needs no partial answer.
+        let text = "# Title\n\nA short paragraph with **bold** and `code`.\n\n- a list item\n\n## An **after** title\n";
+        let rope = Rope::from_str(text);
+        let total = rope.len_lines();
+        f.service.open(1, 0, rope, markdown(), false);
+        f.service.view(1, 0, 0..total);
+        let mut got = Vec::new();
+        let deadline = within(20);
+        while got.is_empty() {
+            let more = f.service.wait(deadline);
+            assert!(!more.is_empty(), "the view is answered");
+            got.extend(more);
+        }
+        assert_eq!(got.len(), 1, "one answer to the first view");
+        assert!(!got[0].partial, "that one answer is the full one");
+        assert_eq!((got[0].first_line, got[0].lines.len()), (0, total));
+        assert!(got[0].lines.iter().any(|l| !l.is_empty()), "colours come");
+    }
+
+    #[test]
     fn a_minimap_answer_leaves_long_lines_plain() {
         let f = fixture();
         let rope = Rope::from_str(&paragraphs());
