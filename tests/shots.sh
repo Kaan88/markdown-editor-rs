@@ -502,6 +502,9 @@ for t in "" "-dark"; do
     shot "task-files-unreadable$t" $th --size 1280x800 --task-demo files-unreadable
     # A folder that brought nothing new says so (D-251).
     shot "task-files-nothing-new$t" $th --size 1280x800 --task-demo files-nothing-new
+    # Stop on Edit each with the next file asked for ahead says it was not written (D-326).
+    shot "task-edit-stopped-ahead$t" $th --size 1280x800 --task-demo edit-stopped-ahead
+    shot "task-edit-stopped-ahead-520$t" $th --size 520x600 --task-demo edit-stopped-ahead
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
         parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do

@@ -984,6 +984,12 @@ pub struct TaskScreen {
     pub plan_instruction: String,
     /// A request is out: what it is for.
     pub asking: Option<Asking>,
+    /// Edit each's request for the file after the one in front, out while that one is asked
+    /// for or reviewed (D-326).
+    pub ahead: Option<Ahead>,
+    /// A request asked ahead came back rate-limited: this window asks one file at a time from
+    /// then on, as it did before D-326.
+    pub ahead_off: bool,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1058,6 +1064,23 @@ pub struct TaskScreen {
     pub history_now: (i64, i32),
 }
 
+/// Edit each's request for the next file, sent while the file in front is asked for or
+/// reviewed (D-326). Its answer is held until its turn: never shown, never written before it.
+#[derive(Clone, Debug)]
+pub struct Ahead {
+    /// The request, as the window shows it once its turn comes.
+    pub asking: Asking,
+    /// The file as it was read for the request. Its row takes it at its turn, and its review is
+    /// checked against these bytes: a file changed on disk since is refused as any other.
+    pub fresh: FileEntry,
+    /// What it was asked with besides the file: the connection, the model, the effort and the
+    /// instruction. When these differ at its turn, the answer is dropped and the file asked
+    /// again.
+    pub with: String,
+    /// The engine's answer once it came: the text, or the error's kind and message.
+    pub answer: Option<Result<String, (String, String)>>,
+}
+
 /// A request in flight from the window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asking {
@@ -1114,6 +1137,8 @@ impl TaskScreen {
             planned: false,
             plan_instruction: String::new(),
             asking: None,
+            ahead: None,
+            ahead_off: false,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,

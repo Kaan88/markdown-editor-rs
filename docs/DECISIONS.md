@@ -3799,6 +3799,36 @@ re-placing themselves on a resize.
 **From.** `app/menu_review_tests.rs` (`a_new_window_size_closes_the_menu_hung_from_the_bar`,
 `losing_the_focus_closes_the_menu`).
 
+
+## D-326 — 2026-12-11 — Edit each asks one file ahead
+
+**Decision.** Replaces D-142's "Rewrite them one file per request, the next sent only when the
+previous file's review is applied, discarded or copied"; the rest of D-142 (File them's batches,
+Cut into notes one plan at a time) stands. Edit each now has a request out for the file after
+the one in front while that one is asked for or reviewed: one ahead, never more, always the file
+whose turn is next, so requests still go out in the window's order and every review is shown in
+it. The ahead request's answer is held, never shown or written before its turn; at its turn its
+review opens at once, an error it got is said then and not before, and one still out is waited
+for as any request. Every file is still reviewed before it is written. The ahead request reads
+its file again, as the file in front is (audit 4, B12), and its review is of what was sent and
+checked against those bytes: a file changed on disk since is refused at its review, with the
+reason, as any file changed under a review, and Run again asks for it as it is now. Refusing,
+not asking again by itself, is the cheaper of the two: no request is spent until the owner
+asks. Stop, closing the window, a switch of task, the end of the run, and Settings closed with
+the AI off or another connection, model or effort cancel the ahead request through the engine,
+and its answer, if it still comes, is not read; the run's record holds only what was written,
+and Stop says the file asked ahead was not written. An ahead request asked with another
+instruction or connection than the one its turn would use is cancelled and the file asked
+again. Back from a review keeps it: the run is only paused. A request ahead that comes back
+rate-limited is not shown: its file is asked again at its turn, and the window asks one file
+at a time from then on. The engine needed no change: it runs each request on a thread of its
+own (`mdedit-ai`'s `handle`), and still reports a 429 as `rate` with its wait, retrying nothing.
+**Why.** The owner (2026-12-11): Edit each asks for the next file while the current one is
+reviewed, always on, no setting; `docs/ai-tasks-next-plan.md` 4.4 "Missed: ask one file ahead".
+Its cost: a run stopped, closed or switched has spent at most one request more than before, for
+a file it never shows (D-080 priced parallel requests; this is one ahead, not three).
+**Overturned by.** The owner; or rate limits making two at a time worse than one in practice.
+**From.** D-080, D-142; `docs/ai-tasks-next-plan.md` 4.4 and question 8.
 ## D-327 — 2026-12-11 — A note's row shows its age where its folder was; the search names the group
 
 **Decision.** D-307 as built in mdedit. In the Notes pane a note row shows, dimmed at its right,
