@@ -804,3 +804,211 @@ fn the_undo_question_names_a_gone_note_separately_from_already_original_files() 
     assert!(sentence.contains("1 other file already holds its original text"));
     assert!(sentence.contains(&format!("Gone or unreadable: {}.", c.bread.display())));
 }
+
+/// A part filed into pasta.md and one given a new note's title (ai-tasks-next-plan 3.2).
+const NEW_ANSWER: &str = r#"{"parts":[{"from":3,"to":3,"note":0,"confidence":1},{"from":7,"to":7,"new":"Bread baking","confidence":1}]}"#;
+/// The new note: the title line, a blank line and the source's own line, with its breaks.
+const NEW_NOTE: &str = "# Bread baking\r\n\r\nA sourdough loaf.\r\n";
+
+impl Case {
+    /// The review of [`NEW_ANSWER`]: pasta.md sent, bread-baking.md proposed.
+    fn review_new(&mut self) {
+        let files = Files {
+            source: snapshot(&self.src, SOURCE),
+            notes: vec![snapshot(&self.pasta, PASTA)],
+            take: true,
+            instruction: "File the recipes.".into(),
+        };
+        self.open(files, NEW_ANSWER);
+    }
+
+    fn new_note(&self) -> PathBuf {
+        self.dir.join("bread-baking.md")
+    }
+
+    /// A group of the library that lists the source, read into the window.
+    fn list_source(&mut self) -> PathBuf {
+        let group = self.library.join("Recipes.md");
+        let line = mdshared_app::library::link_line("Loose", &self.src);
+        fs::write(&group, format!("# Recipes\n\n{line}\n")).unwrap();
+        self.a.library_rows();
+        group
+    }
+}
+
+#[test]
+fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_is_written() {
+    let mut c = Case::new("parts-new-made");
+    let group = c.list_source();
+    c.review_new();
+    let mut steps = Vec::new();
+    let note = c.new_note();
+    c.a.parts_apply_with(|step| {
+        steps.push(step);
+        match step {
+            Step::NewNote(_) => {
+                assert!(!note.exists());
+                let rec = record(&c.library).record;
+                assert_eq!(rec.version, runs::RECORD_VERSION_NEW_NOTES);
+                assert!(rec.notes.iter().any(|n| n.path == note && !n.created));
+            }
+            Step::Links => {
+                assert_eq!(text(&note), NEW_NOTE);
+                let rec = record(&c.library).record;
+                assert!(rec.notes.iter().any(|n| n.path == note && n.created));
+                assert_eq!(text(&c.pasta), PASTA, "the new note comes first");
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        steps.as_slice(),
+        [
+            Step::Start,
+            Step::NewNote(_),
+            Step::Links,
+            Step::Note(0),
+            Step::SaveOutcome,
+            Step::Source,
+            Step::Close
+        ]
+    ));
+    assert_eq!(text(&note), NEW_NOTE);
+    assert!(text(&c.pasta).contains("A tomato sauce."));
+    assert_eq!(text(&c.src), "\u{feff}# Loose\r\n\r\nKeep this.\r\n");
+    let listed = text(&group);
+    assert!(listed.contains("[Bread baking]("), "{listed}");
+    assert!(listed.contains("bread-baking.md)"), "{listed}");
+    let report = c.report();
+    assert_eq!(report.title, "2 parts filed into 2 notes (1 new)");
+    let row = report
+        .rows
+        .iter()
+        .find(|r| r.name == "bread-baking.md")
+        .unwrap();
+    assert!(row.status == Status::Written && row.detail.starts_with("New note · 3 lines"));
+    assert_eq!(record(&c.library).record.state, runs::State::Done);
+}
+
+#[test]
+fn a_new_note_beside_a_source_the_library_does_not_list_touches_no_library_file() {
+    let mut c = Case::new("parts-new-unlisted");
+    c.review_new();
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert_eq!(
+        fs::read_dir(&c.library)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+            .count(),
+        0
+    );
+    assert!(c.report().warning.is_empty(), "{}", c.report().warning);
+}
+
+#[test]
+fn a_file_put_there_after_the_plan_refuses_that_note_and_keeps_its_lines() {
+    let mut c = Case::new("parts-new-raced");
+    c.review_new();
+    let note = c.new_note();
+    c.a.parts_apply_with(|step| {
+        if let Step::NewNote(_) = step {
+            fs::write(&note, "# Someone else's\n").unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(text(&note), "# Someone else's\n", "never over a file");
+    assert!(text(&c.src).contains("A sourdough loaf."));
+    assert!(!text(&c.src).contains("A tomato sauce."));
+    let row = c
+        .report()
+        .rows
+        .iter()
+        .find(|r| r.name == "bread-baking.md")
+        .unwrap();
+    assert!(row.status == Status::Failed);
+    assert_eq!(
+        row.detail,
+        "Not made: there is now a bread-baking.md in the folder. 1 part kept in uncategorized.md."
+    );
+    let rec = record(&c.library).record;
+    assert!(
+        !rec.notes.iter().any(|n| n.path == note),
+        "the record drops it"
+    );
+}
+
+#[test]
+fn an_unticked_new_note_is_not_made_and_its_lines_stay_in_the_source() {
+    let mut c = Case::new("parts-new-unticked");
+    c.review_new();
+    let card = c.a.parts_review.as_mut().unwrap();
+    card.untick_new_notes();
+    assert_eq!(card.apply_label().as_deref(), Some("File 1 part"));
+    c.a.parts_apply();
+    assert!(!c.new_note().exists());
+    assert!(text(&c.src).contains("A sourdough loaf."));
+    assert!(!text(&c.src).contains("A tomato sauce."));
+    assert!(!c.report().rows.iter().any(|r| r.name == "bread-baking.md"));
+}
+
+#[test]
+fn undo_names_the_made_note_and_takes_it_and_its_line_away_with_the_source_back() {
+    let mut c = Case::new("parts-new-undo");
+    let group = c.list_source();
+    let listed = text(&group);
+    c.review_new();
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    c.click_report(Hit::Undo);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(*can);
+    assert!(
+        words.contains(&format!(
+            "Removes the new note this run made: {}.",
+            c.new_note().display()
+        )),
+        "{words}"
+    );
+    assert!(
+        words.contains("Takes 1 link line out of Recipes."),
+        "{words}"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+    assert_eq!(text(&group), listed);
+    c.all_source_and_pasta();
+    assert_eq!(record(&c.library).record.state, runs::State::Undone);
+    let _ = run;
+}
+
+#[test]
+fn undo_keeps_a_made_note_changed_since_and_says_so() {
+    let mut c = Case::new("parts-new-undo-kept");
+    c.review_new();
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    let edited = format!("{NEW_NOTE}My own line.\r\n");
+    fs::write(c.new_note(), &edited).unwrap();
+    c.a.run_undo_ask(run.clone());
+    let (_, words, _) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(
+        words.contains(&format!(
+            "New notes changed since, kept with their lines: {}.",
+            c.new_note().display()
+        )),
+        "{words}"
+    );
+    c.a.run_undo(run);
+    assert_eq!(text(&c.new_note()), edited);
+    c.all_source_and_pasta();
+}
+
+impl Case {
+    fn all_source_and_pasta(&self) {
+        assert_eq!(text(&self.src), SOURCE);
+        assert_eq!(text(&self.pasta), PASTA);
+    }
+}

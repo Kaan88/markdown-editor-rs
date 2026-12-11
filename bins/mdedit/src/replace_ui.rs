@@ -492,10 +492,19 @@ impl Outcome {
             outcome.title = if let Some(why) = &done.mark_error {
                 format!("The record could not be marked undone: {why}")
             } else {
-                format!(
-                    "Undid the filing · {} put back",
-                    plural(done.restored.len(), "file", "files")
-                )
+                let removed = done.removed_notes.len();
+                if removed == 0 {
+                    format!(
+                        "Undid the filing · {} put back",
+                        plural(done.restored.len(), "file", "files")
+                    )
+                } else {
+                    format!(
+                        "Undid the filing · {} put back, {} removed",
+                        plural(done.restored.len(), "file", "files"),
+                        plural(removed, "new note", "new notes")
+                    )
+                }
             };
         }
         for row in &mut outcome.rows {

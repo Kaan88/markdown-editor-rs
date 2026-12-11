@@ -881,7 +881,7 @@ fn review_parts_sent_text_includes_the_retry_instruction() {
     a.task_run();
     a.task_done("{}");
     let retry = &a.task.as_ref().unwrap().asking.as_ref().unwrap().prompt;
-    let sent = format!("SYSTEM:\n{}\n\nPROMPT:\n{retry}", parts::SYSTEM);
+    let sent = format!("SYSTEM:\n{}\n\nPROMPT:\n{retry}", parts::SYSTEM_NEW);
     assert_eq!(a.task_sent.requests, 2);
     assert_ne!(original, sent);
     assert_eq!(a.task_request_text().unwrap(), sent);
@@ -1010,8 +1010,8 @@ fn review_parts_editing_or_picking_instruction_replaces_refusal_with_request_siz
 }
 
 #[test]
-fn parts_requires_a_source_then_a_destination_and_never_ticks_its_source() {
-    use crate::task_ui::parts_state::{CHOOSE_DESTINATIONS, CHOOSE_SOURCE};
+fn parts_requires_a_source_and_never_ticks_its_source() {
+    use crate::task_ui::parts_state::CHOOSE_SOURCE;
     let (mut a, dir) = ai_open("parts-source", TaskKind::Parts, Vec::new());
     parts_files(&mut a, &dir);
     assert_eq!(
@@ -1029,10 +1029,42 @@ fn parts_requires_a_source_then_a_destination_and_never_ticks_its_source() {
         s.files[0].ticked,
         "the source's ordinary file tick is undisturbed"
     );
+}
+
+/// With no note ticked to file into, File its parts still runs: only the source is in the
+/// request, it asks with the new-notes system text, and the answer's new note is on the card
+/// (ai-tasks-next-plan 3.1, 3.5).
+#[test]
+fn parts_with_no_note_ticked_sends_only_the_source_and_proposes_new_notes() {
+    use crate::task_ui::parts_state::NOTHING_TICKED;
+    use mdshared_app::parts;
+    let (mut a, dir) = ai_open("parts-new-only", TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    let s = a.task.as_mut().unwrap();
     s.toggle(1);
-    assert_eq!(s.primary_blocked().as_deref(), Some(CHOOSE_DESTINATIONS));
+    assert_eq!(s.count(), 0);
+    assert_eq!(s.primary_blocked(), None, "nothing ticked is not refused");
+    assert_eq!(s.primary_label(), "Make the plan for new notes");
+    assert!(s.summary().starts_with("uncategorized.md into new notes"));
+    assert!(NOTHING_TICKED.contains("EVERY PART GOES TO A NEW NOTE"));
+    s.instruction.set_text("PARTSNEW");
+    let shown = a.task_request_text().unwrap();
+    assert!(shown.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM_NEW)));
+    assert!(
+        shown.contains("First sauce.") && !shown.contains("<note") && !shown.contains("Boil it.")
+    );
     a.task_run();
-    assert!(a.task.as_ref().unwrap().asking.is_none());
+    assert_eq!(a.task_sent.requests, 1);
+    wait(&mut a, |a| a.parts_review.is_some());
+    let card = a.parts_review.as_ref().expect("the card with a new note");
+    let notes: Vec<_> = card
+        .plan
+        .new_notes()
+        .map(|(_, n)| n.file_name.clone())
+        .collect();
+    assert_eq!(notes, ["sauces.md"]);
+    assert_eq!(card.apply_label().as_deref(), Some("File 1 part"));
 }
 
 #[test]
@@ -1112,7 +1144,7 @@ fn parts_shows_the_exact_prompt_and_rereads_both_source_and_notes_at_send() {
     assert!(expected.contains("3 Fresh source.") && expected.contains("# Fresh note heading"));
     assert!(!expected.contains("First sauce.") && !expected.contains("Never sent"));
     assert!(!expected.contains(&dir.to_string_lossy().to_string()));
-    assert!(expected.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM)));
+    assert!(expected.starts_with(&format!("SYSTEM:\n{}\n\nPROMPT:\n", parts::SYSTEM_NEW)));
     a.task_run();
     let s = a.task.as_ref().unwrap();
     let pending = s.parts.pending.as_ref().unwrap();
@@ -1124,7 +1156,7 @@ fn parts_shows_the_exact_prompt_and_rereads_both_source_and_notes_at_send() {
         expected,
         format!(
             "SYSTEM:\n{}\n\nPROMPT:\n{}",
-            parts::SYSTEM,
+            parts::SYSTEM_NEW,
             s.asking.as_ref().unwrap().prompt
         )
     );

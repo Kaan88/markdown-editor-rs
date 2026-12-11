@@ -79,14 +79,22 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, care
         line_w,
     );
     let n = c.note_count();
+    let (new, _) = c.new_note_counts();
     let source = c.name(FileId::Source);
-    let intro = if n == 0 {
+    let into = match (n, new) {
+        (0, 0) => String::new(),
+        (n, 0) => format!("{n} {}", plural(n, "note", "notes")),
+        (0, k) => format!("{k} new {}", plural(k, "note", "notes")),
+        (n, k) => format!(
+            "{n} {} and {k} new {}",
+            plural(n, "note", "notes"),
+            plural(k, "note", "notes")
+        ),
+    };
+    let intro = if into.is_empty() {
         format!("From {source}. Nothing is written yet.")
     } else {
-        format!(
-            "From {source} into {n} {}. Nothing is written yet: tick what to file.",
-            plural(n, "note", "notes")
-        )
+        format!("From {source} into {into}. Nothing is written yet: tick what to file.")
     };
     p.text(Face::Ui, 12.5, x, r.y + 46.0, &intro, pal.muted, line_w);
     draw_inside(p, pal, c, &g, footer, caret);
@@ -416,6 +424,16 @@ fn list_height(p: &mut Painter, row: &Row, width: f32) -> f32 {
     match row.id {
         RowId::File(_) => 31.0,
         RowId::Heading(_) => 62.0,
+        RowId::NewNote(_) if row.refusal.is_empty() => 62.0,
+        RowId::NewNote(_) => {
+            66.0 + p.paragraph_height_wrapped(
+                Face::Ui,
+                DETAIL_SIZE,
+                w,
+                &row.refusal,
+                Wrap::Anywhere,
+            )
+        }
         _ => {
             14.0 + p.paragraph_height_wrapped(Face::Ui, TITLE_SIZE, w, &row.title, Wrap::Anywhere)
                 + p.paragraph_height_wrapped(Face::Ui, DETAIL_SIZE, w, &row.detail, Wrap::Anywhere)
@@ -449,6 +467,15 @@ fn draw_list(
             right,
             cy,
         );
+        right = r.x - 12.0;
+    }
+    if c.new_note_counts().0 > 0 {
+        let label = if c.heading_count() > 0 && c.narrow {
+            "Untick new notes"
+        } else {
+            "Untick the new notes"
+        };
+        let r = link_at_right(p, pal, c, hits, (Hit::UntickNewNotes, label), right, cy);
         right = r.x - 12.0;
     }
     p.text(
@@ -522,7 +549,7 @@ fn draw_list(
             mix(pal.popup, pal.accent, 0.13)
         } else if c.hover == Some(row_hit) {
             pal.hover
-        } else if matches!(row.id, RowId::File(_) | RowId::Stays) {
+        } else if matches!(row.id, RowId::File(_) | RowId::Stays | RowId::NewNote(_)) {
             mix(pal.popup, pal.text, 0.05)
         } else {
             pal.popup
@@ -576,49 +603,78 @@ fn draw_list(
                     pal.muted,
                 );
             }
-            RowId::Heading(id) => {
-                let on = row.check.is_some_and(|(on, _)| on);
-                if let Some(edit) = c.rename.as_mut().filter(|e| e.id == id) {
-                    let frame = Rect::new(text_x, y + 4.0, w, 30.0);
-                    p.frame(frame, 5.0, pal.field, pal.accent);
-                    let hw = p.text(
-                        Face::Semibold,
-                        TITLE_SIZE,
-                        frame.x + 8.0,
-                        frame.cy(),
-                        &edit.hashes,
-                        pal.muted,
-                        80.0,
-                    );
-                    let left = frame.x + 13.0 + hw;
-                    let text = Rect::new(left, frame.y, frame.right() - left - 7.0, frame.h);
-                    let colors = FieldColors {
-                        text: pal.text,
-                        placeholder: pal.faint,
-                        selection: pal.selection,
-                        caret: pal.text,
-                    };
-                    edit.field.draw(
-                        p,
-                        text,
+            RowId::NewNote(k) => {
+                let made = row.side.contains('+');
+                let side_w = p.measure(Face::Semibold, 11.5, &row.side);
+                p.text(
+                    Face::Semibold,
+                    TITLE_SIZE,
+                    text_x,
+                    y + 17.0,
+                    &row.title,
+                    if made { pal.text } else { pal.muted },
+                    w - side_w - 12.0,
+                );
+                p.text_right(
+                    Face::Semibold,
+                    11.5,
+                    area.right() - PAD - 4.0,
+                    y + 17.0,
+                    &row.side,
+                    if made { pal.accent } else { pal.muted },
+                );
+                if let Some(edit) = c.rename.as_mut().filter(|e| e.new_note && e.id == k) {
+                    let frame = Rect::new(text_x, y + 30.0, w, 28.0);
+                    draw_rename_field(p, pal, edit, frame, area, caret, "Title words");
+                } else {
+                    let title_w = p.text(
                         Face::Ui,
                         TITLE_SIZE,
-                        &colors,
-                        "Heading words",
-                        true,
-                        caret,
+                        text_x,
+                        y + 44.0,
+                        &row.detail,
+                        if made { pal.text } else { pal.muted },
+                        w - 80.0,
                     );
-                    if frame.y >= area.y && frame.bottom() <= area.bottom() {
-                        edit.area = Some(FieldArea::new(
-                            frame,
-                            FieldHit {
-                                area: text,
-                                face: Face::Ui,
-                                size: TITLE_SIZE,
-                                scale: 1.0 / p.px(),
-                            },
-                        ));
-                    }
+                    p.text(
+                        Face::Ui,
+                        11.5,
+                        text_x + title_w + 10.0,
+                        y + 44.0,
+                        "the AI's title",
+                        pal.muted,
+                        (w - 80.0 - title_w - 10.0).max(0.0),
+                    );
+                    let label = "Rename";
+                    let width = link::measure(p, label);
+                    let link = link::link_rect(p, area.right() - PAD - width, y + 33.0, label);
+                    link::draw_link(p, pal, link, label, link_look(c, Hit::RenameNote(k)));
+                    add_hit(hits, Hit::RenameNote(k), link, area);
+                }
+                if !row.refusal.is_empty() {
+                    let ink = mdshared_ui::infobar::severity_colors_in(
+                        mdshared_ui::infobar::Severity::Error,
+                        pal,
+                        false,
+                    )
+                    .ink;
+                    p.paragraph_wrapped(
+                        Face::Ui,
+                        DETAIL_SIZE,
+                        text_x,
+                        y + 62.0,
+                        w,
+                        &row.refusal,
+                        ink,
+                        Wrap::Anywhere,
+                    );
+                }
+            }
+            RowId::Heading(id) => {
+                let on = row.check.is_some_and(|(on, _)| on);
+                if let Some(edit) = c.rename.as_mut().filter(|e| !e.new_note && e.id == id) {
+                    let frame = Rect::new(text_x, y + 4.0, w, 30.0);
+                    draw_rename_field(p, pal, edit, frame, area, caret, "Heading words");
                 } else {
                     let ink = if on { pal.text } else { pal.muted };
                     p.text(
@@ -655,7 +711,7 @@ fn draw_list(
                     y + 6.0,
                     w,
                     &row.title,
-                    pal.text,
+                    if row.dim { pal.muted } else { pal.text },
                     Wrap::Anywhere,
                 );
                 p.paragraph_wrapped(
@@ -678,6 +734,58 @@ fn draw_list(
             || matches!(c.grab, Some((crate::parts_ui::Bar::List, _)));
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::ListBar, track));
+    }
+}
+
+/// The rename's field in `frame`: the title's `#`s, then the words. It takes pointer and keys
+/// only while the whole frame is in view of the list `area`.
+fn draw_rename_field(
+    p: &mut Painter,
+    pal: &Palette,
+    edit: &mut crate::parts_ui::Rename,
+    frame: Rect,
+    area: Rect,
+    caret: bool,
+    placeholder: &str,
+) {
+    p.frame(frame, 5.0, pal.field, pal.accent);
+    let hw = p.text(
+        Face::Semibold,
+        TITLE_SIZE,
+        frame.x + 8.0,
+        frame.cy(),
+        &edit.hashes,
+        pal.muted,
+        80.0,
+    );
+    let left = frame.x + 13.0 + hw;
+    let text = Rect::new(left, frame.y, frame.right() - left - 7.0, frame.h);
+    let colors = FieldColors {
+        text: pal.text,
+        placeholder: pal.faint,
+        selection: pal.selection,
+        caret: pal.text,
+    };
+    edit.field.draw(
+        p,
+        text,
+        Face::Ui,
+        TITLE_SIZE,
+        &colors,
+        placeholder,
+        true,
+        caret,
+    );
+    if frame.y >= area.y && frame.bottom() <= area.bottom() {
+        edit.area = Some(FieldArea::new(
+            frame,
+            FieldHit {
+                area: text,
+                face: Face::Ui,
+                size: TITLE_SIZE,
+                scale: 1.0 / p.px(),
+            },
+        ));
     }
 }
 
@@ -768,9 +876,23 @@ fn draw_footer(
         right = r.x - 9.0;
     }
     let (all, ticked, headings) = c.totals();
+    let (proposed, made) = c.new_note_counts();
     let x = footer.x + PAD;
     let words = if ticked == 0 {
         "Nothing is ticked".into()
+    } else if proposed > 0 {
+        let mut words = format!(
+            "{all} {} · {ticked} ticked · {made} new {}",
+            plural(all, "part", "parts"),
+            plural(made, "note", "notes")
+        );
+        if headings > 0 {
+            words.push_str(&format!(
+                " · {headings} new {}",
+                plural(headings, "heading", "headings")
+            ));
+        }
+        words
     } else {
         format!(
             "{all} {} · {ticked} ticked · {headings} new {}",
@@ -788,6 +910,16 @@ fn draw_footer(
     } else if ticked > 0 && primary.is_none() {
         (
             "The ticked lines are already filed and the source stays whole.",
+            pal.muted,
+        )
+    } else if made > 0 && headings > 0 {
+        (
+            "The added text is yours, except the headings and titles marked NEW.",
+            pal.muted,
+        )
+    } else if made > 0 {
+        (
+            "The added text is yours, except the titles marked NEW.",
             pal.muted,
         )
     } else if headings > 0 {
