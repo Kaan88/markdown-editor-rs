@@ -365,6 +365,8 @@ fn http_is_accepted_for_this_computer() {
         "http://localhost",
         "http://localhost/v1",
         "HTTP://LocalHost:8080/v1",
+        "http://LOCALHOST:1234",
+        "http://[::ffff:7f00:1]",
         "http://127.0.0.1:9/v1",
         "http://127.0.0.1",
         "http://127.9.8.7:5000",
@@ -403,6 +405,14 @@ fn http_to_another_machine_is_refused() {
         // A trailing dot is a name a resolver may look up elsewhere: refused.
         "http://localhost./v1",
         "http://localhost.:11434/v1",
+        // Fable's review: forms a resolver or a browser may read as this computer, or not.
+        "http://[::1%25eth0]",
+        "http://0177.0.0.1",
+        "http://0x7f.1",
+        "http://localhost%2eevil.com",
+        "http://127.0.0.1:80@evil.com",
+        "http://localhost\t.evil.com",
+        "http://localhost/v1\n",
     ] {
         assert!(check_base(url).is_err(), "{url}");
     }
@@ -451,4 +461,31 @@ fn the_refusal_says_what_to_do() {
     assert!(f.message.contains("this computer"), "{}", f.message);
     assert!(!f.message.contains("sk-ant"), "{}", f.message);
     assert!(!f.message.contains("box"), "{}", f.message);
+}
+
+/// Fable's review of S-06, 2: a server on this computer is asked with no proxy; the agent of one
+/// elsewhere keeps the proxy of the environment or the system.
+#[test]
+fn a_local_server_gets_the_agent_without_a_proxy() {
+    assert_eq!(base_place("http://localhost:11434/v1"), Some(Place::Here));
+    assert_eq!(base_place("https://[::1]/v1"), Some(Place::Here));
+    assert_eq!(base_place("https://127.0.0.1:8443"), Some(Place::Here));
+    assert_eq!(base_place("https://api.anthropic.com"), Some(Place::Away));
+    assert_eq!(base_place("http://box:8080/v1"), None);
+    let here = check_base("http://localhost:11434/v1").unwrap();
+    assert!(here.config().proxy().is_none());
+    assert!(std::ptr::eq(here, agent(Place::Here)));
+    let away = check_base("https://api.anthropic.com").unwrap();
+    assert!(std::ptr::eq(away, agent(Place::Away)));
+}
+
+/// Fable's review of S-06, 1: neither agent follows a redirect, and a 3xx says the server moved.
+#[test]
+fn no_redirect_is_followed() {
+    assert_eq!(agent(Place::Here).config().max_redirects(), 0);
+    assert_eq!(agent(Place::Away).config().max_redirects(), 0);
+    let f = http_fail("Claude API", 301, None, "<html>Moved</html>");
+    assert_eq!(f.kind, "http");
+    assert!(f.message.contains("moved"), "{}", f.message);
+    assert!(f.message.contains("Settings"), "{}", f.message);
 }

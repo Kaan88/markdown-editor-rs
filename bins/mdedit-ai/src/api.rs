@@ -32,46 +32,55 @@ fn claude_base() -> String {
         .to_string()
 }
 
-/// Refuses a base URL a key must not be sent to (audit S-06): `https://` goes to any host,
-/// `http://` only to this computer, `localhost` or a loopback address, with or without a port. A
-/// key sent to another machine over plain HTTP can be read on the way. Asked before the key is
-/// read from the store.
-fn check_base(url: &str) -> Result<(), Fail> {
-    if base_ok(url) {
-        Ok(())
-    } else {
-        Err(Fail::new(
+/// Where a base URL's server is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// `localhost` or a loopback address.
+    Here,
+    /// Any other host.
+    Away,
+}
+
+/// Refuses a base URL a key must not be sent to (audit S-06), and gives the agent for one it may:
+/// `https://` goes to any host, `http://` only to this computer, `localhost` or a loopback
+/// address, with or without a port. A key sent to another machine over plain HTTP can be read on
+/// the way. Asked before the key is read from the store.
+fn check_base(url: &str) -> Result<&'static ureq::Agent, Fail> {
+    match base_place(url) {
+        Some(place) => Ok(agent(place)),
+        None => Err(Fail::new(
             "bad_request",
             "The base URL must start with https://, or with http:// only for a server on this computer.",
-        ))
+        )),
     }
 }
 
-fn base_ok(url: &str) -> bool {
+/// Where the server of a base URL is, or `None` when a key must not be sent to it.
+fn base_place(url: &str) -> Option<Place> {
     // A space, a control character or a backslash has no place in a base URL, and a backslash
     // is read as a slash by some parsers: refused rather than guessed at.
     if url
         .chars()
         .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
     {
-        return false;
+        return None;
     }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
+    let (scheme, rest) = url.split_once("://")?;
     // The authority ends at the path, the query or the fragment; a user name and password, up to
     // its last `@`, are not the host (as `http::Uri`, which ureq uses, reads it).
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let Some(host) = host_without_port(host_port) else {
-        return false;
-    };
-    if scheme.eq_ignore_ascii_case("https") {
-        true
-    } else if scheme.eq_ignore_ascii_case("http") {
-        is_this_computer(host)
+    let place = if is_this_computer(host_without_port(host_port)?) {
+        Place::Here
     } else {
-        false
+        Place::Away
+    };
+    if scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("http") && place == Place::Here
+    {
+        Some(place)
+    } else {
+        None
     }
 }
 
@@ -120,26 +129,38 @@ fn is_this_computer(host: &str) -> bool {
             .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let tls =
-            ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier);
-        #[cfg(any(windows, target_os = "macos"))]
-        let tls = tls.provider(ureq::tls::TlsProvider::NativeTls);
-        let tls = tls.build();
-        ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(20)))
-            // A long thought before the first token is normal with a high effort.
-            .timeout_recv_response(Some(Duration::from_secs(600)))
-            // A reader left behind by a cancelled or silent run ends with this at the latest.
-            .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
-            .user_agent(concat!("mdedit-ai/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into()
-    })
+/// The agent for a server at `place`, from [`check_base`]: it follows no redirect, so a key goes
+/// only to the address that was checked (ureq would carry `x-api-key` to wherever a 3xx points).
+/// For this computer it uses no proxy: ureq sends even `localhost` to a proxy from the
+/// environment or the system unless `NO_PROXY` names it, and the proxy may be another machine.
+fn agent(place: Place) -> &'static ureq::Agent {
+    static HERE: OnceLock<ureq::Agent> = OnceLock::new();
+    static AWAY: OnceLock<ureq::Agent> = OnceLock::new();
+    match place {
+        Place::Here => HERE.get_or_init(|| new_agent(place)),
+        Place::Away => AWAY.get_or_init(|| new_agent(place)),
+    }
+}
+
+fn new_agent(place: Place) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier);
+    #[cfg(any(windows, target_os = "macos"))]
+    let tls = tls.provider(ureq::tls::TlsProvider::NativeTls);
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls.build())
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        // A long thought before the first token is normal with a high effort.
+        .timeout_recv_response(Some(Duration::from_secs(600)))
+        // A reader left behind by a cancelled or silent run ends with this at the latest.
+        .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
+        .user_agent(concat!("mdedit-ai/", env!("CARGO_PKG_VERSION")))
+        .max_redirects(0);
+    let config = match place {
+        Place::Here => config.proxy(None),
+        Place::Away => config,
+    };
+    config.build().into()
 }
 
 /// The most output tokens of each Claude model, from the last model list.
@@ -306,6 +327,13 @@ pub fn http_fail(provider: &str, status: u16, retry_after: Option<u64>, body: &s
             format!("{provider} is overloaded right now ({status}). Try again in a moment."),
         ),
         404 => Fail::new("not_found", format!("{provider}: {msg}")),
+        // No redirect is followed: the key would go to an address nobody checked.
+        300..=399 => Fail::new(
+            "http",
+            format!(
+                "{provider} answered {status}: the server has moved. Put its new address in Settings › AI."
+            ),
+        ),
         _ => Fail::new("http", format!("{provider} answered {status}: {msg}")),
     };
     f.retry_after = retry_after;
@@ -349,6 +377,14 @@ fn checked(
     }
     let body = error_body(&body, MAX, key);
     Err(http_fail(provider, status, retry_after, &body))
+}
+
+/// A checked Claude API base URL, its agent, and the key to send there.
+#[derive(Clone, Copy)]
+struct To<'a> {
+    base: &'a str,
+    agent: &'static ureq::Agent,
+    key: &'a str,
 }
 
 fn claude_key() -> Result<String, Fail> {
@@ -405,15 +441,21 @@ pub fn run_claude(
     job: &Job,
     progress: &dyn Fn(usize),
 ) -> Result<String, Fail> {
-    check_base(&claude_base())?;
+    let base = claude_base();
+    let agent = check_base(&base)?;
     let key = claude_key()?;
-    run_claude_with(&key, model, effort, system, prompt, images, job, progress)
+    let to = To {
+        base: &base,
+        agent,
+        key: &key,
+    };
+    run_claude_with(to, model, effort, system, prompt, images, job, progress)
         .map_err(|f| f.hide(Some(&key)))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_claude_with(
-    key: &str,
+    to: To<'_>,
     model: &str,
     effort: &str,
     system: &str,
@@ -423,6 +465,7 @@ fn run_claude_with(
     progress: &dyn Fn(usize),
 ) -> Result<String, Fail> {
     const P: &str = "Claude API";
+    let key = to.key;
     let model = if model.is_empty() {
         CLAUDE_DEFAULT_MODEL
     } else {
@@ -435,7 +478,7 @@ fn run_claude_with(
     {
         // Learn the model's output limit once; a failure here shows again in the run itself.
         // Part of the run: a cancel ends it (audit 1 round 3).
-        let _ = models_claude_with(key, Some(job));
+        let _ = models_claude_with(to, Some(job));
     }
     // Nothing is sent for a run already cancelled, whether or not the models were asked for
     // (audit 1 round 4, #7).
@@ -454,8 +497,8 @@ fn run_claude_with(
         P,
         Some(key),
         Some(job),
-        agent()
-            .post(format!("{}/v1/messages", claude_base()))
+        to.agent
+            .post(format!("{}/v1/messages", to.base))
             .header("x-api-key", key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
@@ -565,22 +608,29 @@ impl ClaudeStream {
 
 /// The Claude models of the account, newest first as the API lists them.
 pub fn models_claude() -> Result<Vec<Model>, Fail> {
-    check_base(&claude_base())?;
+    let base = claude_base();
+    let agent = check_base(&base)?;
     let key = claude_key()?;
-    models_claude_with(&key, None).map_err(|f| f.hide(Some(&key)))
+    let to = To {
+        base: &base,
+        agent,
+        key: &key,
+    };
+    models_claude_with(to, None).map_err(|f| f.hide(Some(&key)))
 }
 
 /// The model list; a cancel of `job` ends it, between pages and inside a page's read (audit 1
 /// round 4, #7).
-fn models_claude_with(key: &str, job: Option<&Job>) -> Result<Vec<Model>, Fail> {
+fn models_claude_with(to: To<'_>, job: Option<&Job>) -> Result<Vec<Model>, Fail> {
     const P: &str = "Claude API";
+    let key = to.key;
     let mut list = Vec::new();
     let mut after: Option<String> = None;
     loop {
         if job.is_some_and(Job::is_cancelled) {
             return Err(Fail::new("cancelled", "Cancelled."));
         }
-        let mut url = format!("{}/v1/models?limit=1000", claude_base());
+        let mut url = format!("{}/v1/models?limit=1000", to.base);
         if let Some(a) = &after {
             url.push_str("&after_id=");
             url.push_str(a);
@@ -589,7 +639,7 @@ fn models_claude_with(key: &str, job: Option<&Job>) -> Result<Vec<Model>, Fail> 
             P,
             Some(key),
             job,
-            agent()
+            to.agent
                 .get(&url)
                 .header("x-api-key", key)
                 .header("anthropic-version", ANTHROPIC_VERSION)
@@ -745,10 +795,10 @@ pub fn run_openai(
             "No base URL is set in Settings › AI.",
         ));
     }
-    check_base(url)?;
+    let agent = check_base(url)?;
     let key = keys::get(slot)?;
     let hide = |f: Fail| f.hide(key.as_deref());
-    let mut req = agent()
+    let mut req = agent
         .post(format!("{url}/chat/completions"))
         .header("content-type", "application/json");
     if let Some(key) = &key {
@@ -926,10 +976,10 @@ pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
             "No base URL is set in Settings › AI.",
         ));
     }
-    check_base(base)?;
+    let agent = check_base(base)?;
     let key = keys::get(slot)?;
     let hide = |f: Fail| f.hide(key.as_deref());
-    let mut req = agent().get(format!("{base}/models"));
+    let mut req = agent.get(format!("{base}/models"));
     if let Some(key) = &key {
         req = req.header("authorization", &format!("Bearer {key}"));
     }
