@@ -674,4 +674,4 @@ fn diff_vp(c: &Review) -> Viewport {
 
 #[cfg(test)]
 #[path = "parts_review_tests.rs"]
-mod tests;
+pub(crate) mod tests;

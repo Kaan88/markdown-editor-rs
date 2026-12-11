@@ -735,7 +735,7 @@ fn bench(w: u32, h: u32) -> App {
 
 /// The filing review of a note of 300 lines with every other line filed: the comparison has
 /// changes down its whole length, so its diff overflows by pages.
-fn long_diff(w: u32, h: u32) -> App {
+pub(crate) fn long_diff(w: u32, h: u32) -> App {
     use crate::parts_ui::File;
     let mut a = app();
     a.size = (w, h);
