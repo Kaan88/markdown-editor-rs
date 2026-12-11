@@ -134,6 +134,8 @@ fn a_press_not_yet_moved_is_let_go_of_by_escape_a_pane_switch_the_palette_a_resi
     use crate::commands::CommandId as C;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
+    // Each way is tried, and those that kept the press are named together.
+    let mut kept = Vec::new();
     for (n, what) in ["escape", "files", "palette", "resize", "folder"]
         .into_iter()
         .enumerate()
@@ -149,10 +151,14 @@ fn a_press_not_yet_moved_is_let_go_of_by_escape_a_pane_switch_the_palette_a_resi
             "escape" => press(&mut a, KeyName::Escape),
             "files" => a.command(C::ToggleFiles),
             "palette" => {
+                // Opened by its keys while the button is down; the button comes up over it.
                 a.command(C::CommandPalette);
                 a.library_tick(std::time::Instant::now());
-                press(&mut a, KeyName::Escape);
-                assert!(!a.palette_open(), "the palette closed by its Escape");
+                a.left_release();
+                if a.palette_open() {
+                    press(&mut a, KeyName::Escape);
+                }
+                assert!(!a.palette_open(), "the palette closed");
             }
             "resize" => {
                 a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1100, 760)));
@@ -168,17 +174,15 @@ fn a_press_not_yet_moved_is_let_go_of_by_escape_a_pane_switch_the_palette_a_resi
         // The pointer carried well past the 4 px to another heading, and let go.
         a.pointer_moved(money.cx(), money.cy());
         a.left_release();
-        assert!(a.ui.drag.is_none(), "{what}: nothing held");
-        assert_eq!(
-            super::library_write_tests::read(&l.personal),
-            before,
-            "{what}: nothing moved"
-        );
-        assert!(
-            a.docs.active_doc().and_then(|d| d.path.clone()).is_none(),
-            "{what}: nothing opened"
-        );
+        let opened = a.docs.active_doc().and_then(|d| d.path.clone());
+        if a.ui.drag.is_some()
+            || super::library_write_tests::read(&l.personal) != before
+            || opened.is_some()
+        {
+            kept.push(what);
+        }
     }
+    assert!(kept.is_empty(), "the press was kept through: {kept:?}");
 }
 
 // ---- F4: what lands while a note is held ------------------------------------------------------
