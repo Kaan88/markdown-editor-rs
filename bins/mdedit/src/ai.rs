@@ -480,8 +480,9 @@ pub struct Run {
 pub struct Bar {
     pub text: String,
     pub action: Option<BarAction>,
-    /// Information (blue), not a warning.
-    pub info: bool,
+    /// How serious it is: information (the rewrite did not start, or changed nothing), a warning
+    /// (an answer that cannot be used, a busy service) or an error (the run failed).
+    pub severity: mdshared_ui::infobar::Severity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

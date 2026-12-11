@@ -1127,3 +1127,98 @@ fn the_engine_s_version_is_read_and_an_old_one_takes_no_pictures() {
     );
     assert_eq!(crate::ai::pictures_refused_at(2), None);
 }
+
+/// The AI bar is the toolkit's `InfoBar`: a card of the height the layout reserves, with its
+/// action on the title row beside the close button at every width, however long the text; the
+/// words are the old ones; and each state has its severity.
+#[test]
+fn the_ai_bar_is_an_info_bar_card_with_its_action_on_the_title_row() {
+    use mdshared_ui::infobar::Severity;
+    let long = "A very long sentence that says again and again what went wrong with the rewrite, \
+        so that it can never fit on one line of the bar however wide the window is made. "
+        .repeat(3);
+    for w in [520.0_f32, 900.0, 1600.0] {
+        for action in [
+            None,
+            Some(BarAction::OpenSettings),
+            Some(BarAction::TryAgain),
+        ] {
+            let mut bm = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+            let bar = crate::ai::Bar {
+                text: long.clone(),
+                action,
+                severity: Severity::Error,
+            };
+            let card_w = w - 2.0 * view::AI_CARD_INSET;
+            let ib = crate::chrome::ai_infobar(&mut p, &bar, card_w);
+            assert_eq!(ib.severity(), Severity::Error);
+            assert_eq!(ib.height(&mut p, card_w), view::AI_CARD_H, "{w} {action:?}");
+            let card = Rect::new(0.0, 0.0, card_w, view::AI_CARD_H);
+            let parts = ib.parts(&mut p, card);
+            assert_eq!(parts.actions.len(), usize::from(action.is_some()));
+            let close = parts.close.expect("close button");
+            for (_, r) in &parts.actions {
+                assert!(
+                    r.y >= 0.0 && r.bottom() <= card.h,
+                    "{r:?} is on the title row"
+                );
+                assert!(r.right() <= close.x, "{r:?} is left of the close button");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_ai_bar_state_has_the_right_severity_and_keeps_its_words() {
+    use mdshared_ui::infobar::Severity;
+    let (mut a, dir) = ai_app("text\n");
+    a.ai_failed("auth", "Refused (401).".into(), None);
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(
+        (b.severity, b.text.as_str()),
+        (Severity::Error, "Refused (401).")
+    );
+    a.ai_failed("rate", "Busy.".into(), Some(40));
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(b.severity, Severity::Warning);
+    assert_eq!(b.text, "Busy. Try again in 40 s.");
+    a.ai.bar = None;
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    let b = a.ai.bar.clone().unwrap();
+    assert_eq!(b.severity, Severity::Info);
+    assert_eq!(
+        b.text,
+        "AI is off. Choose a connection in Settings \u{203A} AI to rewrite with it."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The two buttons of the bar answer the pointer: the action does its thing and closes the bar,
+/// the cross only closes it.
+#[test]
+fn the_ai_bar_buttons_work_by_the_pointer() {
+    let (mut a, dir) = ai_app("text\n");
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    a.compose();
+    let strip_h = view::AI_BAR_H;
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    let close = a.hit_rect(Hit::AiBarClose).expect("the cross is drawn");
+    assert!(go.h <= strip_h && close.h <= strip_h && go.right() <= close.x);
+    a.pointer_moved(close.cx(), close.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ai.bar.is_none(), "the cross closes it");
+    a.command(C::AiFormat);
+    a.compose();
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    a.pointer_moved(go.cx(), go.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ai.bar.is_none(), "the action closes it too");
+    assert!(a.ui.settings.is_some(), "and opens the AI settings");
+    let _ = std::fs::remove_dir_all(&dir);
+}

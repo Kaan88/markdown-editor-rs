@@ -413,6 +413,14 @@ for t in "" "-dark"; do
     shot "review-preview-partial$t" $th --size 1280x800 --ai-demo review-preview-partial "$fx/review-demo.md"
     shot "review-closed$t" $th --size 1280x800 --ai-demo review-closed "$fx/review-demo.md"
 done
+# The AI bar, an InfoBar card, in each severity: a busy service (warning), a refused key (error),
+# AI off (information with its action), a change-free rewrite (information alone), an empty answer.
+for th in light dark; do
+    for name in bar bar-error bar-info bar-info-plain bar-empty; do
+        shot "ai-$name-$th" "--$th" --size 1280x800 --ai-demo "$name" "$fx/review-demo.md"
+    done
+    shot "ai-bar-520-$th" "--$th" --size 520x500 --ai-demo bar-error "$fx/review-demo.md"
+done
 shot review-min --light --size 800x560 --ai-demo review-partial "$fx/review-demo.md"
 
 # The AI task window over files (5.6, phase W): File them, the plan face, the AI off, Rewrite

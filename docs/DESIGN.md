@@ -4654,3 +4654,16 @@ may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still 
 and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
 call, so `TZ` is read through the C library's `getenv` that once only.
 
+
+## The AI bar (an `InfoBar`, 2026-12-11)
+
+`chrome.rs` (`draw_ai_bar`, `ai_infobar`), `ai.rs` (`Bar`), `view.rs` (`AI_BAR_H`). The bar under
+the command bar that says why an AI run did not happen or ended without a change is the toolkit's
+`infobar::InfoBar`, drawn as a card inset 8 px in a 56 px strip (`AI_BAR_H`; it was 34 px). Its text is the
+card's one-line title (cut with an ellipsis before the bar is built, so the layout stays at the
+height the window reserves), its one action sits on the title row beside the close button
+(`inline_actions`), and `Bar::severity` picks the glyph and colours: Info (AI off, text too long,
+a rewrite that changed nothing), Warning (a busy service, an empty answer), Error (a failed run).
+Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
+it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
+toolkit puts the action on a second row, which the strip clips.

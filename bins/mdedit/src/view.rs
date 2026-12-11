@@ -56,6 +56,12 @@ const WIDE_SAMPLE: &str =
 pub const CHUNK_INDEXES: usize = 256;
 /// The banner over the text.
 pub const BANNER_H: f32 = 34.0;
+/// The AI bar's `InfoBar` card: one line with its action on the title row is this high.
+pub const AI_CARD_H: f32 = 48.0;
+/// The space left at the card's sides, and twice that above and below it.
+pub const AI_CARD_INSET: f32 = 8.0;
+/// The AI bar's strip: the card and the room around it.
+pub const AI_BAR_H: f32 = AI_CARD_H + AI_CARD_INSET;
 /// What shows at a line's end with Show whitespace on: LF, CRLF, CR.
 const EOL_MARKS: [&str; 3] = ["\u{2193}", "\u{21B5}", "\u{2190}"];
 /// The horizontal scrollbar's band at the bottom of the text area.
