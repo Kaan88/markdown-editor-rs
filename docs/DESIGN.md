@@ -3107,8 +3107,11 @@ words that differ in a changed pair of lines come from `Diff::intra_line` (pairs
 only, as in Compare) and are tinted. A change that is not ticked is drawn dimmed (its tints and its
 text half way to the ground) and its header reads "not taken · the old text stays"; the current
 change has a 3 px accent stripe and a tinted header, and "Space ticks or unticks". The scrollbar is
-the shared overlay one: a press on its track brings the thumb there and takes it (`Review::grab`),
-a drag on the thumb scrolls, both by `scroll::offset_for_thumb`.
+the shared overlay one on the toolkit's `scroll::BarPointer`, kept in the list's `hunks_ui::ListState::bar`
+(the same state the filing review's diff uses): a press on the thumb takes it, one on the track
+pages a tenth of the view less and, held, pages again after 200 ms then every 50 ms until the thumb
+reaches the pointer (the repeat is a deadline of `timers`, `ai_bar_tick`), the drag is worked out in
+`f64`, and a lost focus calls `cancel`. The bar draws wide while held, as the main window's do.
 
 **The window** (`ai_ui.rs`, `app/ai_events.rs`). Card 1040 x 736. Under the header (title, "file ·
 scope · via", the Changes / Preview switch, the totals) a 46 px bar: previous and next change,

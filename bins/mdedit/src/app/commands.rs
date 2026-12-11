@@ -2651,6 +2651,12 @@ impl App {
                 at(d);
             }
         }
+        // The same for the cards' bars: the AI review.
+        if self.ai_panel_open()
+            && let Some(due) = self.ai_bar_tick(now)
+        {
+            at(due);
+        }
         if let Some(until) = self.toast_until {
             if now >= until {
                 self.toast_until = None;

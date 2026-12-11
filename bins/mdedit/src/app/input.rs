@@ -1052,7 +1052,7 @@ impl App {
         }
         // The scrollbar thumbs, and the sent card's text selection, of the cards over the window.
         if let Some(rv) = self.ai.review() {
-            rv.grab = None;
+            rv.list.bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
             s.list.grab = None;

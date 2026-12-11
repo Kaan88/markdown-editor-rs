@@ -2961,7 +2961,6 @@ impl App {
             panes: None,
             sent: 0,
             due: None,
-            grab: None,
             base_dir: path.parent().map(Path::to_path_buf),
             file: Some(FileReview {
                 path,
@@ -4086,7 +4085,6 @@ impl App {
                 panes: None,
                 sent: 0,
                 due: None,
-                grab: None,
                 base_dir: path.parent().map(Path::to_path_buf),
                 file: Some(FileReview {
                     path,
