@@ -336,4 +336,43 @@ fn in_a_comparison_the_caret_s_lines_are_drawn_again_on_their_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// F8: with word wrap on, the Menu key opens the text's menu under the caret on a later row of
+/// a wrapped line, at the caret's x on that row (the line's whole advance put it far right,
+/// or past the text and so at its corner).
+#[test]
+fn the_key_menu_hangs_under_a_caret_on_a_wrapped_row() {
+    let dir = scratch("menu-wrap");
+    let path = dir.join("a.txt");
+    let line: String = (0..120).map(|i| format!("word{} ", i % 10)).collect();
+    std::fs::write(&path, format!("{line}\nshort\n")).unwrap();
+    let mut a = app();
+    open_now(&mut a, &path);
+    a.compose();
+    a.command(crate::commands::CommandId::ToggleWrap);
+    a.compose();
+    let r = a.docs.active_ready_mut().unwrap();
+    assert!(r.wrapped());
+    let rows = crate::view::wrap::rows(r, 0);
+    assert!(rows.len() >= 3, "the line wraps: {} rows", rows.len());
+    // Three columns into the line's third row, and into its first.
+    let (start, first) = (rows[2].offset + 3, 3);
+    let menu_at = |a: &mut App, at: usize| {
+        a.docs.active_ready_mut().unwrap().view.sel = mdedit_core::Selection::at(at);
+        a.compose();
+        a.key_pressed(Key::Menu, None);
+        a.compose();
+        let r = a.ui.popup.as_ref().expect("the text's menu").root().rect();
+        a.key_pressed(Key::Name(KeyName::Escape), None);
+        r
+    };
+    let on_first = menu_at(&mut a, first);
+    let on_third = menu_at(&mut a, start);
+    assert!(
+        (on_third.x - on_first.x).abs() < 1.0,
+        "the same x as three columns into the first row: {on_third:?} {on_first:?}"
+    );
+    assert!(on_third.y > on_first.y, "two rows lower");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /
