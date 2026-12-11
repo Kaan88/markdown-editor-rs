@@ -1365,6 +1365,11 @@ impl App {
                 }
             },
             Some(Panel::Review(rv)) => match name {
+                // A held key's auto-repeat acts on no review: Edit each opens the next file's
+                // review at once, and it is applied only by a press made while it is shown
+                // (review of #54, 7).
+                KeyName::Enter if self.key_repeat => {}
+                KeyName::Char('c') if mods.ctrl && self.key_repeat => {}
                 KeyName::Escape => self.ai_keep_review(),
                 KeyName::Enter => {
                     let hit = if rv.blocked.is_some() {

@@ -491,3 +491,33 @@ fn an_answer_that_comes_while_settings_is_open_asks_nothing_ahead() {
     let s = a.task.as_ref().expect("the window");
     assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1));
 }
+
+#[test]
+fn a_held_enter_does_not_apply_the_next_review_unseen() {
+    // Review of #54, 7: Enter applies the review; the next file's review, its answer asked
+    // ahead, opens at once under the same key. Its auto-repeat while the key is held applies
+    // nothing.
+    use crate::keys::{Key, KeyName};
+    let (mut a, _dir, paths) = edit_each(
+        "ahead-held-enter",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", SOUP)],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.key_event(Key::Name(KeyName::Enter), None, false);
+    assert_eq!(reviewed(&a), Some(1), "the first applied, the second shown");
+    for _ in 0..3 {
+        a.key_event(Key::Name(KeyName::Enter), None, true);
+    }
+    assert_eq!(reviewed(&a), Some(1), "still shown, not applied");
+    // Copy result leaves the file and goes on: held, it does not either.
+    a.mods.ctrl = true;
+    a.key_event(Key::Name(KeyName::Char('c')), None, true);
+    a.mods.ctrl = false;
+    assert_eq!(reviewed(&a), Some(1), "still shown, not left");
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
+    a.key_event(Key::Name(KeyName::Enter), None, false);
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), "# Done\n");
+}
