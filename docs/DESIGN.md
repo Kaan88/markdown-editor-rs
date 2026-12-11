@@ -49,6 +49,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | File its parts: review, write, report and undo, new notes | 100 |
 | The AI task window's prompt history | 101 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
+| Edit each asks one file ahead | 83, 103 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -3497,7 +3498,8 @@ instruction when one is typed; Writing that plan closes the file's place and ope
 order. Escape closes the plan back to the window and leaves the file alone (its plan is not
 parked, because it is a step of the run).
 
-**Edit each.** The button reads "Edit N files". One file at a time: the prompt is `core_ai::prompt`
+**Edit each.** The button reads "Edit N files". One file in front at a time, the next one asked
+for ahead while it is (section 103, D-326): the prompt is `core_ai::prompt`
 of the text and the instruction; the answer is fitted (`fit_end`), written in the file's own line
 endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit <name>", through the
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
@@ -4950,3 +4952,83 @@ blinks again.
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame at the caret's blink time (the caret held: nothing drawn again) and a frame that
 lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-320.
+
+## 103. Edit each asks one file ahead (2026-12-11)
+
+Phase 5, item 2 of `docs/work-plan-2026-12.md`; `docs/ai-tasks-next-plan.md` 4.4; D-326, which
+replaces D-142 for Edit each. While the file in front is asked for or reviewed, the request for
+the file whose turn is next is already out, so its review opens without a wait. Always on; no
+setting. Nothing visible is new but the line Stop says.
+
+**State.** `TaskScreen::ahead` (`task_ui::Ahead`): the request as the window will show it
+(`Asking`), the file as it was read for it (`fresh`, a `FileEntry`), what it was asked with
+besides the file (`with`: the connection's JSON, the model, the effort and the instruction, from
+`task_rewrite_with`), and the engine's answer once it came (`Ok(text)` or `Err((kind,
+message))`). One `Option`: there is never more than one ahead. `ahead_off` is set when an ahead
+request came back rate-limited.
+
+**Asking ahead** (`task_ask_ahead`, called when the file in front is sent, in
+`task_rewrite_begin`, when its review opens, at the end of `task_rewrite_answer`, and when an
+ahead request still out becomes the window's). The file in front is `task_front`: the one asked
+for, or the one whose review is open or kept by Escape, when it is this window's. The next is
+the first file taking part, not done and read, other than it: the file `task_rewrite_next` will
+take when the one in front is done, so requests go out in the window's order. An ahead request
+already out for that file, asked with the same `with`, is kept; any other is cancelled first
+(`task_drop_ahead`). The next file is read again from disk (`task_probe`, as the file in front
+is, audit 4 B12) into a copy of its row; its row is left as it is until its turn. A file that
+cannot be sent (too long, gone, not text) is not asked for here, and a request that cannot be
+sent is not said here: its turn says why, as before. The request is `task_rewrite_send`, the same
+request the file in front gets; its bytes and its count go into the run's `Sent` as it leaves.
+Nothing is asked ahead with the AI off, for another task, or after `ahead_off`.
+
+**Its answer** (`app/ai_events.rs`). A delta, a done or an error whose id is the ahead request's
+(`task_ahead_of`, in the window open or parked) is held on it: `task_ahead_delta`,
+`task_ahead_answered`. Nothing is drawn and nothing is written. The engine ending marks an ahead
+request still out with the engine's words (`task_ahead_ended`). A `cancelled` the window did not
+ask for drops it, so its turn asks again.
+
+**Its turn** (`task_ahead_take`, from `task_rewrite_next`). When the file whose turn it is was
+asked ahead: asked with another `with` (the instruction edited, another connection), the request
+is cancelled and the file asked for anew; rate-limited, it is not shown, the file is asked for
+anew and `ahead_off` makes the window one file at a time from then on, as it was before D-326
+(the engine still says a 429 as `rate` with its wait and retries nothing). Otherwise the row
+takes what was read for the request (`take_fresh`), the request becomes the window's `asking`,
+and: an answer opens its review at once (`task_rewrite_answer`); an error is said now
+(`task_failed`), not when it came; a request still out is waited for, the window saying "Asking
+… · name…" as for any request, and the next file is asked ahead of it.
+
+**A file changed after its request ahead.** Its review is of the text that was sent: the row took
+it at its turn, so `task_rewrite_answer`'s check (`task_file_changed`) compares the disk with
+those bytes and the byte-order mark. A file changed since is refused at its review with
+`BLOCKED_CHANGED`, as any file changed under a review; Apply writes nothing, and Run again asks
+for it as it is now. Refusing costs nothing until the owner asks; asking again by itself would
+spend a request on every edit made during a review.
+
+**Stopping.** Stop (`task_cancel_request`) cancels the request in front and the one ahead through
+the engine (`Ai::cancel_task`: the request leaves `pending` and the engine is sent `cancel`), and
+says "Stopped. <name> was asked for ahead: nothing was written to it." Closing the window
+(`task_close`), a switch of task, the run's end (`task_rewrite_finish`), and Settings closed with
+the AI off or another connection, model or effort (`task_ahead_still`) cancel it the same way. An
+answer that still comes is in no `pending` and on no window: it is read by nothing. The run's
+record holds the originals of the files written and nothing of the file asked ahead; its `Sent`
+counts the request, which was sent. Back from a review keeps the request ahead: the run is only
+paused, and the next press of the button finds it. **Cost:** a run stopped, closed or switched
+has spent at most one request more than before, for a file it never shows.
+
+**The engine** needed no change: `mdedit-ai` runs every request on a thread of its own and
+cancels each by its id. `two_runs_are_out_at_once_and_each_is_cancelled_alone` (engine tests)
+holds a first run at a stub server, gets the second's answer and cancels the first alone.
+
+**Budgets.** Nothing on the launch path: the code runs only in an Edit each run. No CPU at idle:
+the answer wakes the event loop (`Wake::Ai`), as every engine event does; nothing polls.
+
+**Tests** (`app/task_ahead_tests.rs`, with the AI tests' engine, which answers AHEADSLOW a second
+late, never answers AHEADHANG and rate-limits AHEADRATE): the next file asked for while one is
+reviewed and opened without a wait; never more than one ahead, Run again included; an answer
+that comes back first waits for the file before it; Stop cancels the ahead request and its answer
+is never read; closing the window cancels it and the record holds only what was written; the AI
+off or another connection in Settings cancels it; a file changed after its request ahead is
+refused at its review; a file edited before its request ahead is reviewed as it was sent; an
+error on the ahead request is said at its turn, not before; a rate-limited one is asked again at
+its turn, one file at a time from then on. `the_second_file_waits_for_the_first_files_review`
+(task tests) now expects the second file asked ahead.
