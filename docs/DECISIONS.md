@@ -4129,3 +4129,21 @@ whole", is what the review found.
 **Overturned by.** The owner wanting the run refused for 14 or 15 instead.
 **From.** The review of #51; the toolkit's #369.
 
+## D-342 — 2026-12-12 — The library takes the toolkit's #368 opt-ins
+
+**Decision.** Amends D-327 to D-331 and D-335 to D-338 in three points. A note moved between
+groups is written into the other file as it was written (`library::written_note`,
+`add_written_before`, `add_written_in_group`), except a note written with a whole path (from a
+root, a drive letter or `file:`), which is linked by the library's rule as before, so a path of
+the owner's disk is not carried into another file (`a_note_moved_to_another_library_file_is_linked_by_the_same_rule`
+holds it); the library's two reads are taken with
+`Job::finished`; and the refusal of `record_open` to write an `opened.ini` that is not the
+library's own is said in the window, once for each reason, the file left as it is (the error of
+`Order::write` was said already). No test can show the `Job::finished` race from the window (the
+toolkit's own test holds it); the other two each have a test that failed first.
+**Why.** The toolkit's #368, from the review of #53 (F5, F14, F16): its writers keep what the
+owner wrote, and refuse rather than replace a file that is not theirs; the window has to take
+the first and say the second.
+**Overturned by.** The toolkit changing how a moved note is written.
+**From.** The toolkit's `docs/CHANGES.md`, 2026-12-11 (`fix/review-53-library`).
+

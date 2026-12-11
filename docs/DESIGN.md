@@ -5186,6 +5186,18 @@ for the age.
 Not changed: a times thread that cannot be started still reads the times on the event loop
 (F20's second half): no test can make a thread fail to start.
 
+**On the toolkit's `05d7f45`** (D-342, its #368). A note moved into another group's file is
+written there as it was written in the first (`library::written_note`, then
+`add_written_before` or `add_written_in_group`): its link as the owner wrote it, not rebuilt
+from its title and path; a line that is no note line, or one that links by a whole path (from a
+root, a drive letter or `file:`, which is not carried into another file), is rebuilt as before. The two
+library reads (`library_job`, `library_times_job`) are taken with `Job::finished`, one look that
+cannot miss a result arriving between `take` and `running`. The writer of `opened.ini` hands the
+toolkit's refusal (a file that is not the library's own, unreadable, or too large: left as it
+is) to the window, woken by `Wake::Library`, which says it once for each reason
+(`OpenLog::take_failure`); `Order::write`'s error was already said where the sort and the group
+order are written.
+
 **Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
 `library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,
 `library-search`, each also `-dark` (`--library-demo`, `app/library_order_demo.rs`): a small

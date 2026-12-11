@@ -163,13 +163,14 @@ impl App {
 
     /// Takes the notes' times read on their thread, once they are there.
     fn library_times_take(&mut self) {
-        let Some(job) = self.library_times_job.as_ref() else {
+        // One look that cannot miss a result arriving between two (review of #53, F14).
+        let Some(read) = self
+            .library_times_job
+            .as_ref()
+            .and_then(|job| job.finished())
+        else {
             return;
         };
-        let read = job.take();
-        if read.is_none() && job.running() {
-            return;
-        }
         self.library_times_job = None;
         if let Some(Some(read)) = read {
             self.library_times_accept(read);
@@ -236,6 +237,7 @@ impl App {
     /// Takes a read that has finished, on every pass of the loop: the wake that says it is done
     /// can arrive after the pane was hidden or pointed at another folder.
     pub(super) fn library_read_take(&mut self) {
+        self.library_opens_failed();
         // Not while a note or group is pressed in the pane, moving or not: the rows must not
         // move under it. The result waits, and the first pass after the release takes it
         // (review of #53, F4).
@@ -243,13 +245,9 @@ impl App {
             return;
         }
         self.library_times_take();
-        let Some(job) = self.library_job.as_ref() else {
+        let Some(read) = self.library_job.as_ref().and_then(|job| job.finished()) else {
             return;
         };
-        let read = job.take();
-        if read.is_none() && job.running() {
-            return;
-        }
         self.library_job = None;
         if let Some(Some(read)) = read {
             self.library_accept(read);
@@ -755,7 +753,18 @@ impl App {
             self.docs.rearrange_library();
             self.docs.library_rearranged = true;
         }
-        self.library_opens.record(dir, note, when);
+        let wake = self.docs.waker();
+        self.library_opens.record(dir, note, when, Some(wake));
+    }
+
+    /// Says why the log of opens could not be written, once for each reason (review of #53,
+    /// F16): an `opened.ini` that is not the library's own is left as it is.
+    pub(super) fn library_opens_failed(&mut self) {
+        if let Some(why) = self.library_opens.take_failure() {
+            self.docs.fail_toast(&format!(
+                "When the notes were last opened could not be kept: {why}"
+            ));
+        }
     }
 
     /// Writes the opens handed to the writer, and those still waiting for the library, before the

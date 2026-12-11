@@ -621,3 +621,28 @@ fn a_drag_is_offered_on_a_group_row_only_in_the_manual_sort() {
     assert!(!a.library_drag_row(work));
     assert!(matches!(a.ui.library.rows[work].kind, Kind::Group));
 }
+
+/// Review of #53, F16, and #368's opt-in: an `opened.ini` that is not the library's own is left
+/// as it is, and the window says why, once.
+#[test]
+fn a_log_of_opens_that_is_not_the_librarys_is_left_alone_and_said_once() {
+    let (mut a, l) = Two::new("lord-open-foreign");
+    let foreign = "These are someone else's notes, not a log of opens.\n";
+    std::fs::write(l.lib.join(OPENED_FILE), foreign).unwrap();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    assert_eq!(read(&l.lib.join(OPENED_FILE)), foreign, "left as it is");
+    a.library_read_take();
+    let said = a
+        .docs
+        .toast(Instant::now())
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(said.contains("could not be kept"), "{said}");
+    // The same reason is not said again on the next open.
+    a.docs.clear_toast();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    a.library_read_take();
+    assert!(a.docs.toast(Instant::now()).is_none());
+}

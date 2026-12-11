@@ -120,6 +120,21 @@ impl Before<'_> {
     }
 }
 
+/// Whether a note line as written (`[Title](target)`, `<target>` or a bare path) links by a
+/// whole path: from a root, a drive letter or a `file:` address.
+fn whole_path(written: &str) -> bool {
+    let w = written.trim();
+    let target = match w.rfind("](") {
+        Some(i) if w.ends_with(')') => &w[i + 2..w.len() - 1],
+        _ => w,
+    };
+    let t = target.trim().trim_start_matches('<');
+    let b = t.as_bytes();
+    t.starts_with(['/', '\\'])
+        || t.to_ascii_lowercase().starts_with("file:")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
 /// A name as a file name, by the one rule of the shared crate
 /// ([`library::folder_name`]): nothing the file system refuses, no `%` for the reader to take for
 /// `%20`, no dots at the end, not a name Windows keeps for devices. `None` when nothing is left
@@ -1169,13 +1184,21 @@ impl App {
         // And the note's line is looked at where it is before the new place is written: a line
         // number the pane holds from before the file changed would list the note in both, with
         // the "half" toast (audit 4, C12a). One read; the removal checks it again.
+        // The note as it is written there: it goes into the other file the same, its link as the
+        // owner wrote it, not rebuilt from its title and path (review of #53, F5). A note
+        // written with a whole path is linked by the library's rule as before: a path of the
+        // owner's disk is not carried into another file (the leak tests).
+        let mut written = None;
         let stale = match library_text(from) {
-            Ok((text, _)) => (!note_at(&text, &dir, line, note)).then(|| {
-                format!(
-                    "the note's line in {} has changed since the pane read it",
-                    self.library_group_name(from)
-                )
-            }),
+            Ok((text, _)) => {
+                written = library::written_note(&text, line).filter(|w| !whole_path(w));
+                (!note_at(&text, &dir, line, note)).then(|| {
+                    format!(
+                        "the note's line in {} has changed since the pane read it",
+                        self.library_group_name(from)
+                    )
+                })
+            }
             Err(why) => Some(why),
         };
         if let Some(why) = stale {
@@ -1185,10 +1208,14 @@ impl App {
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
         let added = self.library_write(
             to,
-            |t| match before {
-                Some(b) if b.holds(t, &dir) => library::add_note_before(t, b.line, title, &link),
-                Some(_) => None,
-                None => Some(library::add_note_in_group(t, section, title, &link)),
+            |t| match (before, written.as_deref()) {
+                (Some(b), Some(w)) if b.holds(t, &dir) => library::add_written_before(t, b.line, w),
+                (Some(b), None) if b.holds(t, &dir) => {
+                    library::add_note_before(t, b.line, title, &link)
+                }
+                (Some(_), _) => None,
+                (None, Some(w)) => library::add_written_in_group(t, section, w),
+                (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
             },
             |b, a| a.entries.len() == b.entries.len() + 1,
         );
