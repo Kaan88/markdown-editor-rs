@@ -142,6 +142,9 @@ pub struct Outcome {
     pub report: Option<Report>,
     /// The record of a written plan: "Undo this run" is offered while it is there.
     pub run: Option<PathBuf>,
+    /// A note this report offers File its parts from ("File its parts from this note…"): the
+    /// next task's source, a link and not a mode (`docs/ai-tasks-next-plan.md` 4.5, 1).
+    pub next: Option<PathBuf>,
 }
 
 fn rel(root: &Path, path: &Path) -> String {
@@ -258,6 +261,11 @@ fn move_problems(
 }
 
 impl Outcome {
+    /// What the button of [`Outcome::next`] says.
+    pub fn next_label(&self) -> String {
+        "File its parts from this note\u{2026}".to_string()
+    }
+
     /// The report of an apply. Failures are listed, never left out.
     pub fn applied(report: Report, root: &Path) -> Outcome {
         let title = format!(
@@ -294,6 +302,7 @@ impl Outcome {
             rows,
             report: Some(report),
             run: None,
+            next: None,
         }
     }
 
@@ -325,6 +334,7 @@ impl Outcome {
             rows,
             report: None,
             run: None,
+            next: None,
         }
     }
 
@@ -345,6 +355,7 @@ impl Outcome {
                 }],
                 report: None,
                 run: None,
+                next: None,
             };
         }
         if !report.notes_written.is_empty() || !report.notes_present.is_empty() {
@@ -432,6 +443,7 @@ impl Outcome {
             rows,
             report: None,
             run: report.record_path.clone(),
+            next: None,
         }
     }
 
@@ -679,6 +691,7 @@ impl Outcome {
             rows,
             report: None,
             run: None,
+            next: None,
         }
     }
 
@@ -700,6 +713,7 @@ impl Outcome {
                 }],
                 report: None,
                 run: None,
+                next: None,
             };
         }
         let title = if let Some(f) = &report.rolled_back {
@@ -757,6 +771,7 @@ impl Outcome {
             rows,
             report: None,
             run: report.record_path.clone(),
+            next: None,
         }
     }
 
@@ -808,6 +823,7 @@ impl Outcome {
             rows,
             report: None,
             run: None,
+            next: None,
         }
     }
 
@@ -1194,6 +1210,16 @@ pub fn draw_head(c: &mut Ctx, ui: &mut Ui, r: Rect, search_done: bool) -> f32 {
             let w = width(c, "Undo this run");
             let b = Rect::new(right - w, y, w, CTRL_H);
             small_button(c, b, Hit::ResultsUndoRun, "Undo this run", true);
+            // The next task, beside it, when the title still has its room.
+            if o.next.is_some() {
+                let label = o.next_label();
+                let nw = width(c, &label);
+                if b.x - 8.0 - nw - (r.x + 16.0 + TITLE_MIN) >= 0.0 {
+                    let nb = Rect::new(b.x - 8.0 - nw, y, nw, CTRL_H);
+                    small_button(c, nb, Hit::ResultsNext, &label, true);
+                    return nb.x;
+                }
+            }
             return b.x;
         }
         if o.report.is_none() {

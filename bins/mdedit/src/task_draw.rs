@@ -280,7 +280,7 @@ pub fn draw(
         inner,
     );
     let list = Rect::new(prompts.x, prompts.y + 16.0, prompts.w, prompts.h - 16.0);
-    if s.prompts.is_empty() {
+    if s.prompts.is_empty() && task_ui::examples::of(s.task).is_empty() {
         // Right under its label, and on a second line in a narrow window rather than cut.
         let text = task_ui::prompts_empty(s.task);
         let rows = crate::hunks_ui::wrap(&text, inner, &mut |t| p.measure(Face::Ui, 12.0, t));
@@ -296,6 +296,49 @@ pub fn draw(
                 inner,
             );
         }
+    } else if s.prompts.is_empty() {
+        // No saved prompt of this kind: the task's examples, a quiet tag at each one's right.
+        // The area scrolls when fewer than five fit (a stacked, narrow window).
+        let examples = &task_ui::examples::of(s.task)[..task_ui::examples::of(s.task)
+            .len()
+            .min(task_ui::examples::MAX)];
+        let content = examples.len() as f32 * task_ui::EXAMPLE_ROW;
+        s.prompt_scroll = s.prompt_scroll.clamp(0.0, (content - list.h).max(0.0));
+        let tag_w = p.measure(Face::Ui, 11.0, task_ui::examples::TAG);
+        let old = p.clip(list);
+        for (k, text) in examples.iter().enumerate() {
+            let row = Rect::new(
+                list.x,
+                list.y + k as f32 * task_ui::EXAMPLE_ROW - s.prompt_scroll,
+                list.w,
+                task_ui::EXAMPLE_ROW,
+            );
+            if row.bottom() < list.y || row.y > list.bottom() {
+                continue;
+            }
+            if hover == Some(Hit::Example(k)) {
+                p.rbox(row, 4.0, pal.hover);
+            }
+            p.text(
+                Face::Ui,
+                12.0,
+                row.x + 4.0,
+                row.cy(),
+                text,
+                pal.muted,
+                (row.w - tag_w - 24.0).max(0.0),
+            );
+            p.text_right(
+                Face::Ui,
+                11.0,
+                row.right() - 6.0,
+                row.cy(),
+                task_ui::examples::TAG,
+                pal.faint,
+            );
+            hits.push((Hit::Example(k), row));
+        }
+        p.restore(old);
     } else {
         let content = s.prompts.len() as f32 * task_ui::PROMPT_ROW;
         s.prompt_scroll = s.prompt_scroll.clamp(0.0, (content - list.h).max(0.0));

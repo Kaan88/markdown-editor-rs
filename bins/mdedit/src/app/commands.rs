@@ -221,6 +221,18 @@ impl App {
                     self.run_undo_ask(path);
                 }
             }
+            Hit::ResultsNext => {
+                if let Some(path) = self
+                    .ui
+                    .results
+                    .replace
+                    .outcome
+                    .as_ref()
+                    .and_then(|o| o.next.clone())
+                {
+                    self.task_open_parts_from(path);
+                }
+            }
             Hit::DlgRunShow => {
                 if let Some(run) = self.ui.runs.list.get(self.ui.runs.sel) {
                     let path = run.path.clone();
