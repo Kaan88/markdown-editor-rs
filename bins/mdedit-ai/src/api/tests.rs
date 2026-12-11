@@ -489,3 +489,39 @@ fn no_redirect_is_followed() {
     assert!(f.message.contains("moved"), "{}", f.message);
     assert!(f.message.contains("Settings"), "{}", f.message);
 }
+
+/// Review of #54, 12: a run cancelled before its request leaves sends nothing: the server is
+/// never reached, and the run is answered as cancelled.
+#[test]
+fn a_run_cancelled_before_it_is_sent_reaches_no_server() {
+    // A port that counts the connections made to it and closes each at once.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            drop(s);
+            if tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    let job = Job::default();
+    job.cancel();
+    let r = run_openai(
+        &format!("http://127.0.0.1:{port}/v1"),
+        "",
+        "test-model",
+        "",
+        "Rules.",
+        "trip notes",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the server was reached"
+    );
+    assert_eq!(r.err().map(|f| f.kind), Some("cancelled"));
+}

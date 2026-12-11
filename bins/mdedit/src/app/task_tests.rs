@@ -87,6 +87,33 @@ fn both_ai_off_file_demos_use_the_connections_own_label() {
 }
 
 #[test]
+fn the_edit_each_demos_mark_and_name_only_text_files() {
+    // The shots' folder sorts a picture and a PDF among the text files: the demos behind
+    // `task-edit-added-wait` and `task-edit-changed-since-sent` must mark done, and name, only
+    // files Edit each would send.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    for (name, named) in [
+        ("edit-added-wait", "pasta.md"),
+        ("edit-changed-since-sent", "notes.md"),
+    ] {
+        let mut a = app();
+        assert!(a.task_demo_files(name, &dir), "{name}");
+        let s = a.task.as_ref().expect("demo window");
+        for f in &s.files {
+            assert!(
+                !f.done || f.text.is_some(),
+                "{name}: {} marked done",
+                f.name
+            );
+        }
+        let notice = s.notice.clone().unwrap_or_default();
+        assert!(notice.starts_with(named), "{name}: {notice}");
+        let f = s.files.iter().find(|f| f.name == named).expect("named");
+        assert!(!f.done, "{name}");
+    }
+}
+
+#[test]
 fn a_previous_rewrite_setting_opens_edit_each() {
     assert_previous_ai_task_setting("rewrite", TaskKind::Rewrite, "Edit each");
 }

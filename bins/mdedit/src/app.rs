@@ -428,6 +428,9 @@ struct App {
     /// The file to start once the window is closed: set by a Restart that was carried out.
     restart: Option<PathBuf>,
     mods: Mods,
+    /// The key being handled is the system's auto-repeat of a key held down: a review's Apply
+    /// and Copy result take only a key's own press (review of #54, 7).
+    key_repeat: bool,
     /// macOS: the left press held now was made with the Control key, which a Mac takes for a
     /// right click; its release is not a left release.
     control_click: bool,
@@ -671,6 +674,7 @@ impl App {
             exit: false,
             restart: None,
             mods: Mods::default(),
+            key_repeat: false,
             control_click: false,
             high_contrast_read: mdshared_ui::platform::system_high_contrast,
             high_contrast_asking: Default::default(),

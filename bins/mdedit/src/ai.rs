@@ -772,11 +772,22 @@ impl Ai {
         req["id"] = id.into();
         let sent = self.client.as_ref().is_some_and(|c| c.send(req));
         if !sent {
-            self.client = None;
+            // The engine's input is gone, so it is ending. The client stays until its end is
+            // read: what was asked of it before is told then, not left waiting for an answer
+            // that can no longer come (review of #54, 11).
             return Err("The AI engine stopped.".into());
         }
         self.pending.insert(id, ask);
         Ok(id)
+    }
+
+    /// Tests: the engine's input is gone, as when writing to it failed: the thread that writes
+    /// ends, the engine's input closes, and no request can be sent from now on.
+    #[cfg(test)]
+    pub fn break_input(&mut self) {
+        if let Some(c) = self.client.as_mut() {
+            c.input = mpsc::channel().0;
+        }
     }
 
     /// How many requests are waited for.
@@ -794,14 +805,19 @@ impl Ai {
         }
     }
 
+    /// The engine's events, in the order it sent them. They are read in that order: an answer
+    /// that came before the engine ended is read as an answer, and [`Ai::ended`] is called
+    /// where the end comes (review of #54, 10).
     pub fn poll(&mut self) -> Vec<Event> {
-        let events = self.client.as_ref().map(Client::poll).unwrap_or_default();
-        if events.iter().any(|e| matches!(e, Event::Ended(_))) {
-            self.client = None;
-            self.pending.clear();
-            self.fetching = None;
-        }
-        events
+        self.client.as_ref().map(Client::poll).unwrap_or_default()
+    }
+
+    /// The engine ended: nothing it was asked is waited for any more, and the next request
+    /// starts another.
+    pub fn ended(&mut self) {
+        self.client = None;
+        self.pending.clear();
+        self.fetching = None;
     }
 
     pub fn cancel(&mut self) {
