@@ -47,6 +47,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
 | File its parts: review, write, report and undo | 100 |
+| The AI task window's prompt history | 101 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -1994,6 +1995,16 @@ place); the next start offers it again.
 removed): rewriting it every half minute would cost more than it is worth. Above it, a crash loses
 the unsaved text, as before; a normal close still keeps it through the session's backup.
 Read-only tabs (a comparison's saved side) and documents read lossily get none.
+
+**The size notice.** A changed document over the limit says so, so its missing protection is not
+silent: the status strip's left side reads "No crash copy: over 64 MiB", with a tooltip
+(`Hit::StatusNoCopy`) that unsaved text would not survive a crash, only a normal close. Precedence
+on the left: a load in progress or a running AI request (`ai_status`) wins over it; otherwise the
+notice comes first and any kept-AI-result text or comparison summary follows after " · ". It
+goes when the document is saved or shrinks under the limit. Read-only and lossy documents never
+show it (they get no copy for another reason). `recovery::gets_copy` is the one rule:
+`Recovery::poll` writes by it and `recovery::too_big_for_copy` (the notice) is built on it, so they cannot disagree. Cost: `len_bytes()` of the rope, O(1), each time `status::fields` runs
+(twice a frame).
 
 **Normal exit and crash.** The session already keeps unsaved text on a normal close
 (`write_backups`, section 19). That is unchanged and is separate from the recovery store except
@@ -4509,3 +4520,69 @@ since is kept, and the result says undo left any lines filed into it. The questi
 separately. Refused undo returns to the same report with the reason on it. Undo in AI runs never
 drops an unrelated parked review. The report shots exercise the writer and undo on local
 fixtures. Other run kinds keep their dialog and undo behavior.
+
+## 101. The AI task window's prompt history (2026-12-01)
+
+D-312, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
+`History` of five lists (one per task kind, the kinds of saved prompts), each at most `MAX` (10)
+newest first. `record` trims the text, takes an equal line out and puts the new one on top;
+`remove`, `clear` and `list` work on one kind. The file `prompt-history.txt` is a comment line
+and one line per instruction, `kind<TAB>seconds<TAB>text`, the text with `\`, tab and line break
+escaped; `parse` skips any line that does not read (no kind, a kind it has no list for, a bad
+number, an empty text, a repeat, an eleventh) and cannot panic. `when` gives "today",
+"yesterday" or "28 Nov" from the moment, now, and the local offset, through the toolkit's
+`fmt::Civil`.
+
+The window's part is `app/task_history.rs`. The file sits beside the settings file
+(`snippets_path`'s folder), so a build with `MDEDIT_SETTINGS` keeps it in that scratch folder
+and a `--no-session` build without one keeps none (no ▾). It is read when the list opens and
+again before each change (a run, Delete, Clear), never at launch, and written whole with
+`settings::write_atomic`; over `MAX_BYTES` (512 KiB) it reads as empty. That is above the most
+a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
+builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
+always reads back. `task_run` records the instruction after dispatching a task only when the
+window is then busy, that is when a request went out; a run refused, or one that sent nothing,
+keeps nothing. Cut into notes parks the window behind its plan before the request goes, so
+`task_split_start` records it itself once `split_start` has a new request out. `TaskScreen` carries
+`history_on` (the setting and a settings folder, set by `task_history_sync` when the window
+opens, when it comes back from being parked and when Settings closes), `history_open`, the open
+list's lines, the keys' line (`history_sel`), the first line shown and how many fit
+(`history_top`, `history_rows`), and the moment and offset its dates are told from.
+
+`task_draw.rs` takes `HISTORY_BUTTON_W` off the right end of the box for the ▾ (▴ while open),
+so the field's hit, its caret and its `FieldInput` frame end at the button. `draw_history`
+draws the list last with the window's other menus, under the box and as wide as it, above it
+when only there is there room for all of it; its hits are pushed last so they win. In a window
+too short for every line, `task_ui::history_place` gives the side with more room as many lines
+as fit, from `history_top`: the list stays inside the window and off the box, its heading says
+"3–6 of 10", and its foot is always drawn. It shows one line at least; at the 520 x 360 minimum
+window at least one always fits, and below it the list is kept inside the window over the box.
+When the number of lines that fit changes (a resize, or the list opening) the first line shown
+moves to keep the keys' line in view (`history_keep`); the wheel alone may scroll it out, and a
+scroll lets go of the lit line, which the pointer's next move lights again. Over 600 px wide each line says when it ran; at and
+under 600 it does not (the mock-up said 520), and lines are cut at the list's width.
+
+Input: while the list is open it has the keys first (`task_history_key`): Up and Down move
+(Up from nothing is the last line; the shown lines follow them), Enter fills the box with the highlighted line and closes,
+Esc and Alt+Up close, Delete removes the line from the list and the file; any other key closes
+it and goes on, so typing goes to the box. Alt+Down in the box opens it. The fields take no
+pointer event while it is open; a press anywhere else closes it and goes no further, as a
+menu's does, and only history hits light up under the pointer. The pointer's line is only
+`hover`: it never moves `history_sel`, so the pointer crossing the lines on its way to "Save
+this one…" does not choose one. The wheel moves the shown lines when not all fit (a line per
+28 px), and nothing under the list. Files arriving close it. `end_held` (a lost focus) closes it
+with every other held press. "Save this one…" saves the keys' line, or the newest; it has no key
+of its own. It goes through `ai_save_prompt_of`, the instruction
+panel's Save prompt made to take a kind: the line is appended to `ai-prompts.md` under a name
+of its first words with the task's `kind:` line, only when the file reads it back, and the
+window says the name.
+
+The toolkit's `menu::Menu` was looked at first: at the current pin (`7613c96`) it has rows,
+hints and separators but no heading row and no foot of two links side by side, so the list is
+drawn as the window's Add and destination menus are. A newer toolkit has heading rows; the list
+may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still missing there. Tests: `prompt_history`'s own and `app/task_history_tests.rs`; shots
+`task-history-closed`, `task-history-open`, `task-history-open-520`, `task-history-short` and
+`task-history-off`. Dates: `platform::utc_offset_minutes`, `GetTimeZoneInformation` on Windows
+and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
+call, so `TZ` is read through the C library's `getenv` that once only.
+

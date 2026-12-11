@@ -412,6 +412,15 @@ for t in "" "-dark"; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
+    # The prompt history (D-312): the box's button with the list closed, the list open (wide
+    # and at 520 px: at 600 px and under its dates go), and the setting off (no button).
+    shot "task-history-closed$t" "$th" --size 1280x800 --task-demo parts
+    shot "task-history-open$t" "$th" --size 1280x800 --task-demo parts-history-open
+    shot "task-history-open-520$t" "$th" --size 520x600 --task-demo parts-history-open
+    shot "task-history-off$t" "$th" --size 1280x800 --pref ai_history=off --task-demo parts
+    # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
+    # heading, its foot inside the window and nothing over the box.
+    shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
     # Hover inside each segment of the switch, including its narrow strip. The shot clock
     # advances the real tooltip's rest delay, just as it does for the status strip.
     tip_names=(write file cut edit parts)
@@ -575,6 +584,13 @@ shot emoji-caret --light --goto 3:11 "$fx/emoji.txt"
 # too crowded for it (the tooltip then sits on the language field).
 shot status-indent-tip --light --size 720x400 --hover 555,387 "$fx/sample.rs"
 shot status-indent-crowded --light --size 520x400 --zoom 150 --demo-link --select 1:1-30:1 --hover 340,387 "$fx/sample.md"
+
+# A changed document over 64 MiB gets no crash copy: the strip's left side says so (tooltip on hover).
+shot recovery-too-big --light --size 720x400 --type "x" --hover 60,387 "$data/100mb.txt"
+shot recovery-too-big-dark --dark --size 720x400 --type "x" --hover 60,387 "$data/100mb.txt"
+# Narrow, with crowded right-hand fields beside the notice: the right fields crowd it (zoom, Previewing).
+shot recovery-too-big-520 --light --size 520x400 --zoom 150 --demo-link --type "x" --hover 60,387 "$data/100mb.txt"
+shot recovery-too-big-520-dark --dark --size 520x400 --zoom 150 --demo-link --type "x" --hover 60,387 "$data/100mb.txt"
 
 # Word completion and snippets: the list under the caret (words of the file, then a Markdown
 # snippet beside its words), the first snippet taken with its stop selected, the list above the caret

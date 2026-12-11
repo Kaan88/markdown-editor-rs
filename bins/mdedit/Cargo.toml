@@ -46,7 +46,8 @@ softbuffer = { version = "=0.4.8", default-features = false }
 rfd = { version = "0.15.4", default-features = false }
 # GetACP (Globalization), the memory figures --trace prints (ProcessStatus, Threading) and the
 # first line of the clipboard for the find box (DataExchange, Memory), and the rename that never
-# replaces a file (Storage_FileSystem's MoveFileExW).
+# replaces a file (Storage_FileSystem's MoveFileExW), and the local clock's offset from UTC for the
+# prompt history's dates (System_Time's GetTimeZoneInformation).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -55,11 +56,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_System_Time",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+# The local clock's offset from UTC for the prompt history's dates (localtime_r). Already in the
+# build: winit, the toolkit and others bring it in, so Cargo.lock gains no package.
+libc = "0.2"
 
 # macOS: AppKit through winit, and the pasteboard for pasting a picture or copied files. The
 # objc2 crates are the versions arboard already brings in.
@@ -68,7 +73,8 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] 
 softbuffer = { version = "=0.4.8", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSBitmapImageRep", "NSImageRep"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSString"] }
-# The memory and CPU figures --trace prints (proc_pid_rusage, getrusage). Already in the build.
+# The memory and CPU figures --trace prints (proc_pid_rusage, getrusage), and the local clock's
+# offset from UTC for the prompt history's dates (localtime_r). Already in the build.
 libc = "0.2"
 
 [dev-dependencies]

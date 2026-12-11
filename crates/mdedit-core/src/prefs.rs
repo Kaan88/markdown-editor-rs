@@ -140,6 +140,9 @@ pub struct Prefs {
     pub ai_task: AiTask,
     /// File its parts: remove the lines that reached their notes.
     pub ai_parts_take: bool,
+    /// The task window keeps the last instructions run, per task (D-312): "Keep a history of
+    /// instructions", on by default.
+    pub ai_history: bool,
     /// The task window's limits (D-203), in their ranges by [`Prefs::clamp`].
     pub ai_task_batch: usize,
     pub ai_rewrite_files: usize,
@@ -489,6 +492,7 @@ impl Default for Prefs {
             ai_pictures_told: false,
             ai_task: AiTask::File,
             ai_parts_take: true,
+            ai_history: true,
             ai_task_batch: AI_TASK_BATCH_DEFAULT,
             ai_rewrite_files: AI_REWRITE_FILES_DEFAULT,
             ai_rewrite_kb: AI_REWRITE_KB_DEFAULT,
@@ -691,6 +695,7 @@ impl Prefs {
                     }
                     "ai_task" => p.ai_task = AiTask::parse(value).unwrap_or(d.ai_task),
                     "ai_parts_take" => p.ai_parts_take = flag(value).unwrap_or(d.ai_parts_take),
+                    "ai_history" => p.ai_history = flag(value).unwrap_or(d.ai_history),
                     "ai_task_batch" => {
                         p.ai_task_batch = number(value, AI_TASK_BATCH_MIN, AI_TASK_BATCH_MAX)
                             .unwrap_or(d.ai_task_batch)
@@ -821,6 +826,7 @@ impl Prefs {
         w.line("ai_pictures_told", b(p.ai_pictures_told));
         w.line("ai_task", p.ai_task.key());
         w.line("ai_parts_take", if p.ai_parts_take { "on" } else { "off" });
+        w.line("ai_history", if p.ai_history { "on" } else { "off" });
         w.line("ai_task_batch", &p.ai_task_batch.to_string());
         w.line("ai_rewrite_files", &p.ai_rewrite_files.to_string());
         w.line("ai_rewrite_kb", &p.ai_rewrite_kb.to_string());
@@ -1368,6 +1374,7 @@ preview_mode= MDVIEW
             ai_pictures_told: true,
             ai_task: AiTask::Split,
             ai_parts_take: false,
+            ai_history: false,
             ai_task_batch: 12,
             ai_rewrite_files: 7,
             ai_rewrite_kb: 640,
@@ -1419,7 +1426,7 @@ preview_mode= MDVIEW
             ..Prefs::default()
         };
         let t = wild.serialize();
-        assert_eq!(t.lines().count(), 63);
+        assert_eq!(t.lines().count(), 64);
         assert_eq!(
             t.lines()
                 .filter(|line| line.starts_with("ai_parts_take="))

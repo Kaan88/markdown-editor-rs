@@ -98,8 +98,9 @@ Nothing.
 4. mdview 1.3.0 was released with 1.7.1 (mdview #12, #13, #14).
 5. **To do, from `docs/ai-tasks-next-plan.md`** (the owner, 2026-12-01: "ok to most", added as
    to-dos, not started). In the plan's order, with its day estimates:
-   - Prompt history: built, PR #24 (CI green), to the mockup the owner approved (10 a task, a
-     setting to turn it off). Waits for an Opus review and the owner's look, 3.
+   - Prompt history (D-312, DESIGN 101): built, PR #24, to the mockup the owner approved (10 a
+     task, a setting to turn it off); Fable's review fixed on the branch. Waits for the owner's
+     look at the shots `task-history-*`; not tried by hand, nor on Linux or macOS, 3.
    - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
      go; see the open questions.
    - Opening Settings during a review discards the result: find the cause and fix it, about 1.

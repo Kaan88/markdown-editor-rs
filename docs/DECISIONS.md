@@ -3363,3 +3363,39 @@ network. A name that resolves to a public address is refused. The AI keeps its o
 **Overturned by.** The owner.
 **From.** `docs/sync-plan.md`, section 9.
 
+## D-312 — 2026-12-11 — The AI task window keeps a history of the instructions run
+
+**Decision.** The instruction box of the AI task window gets a ▾ at its right end that opens the
+task's last instructions run, as approved in the owner's mock-up: RECENT and the task's name, at
+most ten lines newest first with "today", "yesterday" or "28 Nov" beside each (no dates in a
+window 600 px wide or less; the mock-up said 520 px, and the owner decides at the end), then
+"Save this one…" and "Clear this list". A line is added when a run sends a request
+(Cut into notes: when the plan's request goes out), never while typing; a repeat moves to the
+top. A click or Enter fills the box and runs nothing;
+Alt+Down opens it from the box, Up and Down move, Esc closes, Delete takes the highlighted line
+out. The pointer lights a line up but never moves the keys' line, so "Save this one…" saves the
+line the keys are on, or the newest; it has no key of its own. A window too short for the whole
+list shows as many lines as fit, inside the window and off the box, its foot always seen, and
+one line at least (below the 520 x 360 minimum window it may cover the box); the keys and the
+wheel move through the rest, and a resize keeps the keys' line in view. Each task kind has its own list, kept in `prompt-history.txt` beside `ai-prompts.md` in the
+settings folder (one line each: kind, seconds, the escaped text), read only when the list opens
+and before each change, written whole with `settings::write_atomic`; a damaged file reads what it
+can, a file over 512 KiB reads as empty (a full history of the longest instructions in
+four-byte characters is about 392 KiB, so one this code wrote always reads back). Settings › AI › AI tasks has "Keep a history of
+instructions", on by default; off, nothing is recorded and the box has no ▾. "Save this one…"
+appends the line to `ai-prompts.md` with its task's `kind:` line, through the same code as the
+instruction panel's Save prompt, and the window says the name it was saved under; it does not
+open Settings or the prompts file. A lost window focus closes the list and lets go of a press.
+The list is drawn by the window, as its Add and destination menus are: at the current toolkit
+pin (`7613c96`) `menu::Menu` has no heading row and no two-link foot. A newer toolkit has heading
+rows, so the list may move to it when the pin moves (`docs/work-plan-2026-12.md`); the foot is
+still missing there. Dates use the local clock's offset from
+UTC: `GetTimeZoneInformation` on Windows (the `Win32_System_Time` feature of the `windows-sys`
+already used; `Cargo.lock` gains no package), `localtime_r` on macOS and Linux (the `libc` already in
+both builds; on Linux it becomes a direct dependency, and `Cargo.lock` gains no package), asked
+only when the list opens; no program is started for it.
+**Why.** The owner, looking at the mock-up, 2026-12-01: "exactly how I imagined". The same
+instruction is typed again run after run; saved prompts are for the ones worth naming.
+**Overturned by.** The owner asking for the history to be kept elsewhere, for longer, or shared
+across tasks.
+**From.** The owner's approved mock-up, 2026-12-01; Fable's two reviews of PR #24, 2026-12-11.
