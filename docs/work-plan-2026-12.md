@@ -140,12 +140,8 @@ preview picture is seen to end the editor, since `unwind` costs about 0.3 ms a k
 4. **Manual sort** (the owner, 2026-12-09): a "Manual" choice among the
    sort options; items and groups are dragged into place and the order is kept in the library
    list itself, so it travels with the folder. Both apps.
-5. **Library sync over WebDAV** (the owner, 2026-12-09; D-306): built to `docs/sync-plan.md`,
-   which the owner looked at and approved with answers on 2026-12-11 (its section 9): WebDAV
-   by `mdedit-ai sync`; Stalwart over `https://` and a home NAS over `http://` (D-309); on open,
-   close and return after 15 minutes; both lists kept on a clash; mdview's button after.
-   Its section 8's decisions are recorded when the build starts.
-   About 10.5 days, mdview's button included.
+5. ~~Library sync over WebDAV~~: not built (D-319; the owner, 2026-12-11: pointing the library
+   folder at a synced folder does the same). `docs/sync-plan.md` stays as a record.
 
 6. **mdview loads a document off its interface thread** (audit P-01; the owner, 2026-12-11;
    about 2.5 days): `Workspace::load` (`bins/mdv-app/src/workspace.rs`) reads and parses on a
