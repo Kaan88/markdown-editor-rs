@@ -672,9 +672,7 @@ fn over_limit(h: &LineHighlighter, rope: &Rope, range: &Range<usize>) -> Vec<boo
         return Vec::new();
     }
     let max = h.language().limits().max_line_chars;
-    (start..end)
-        .map(|i| line_over(rope, i, max))
-        .collect()
+    (start..end).map(|i| line_over(rope, i, max)).collect()
 }
 
 /// Whether line `index` of `rope` is over `max` characters, its line break left out. The one
