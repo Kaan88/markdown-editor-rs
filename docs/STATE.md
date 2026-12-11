@@ -30,7 +30,10 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
   - Settings no longer throws away an AI review, and the library folder is held while a task or
     plan needs it (#34, D-311);
   - prompt history in the AI task window (#24, D-312, DESIGN 101);
-  - CI: pull requests wait for Apple Silicon only, Intel runs on `main` (D-313).
+  - CI: pull requests wait for Apple Silicon only, Intel runs on `main` (D-313);
+  - the toolkit pin to `ce0a195` (D-314; a `target/release` build no longer counts as installed,
+    #359), and lines over the old limits coloured up to 50,000 characters (D-315), a moment
+    after the first frame and never in the minimap (D-316).
 - The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
   +602 KiB).
 
@@ -38,9 +41,6 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
 
 Phase 1 of `docs/work-plan-2026-12.md`; the process is D-313 (one builder per change, Fable's
 review, Windows checks here, merged to `main`, CI looked at on `main` afterwards).
-- mdedit: the toolkit pin to `ce0a1955` (frosted menus #349, long-line highlighting #358,
-  `cargo_built` with a separate build-dir #359), the long-line opt-in, dependabot's `sha2`, the
-  1.0.6 test pin `49de4ec` dropped if nothing needs it.
 - mdview (its half of phase 1): the pin to `ce0a1955`; frosted context menus, `BarPointer`, the
   toolkit's toasts, the updater's `Guarded`, macOS `exchange-required`, `press::let_go_all`.
 - Next in phase 1: mdedit's toolkit pieces (`docs/toolkit-suggestions-2026-12.md`): frosted menus
@@ -83,12 +83,19 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   to the next task, "keep it in the source too", Edit each asking ahead, File them naming and
   marking copies. Phase 2 of the work plan takes the small ones.
 - **Dependabot**: mdview #3 (`windows-sys`) and toolkit #320 to #323 are not handled; mdedit's
-  #36 (`regex-automata`, `sha2`, `ureq`) goes with the pin move in hand.
+  #36: `regex-automata` 0.4.19 and `sha2` 0.11.3 are taken; `ureq` 3.6.0 waits for the owner,
+  since mdedit-ai pins `=3.5.2` and 3.6.0 adds `aws-lc-rs`, `aws-lc-sys`, `cmake`, `dunce` and
+  `fs_extra` (rustls on Linux).
 
 ## Known to be wrong on `main`
 
-- **A long line loses its colours** past 200 Markdown or 1,000 code characters; the toolkit's
-  opt-in (#358) is merged and mdedit takes it with the pin move in hand.
+- Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
+  a long string's can stop at a cut between two pieces of 10,000 characters.
+- **Memory over the budget with coloured Markdown**: a note with inline markup takes 32 to
+  34 MiB idle (the 30 MiB budget is measured on `sample.rs`, 27.4 MiB): the grammar's compiled
+  rules, on every build since before D-315 (D-316). A 1.5 MB file of 5,000-character lines of
+  JavaScript takes 38.6 MiB (21.1 with them plain), and 6.4 MiB more with the minimap on, not
+  explained.
 - **A closed mdview is still missed** (D-101): closing it by hand can leave "Stop the preview" in
   mdedit. D-102 and D-105 are merged but not tried; the failing case was not reproduced.
 - **The 512-file limit**: past 512 `.md` files in the library folder, those that sort last drop
@@ -101,9 +108,6 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - `the_preview_page_is_made_again_150_ms_after_a_tick` (`preview-test.yml`, by hand) fails on
   this PC, whose CPU logs WHEA errors on one core; timing tests here are suspect.
 - `runs*` shots draw the clock; `dialog-recent` includes the checkout path.
-- On a PC with a global cargo `build-dir`, a development `target/release` build counts as
-  installed at the pin on `main` (`0251158`); toolkit #359 fixes it, and the pin move in hand
-  takes it. Builds started with `--no-session` never check for updates.
 
 ## Known gaps, not planned unless they get in the way
 
@@ -115,8 +119,10 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `0251158` (D-310); 1.7.1 shipped on `7613c96`, 1.7.0 on
-  `e7342ff`. The 1.0.6 updater test pin `49de4ec` stays for now. winit `62fa727`, softbuffer
+- Shared crates and embedded preview: `ce0a195` (D-314), `0251158` (D-310) before it; 1.7.1
+  shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
+  colours are taken (D-315). The 1.0.6 updater test pin `49de4ec` stays: its one user,
+  `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer
   `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
 - Branches: `main`; old merged branches kept on origin (`f/renderer`, `f/task-names`,
   `f/parts-run`) or locally (`f/1.6.2`, `f/shared-48eedb8`, `f/parts-review`, `f/parts-window`);

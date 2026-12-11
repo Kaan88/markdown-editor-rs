@@ -3500,3 +3500,118 @@ request conflict in `docs/release-notes/1.8.0.md`, restarting that wait.
 **Overturned by.** An Intel-only failure that reaches `main` and costs more than the waits saved.
 **From.** The owner's yes to both, 2026-12-11; the toolkit's `ci.yml` (`macos` matrix).
 
+## D-314 — 2026-12-11 — Toolkit `ce0a195`: frosted menus and long-line colours, both opt-in
+
+**Decision.** Replaces D-310's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `0251158` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's
+`main` later on 2026-12-11 (34 commits: #349, frosted menus and the joined menu bar, landed as
+`fde6d96`; #358, long-line colours; #359, cargo builds told from installs; #357, a `cargo audit`
+workflow). Its `docs/CHANGES.md` has four entries in that span. Three are opt-ins with no
+behaviour change for a caller that does not ask: `LineHighlighter::long_lines` (taken at once,
+D-315), `Look::glass` with `under_changed` (frosted menus), and `MenuStrip::joined`; neither menu
+opt-in is taken here, they wait for phase 1, item 2. The fourth, #359, is a fix that reaches
+mdedit on Windows: `updater::installed_files` now also takes cargo's lock file in a `release` or
+`debug` profile folder as the mark of a cargo build, so an exe run from `target/release` whose
+target folder has no `CACHEDIR.TAG` (cargo writes none when `build.build-dir` sends the
+intermediates elsewhere, as on this PC) no longer acts as an installed copy: it no longer cleans
+update leftovers beside itself at launch, checks for updates or is offered one. That is
+intended. Installed copies are unchanged. No item was deprecated, and the build and clippy (`-D warnings`) gave no
+warning. `Cargo.lock` changes only the nine `mdshared-*` entries: no third-party package is new
+or moved (the toolkit's own lock moved `serde_json`, `url` and `form_urlencoded`, which mdedit's
+lock does not take from it), and `sha2` stays at 0.11.1. At `36b55c0`, every one of the 750
+shots is byte-identical to the old pin's but the eight `runs*` shots, which draw the clock; #359
+changes only the updater and was checked with the full suite again at `ce0a195`. Measured at
+`36b55c0` on Windows, seven interleaved runs each, `tools/compare-builds.py`, the PC busy with
+other builds (CPU 34% before, 66% after): first frame `sample.rs` 90.7 to 82.5 ms (medians;
+ranges 77 to 119 and 77 to 126), `100mb.txt` 171.3 to 161.6 ms; idle private memory 27.7 to 27.7
+MiB and 133.7 to 133.8 MiB; keystroke and scroll level within the noise. The exe grows from
+11,258,880 to 11,319,808 bytes (+60 KiB, +0.5%). The test-only pin `mdshared-app-106` at
+`49de4ec` stays, for D-310's reason.
+**Why.** The work plan's phase 1, item 4: the long-line colours the owner asked for are in the
+toolkit from #358, and the frosted menus of #349 are to be adopted in item 2.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `0251158` to `ce0a195`.
+
+## D-315 — 2026-12-11 — Long lines are coloured, up to 50,000 characters, on the worker
+
+**Decision.** mdedit's highlight worker makes every highlighter with
+`LineHighlighter::new(..).long_lines(LONG_LINE_CHARS)` (toolkit #358, D-314). A line over the
+language's limit, 200 characters of Markdown or 1,000 of code, which stayed plain until now, is
+coloured in pieces of up to 10,000 characters up to its first 50,000; the rest of it is plain.
+The cost stays on the worker: the first time the line's spans are asked for (about 2.5 to 4.5 µs
+a character for code, 0.1 to 1.6 µs for Markdown, 10 to 20 ms for the first line of a long
+Markdown paragraph), then kept until an edit reaches the line or the theme changes. The worker's
+doubling slices (8 ms up to 2 s for a view, 2 ms up for the minimap) need no change: a try
+stopped by its deadline keeps what it made, the next try at the same lines goes on from there,
+and every try colours at least one line, so a request always ends and the worker never spins;
+when nothing is asked it sleeps on its channel as before. The UI thread never colours. Its one
+new cost, the number of spans, is bounded by taking for each drawn chunk only the spans that
+reach into it (`chunk_spans`): typing on a file of 300 lines of 5,000 characters of minified
+JavaScript had a keystroke p50 of 4.8 ms with the lines plain, 8.6 and 10.0 ms coloured
+without it, and 4.4 ms with it (single runs). Measured with `tools/compare-builds.py` against
+the pin alone, seven interleaved runs, wrap off (five with wrap on), on a 282 KB Markdown file
+whose 600 paragraphs are each one line
+of 210 to 900 characters and on that JavaScript file: keystroke p50 0.92 to 1.19 ms and 3.16 to
+4.35 ms, p95 1.52 to 1.93 and 4.76 to 6.58 ms; scroll p50 1.00 to 0.99 and 3.67 to 3.84 ms,
+p95 1.48 to 1.73 and 5.08 to 6.19 ms (the JavaScript file's scroll p95 was over the 4 ms budget
+before, drawing its long lines plain; with wrap on every figure is under 3 ms). Idle private
+memory 30.4 to 34.6 MiB and 21.0 to 38.6 MiB: the spans of the lines shown, kept by the worker,
+the view and the layouts. First frame 97 to 122 ms and 103 to 129 ms: the first frame waits up to
+80 ms from launch for the first screen's colours (`COLOUR_WAIT`), which a screen of long lines
+now uses up before it is drawn plain, the colours following. A 3.8 KB note of twelve long
+paragraphs goes from about 90 to about 118 ms and from 29.7 to 33.2 MiB, which is what
+`fixtures/sample.md` costs on either build (115 to 120 ms, 37 MiB). `sample.rs` and the 100 MB
+file have no long lines and are unchanged. The exe does not grow.
+**Why.** The owner, 2026-12-07: a long line loses its colours (a Markdown line of 210 characters
+went plain); the work plan's phase 1, item 4.
+**Overturned by.** The owner finding the first frame of long-paragraph notes, or the memory of
+files of long lines, too costly: then the first frame stops waiting for colours when a line on
+screen is over the limit, or the cap is lowered.
+**From.** The toolkit's `docs/features/highlight-long-lines.md` at `ce0a195`; the measurements
+above, made on builds at `36b55c0`, whose highlighter and drawing are the same.
+
+## D-316 — 2026-12-11 — The first frame does not wait for long lines; the minimap leaves them plain
+
+**Decision.** Amends D-315; its long-line colours stay. The first view request of a newly
+opened document is answered twice by the worker: first with every line over the language's
+limit (200 characters of Markdown, 1,000 of code) left plain, the runs of lines between them asked
+for one by one so that the long lines are passed over at no cost (`Colored::partial`), then in
+full. The first frame's wait for colours (`COLOUR_WAIT`, 80 ms from launch) ends at the first
+answer, so the other lines are coloured in it and the long lines a moment later, plain until then;
+colours move no glyph, so nothing shifts (test `colours_coming_late_move_no_glyph`). A `--shot`
+and the idle trace wait for the full answer. If the first answer is not ready within 100 ms the
+worker makes the full one at once. The minimap's answers always leave long lines plain: it draws
+a line's first columns, and their colours cost the worker what the view's cost for a window of
+many lines (on the 1.5 MB JavaScript file below, with the minimap on, the worker had not finished
+after 4 s; now it is idle after about 1.2 s).
+Measured against the pin alone (`ce0a195` without D-315), `tools/compare-builds.py`, interleaved,
+the PC busy with other builds (CPU 51 to 83%): the 3.8 KB note of twelve long paragraphs, first
+frame 89.0 and 93.5 ms (medians of eleven; ranges 83 to 111 and 84 to 132; D-315 alone gave about
+118 ms); `sample.rs` 81.7 and 85.3 ms (eleven; 79 to 98 and 80 to 156; no code on its path
+changed); `sample.md` 121.4 and 117.3 ms (seven). Idle private memory: `sample.rs` 27.6 and
+27.4 MiB, `sample.md` 36.7 and 35.1 MiB, the note 29.9 and 32.0 MiB, the JavaScript file 21.1 and
+38.6 MiB.
+**Memory, where it goes.** It does not go to the kept spans of long lines, and no cap of them
+brings the note under 30 MiB. The worker holds 0.03 MiB of long-line spans for the note (counted
+with the allocator of `tests/perf.rs`). The 2 MiB are the Markdown grammar's inline rules, which
+syntect compiles the first time a line uses them: the same note wrapped at 140 characters, with
+no long line, takes 33.2 to 34.0 MiB on the old pin `0251158` and on the pin alone. Any note with
+inline markup on short lines is over 30 MiB on every build since before this change; the budget
+as measured, on `sample.rs`, holds. For the JavaScript file (300 lines of 5,000 characters), the
+idle figure is the same at 1280 x 400, 1280 x 800 and 2000 x 800 (38.7 to 39.0 MiB), so it does
+not grow with the lines shown. Counted in the worker alone: about 10.8 MiB of grammar (syntax set
+and compiled rules) once its long lines are coloured, where the same code in lines of 180
+characters costs the process 7.7 MiB on the pin alone; 3.2 MiB of long-line spans kept by the
+highlighter for a request of 135 lines (246,773 spans), and as many again in the view's window
+while those lines are shown; the rest is heap kept by Windows from the colouring's peak. With the
+minimap on, the file takes 6.4 MiB more than with it off (the pin alone: 0.2 MiB more); the
+worker's heap does not grow on the minimap's request, and this was not explained.
+**Why.** A change that breaks a budget is not merged (CLAUDE.md, rule 1): D-315 alone put the
+first frame of such a note at about 118 ms.
+**Overturned by.** A flicker of plain long lines that the owner minds, or the toolkit giving a way
+to ask for a range with its long lines left plain (then the runs between them need not be asked
+for one by one).
+**From.** The measurements above; `the_first_frame_does_not_wait_for_long_lines_and_colours_them_after`,
+`the_first_answer_leaves_long_lines_plain_and_the_full_one_follows`,
+`a_minimap_answer_leaves_long_lines_plain`.
+

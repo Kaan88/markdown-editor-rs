@@ -248,6 +248,7 @@ impl LineHighlighter {
     pub fn spans<L: Lines + ?Sized>(&mut self, src: &L, lines: Range<usize>, deadline: Instant)
         -> Option<Vec<Vec<Span>>>;
     pub fn invalidate_from(&mut self, line: usize, total_lines: usize, line_delta: isize);
+    pub fn long_lines(self, max_chars: usize) -> Self;  // mdedit: LONG_LINE_CHARS (50,000)
 }
 
 // mdedit_highlight
@@ -298,7 +299,7 @@ load and find jobs), `ui.rs` (regions, hits, drags, popups, dialogs, panes), `ch
 | Loading | On a worker thread, streamed into a `RopeBuilder`, never the whole file in memory beside the rope | Section 5 |
 | Wrap | None in phase 1; horizontal scrolling | Plan: word wrap is phase 4 |
 | Long lines | A line of at most 4 KB of display text is shaped whole; a longer one in chunks of about 1 KB, only the chunks on screen plus one each side; the chunk starts are found from the line start only as far as the view, caret or click needs, and kept for the 256 lines used last | Spike "longlines": cost and memory then do not depend on line length |
-| Highlighting | syntect through `mdshared-highlight::incremental`, checkpoints every K = max(16, lines / 3000) lines, on a worker thread in time-boxed slices; lines over 1,000 chars (200 for Markdown) and files over 2 MiB (300 KiB for Markdown) stay plain | Spike "highlight" |
+| Highlighting | syntect through `mdshared-highlight::incremental`, checkpoints every K = max(16, lines / 3000) lines, on a worker thread in time-boxed slices; files over 2 MiB (300 KiB for Markdown) stay plain; lines over 1,000 chars (200 for Markdown) are coloured in pieces up to their first 50,000 chars (`long_lines`, D-315), the rest of such a line plain | Spike "highlight" |
 | Font | "Consolas, Cascadia Mono, Noto Sans Mono, DejaVu Sans Mono, monospace" (the viewer's `mono`), from the system, 14 logical px at zoom 100; no bundled fonts | The viewer's rule since 2026-11-08 |
 | Find | Literal; case-insensitive by default with the viewer's folding; Match case as an option; matches capped at 10,000; on the UI thread up to 4 MiB of text, else on a worker | Section 9 |
 | Invalid bytes | Never repaired silently: replaced by U+FFFD for display, the file marked `lossy` (read-only in every phase) and named in the status area and a toast | Plan, "Encodings and line endings" |
@@ -357,6 +358,31 @@ Rules:
    lines, return `Colored { doc, revision, dark, first_line, lines }`. The UI keeps one
    `LineColors` window per document (the last `Colored` received) and requests a new range when the
    visible lines leave the middle of the covered range.
+   **Long lines** (D-315). The worker's highlighters are made with
+   `LineHighlighter::new(..).long_lines(LONG_LINE_CHARS)`: a line over the language's limit
+   (200 characters of Markdown, 1,000 of code) is coloured in pieces of up to 10,000 characters,
+   each carried on from the state the one before it left, up to its first 50,000 characters; the
+   rest of it is one span in `foreground`. The cost is paid on the worker, when the line's spans
+   are first asked for (about 2.5 to 4.5 µs a character for code, 0.1 to 1.6 µs for Markdown,
+   plus 10 to 20 ms for the first line of a Markdown paragraph over about 150 characters), and
+   kept until an edit reaches the line or the theme changes; `advance`, the background parse,
+   passes over long lines as before, so the state after one is the state before it. A request
+   whose slice runs out keeps what it made, and the retry with the doubled slice goes on from
+   there; every try colours at least one line, so it always ends. The UI thread never colours:
+   a keystroke still sends the new text and asks again, and draws the old spans shifted until the
+   answer comes. Its one new cost is the number of spans: a chunk of a long line takes only the
+   spans that reach into it (`view.rs` `chunk_spans`, two binary searches) for its cache key and
+   its brushes, so a frame does not hash a 50,000 character line's spans once per chunk. While
+   typing above long lines, their colours below the caret settle a moment after typing pauses.
+   The first frame does not wait for long lines (D-316): the first view request of a newly
+   opened document is answered twice, first with every line over the limit left plain
+   (`Colored::partial`; the runs of lines between them are asked for one by one, so the long
+   ones cost nothing), then in full. The first frame's wait for colours (80 ms from launch)
+   ends at the first answer (`LineColors::partial`), so the other lines are coloured in it and
+   the long ones a moment later; colours move no glyph, so nothing shifts when they come. A
+   `--shot` and the idle trace wait for the full answer. The minimap's answers always leave
+   long lines plain: it draws a line's first columns, and their colours would cost the
+   worker's time and as much memory again for a window of many lines.
 6. **Layout** (UI, per visible line). Read the line's display text (`DisplayLine::build` from the
    buffer text of the line, or of one chunk), shape it with parley in the monospace family with a
    brush per colour span (span byte offsets mapped through `DisplayLine::to_display`), cache the
