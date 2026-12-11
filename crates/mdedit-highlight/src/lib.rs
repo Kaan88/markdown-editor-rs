@@ -33,7 +33,9 @@ const VIEW_SLICE_MAX: Duration = Duration::from_secs(2);
 /// How long one step of the background parse runs before the commands are looked at again.
 const ADVANCE_SLICE: Duration = Duration::from_millis(2);
 /// The longest the first answer of a newly opened document, with its long lines left plain, is
-/// tried for; past it the full answer is made at once (the first frame waits 80 ms at most).
+/// tried for. The first frame waits 80 ms at most: a first answer that comes between 80 and 100 ms
+/// arrives after it, and that frame draws plain and takes the colours at the next wake. Past
+/// this the full answer is made at once, which takes seconds on long lines, so it is not lower.
 const QUICK_SLICE: Duration = Duration::from_millis(100);
 
 /// [`Lines`] over a rope: line text without its LF, CRLF or CR.
@@ -540,15 +542,18 @@ impl Worker {
             let range = slot.view.clone().unwrap_or(0..0);
             let total = doc.rope.len_lines();
             let first_line = range.start.min(total);
-            if std::mem::take(&mut doc.quick)
-                && over_limit(&doc.highlighter, &doc.rope, &range).contains(&true)
-            {
+            let long = if std::mem::take(&mut doc.quick) {
+                over_limit(&doc.highlighter, &doc.rope, &range)
+            } else {
+                Vec::new()
+            };
+            if long.contains(&true) {
                 // The first answer leaves long lines plain, so the first frame has the colours
                 // of every other line without waiting for theirs; the request stays pending and
                 // the full answer follows. Given up, and made in full, if it is not quick.
                 let deadline = Instant::now() + QUICK_SLICE;
                 if let Some(lines) =
-                    spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline)
+                    spans_short_only(&mut doc.highlighter, &doc.rope, range, &long, deadline)
                 {
                     let _ = self.results.send(Colored {
                         doc: id,
@@ -621,7 +626,8 @@ impl Worker {
         // The minimap draws the first columns of a line at one pixel or two a character: a long
         // line's colours, which cost what the view's do and as much memory again for a window
         // of many lines, are left out, and its long lines are drawn in the text colour.
-        match spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline) {
+        let long = over_limit(&doc.highlighter, &doc.rope, &range);
+        match spans_short_only(&mut doc.highlighter, &doc.rope, range, &long, deadline) {
             Some(lines) => {
                 slot.map_pending = false;
                 let _ = self.results.send(Colored {
@@ -666,23 +672,28 @@ fn over_limit(h: &LineHighlighter, rope: &Rope, range: &Range<usize>) -> Vec<boo
         return Vec::new();
     }
     let max = h.language().limits().max_line_chars;
-    (start..end)
-        .map(|i| rope.line(i).len_bytes() > max && line_chars(rope, i) > max)
-        .collect()
+    (start..end).map(|i| line_over(rope, i, max)).collect()
+}
+
+/// Whether line `index` of `rope` is over `max` characters, its line break left out. The one
+/// test of "a long line", for the highlighter's answers and for the minimap.
+pub fn line_over(rope: &Rope, index: usize, max: usize) -> bool {
+    rope.line(index).len_bytes() > max && line_chars(rope, index) > max
 }
 
 /// [`LineHighlighter::spans`] for `range`, with every line over the language's limit left
 /// plain: the runs of lines between them are asked for one by one, so the long lines are passed
 /// over as the background parse passes over them, and cost nothing. `None` when `deadline`
-/// passed first; a later call starts again.
+/// passed first; a later call starts again. `long` is [`over_limit`] of `range`, worked out once
+/// by the caller.
 fn spans_short_only(
     h: &mut LineHighlighter,
     rope: &Rope,
     range: Range<usize>,
+    long: &[bool],
     deadline: Instant,
 ) -> Option<Vec<Vec<Span>>> {
     let src = RopeLines(rope);
-    let long = over_limit(h, rope, &range);
     if !long.contains(&true) {
         return h.spans(&src, range, deadline);
     }

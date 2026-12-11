@@ -91,6 +91,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 - Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
   a long string's can stop at a cut between two pieces of 10,000 characters.
+- **Scroll over the budget on a long-line file** (D-315): the 1.5 MB minified JavaScript file with
+  wrap off scrolls at p95 5.08 to 6.19 ms, over the 4 ms budget; it is over it on the pin too.
 - **Memory over the budget with coloured Markdown**: a note with inline markup takes 32 to
   34 MiB idle (the 30 MiB budget is measured on `sample.rs`, 27.4 MiB): the grammar's compiled
   rules, on every build since before D-315 (D-316). A 1.5 MB file of 5,000-character lines of
