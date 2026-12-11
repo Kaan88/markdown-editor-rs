@@ -979,6 +979,9 @@ pub struct TaskScreen {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub hits: Vec<(Hit, Rect)>,
+    /// Where the line over the list's foot (a notice, or a question with its buttons) was last
+    /// drawn, and how many lines of words it holds: the list ends above it.
+    pub foot: Option<(Rect, usize)>,
     /// What the footer says about the run: bytes, requests, the provider.
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
@@ -1156,6 +1159,7 @@ impl TaskScreen {
             hover: None,
             pressed: None,
             hits: Vec::new(),
+            foot: None,
             via,
             planned: false,
             plan_instruction: String::new(),

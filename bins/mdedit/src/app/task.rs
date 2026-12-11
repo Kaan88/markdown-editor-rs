@@ -4602,7 +4602,14 @@ impl App {
         if name == "edit-stopped-ahead" {
             // Stop on Edit each with the next file asked for ahead (D-326): the window says that
             // file was not written. Shots `task-edit-stopped-ahead` and its 520 px form.
-            s.notice = Some(stopped_ahead("bread.md"));
+            // The file ahead is the one after the file in front: the second that holds text.
+            let ahead = (0..s.files.len())
+                .filter(|&i| s.files[i].text.is_some())
+                .nth(1)
+                .and_then(|i| s.files.get(i))
+                .map(|f| f.name.clone())
+                .unwrap_or_default();
+            s.notice = Some(stopped_ahead(&ahead));
         }
         if name == "edit-added-wait" {
             // Edit each's run is done with its files, and one dropped in during it waits for the

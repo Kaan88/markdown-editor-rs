@@ -3657,6 +3657,20 @@ and the arrange (`notes_task::arranges`). The line under the title is drawn with
 link and takes shorter words to fit; the empty Saved prompts wraps under its label; the notice
 bar keeps to the list's top.
 
+**The line over the list's foot is read whole, and the list ends above it (2026-12-12).** At
+520 px a notice of Edit each was cut before it said what to do, and the bar was drawn over the
+list's last row. `draw` now measures the line over the list's foot before the list: a notice is
+wrapped (`notice_lines`, `hunks_ui::wrap` at the bar's text width) and the bar is 32 px for one
+line and 16 px more for each line after (`NOTICE_H`, `NOTICE_LINE`); in a list too low for them
+all, the last line it has room for takes the rest of the words and is cut at its end. The
+question a folder add asks keeps its 32 px (58 stacked). The list's area (`list.area`,
+`list.view`) then ends at the bar's top, so its rows scroll above it and none is drawn under it;
+the Parts reason band and the "sent whole" band keep to the whole list's foot, as before.
+`TaskScreen::foot` holds the bar and its lines as last drawn. Tests (`app/task_tests.rs`):
+`every_edit_each_notice_is_drawn_whole_and_the_list_ends_above_it` (the three Edit each demos and
+three long notices at 520, 640, 800 and 1280 px), failing with the list's shrink undone and,
+apart, with the bar held at one line; `the_stopped_ahead_demo_names_the_file_after_the_one_in_front`.
+
 **Settings over a review (D-311).** Whatever is in front when Settings opens waits behind it
 and is in front again when it closes: the task window and its Write them up card
 (`task_is_open`), the File its parts review (`parts_review_open`), an AI panel, which is the
