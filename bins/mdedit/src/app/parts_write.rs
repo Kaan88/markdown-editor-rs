@@ -44,6 +44,10 @@ struct Making {
 
 struct Refusal(String);
 
+/// The new notes to make, the library file their lines go into, and why they are listed in none
+/// when the source is listed in more than one place.
+type NewNotes = (Vec<Making>, Option<PathBuf>, Option<String>);
+
 impl From<String> for Refusal {
     fn from(why: String) -> Self {
         Self(format!(
@@ -511,7 +515,7 @@ impl App {
         source: &File,
         library: &Path,
         group: Option<&Path>,
-    ) -> Result<(Vec<Making>, Option<PathBuf>, Option<String>), Refusal> {
+    ) -> Result<NewNotes, Refusal> {
         let folder = source.path.parent().map(canonical_or_absolute);
         let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for (g, e) in self.docs.library.entries() {
