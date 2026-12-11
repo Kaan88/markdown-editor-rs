@@ -808,3 +808,35 @@ fn a_rate_limit_ahead_whose_wait_has_not_passed_is_said_at_its_turn_not_asked_ag
     assert_eq!(s.blocked.as_deref(), Some("Too many requests."));
     assert!(s.ahead_off && s.ahead.is_none() && s.asking.is_none());
 }
+
+#[test]
+fn the_record_counts_the_request_ahead_and_names_the_connection_it_went_to() {
+    // Review of #54, 15: the record's Sent counts every request the run made, the one asked
+    // ahead after the last file written included, and names the connection the requests went
+    // to, not the one chosen when a file was written.
+    let (mut a, dir, _paths) = edit_each(
+        "ahead-record-sent",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", "# Soup\n\nAHEADHANG\n")],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    // Settings changes the connection over the review; the first two went to Claude API.
+    a.ai_open_settings();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    a.close_settings();
+    a.task_review_apply();
+    let runs = runs::list(&dir.join("library"));
+    let sent = runs[0].record.sent.clone().expect("sent");
+    assert_eq!(sent.connection, Connection::ClaudeApi.key(), "where they went");
+    assert_eq!(sent.requests, 2);
+    // The second is asked anew of the connection chosen now, and the third ahead of it.
+    wait(&mut a, |a| reviewed(a) == Some(1));
+    assert_eq!(a.task_sent.requests, 4);
+    a.task_close();
+    let runs = runs::list(&dir.join("library"));
+    let sent = runs[0].record.sent.clone().expect("sent");
+    assert_eq!(sent.requests, 4, "the one asked ahead at close is counted");
+    assert_eq!(sent.connection, Connection::OpenAi.key());
+}

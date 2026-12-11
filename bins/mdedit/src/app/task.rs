@@ -3048,6 +3048,11 @@ impl App {
         let id = self.ai.ask(&wake, Ask::Task, req)?;
         self.task_sent.bytes += prompt.len() as u64;
         self.task_sent.requests += 1;
+        // The record names the connection the requests went to, as they went (review of #54,
+        // 15).
+        let p = &self.docs.prefs;
+        self.task_sent.connection = c.key().to_string();
+        self.task_sent.model = p.ai_model(c).to_string();
         Ok(Asking {
             task: TaskKind::Rewrite,
             request: id,
@@ -3729,12 +3734,16 @@ impl App {
                 .map(|(_, r)| r.originals.len())
                 .unwrap_or(0);
         let library = self.library_dir();
+        let sent = self.task_sent_now();
         if let Some((path, mut record)) = self.task_record.take() {
             // A record that took no file's original is removed, as Cancel does (audit 4, B6).
             if record.originals.is_empty() {
                 let _ = std::fs::remove_file(&path);
             } else {
                 record.state = runs::State::Done;
+                // Every request the run made, the one asked ahead after the last file written
+                // included (review of #54, 15).
+                record.sent = Some(sent);
                 if let Some(library) = library {
                     let _ = record.close(&path, &library);
                 }
@@ -3762,12 +3771,22 @@ impl App {
         self.redraw();
     }
 
+    /// What the window has sent: its bytes and requests, and the connection and model the last
+    /// of Edit each's requests went to (the ones chosen now before any did; review of #54, 15).
     fn task_sent_now(&self) -> Sent {
         let p = &self.docs.prefs;
         let c = p.ai_connection;
+        let (connection, model) = if self.task_sent.connection.is_empty() {
+            (c.key().to_string(), p.ai_model(c).to_string())
+        } else {
+            (
+                self.task_sent.connection.clone(),
+                self.task_sent.model.clone(),
+            )
+        };
         Sent {
-            connection: c.key().to_string(),
-            model: p.ai_model(c).to_string(),
+            connection,
+            model,
             bytes: self.task_sent.bytes,
             requests: self.task_sent.requests,
         }
@@ -4080,11 +4099,15 @@ impl App {
             self.ai.cancel_task(asking.request);
         }
         self.task_drop_ahead();
+        let sent = self.task_sent_now();
         if let Some((path, mut record)) = self.task_record.take() {
             if record.originals.is_empty() {
                 let _ = std::fs::remove_file(&path);
             } else {
                 record.state = runs::State::Done;
+                // Every request the run made, the one asked ahead after the last file written
+                // included (review of #54, 15).
+                record.sent = Some(sent);
                 if let Some(library) = self.library_dir() {
                     let _ = record.close(&path, &library);
                 }
