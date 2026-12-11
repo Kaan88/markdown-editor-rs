@@ -756,6 +756,7 @@ impl App {
         // the typing after it, goes to the text (Fable's review of C1).
         self.ui.library.menu_row = if matches!(hit, Hit::Bar(BarItem::AiEdit | BarItem::More)) {
             self.library_keyboard_row()
+                .and_then(|i| self.ui.library.id_at(i))
         } else {
             None
         };
@@ -927,6 +928,12 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        // A note pressed in the notes pane before a screen came over it (the palette, Settings,
+        // a plan, the task window) is let go of: the release is that screen's (review of #53,
+        // F9).
+        if self.library_press_lost() {
+            self.library_drag_cancel();
+        }
         if self.ui.settings.is_some() {
             self.settings_release();
             return;
@@ -1053,10 +1060,10 @@ impl App {
         }
         // The scrollbar thumbs, and the sent card's text selection, of the cards over the window.
         if let Some(rv) = self.ai.review() {
-            rv.grab = None;
+            rv.list.bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
-            s.list.grab = None;
+            s.list.bar.cancel();
             s.pressed = None;
             s.cancel_fields();
             // The prompt history closes, as a menu does when the window loses the focus.
@@ -1065,12 +1072,13 @@ impl App {
                 s.tick += 1;
             }
             if let Some(c) = s.sent.as_mut() {
-                c.grab = None;
+                c.bar.cancel();
                 c.selecting = false;
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
         }
         if let Some(c) = self.parts_review.as_mut() {
             c.let_go();
@@ -1144,9 +1152,15 @@ impl App {
                 ));
             }
             // A row of the notes library: the pane's row moves to it, and its menu opens.
+            // The name being typed is used first, and that can make the rows again (a sort by
+            // name puts a renamed note elsewhere): the menu opens on the row clicked, found by
+            // what it is, or not at all when it is gone (review of #53, F22).
             Some(Hit::LibraryRow(i)) => {
+                let clicked = self.ui.library.id_at(i);
                 self.library_edit_commit();
-                self.library_row_menu(i, x, y, cues);
+                if let Some(at) = clicked.and_then(|id| self.ui.library.find(&id)) {
+                    self.library_row_menu(at, x, y, cues);
+                }
             }
             // The pane's empty space, below the rows.
             None if self.library_pane_at(x, y) => {

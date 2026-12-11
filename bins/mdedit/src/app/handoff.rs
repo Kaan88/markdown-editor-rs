@@ -181,6 +181,8 @@ impl App {
         // High contrast keeps the menus opaque; read here, not at launch.
         self.ask_high_contrast();
         self.caret_reset();
+        // Back from another program, which may have changed the notes: their times again.
+        self.library_times_refresh();
     }
 
     /// Reads the system's high contrast on a thread of its own, which wakes the window with it

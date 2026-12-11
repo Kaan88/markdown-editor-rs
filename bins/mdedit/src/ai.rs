@@ -591,8 +591,6 @@ pub struct Review {
     /// tick not yet sent is due (the delay Compare uses).
     pub sent: u64,
     pub due: Option<std::time::Instant>,
-    /// The drag of the list's scrollbar thumb: where in the thumb it was taken.
-    pub grab: Option<f32>,
     pub base_dir: Option<PathBuf>,
     /// A review of a file the AI task window is rewriting, not of an open document (5.6).
     pub file: Option<FileReview>,

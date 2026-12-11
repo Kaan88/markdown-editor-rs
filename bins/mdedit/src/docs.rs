@@ -1536,6 +1536,14 @@ pub struct Docs {
     /// time sorts go by and what the pane writes beside a note ("2 h"). No disk is read for them
     /// in a frame.
     pub library_times: mdshared_app::library::times::Times,
+    /// What this window changed in the times since a read of them began, numbered: a read on a
+    /// thread is a look at the disk from before, and these are put back over it when it is held,
+    /// so an open or a save made meanwhile is not lost to it (review of #53, F10).
+    pub library_times_log: Vec<(u64, TimesChange)>,
+    pub library_times_serial: u64,
+    /// The stamp of the library's `opened.ini` when its times were last read: the folder watch
+    /// reads them again when another window, or mdview, wrote it (F13).
+    pub library_opened_stamp: FileStamp,
     /// A listed note was saved and the library put in order again: the pane's rows are made
     /// again on the next pass of the loop.
     pub library_rearranged: bool,
@@ -1648,7 +1656,50 @@ fn stamp_of(read: &mdshared_app::library::Library) -> mdshared_app::library::Lib
     }
 }
 
+/// A change this window made to the notes' times, kept to be put back over a read of them that
+/// began before it ([`Docs::library_times_change`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimesChange {
+    /// The note was saved: its file is looked at again.
+    Saved(PathBuf),
+    /// The note was opened at this time.
+    Opened(PathBuf, std::time::SystemTime),
+}
+
+/// The most changes kept for a read under way; older ones go (a read takes a moment, not this
+/// many opens and saves).
+const TIMES_LOG_MAX: usize = 256;
+
+/// Makes `change` in `times`.
+fn apply_times(times: &mut mdshared_app::library::times::Times, change: &TimesChange) {
+    match change {
+        TimesChange::Saved(note) => times.refresh(note),
+        TimesChange::Opened(note, when) => times.opened(note, *when),
+    }
+}
+
 impl Docs {
+    /// A change to the notes' times made here: made in the times held, and kept, numbered, for
+    /// a read of them that began before it.
+    pub fn library_times_change(&mut self, change: TimesChange) {
+        apply_times(&mut self.library_times, &change);
+        self.library_times_serial += 1;
+        if self.library_times_log.len() >= TIMES_LOG_MAX {
+            self.library_times_log.remove(0);
+        }
+        self.library_times_log
+            .push((self.library_times_serial, change));
+    }
+
+    /// Times read from the disk, by a read that began when the serial was `since`: held, with
+    /// every change made here since put back over them.
+    fn take_times(&mut self, mut times: mdshared_app::library::times::Times, since: u64) {
+        for (_, change) in self.library_times_log.iter().filter(|(n, _)| *n > since) {
+            apply_times(&mut times, change);
+        }
+        self.library_times = times;
+    }
+
     /// Nothing of the notes library is held: it is read when it is next listed.
     pub fn forget_library(&mut self) {
         self.library = mdshared_app::library::Library::default();
@@ -1656,6 +1707,8 @@ impl Docs {
         self.library_order = Default::default();
         self.library_order_stamp = FileStamp::Missing;
         self.library_times = Default::default();
+        self.library_times_log.clear();
+        self.library_opened_stamp = FileStamp::Missing;
     }
 
     /// Holds what the reader found, and the library the app shows from it, in the order the
@@ -1677,7 +1730,8 @@ impl Docs {
         self.library_order = read.order;
         self.library_order_stamp = read.order_stamp;
         if let Some(times) = read.times {
-            self.library_times = times;
+            self.take_times(times, read.since);
+            self.library_opened_stamp = read.opened_stamp;
         }
         self.hold_library(read.library);
     }
@@ -1688,11 +1742,14 @@ impl Docs {
         &mut self,
         dir: &Path,
         times: mdshared_app::library::times::Times,
+        since: u64,
+        opened_stamp: FileStamp,
     ) -> bool {
         if self.library.dir != dir {
             return false;
         }
-        self.library_times = times;
+        self.take_times(times, since);
+        self.library_opened_stamp = opened_stamp;
         self.rearrange_library();
         true
     }
@@ -1712,7 +1769,7 @@ impl Docs {
         else {
             return;
         };
-        self.library_times.refresh(&listed);
+        self.library_times_change(TimesChange::Saved(listed));
         self.rearrange_library();
         self.library_rearranged = true;
     }
@@ -1765,6 +1822,9 @@ impl Docs {
             library_order: Default::default(),
             library_order_stamp: FileStamp::Missing,
             library_times: Default::default(),
+            library_times_log: Vec::new(),
+            library_times_serial: 0,
+            library_opened_stamp: FileStamp::Missing,
             library_rearranged: false,
             ai_status: None,
             ai_kept: false,

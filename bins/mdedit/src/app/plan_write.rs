@@ -40,10 +40,9 @@ impl Gate for PlanGate<'_> {
             return Err("a test refused the write".to_string());
         }
         let base = self.library.clone();
-        // Refused when the group would pass the library's own limits (4.1): its count of notes,
-        // and the bytes its reader takes, past which the file would read as empty next time
-        // (review of #51, 16).
-        if let Ok((text, bom)) = super::library_write::library_text(file) {
+        // Refused when the group would pass the library's own limit (4.1). The bytes its reader
+        // takes are held by the writer itself (`library_attempt_at`, review of #53, F18).
+        if let Ok((text, _)) = super::library_write::library_text(file) {
             let before = library::parse(&text, &base);
             if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
                 return Err(format!(
@@ -51,15 +50,11 @@ impl Gate for PlanGate<'_> {
                     library::MAX_ENTRIES
                 ));
             }
-            if !fits(&runs::with_links_added(&text, links), bom) {
-                return Err(too_large());
-            }
         }
         match self.app.library_attempt_at(
             file,
             &base,
-            // Read again for the write: a file grown since is not written past the limit either.
-            |text| Some(runs::with_links_added(text, links)).filter(|new| fits(new, true)),
+            |text| Some(runs::with_links_added(text, links)),
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
             Wrote::Done => Ok(()),
@@ -639,7 +634,7 @@ impl App {
         self.library_build();
         self.ui
             .library
-            .follow(RowId::Note(key_of(&request.group.file, &section), first));
+            .follow(RowId::note(key_of(&request.group.file, &section), first));
     }
 }
 
@@ -1395,7 +1390,7 @@ impl App {
         self.library_build();
         self.ui
             .library
-            .follow(RowId::Note(key_of(&file, &sections), path));
+            .follow(RowId::note(key_of(&file, &sections), path));
         self.redraw();
     }
 }
@@ -1528,19 +1523,6 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         ));
     }
     words.join("\n")
-}
-
-/// Whether a library file's `text` (with a byte order mark, when `bom`) is within the bytes
-/// the library's reader takes.
-fn fits(text: &str, bom: bool) -> bool {
-    text.len() + if bom { 3 } else { 0 } <= library::MAX_FILE_BYTES
-}
-
-fn too_large() -> String {
-    format!(
-        "the group's file would pass the {} KiB a library file may hold",
-        library::MAX_FILE_BYTES / 1024
-    )
 }
 
 /// The files an undo plan removes: its notes and its pictures.

@@ -16,6 +16,7 @@ use crate::task_ui::{DestChoice, TaskScreen};
 use mdedit_core::notes_ai::{self, Arranged, Compose, Draft, Part};
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::menu::Menu;
+use mdshared_ui::scroll::BarPointer;
 use mdshared_ui::textfield::TextField;
 use std::collections::HashMap;
 
@@ -187,8 +188,10 @@ pub struct NotesPlan {
     pub menu: Option<RowMenu>,
     /// "Arrange again…" open: its instruction.
     pub again: Option<TextField>,
-    /// A scrollbar held: which, and where on its thumb.
-    pub grab: Option<(Bar, f32)>,
+    /// The mouse on each of the card's scroll bars, the toolkit's `BarPointer`: a thumb taken,
+    /// a track that pages once and, held, repeats. One per bar, for the card has two.
+    pub tree_bar: BarPointer,
+    pub page_bar: BarPointer,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub hits: Vec<(Hit, Rect)>,
@@ -279,7 +282,8 @@ impl NotesPlan {
             edit: None,
             menu: None,
             again: None,
-            grab: None,
+            tree_bar: BarPointer::new(),
+            page_bar: BarPointer::new(),
             hover: None,
             pressed: None,
             hits: Vec::new(),

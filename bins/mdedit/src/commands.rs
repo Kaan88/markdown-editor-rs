@@ -548,6 +548,8 @@ pub mod strings {
     pub const LIBRARY_NEW_GROUP_BUTTON: &str = "New group\u{2026}";
     pub const LIBRARY_ADD_BUTTON: &str = "Add this file";
     pub const LIBRARY_NOT_LISTED: &str = "That file is not in the notes library.";
+    pub const LIBRARY_SORT_CHANGED: &str =
+        "The library\u{2019}s sort was changed in another window: nothing was moved.";
     pub const LIBRARY_NO_FOLDER_YET: &str = "The library folder is not made yet: nothing is in it.";
     pub const LIBRARY_MOVE_PLACEHOLDER: &str = "Where to move it";
     pub const LIBRARY_NAME_PLACEHOLDER: &str = "Name";

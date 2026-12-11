@@ -10,7 +10,7 @@
 use mdedit_core::ai::PromptKind;
 use mdedit_core::split::answer;
 use mdshared_ui::gfx::{Face, Rect};
-use mdshared_ui::scroll::scrollbar;
+use mdshared_ui::scroll::{BarPointer, scrollbar};
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldHit, FieldInput, TextField};
 use std::path::{Path, PathBuf};
 
@@ -896,7 +896,9 @@ pub struct ListState {
     pub view: f32,
     pub content: f32,
     pub area: Rect,
-    pub grab: Option<f32>,
+    /// The mouse on the list's scroll bar, the toolkit's `BarPointer`: a thumb taken, a track
+    /// that pages once and, held, repeats.
+    pub bar: BarPointer,
 }
 
 impl ListState {
@@ -979,6 +981,9 @@ pub struct TaskScreen {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub hits: Vec<(Hit, Rect)>,
+    /// Where the line over the list's foot (a notice, or a question with its buttons) was last
+    /// drawn, and how many lines of words it holds: the list ends above it.
+    pub foot: Option<(Rect, usize)>,
     /// What the footer says about the run: bytes, requests, the provider.
     pub via: String,
     /// The model's answers have been read and the rows show where each file goes.
@@ -1156,6 +1161,7 @@ impl TaskScreen {
             hover: None,
             pressed: None,
             hits: Vec::new(),
+            foot: None,
             via,
             planned: false,
             plan_instruction: String::new(),

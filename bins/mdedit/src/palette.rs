@@ -234,7 +234,13 @@ impl PaletteState {
                     self.note = Some(language_note(src.docs));
                     languages(src)
                 }
-                Mode::Library => library(&src.docs.library, library_search),
+                Mode::Library => {
+                    // The headers are made with the entries, from the same library: a sort by
+                    // time can have put its groups in another order since the list opened
+                    // (review of #53, F23).
+                    self.palette.set_groups(library_groups(src.docs));
+                    library(&src.docs.library, library_search)
+                }
                 Mode::LibraryAdd => library_places(src, false),
                 Mode::LibraryMove => library_places(src, true),
                 Mode::LibraryFiles => library_files(src),

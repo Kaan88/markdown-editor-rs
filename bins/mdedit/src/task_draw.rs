@@ -22,6 +22,14 @@ use mdshared_ui::textfield::FieldColors;
 use mdshared_ui::theme::Palette;
 
 const PAD: f32 = DIALOG_PAD;
+/// The line over the list's foot: one line of words, and each line more.
+const NOTICE_H: f32 = 32.0;
+const NOTICE_LINE: f32 = 16.0;
+
+/// The lines a notice over the list's foot is wrapped to in `room`.
+pub(crate) fn notice_lines(p: &mut Painter, text: &str, room: f32) -> Vec<std::ops::Range<usize>> {
+    crate::hunks_ui::wrap(text, room, &mut |t| p.measure(Face::Ui, 12.0, t))
+}
 
 /// A row's second line with "the same as …" after it, when the file's bytes are an earlier
 /// row's (D-332): greyed with the line, and cut first in a narrow window, where the line's own
@@ -552,6 +560,63 @@ pub fn draw(
         }
     }
 
+    // ---- what the window says, the width of the card, over the list's foot -------------------
+    // Measured before the list, so the list ends above it and scrolls, and no row is drawn
+    // under it. What was just done in it first (finding 7), then what stopped Write them up.
+    let run_notice = s
+        .notes_run
+        .as_ref()
+        .filter(|_| s.task == TaskKind::Notes)
+        .and_then(|run| {
+            if let Some(why) = run.fault.as_ref() {
+                Some(why.clone())
+            } else if let Some(why) = run.arrange_failed.as_ref().filter(|_| !s.busy()) {
+                Some(format!(
+                    "The notes could not be arranged: {why} What was looked at is kept."
+                ))
+            } else if let Some((b, why)) = run.failed.first().filter(|_| !s.busy()) {
+                Some(format!(
+                    "Request {} of {} failed: {why} What was looked at is kept.",
+                    b + 1,
+                    s.notes_run_requests(run)
+                ))
+            } else {
+                None
+            }
+        });
+    let ask = s.ask_line();
+    let stacked = s.ask.is_none() && s.parts.peers.is_some() && inner < 580.0;
+    let notice = if ask.is_some() {
+        None
+    } else {
+        s.reading_line().or_else(|| s.notice.clone()).or(run_notice)
+    };
+    // A notice takes as many lines as its words need, so it is read whole at every width; in a
+    // list too low for them all, the last line it has room for is cut.
+    let notice_lines = notice
+        .as_deref()
+        .map(|n| notice_lines(p, n, inner - 22.0))
+        .unwrap_or_default();
+    let foot_h: f32 = if ask.is_some() {
+        if stacked { 58.0 } else { 32.0 }
+    } else if notice.is_some() {
+        let room = ((g.list.h - NOTICE_H) / NOTICE_LINE).floor().max(0.0) as usize + 1;
+        NOTICE_H + notice_lines.len().clamp(1, room).saturating_sub(1) as f32 * NOTICE_LINE
+    } else {
+        0.0
+    };
+    // In a list lower than the bar, the bar keeps to the list's top: it is never drawn over the
+    // rows above the list (review of the task fixes, 13).
+    let whole_list = g.list;
+    let foot = Rect::new(
+        whole_list.x,
+        (whole_list.bottom() - foot_h).max(whole_list.y),
+        whole_list.w,
+        foot_h.min(whole_list.h.max(0.0)),
+    );
+    g.list.h = (foot.y - g.list.y).max(0.0);
+    s.foot = (foot_h > 0.0).then_some((foot, notice_lines.len()));
+
     // ---- the files ------------------------------------------------------------------------------
     let rows = task_ui::rows(s);
     let content = task_ui::content_h(&rows);
@@ -844,7 +909,7 @@ pub fn draw(
             pal,
             track,
             thumb,
-            hover == Some(Hit::Track) || s.list.grab.is_some(),
+            hover == Some(Hit::Track) || s.list.bar.held().is_some(),
         );
         hits.push((Hit::Track, track));
         hits.push((Hit::Thumb, thumb));
@@ -859,40 +924,11 @@ pub fn draw(
         );
     }
 
-    // ---- what the window says, the width of the card, over the list's foot -------------------
-    // What was just done in it first (finding 7), then what stopped Write them up.
-    let run_notice = s
-        .notes_run
-        .as_ref()
-        .filter(|_| s.task == TaskKind::Notes)
-        .and_then(|run| {
-            if let Some(why) = run.fault.as_ref() {
-                Some(why.clone())
-            } else if let Some(why) = run.arrange_failed.as_ref().filter(|_| !s.busy()) {
-                Some(format!(
-                    "The notes could not be arranged: {why} What was looked at is kept."
-                ))
-            } else if let Some((b, why)) = run.failed.first().filter(|_| !s.busy()) {
-                Some(format!(
-                    "Request {} of {} failed: {why} What was looked at is kept.",
-                    b + 1,
-                    s.notes_run_requests(run)
-                ))
-            } else {
-                None
-            }
-        });
-    if let Some(ask) = s.ask_line() {
+    // ---- the line over the list's foot, measured above ------------------------------------------
+    if let Some(ask) = ask {
         // A folder add of more than ASK_FILES files asks first, where the window says things
         // (D-249): the question, then its two buttons. Nothing is in the window yet.
-        let stacked = s.ask.is_none() && s.parts.peers.is_some() && inner < 580.0;
-        let height: f32 = if stacked { 58.0 } else { 32.0 };
-        let bar = Rect::new(
-            g.list.x,
-            (g.list.bottom() - height).max(g.list.y),
-            g.list.w,
-            height.min(g.list.h.max(0.0)),
-        );
+        let bar = foot;
         p.fill(bar, pal.popup);
         p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
         if bar.h >= 16.0 {
@@ -937,27 +973,29 @@ pub fn draw(
             hits.push((Hit::AskLeave, leave));
             hits.push((Hit::AskAdd, add));
         }
-    } else if let Some(notice) = s.reading_line().or_else(|| s.notice.clone()).or(run_notice) {
-        {
-            // In a list lower than the bar, the bar keeps to the list's top: it is never drawn
-            // over the rows above the list (review of the task fixes, 13).
-            let bar = Rect::new(
-                g.list.x,
-                (g.list.bottom() - 32.0).max(g.list.y),
-                g.list.w,
-                32.0_f32.min(g.list.h.max(0.0)),
-            );
-            p.fill(bar, pal.popup);
-            p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
-            // Too low for a line of text, the bar is a band only (Fable's second review, 2).
-            if bar.h >= 16.0 {
-                p.icon(glyph::WARN, 13.0, x + 7.0, bar.cy(), pal.muted);
+    } else if let Some(notice) = notice {
+        let bar = foot;
+        p.fill(bar, pal.popup);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
+        // Too low for a line of text, the bar is a band only (Fable's second review, 2).
+        if bar.h >= 16.0 {
+            let first = bar.y + NOTICE_H / 2.0;
+            p.icon(glyph::WARN, 13.0, x + 7.0, first, pal.muted);
+            let shown = ((bar.h - NOTICE_H) / NOTICE_LINE).round().max(0.0) as usize + 1;
+            let last = notice_lines.len().min(shown);
+            for (k, range) in notice_lines.iter().take(last).enumerate() {
+                // The last line there is room for takes the rest of the words, cut at its end.
+                let line = if k + 1 == last {
+                    notice.get(range.start..).unwrap_or_default()
+                } else {
+                    notice.get(range.clone()).unwrap_or_default()
+                };
                 p.text(
                     Face::Ui,
                     12.0,
                     x + 22.0,
-                    bar.cy(),
-                    &notice,
+                    first + k as f32 * NOTICE_LINE,
+                    line.trim(),
                     pal.text,
                     inner - 22.0,
                 );
@@ -1279,8 +1317,13 @@ pub fn draw(
     {
         let width = g.list.w - 2.0 * PAD;
         let lines = crate::hunks_ui::wrap(why, width, &mut |t| p.measure(Face::Ui, 12.0, t));
-        let band_h = (lines.len().min(3) as f32 * 16.0 + 12.0).min(g.list.h);
-        let bar = Rect::new(g.list.x, g.list.bottom() - band_h, g.list.w, band_h);
+        let band_h = (lines.len().min(3) as f32 * 16.0 + 12.0).min(whole_list.h);
+        let bar = Rect::new(
+            whole_list.x,
+            whole_list.bottom() - band_h,
+            whole_list.w,
+            band_h,
+        );
         p.fill(bar, pal.popup);
         p.fill(Rect::new(bar.x, bar.y, bar.w, p.px()), pal.popup_line);
         let old = p.clip(bar);
@@ -1300,7 +1343,12 @@ pub fn draw(
 
     // ---- once ever: a picture is sent whole, above the button --------------------------------
     if whole {
-        let band = Rect::new(x, g.list.bottom() + 2.0, inner, crate::sent_card::WHOLE_H);
+        let band = Rect::new(
+            x,
+            whole_list.bottom() + 2.0,
+            inner,
+            crate::sent_card::WHOLE_H,
+        );
         let text_w = p.measure(Face::Semibold, 12.0, crate::sent_card::WHOLE);
         let right = band.right().min(primary.right());
         let left = (right - text_w).max(band.x + 18.0);

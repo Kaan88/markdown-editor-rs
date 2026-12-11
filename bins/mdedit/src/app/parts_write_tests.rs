@@ -1238,7 +1238,8 @@ fn a_library_file_that_is_a_sent_note_is_not_written_by_the_link_step() {
 }
 
 /// Review of #51, 16: a group file the made notes' lines would push past what the library's
-/// reader takes is not written: it would read as empty next time.
+/// reader takes is not written: it would read as empty next time. The library's writer holds it
+/// for every write since the review of #53 (F18); this holds it for the link step.
 #[test]
 fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
     let mut c = Case::new("parts-new-group-full");
@@ -1259,7 +1260,7 @@ fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
     c.a.parts_apply();
     assert_eq!(text(&c.new_note()), NEW_NOTE);
     assert_eq!(text(&group), listed, "not written past the limit");
-    assert!(c.report().warning.contains("KiB"), "{}", c.report().warning);
+    assert!(c.report().warning.contains("KB"), "{}", c.report().warning);
 }
 
 /// Review of #51, 18: Apply says the number the report will: under "Leave it whole" a note

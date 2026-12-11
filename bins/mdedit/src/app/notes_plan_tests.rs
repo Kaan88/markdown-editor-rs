@@ -597,3 +597,164 @@ fn a_key_after_the_kept_plan_warning_makes_cancel_warn_again() {
     a.task_act(crate::task_ui::Hit::Cancel);
     assert!(a.task.is_none(), "and the next closes");
 }
+
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
+/// The model's answer with sixty-four short notes, so the tree of the plan card overflows, and
+/// a first note whose body wraps for screens, so its page does too.
+fn long_answer() -> String {
+    let notes: Vec<serde_json::Value> = (0..64)
+        .map(|i| {
+            let body = if i == 0 {
+                (0..400)
+                    .map(|_| "A line of the note, long enough to wrap a few times.\n")
+                    .collect::<String>()
+            } else {
+                "Short.\n".to_string()
+            };
+            serde_json::json!({
+                "title": format!("Note {i}"),
+                "sections": ["House", "Garden"],
+                "body": body,
+            })
+        })
+        .collect();
+    serde_json::json!({"version": 1, "notes": notes, "unused": []}).to_string()
+}
+
+/// The plan card of [`long_answer`]: the same window as [`planned`], a longer plan.
+fn planned_long(tag: &str) -> App {
+    let dir = scratch(tag);
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let files: Vec<PathBuf> = (0..2)
+        .map(|i| {
+            let p = dir.join(format!("room{i}.png"));
+            std::fs::write(&p, b"not read").expect("picture");
+            p
+        })
+        .collect();
+    a.task_open(TaskKind::Notes, files);
+    let ids: Vec<usize> = (0..2).collect();
+    let looks: Vec<Look> = (0..2)
+        .map(|id| Look {
+            id,
+            title: format!("Room {id}"),
+            says: format!("Room {id}, seen close."),
+            ..Look::default()
+        })
+        .collect();
+    let s = a.task.as_mut().expect("open");
+    s.dest = crate::task_ui::DestChoice::New("House".to_string());
+    s.notes_run = Some(Run {
+        batches: vec![(0..2).collect()],
+        answered: vec![0],
+        next: 1,
+        looks,
+        arranged: notes_ai::read_arrange(&long_answer(), &ids).ok(),
+        ..Run::default()
+    });
+    a.notes_plan_show();
+    assert!(a.notes_plan_open());
+    a
+}
+
+fn card(a: &App) -> &crate::notes_plan_ui::NotesPlan {
+    a.notes_plan.as_ref().expect("the plan card is open")
+}
+
+/// A held track pages once at the press, again 200 ms later and then every 50 ms, and the
+/// release stops it. Time is the `now` the timers are given, as `bars_tests.rs` does. The same
+/// for each of the card's bars, the tree of notes and the page of the shown note.
+#[test]
+fn the_tree_track_pages_again_while_held_and_stops_at_release() {
+    let mut a = planned_long("plan-tree-page");
+    a.compose();
+    let (track, thumb) = mdshared_ui::scroll::scrollbar(
+        card(&a).tree_area,
+        card(&a).tree_content,
+        card(&a).tree_area.h,
+        card(&a).tree_scroll,
+    )
+    .expect("a scrollbar: the tree is long");
+    let page = f64::from(card(&a).tree_area.h) * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.notes_plan_press();
+    let scroll = |a: &App| f64::from(card(a).tree_scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = card(&a).tree_bar.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        card(&a).tree_bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    a.notes_plan_release();
+    assert!(
+        card(&a).tree_bar.deadline().is_none() && card(&a).tree_bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
+}
+
+#[test]
+fn the_page_track_pages_again_while_held_and_stops_at_release() {
+    let mut a = planned_long("plan-page-page");
+    a.compose();
+    let (track, thumb) = mdshared_ui::scroll::scrollbar(
+        card(&a).page_area,
+        card(&a).page_content,
+        card(&a).page_area.h,
+        card(&a).page_scroll,
+    )
+    .unwrap_or_else(|| {
+        panic!(
+            "no page bar: content {} of view {}",
+            card(&a).page_content,
+            card(&a).page_area.h
+        )
+    });
+    let page = f64::from(card(&a).page_area.h) * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.notes_plan_press();
+    let scroll = |a: &App| f64::from(card(a).page_scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = card(&a).page_bar.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        card(&a).page_bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    a.notes_plan_release();
+    assert!(
+        card(&a).page_bar.deadline().is_none() && card(&a).page_bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
+}
