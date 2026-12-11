@@ -593,6 +593,7 @@ impl App {
             return;
         }
         self.docs.open(path);
+        self.library_opened(path);
         self.caret_reset();
     }
 

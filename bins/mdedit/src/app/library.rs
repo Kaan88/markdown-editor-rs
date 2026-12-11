@@ -548,6 +548,37 @@ impl App {
         self.redraw();
     }
 
+    /// A tab opened `path`: when the library lists it, the open is written in the library's
+    /// `opened.ini` on a thread of its own (a read, a write and an fsync), and the times held
+    /// know it at once, for the "Last opened" sort. Nothing is written for a file the library
+    /// does not list.
+    pub(super) fn library_opened(&mut self, path: &Path) {
+        let Some(note) = crate::library_pane::listing(&self.docs.library, path)
+            .map(|(_, entry)| entry.path.clone())
+        else {
+            return;
+        };
+        let dir = self.docs.library.dir.clone();
+        let now = std::time::SystemTime::now();
+        self.docs.library_times.opened(&note, now);
+        if self.docs.library_order.sort == library::order::Sort::Opened {
+            self.docs.rearrange_library();
+            self.docs.library_rearranged = true;
+        }
+        let write = move || {
+            // A log that cannot be written loses this open and nothing else; nothing to say.
+            let _ = library::times::record_open(&dir, &note, now);
+        };
+        // A test writes it before going on, so what it reads next is what was written.
+        #[cfg(test)]
+        write();
+        // No thread could be made: the open goes unrecorded rather than stall the window.
+        #[cfg(not(test))]
+        let _ = std::thread::Builder::new()
+            .name("library-open".into())
+            .spawn(write);
+    }
+
     /// The "Notes library" command: the list of notes, read again first.
     pub(super) fn library_open(&mut self) {
         self.library_load();

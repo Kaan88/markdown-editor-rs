@@ -1,4 +1,4 @@
-//! The library's sorts, the age beside a note (D-307) (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
+//! The library's sorts, the age beside a note (D-307), and the record of opens (the work plan's phase 3, items 2 to 4): each against a library folder on disk.
 
 use super::files_tests::{app, open_now, scratch, type_text};
 use super::library_write_tests::{press, read, slash};
@@ -7,6 +7,7 @@ use crate::commands::CommandId as C;
 use crate::keys::KeyName;
 use crate::ui::{Act, Hit, PopupKind};
 use mdshared_app::library::order::{FILE, Sort};
+use mdshared_app::library::times::OPENED_FILE;
 use std::time::{Duration, SystemTime};
 
 /// A library of two groups whose file names and titles sort differently, and five notes:
@@ -345,5 +346,41 @@ fn the_times_come_with_a_read_on_the_worker() {
     assert_eq!(
         crate::library_pane::row_side(row, &a.docs.library_times, SystemTime::now()).as_deref(),
         Some("4 d")
+    );
+}
+
+// ---- last opened ------------------------------------------------------------------------------
+
+#[test]
+fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
+    let (mut a, l) = Two::new("lord-open");
+    a.act(Act::LibrarySort(Sort::Opened));
+    // A file the library does not list writes nothing.
+    let other = l.dir.join("other.md");
+    std::fs::write(&other, "x\n").unwrap();
+    a.open(&other);
+    assert!(
+        !l.lib.join(OPENED_FILE).exists(),
+        "nothing for an unlisted file"
+    );
+    a.library_row(row_of(&a, "Cherry"));
+    let log = read(&l.lib.join(OPENED_FILE));
+    assert!(log.contains("cherry.md"), "{log}");
+    assert!(
+        a.docs
+            .library_times
+            .get(&l.note["cherry"])
+            .unwrap()
+            .opened
+            .is_some()
+    );
+    a.library_tick(Instant::now());
+    // Its group goes first, and it goes first among its group's own notes; the section after
+    // them keeps its place (sections are not sorted).
+    assert_eq!(
+        labels(&a),
+        [
+            "Personal", "Cherry", "Banana", "apple", "Money", "Taxes", "Work", "Plan"
+        ]
     );
 }
