@@ -309,8 +309,8 @@ pub struct Args {
     /// `--note-demo ready|asking|changes|result|blocked`: the Markdown note card over a file and
     /// an answer made in the program (`note_ui::demo`).
     pub note_demo: Option<String>,
-    /// `--library-demo drag|ai-menu`: the notes pane with a note held over another heading, or a
-    /// section's menu with the AI task at its head, for a shot
+    /// `--library-demo drag|ai-menu|group-menu`: the notes pane with a note held over another
+    /// heading, a section's menu with the AI task at its head, or a group's menu, for a shot
     /// (`app/library_drag.rs`). The library is made up; nothing is read or written.
     pub library_demo: Option<String>,
     /// `--compare A B`: open both files, side by side, compared.

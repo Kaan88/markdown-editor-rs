@@ -4724,6 +4724,14 @@ toolkit's do.
 heading row (`Item::heading`, the menu made by `Menu::new_marked`; it was a greyed ordinary row):
 smaller, semibold, muted, never lit or chosen, and the arrows pass it by.
 
+**Danger rows.** The rows that destroy and ask first are the toolkit's danger rows
+(`Item::danger`), their label and icon in the error ink: "Delete saved macros…" (`macro_menu`), a
+library group's "Delete this library file…" and a section's "Remove this section…"
+(`library_marked`). A note's "Remove from the library" only takes its link out and stays plain.
+The main menu's submenus are made from `MarkedNode`s (`make_popup`, `Popup::cascade_marked`), so
+the Macro menu beside it keeps its danger row; a submenu listed again (`with_popup_transition`)
+keeps its rows' kinds by their place.
+
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at
 scale 1 and 1.5; the figures are in D-317.

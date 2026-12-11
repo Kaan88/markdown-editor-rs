@@ -109,6 +109,8 @@ mod library_write_tests;
 mod menu_glass_tests;
 #[cfg(test)]
 mod menu_join_tests;
+#[cfg(test)]
+mod menu_rows_tests;
 pub(crate) mod modal;
 #[cfg(test)]
 mod motion_tests;

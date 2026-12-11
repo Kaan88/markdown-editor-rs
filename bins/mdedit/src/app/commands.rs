@@ -1466,29 +1466,41 @@ impl App {
         kind: PopupKind,
         menu: mdshared_ui::menu::Menu<Act>,
     ) -> Popup {
-        use mdshared_ui::submenu::Node;
+        use mdshared_ui::menu::MarkedItem;
+        use mdshared_ui::submenu::MarkedNode;
         if !menu.items.iter().any(|i| i.id.submenu().is_some()) {
             return Popup::with_cues(kind, menu, self.ui.keyboard);
         }
+        // A submenu's rows keep their kind: "Delete saved macros…" stays a danger row.
+        let marked = |sub: &mdshared_ui::menu::Menu<Act>, j: usize| -> MarkedItem<Act> {
+            let item = sub.items[j].clone();
+            if sub.is_heading(j) {
+                item.heading()
+            } else if sub.is_danger(j) {
+                item.danger()
+            } else {
+                item.into()
+            }
+        };
         let nodes = menu
             .items
             .iter()
             .map(|item| {
-                item.id
+                let children: Vec<_> = item
+                    .id
                     .submenu()
                     .and_then(|kind| self.build_menu(kind, 0.0, 0.0, false))
-                    .map_or_else(
-                        || Node::new(item.clone()),
-                        |sub| {
-                            Node::submenu(
-                                item.clone(),
-                                sub.items.into_iter().map(Node::new).collect(),
-                            )
-                        },
-                    )
+                    .map(|sub| {
+                        (0..sub.items.len())
+                            .map(|j| MarkedNode::new(marked(&sub, j)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let opens = !children.is_empty();
+                (MarkedNode::submenu(item.clone(), children), opens)
             })
             .collect();
-        Popup::cascade(kind, menu, nodes, self.ui.keyboard)
+        Popup::cascade_marked(kind, menu, nodes, self.ui.keyboard)
     }
 
     fn build_menu(

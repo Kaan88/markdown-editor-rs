@@ -11,7 +11,9 @@ use mdshared_ui::gfx::Painter;
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::Menu;
-use mdshared_ui::submenu::{Cascade, Node, Outcome};
+#[cfg(test)]
+use mdshared_ui::submenu::Node;
+use mdshared_ui::submenu::{Cascade, MarkedNode, Outcome};
 use mdshared_ui::textfield::TextField;
 use mdshared_ui::tree::{FileTree, Rules};
 use std::path::PathBuf;
@@ -680,21 +682,37 @@ impl Popup {
         }
     }
 
+    /// [`cascade_marked`](Self::cascade_marked) of plain nodes, for the tests.
+    #[cfg(test)]
+    pub fn cascade(kind: PopupKind, root: Menu<Act>, nodes: Vec<Node<Act>>, cues: bool) -> Popup {
+        let nodes = nodes
+            .into_iter()
+            .map(|n| {
+                let opens = n.opens();
+                (MarkedNode::from(n), opens)
+            })
+            .collect();
+        Popup::cascade_marked(kind, root, nodes, cues)
+    }
+
     /// Keep the root's own anchor (the More button is right aligned), but let shared place,
     /// open and close everything below it. Only menus with children take the cascade path.
-    pub fn cascade(
+    /// Each node's rows may be danger rows or headings (`MarkedItem`); each comes with whether
+    /// it opens a submenu.
+    pub fn cascade_marked(
         kind: PopupKind,
         mut root: Menu<Act>,
-        nodes: Vec<Node<Act>>,
+        nodes: Vec<(MarkedNode<Act>, bool)>,
         cues: bool,
     ) -> Popup {
         root.set_look(popup_look(kind, root.look()));
         let openers: Vec<_> = nodes
             .iter()
             .enumerate()
-            .filter_map(|(i, n)| n.opens().then_some(i))
+            .filter_map(|(i, (_, opens))| opens.then_some(i))
             .collect();
-        let mut c = Cascade::at(nodes, 0.0, 0.0)
+        let nodes = nodes.into_iter().map(|(n, _)| n).collect();
+        let mut c = Cascade::new_marked(nodes, Rect::new(0.0, 0.0, 0.0, 0.0))
             .access_keys(true)
             .with_look(root.look())
             .with_delay(SUBMENU_DWELL)

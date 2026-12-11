@@ -858,6 +858,9 @@ for t in "" "-dark"; do
     [ -n "$t" ] && th=--dark
     shot "library-drag$t" $th --library-demo drag
     shot "library-ai-menu$t" $th --library-demo ai-menu
+    # A group's menu, its "Delete this library file…" a danger row (the section's "Remove this
+    # section…" is in library-ai-menu).
+    shot "library-group-menu$t" $th --library-demo group-menu
 done
 
 ls "$out" | wc -l
