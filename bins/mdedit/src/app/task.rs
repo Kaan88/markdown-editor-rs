@@ -3435,10 +3435,16 @@ impl App {
         })
     }
 
-    /// The run goes on with its next file when the review was the open window's; a review kept
-    /// from a window since closed, or another one, touches no window and sends nothing.
+    /// The run goes on with its next file when the review was the open window's and that
+    /// window is still on Edit each; a review kept from a window since closed, or another one,
+    /// or kept from before the window switched to another task, touches no window and sends
+    /// nothing (review of #54, 6).
     fn task_review_goes_on(&mut self, fr: &FileReview) {
-        if self.task_owns(fr) {
+        let rewrite = self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.task == TaskKind::Rewrite);
+        if rewrite && self.task_owns(fr) {
             self.task_rewrite_next();
         } else {
             self.redraw();

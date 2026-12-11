@@ -521,3 +521,30 @@ fn a_held_enter_does_not_apply_the_next_review_unseen() {
     a.key_event(Key::Name(KeyName::Enter), None, false);
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), "# Done\n");
 }
+
+#[test]
+fn a_kept_review_applied_after_a_switch_of_task_sends_nothing() {
+    // Review of #54, 6: a review kept by Escape, shown again after the window switched to
+    // File them, writes its own file; the run of Edit each does not go on, so no other file is
+    // sent whole for a rewrite.
+    use crate::keys::{Key, KeyName};
+    let (mut a, _dir, paths) = edit_each("ahead-kept-switch", &[("a.md", PASTA), ("b.md", BREAD)]);
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.key_event(Key::Name(KeyName::Escape), None, false);
+    assert!(a.ai.panel.is_none() && a.ai.kept.is_some(), "kept");
+    a.task_act(crate::task_ui::Hit::Kind(TaskKind::File));
+    assert_eq!(a.task.as_ref().map(|s| s.task), Some(TaskKind::File));
+    a.task_run();
+    assert_eq!(reviewed(&a), Some(0), "the kept review, shown again");
+    let sent = a.task_sent.requests;
+    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
+    assert_eq!(a.task_sent.requests, sent, "no rewrite of the next file");
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.asking.is_none(), "nothing asked");
+    assert!(a.ai.panel.is_none());
+    assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
+}
