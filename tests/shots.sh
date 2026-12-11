@@ -749,6 +749,9 @@ for t in "" "-dark"; do
     # Its report when a note changed since is kept: the copy that note shows stays with it.
     shot "runs-undone-pictures$t" $th --dialog run-undone-pictures
     shot "runs-newer$t" $th --dialog runs-newer
+    # A run whose signature is not this account's, an unsigned one that reaches outside the
+    # library, and an unsigned one inside it: marked on the row before Undo is pressed.
+    shot "runs-standing$t" $th --dialog runs-standing
 done
 
 # The question before a library file is deleted: it says the notes it lists are kept on disk.

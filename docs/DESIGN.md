@@ -2559,6 +2559,15 @@ re-exported as `mdedit_core::runs` (shared since phase S3, D-081; no window, no 
   or undo it." Finish under a section writes the heading the file lacks, and the record learns of
   it (`sections_added`), so undo takes the heading out with the line. The undo question of a
   rewrite names every file it puts back (D-162).
+  The list marks, when it is opened (`RunsDialog::marks`, by record file; never while drawing),
+  what undo will not act on, from `run_standing::of`: the toolkit's `runs::standing` (`Signed`
+  no mark; `Refused`, and any standing it adds later, "can't be undone"), and for `Unsigned` the
+  same reach the toolkit's undo checks (`seal.rs` `refusal_of`, `library_files_refusal`,
+  `move_refusal`): an unsigned move is never undone; any other kind only when every file it
+  writes is inside the library (absolute, no `..`, below the library once links are resolved).
+  The mark is in the warning colour on the row's second line and says nothing of undo's other
+  refusals (a changed original); an undone run has none. "Undo this run…" stays pressable: its
+  question shows the toolkit's own refusal, which the mark's tests keep equal to the mark.
 - **"Split into notes…"** is in the tab's menu, the palette, the AI menu and the Notes library
   submenu. It is disabled with "Save {name} first: the notes are made from the file on disk."
   until the document in front has a file and no unsaved changes. A tab that has not read its file

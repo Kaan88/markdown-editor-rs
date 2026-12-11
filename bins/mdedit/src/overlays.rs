@@ -1612,20 +1612,24 @@ pub fn draw_dialog(
                     }
                 };
                 c.p.text(Face::Ui, 13.5, tx, row.y + 15.0, &first, pal.text, tw);
-                let second = format!(
+                let mark = runs.marks.get(&run.path);
+                let mut second = format!(
                     "{} \u{00B7} {}",
                     when(&run.record.started),
                     state_label(run.record.state)
                 );
-                c.p.text(
-                    Face::Ui,
-                    11.5,
-                    tx,
-                    row.y + 33.0,
-                    &second,
-                    if i == runs.sel { pal.text } else { pal.faint },
-                    tw,
-                );
+                // What undo will say of it, before it is pressed (`run_standing`).
+                if let Some(mark) = mark {
+                    second.push_str(" \u{00B7} ");
+                    second.push_str(mark.text());
+                }
+                // The warning colour has too little contrast on the selected row's blue.
+                let colour = match mark {
+                    _ if i == runs.sel => pal.text,
+                    Some(mark) if mark.blocks() => pal.warn,
+                    _ => pal.faint,
+                };
+                c.p.text(Face::Ui, 11.5, tx, row.y + 33.0, &second, colour, tw);
             }
             // The record files this version cannot use, after the ones it can: shown so that a
             // run of a later version is known to be there, with nothing in them to press.
