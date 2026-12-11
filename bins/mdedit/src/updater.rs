@@ -142,7 +142,16 @@ pub fn spawn_install(
 /// `Ok(false)` when nothing was missing, an update holds the installation, the installation
 /// changed since launch or the release lists none of it; `Err` when a download, its hash or the
 /// write failed: nothing is in place then, and the next start or look tries again.
+///
+/// The manifest is fetched before the toolkit takes the installation's lock (`Guarded` has no way
+/// to take it earlier), so a repair under another copy's lock still fetches the manifest and
+/// nothing else: no download, no write.
 pub fn repair(session: &Session) -> Result<bool, String> {
+    repair_with(session, fetch)
+}
+
+/// [`repair`] with the transport given, so a test controls every request.
+pub fn repair_with(session: &Session, fetch: shared::FetchFn) -> Result<bool, String> {
     if !missing_parts(&session.files) {
         return Ok(false);
     }
