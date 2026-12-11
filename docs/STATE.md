@@ -1,7 +1,7 @@
 # State of the work
 
 Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release; the toolkit pin
-corrected 2026-12-11 (D-310).
+corrected 2026-12-11 (D-310, D-314).
 
 ## Released
 
@@ -177,9 +177,10 @@ cannot restore an original (D-071).
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `0251158` (D-310), the toolkit's main of 2026-12-11; 1.7.1
-  shipped on `7613c96` (D-304), 1.7.0 on `e7342ff`. None of the toolkit's new pieces is taken
-  yet (phase 1, item 2); the 1.0.6 updater test pin `49de4ec` stays.
+- Shared crates and embedded preview: `ce0a195` (D-314), the toolkit's main of 2026-12-11 after
+  #349 (frosted menus), #358 (long-line colours) and #359 (cargo builds told from installs);
+  `0251158` (D-310) before it; 1.7.1 shipped on `7613c96` (D-304), 1.7.0 on `e7342ff`. None of the toolkit's new pieces is taken yet (phase 1,
+  item 2). The 1.0.6 updater test pin `49de4ec` stays.
   On Linux, mdedit finds a co-installed viewer off `PATH` (D-286). winit `62fa727`,
   softbuffer `dd18fec`.
 - Branches: `main`; `f/1.6.2` (merged into main at b02ff89, local only); `f/shared-48eedb8` (merged into main at 472c53b, local

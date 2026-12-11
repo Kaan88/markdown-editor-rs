@@ -89,8 +89,9 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `0251158`, the
-  toolkit's `main` of 2026-12-11 (D-310), past 1.7.1's pin `7613c96` (D-304: DirectWrite glyphs
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `ce0a195`, the
+  toolkit's `main` of 2026-12-11 after its long-line colours and frosted menus (D-314, which
+  follows D-310's `0251158` of the same day), past 1.7.1's pin `7613c96` (D-304: DirectWrite glyphs
   on Windows, the opt-ins for `MDV_ENGINE`, the update manifest variable and private image
   addresses). The toolkit's change log for applications is its `docs/CHANGES.md`; read it from
   the old pin's date every time the pin moves.

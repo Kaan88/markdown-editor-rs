@@ -3500,3 +3500,35 @@ request conflict in `docs/release-notes/1.8.0.md`, restarting that wait.
 **Overturned by.** An Intel-only failure that reaches `main` and costs more than the waits saved.
 **From.** The owner's yes to both, 2026-12-11; the toolkit's `ci.yml` (`macos` matrix).
 
+## D-314 — 2026-12-11 — Toolkit `ce0a195`: frosted menus and long-line colours, both opt-in
+
+**Decision.** Replaces D-310's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `0251158` to `ce0a195568db937bee836fa49721000bef936e16`, the toolkit's
+`main` later on 2026-12-11 (34 commits: #349, frosted menus and the joined menu bar, landed as
+`fde6d96`; #358, long-line colours; #359, cargo builds told from installs; #357, a `cargo audit`
+workflow). Its `docs/CHANGES.md` has four entries in that span. Three are opt-ins with no
+behaviour change for a caller that does not ask: `LineHighlighter::long_lines` (taken at once,
+D-315), `Look::glass` with `under_changed` (frosted menus), and `MenuStrip::joined`; neither menu
+opt-in is taken here, they wait for phase 1, item 2. The fourth, #359, is a fix that reaches
+mdedit on Windows: `updater::installed_files` now also takes cargo's lock file in a `release` or
+`debug` profile folder as the mark of a cargo build, so an exe run from `target/release` whose
+target folder has no `CACHEDIR.TAG` (cargo writes none when `build.build-dir` sends the
+intermediates elsewhere, as on this PC) no longer acts as an installed copy: it no longer cleans
+update leftovers beside itself at launch, checks for updates or is offered one. Installed
+copies are unchanged. No item was deprecated, and the build and clippy (`-D warnings`) gave no
+warning. `Cargo.lock` changes only the nine `mdshared-*` entries: no third-party package is new
+or moved (the toolkit's own lock moved `serde_json`, `url` and `form_urlencoded`, which mdedit's
+lock does not take from it), and `sha2` stays at 0.11.1. At `36b55c0`, every one of the 750
+shots is byte-identical to the old pin's but the eight `runs*` shots, which draw the clock; #359
+changes only the updater and was checked with the full suite again at `ce0a195`. Measured at
+`36b55c0` on Windows, seven interleaved runs each, `tools/compare-builds.py`, the PC busy with
+other builds (CPU 34% before, 66% after): first frame `sample.rs` 90.7 to 82.5 ms (medians;
+ranges 77 to 119 and 77 to 126), `100mb.txt` 171.3 to 161.6 ms; idle private memory 27.7 to 27.7
+MiB and 133.7 to 133.8 MiB; keystroke and scroll level within the noise. The exe grows from
+11,258,880 to 11,319,808 bytes (+60 KiB, +0.5%). The test-only pin `mdshared-app-106` at
+`49de4ec` stays, for D-310's reason.
+**Why.** The work plan's phase 1, item 4: the long-line colours the owner asked for are in the
+toolkit from #358, and the frosted menus of #349 are to be adopted in item 2.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `0251158` to `ce0a195`.
+
