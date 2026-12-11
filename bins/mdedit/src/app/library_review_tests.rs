@@ -595,6 +595,53 @@ fn two_notes_of_one_title_that_swap_places_are_drawn_again() {
     );
 }
 
+// ---- F23: the notes list's headers after a sort by time moved the groups ----------------------
+
+#[test]
+fn the_notes_lists_headers_follow_its_groups_after_the_times_reorder_them() {
+    use super::library_order_tests::region;
+    let (mut a, l) = Two::new("rv-f23");
+    for (name, days) in [
+        ("plan", 9),
+        ("banana", 1),
+        ("apple", 2),
+        ("cherry", 3),
+        ("taxes", 4),
+    ] {
+        l.changed_ago(name, days * 86_400);
+    }
+    a.library_changed();
+    super::library_order_tests::settle(&mut a);
+    a.act(Act::LibrarySort(Sort::Changed));
+    assert_eq!(labels(&a)[0], "Personal");
+    a.library_open();
+    // Plan changed in another program; a group file saved, the library and its times read again:
+    // Work is the newest group now.
+    l.changed_ago("plan", 60);
+    std::fs::write(
+        &l.work,
+        format!("{}\n", super::library_write_tests::read(&l.work)),
+    )
+    .unwrap();
+    super::library_order_tests::tick_and_wait(&mut a);
+    assert_eq!(a.docs.library.groups[0].name, "Work");
+    // A letter typed and taken back: the list is made again from the library as it is now.
+    type_text(&mut a, "a");
+    press(&mut a, KeyName::Backspace);
+    a.compose();
+    let rect = a.palette.open.as_ref().unwrap().palette.rect();
+    let shown = region(&mut a, rect);
+    // The same list opened afresh on the same library.
+    a.close_palette();
+    a.library_open();
+    a.compose();
+    assert_eq!(
+        region(&mut a, rect),
+        shown,
+        "the headers name the groups under them"
+    );
+}
+
 // ---- F20: a library.ini that is not UTF-8 text, read on the event loop ------------------------
 
 #[test]
