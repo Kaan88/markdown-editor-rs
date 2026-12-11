@@ -4459,6 +4459,9 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(name) = app.args.settings_section.clone() {
         app.show_settings_section(&name);
     }
+    if let Some(name) = app.args.settings_focus.clone() {
+        app.focus_settings_row(&name);
+    }
     // A Settings switch turned, and the frame caught part way into its slide, on a clock moved
     // by hand: the Typing page's pair switch (the Animations one would turn motion off).
     if let Some(ms) = app.args.settings_ms

@@ -349,6 +349,9 @@ pub struct Args {
     /// `--settings-section <name>`: with `--dialog settings`, the form scrolled to that section
     /// (`Preview`), for a shot.
     pub settings_section: Option<String>,
+    /// `--settings-focus <row>`: with `--dialog settings`, the keyboard on that text row (`font`,
+    /// `library-folder`) and its page shown, for a shot of a focused text box.
+    pub settings_focus: Option<String>,
     /// `--new`: start with a new document that has no file, as File > New makes one, after
     /// the files named; for a shot or a script (`--type` then types into it).
     pub new_document: bool,
@@ -564,6 +567,7 @@ impl Args {
                 "--demo-link" => out.demo_link = true,
                 "--new" => out.new_document = true,
                 "--settings-section" => out.settings_section = value(&a),
+                "--settings-focus" => out.settings_focus = value(&a),
                 "--select" => {
                     out.select = checked(&a, value(&a), |v| {
                         let (from, to) = v.split_once('-')?;
@@ -945,6 +949,11 @@ mod tests {
                 .as_deref(),
             Some("Preview")
         );
+        assert_eq!(
+            parse("--settings-focus font").settings_focus.as_deref(),
+            Some("font")
+        );
+        assert_eq!(parse("a.md").settings_focus, None);
     }
 
     #[test]
