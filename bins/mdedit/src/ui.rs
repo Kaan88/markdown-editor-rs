@@ -1113,6 +1113,9 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
+    /// The toolkit's pointer for the main window's scroll bars, and the bar it holds.
+    pub bars: mdshared_ui::scroll::BarPointer,
+    pub bar_target: Option<Scroller>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// What the question dialog on screen is about.
@@ -1229,6 +1232,8 @@ impl Ui {
             hover: None,
             pressed: None,
             drag: None,
+            bars: mdshared_ui::scroll::BarPointer::new(),
+            bar_target: None,
             popup: None,
             dialog: None,
             pending: None,

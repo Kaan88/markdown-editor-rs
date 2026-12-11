@@ -62,6 +62,9 @@ mod ai_events;
 mod ai_kept_tests;
 #[cfg(test)]
 mod ai_tests;
+mod bars;
+#[cfg(test)]
+mod bars_tests;
 mod commands;
 mod compare_events;
 mod completion;

@@ -2617,6 +2617,15 @@ impl App {
                 at(due);
             }
         }
+        // A held scroll bar's track pages again; nothing is held, no deadline, no wake.
+        if let Some(due) = self.ui.bars.deadline() {
+            if now >= due {
+                self.bar_tick(now);
+            }
+            if let Some(d) = self.ui.bars.deadline() {
+                at(d);
+            }
+        }
         if let Some(until) = self.toast_until {
             if now >= until {
                 self.toast_until = None;

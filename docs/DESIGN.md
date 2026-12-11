@@ -4713,3 +4713,22 @@ when it goes out of scope. Not covered, as in the toolkit's note: the `serde_jso
 winit's own event text, and stack or swap. The toolkit's own `wipe_string` is crate private; the
 app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the optimizer with
 `black_box`), as no `unsafe` is added to the app.
+
+## The main window's scroll bars (`BarPointer`, 2026-12-11)
+
+`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `drag_to`, `left_release`, `end_held`),
+`app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_target`). The text of both panes (down
+and across), the files pane, the dialogs' list, the results list and the visual editing page use
+the toolkit's `scroll::BarPointer`. Each call builds the bars and a `Viewport` from the
+geometry (the text in rows down and px across, kept in `view.top` and `view.left`, written back
+with `view::scroll_to` and `clamp_left` after each outcome that scrolled). A press on a thumb
+holds it and moves nothing; the drag is worked out in `f64` from the bars as they are, also
+outside the bar. A press on the track pages once (a row less than the view in the text, a tenth
+less elsewhere and sideways, as before) and, held, pages again after 200 ms and then every 50 ms
+until the thumb reaches the pointer. The next page is a deadline of `timers`, so an idle window
+has none and no wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets
+`Drag::Thumb` as it always did, which the drawing and the other holders know it by; the panes
+that set `Drag::Thumb` themselves (the outline, the library, the minimap's neighbours) still drag
+by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
+task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
+yet moved.
