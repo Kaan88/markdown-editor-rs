@@ -480,6 +480,13 @@ for t in "" "-dark"; do
     # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
     # heading, its foot inside the window and nothing over the box.
     shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
+    # The examples a task shows while it has no saved prompt (4.6, 1): five, each tagged "an
+    # example"; the third under the pointer; one clicked, its text in the box; and the stacked
+    # 520 px window, where three fit and the rest scroll.
+    shot "task-examples$t" "$th" --size 1280x800 --task-demo parts-examples
+    shot "task-examples-hover$t" "$th" --size 1280x800 --task-demo parts-examples --hover 400,268
+    shot "task-examples-filled$t" "$th" --size 1280x800 --task-demo parts-examples-filled
+    shot "task-examples-520$t" "$th" --size 520x600 --task-demo parts-examples
     # Hover inside each segment of the switch, including its narrow strip. The shot clock
     # advances the real tooltip's rest delay, just as it does for the status strip.
     tip_names=(write file cut edit parts)

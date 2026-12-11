@@ -1610,6 +1610,7 @@ impl App {
                     | Hit::Tick(_)
                     | Hit::File(_)
                     | Hit::Prompt(_)
+                    | Hit::Example(_)
                     | Hit::Dest
                     | Hit::DestItem(_)
                     | Hit::AddFiles
@@ -1707,6 +1708,23 @@ impl App {
             Hit::Tick(t) => self.notes_option(Some(t), None),
             Hit::TryAgain => self.notes_again(false),
             Hit::GoOn => self.notes_again(true),
+            Hit::Example(k) => {
+                // Fills the box as a saved prompt does and runs nothing; nothing is saved.
+                if let Some(s) = self.task.as_mut() {
+                    let text = task_ui::examples::of(s.task).get(k).copied();
+                    if let Some(text) = text.filter(|_| s.prompts.is_empty()) {
+                        if s.task == TaskKind::Parts && s.instruction.text() != text.trim() {
+                            s.blocked = None;
+                        }
+                        s.instruction.set_text(text.trim());
+                        s.prompt_sel = None;
+                        s.focus = Focus::Instruction;
+                        s.tick += 1;
+                    }
+                }
+                self.caret_reset();
+                self.redraw();
+            }
             Hit::Prompt(k) => {
                 let prompt = self.task.as_ref().and_then(|s| s.prompts.get(k)).cloned();
                 if let (Some(s), Some(p)) = (self.task.as_mut(), prompt) {
@@ -3685,6 +3703,8 @@ impl App {
                 | "parts-field-menu"
                 | "parts-history-open"
                 | "parts-history-full"
+                | "parts-examples"
+                | "parts-examples-filled"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3711,13 +3731,18 @@ impl App {
             TaskKind::Parts,
             Vec::new(),
             DestChoice::Decide,
-            vec![core_ai::SavedPrompt {
-                name: "By dish".into(),
-                instruction:
-                    "Each recipe to the note of its dish; shopping lists stay where they are."
-                        .into(),
-                kind: core_ai::PromptKind::Parts,
-            }],
+            // No saved prompt: the task shows its examples (`task_examples.rs`).
+            if name.starts_with("parts-examples") {
+                Vec::new()
+            } else {
+                vec![core_ai::SavedPrompt {
+                    name: "By dish".into(),
+                    instruction:
+                        "Each recipe to the note of its dish; shopping lists stay where they are."
+                            .into(),
+                    kind: core_ai::PromptKind::Parts,
+                }]
+            },
             "Claude Code · Sonnet".into(),
         );
         self.task_seq += 1;
@@ -3728,7 +3753,11 @@ impl App {
         s.from = Some("The notes of Recipes, from the Notes pane.".into());
         s.ai_on = name != "parts-off";
         s.instruction
-            .set_text("Each recipe to the note of its dish.");
+            .set_text(if name.starts_with("parts-examples") {
+                ""
+            } else {
+                "Each recipe to the note of its dish."
+            });
         s.recount_limit();
         if name != "parts-pick" {
             s.parts.select_source(0);
@@ -3829,6 +3858,7 @@ impl App {
             }
         }
         match name {
+            "parts-examples-filled" => self.task_act(Hit::Example(0)),
             "parts-keep" => self.task_act(Hit::PartsTake(false)),
             "parts-stale" | "parts-unblocked" => self.task_act(Hit::File(3)),
             "parts-sent-retry" => {
