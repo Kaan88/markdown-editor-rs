@@ -3034,7 +3034,7 @@ impl App {
             Ok(closed) => {
                 if let Err(e) = closed {
                     self.docs
-                        .set_toast(&format!("The record could not be updated: {e}"));
+                        .fail_toast(&format!("The record could not be updated: {e}"));
                 }
                 let name = fr
                     .path
@@ -3118,7 +3118,7 @@ impl App {
             record.state = runs::State::Done;
             if let Err(e) = record.close(&path, library) {
                 self.docs
-                    .set_toast(&format!("The record could not be updated: {e}"));
+                    .fail_toast(&format!("The record could not be updated: {e}"));
             }
         }
         if self.task_record.is_none() {

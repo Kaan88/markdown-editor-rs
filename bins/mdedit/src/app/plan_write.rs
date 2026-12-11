@@ -127,7 +127,7 @@ impl App {
             Err(why) => {
                 self.plan = Some(screen);
                 self.docs
-                    .set_toast(&format!("The run could not start: {why}"));
+                    .fail_toast(&format!("The run could not start: {why}"));
                 self.redraw();
                 return;
             }
@@ -138,7 +138,7 @@ impl App {
         if let Err(why) = plan_preflight(self, &screen, &request) {
             self.plan = Some(screen);
             self.docs
-                .set_toast(&format!("The run could not start: {why}"));
+                .fail_toast(&format!("The run could not start: {why}"));
             self.redraw();
             return;
         }
@@ -296,7 +296,7 @@ impl App {
     fn plan_write_refused(&mut self, screen: PlanScreen, why: &str) {
         self.plan = Some(screen);
         self.docs
-            .set_toast(&format!("The run could not start: {why}"));
+            .fail_toast(&format!("The run could not start: {why}"));
         self.redraw();
     }
 }
@@ -691,7 +691,7 @@ impl App {
         };
         let Some(record) = runs::load(&path, &library) else {
             self.docs
-                .set_toast("The record of that run cannot be read.");
+                .fail_toast("The record of that run cannot be read.");
             return;
         };
         let mut gate = PlanGate {
@@ -703,7 +703,7 @@ impl App {
             self.docs.set_toast(&why);
         } else if let Some(failure) = report.failures.first() {
             self.docs
-                .set_toast(&format!("The links could not be written: {}", failure.why));
+                .fail_toast(&format!("The links could not be written: {}", failure.why));
         } else if !report.left_out.is_empty() {
             // A note that is not there as the run wrote it is not linked: the toast names it.
             let names: Vec<String> = report
@@ -1058,7 +1058,7 @@ impl App {
         };
         let Some(record) = runs::load(&path, &library) else {
             self.docs
-                .set_toast("The record of that run cannot be read.");
+                .fail_toast("The record of that run cannot be read.");
             return;
         };
         self.ui.runs.bin = false;
@@ -1114,7 +1114,7 @@ impl App {
     pub(super) fn open_bin(&mut self) {
         if !self.recycle.open() {
             self.docs
-                .set_toast("The Recycle Bin could not be opened here.");
+                .fail_toast("The Recycle Bin could not be opened here.");
         }
     }
 

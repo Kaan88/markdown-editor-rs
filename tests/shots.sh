@@ -177,6 +177,9 @@ shot toast-repeated-dark --dark --toast "File path copied" --toast "Image saved 
 # out and coming in again (which would leave nothing there for this frame).
 shot toast-repeat-newest-light --light --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
 shot toast-repeat-newest-dark --dark --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
+# A failure has a warning glyph, a confirmation a tick ("!" starts a failure).
+shot toast-failed-light --light --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
+shot toast-failed-dark --dark --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
 shot toasts-short-light --light --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot toasts-short-dark --dark --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/sample.toml"

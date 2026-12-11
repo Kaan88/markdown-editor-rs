@@ -448,7 +448,7 @@ impl App {
             Ok(job) => job,
             Err(why) => {
                 self.docs
-                    .set_toast(&format!("The notes could not be written: {why}"));
+                    .fail_toast(&format!("The notes could not be written: {why}"));
                 self.redraw();
                 return;
             }

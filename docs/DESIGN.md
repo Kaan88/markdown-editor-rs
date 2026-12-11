@@ -4335,6 +4335,18 @@ each earlier toast is stepped to rest, and the last one by `--motion-ms`, or to 
 part way in), `toasts-stacked-*`, `toast-repeated-*` (the first said again, at the bottom),
 `toasts-short-*` (520 × 220, the third left out).
 
+**The toolkit's toast (2026-12-11).** The stack's items are the toolkit's `overlay::Toast`
+(`Stack<Toast>`, `ToastShown::toast`), placed by `Toast::place` and drawn by `RichToast::draw` /
+`draw_presence` in `compose`; the stack's rules above (replace, stack, wait for the lift, three
+at most, 2.5 s) are unchanged and stay the app's. A plain status (`set_toast`) is a toast of text
+alone, which the toolkit places and draws as `Bubble::toast` did, pixel for pixel. A confirmation
+(`confirm_toast`) has a tick before its text and a failure (`fail_toast`: "Could not ...",
+"... cannot be saved", the library's and the run's failures) a warning, and the card is wider by
+the glyph. The card is placed at rest and drawn `up` higher by `Painter::offset`, so the lift
+stays a whole number of device pixels. `toast_stack` itself is not used: it draws at once, and
+the window needs each toast's bounds and signature before the overlays are drawn. The crash-copy
+notice on the status strip is not a toast.
+
 ## 98. Motion: the Settings form and the tree's chevrons (M-D, 2026-11-26)
 
 `motion.rs` (`DISCLOSURE`, `SIDEBAR`, `SETTINGS`), `panes.rs` (`draw_files`), `app.rs` (`compose`,

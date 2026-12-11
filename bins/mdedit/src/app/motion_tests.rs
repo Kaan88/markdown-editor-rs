@@ -816,7 +816,12 @@ fn the_newest_toast_covers_the_shadow_of_the_one_above() {
     assert_eq!(b.motion.toast_frame.len(), 1, "one alone");
     let rect = {
         let mut p = Painter::new(&mut b.screen, &mut b.gfx, b.scale);
-        Bubble::toast(&mut p, text, b.areas.text).rect
+        // A confirmation has its tick, so it is the toolkit's toast with that glyph.
+        let page = b.areas.text;
+        mdshared_ui::overlay::Toast::new(text)
+            .glyph(crate::chrome::glyph::CHECK)
+            .place(&mut p, page.cx(), page.bottom() - 28.0, page.w - 32.0)
+            .rect
     };
     assert_eq!(
         (a.size, a.scale),
@@ -1402,6 +1407,7 @@ fn a_message_already_past_its_time_is_not_shown() {
         text: "Saved",
         until: Instant::now() - Duration::from_secs(5),
         stack: false,
+        glyph: None,
     };
     a.motion.anim.begin_frame(now);
     a.motion.sync_toasts(Some(line), now);
@@ -3102,4 +3108,45 @@ fn an_update_bar_slides_into_its_strip_and_then_rests() {
     assert_eq!(a.motion.due, None, "at rest");
     assert_eq!(a.areas.text.y, top + view::BANNER_H);
     assert!(a.screen.pixels != moving);
+}
+
+/// A plain status is the toolkit's plain toast, pixel for pixel what `Bubble::toast` draws; a
+/// confirmation has a tick before its text and a failure a warning, and the card makes room for it.
+#[test]
+fn a_status_is_plain_a_confirmation_has_a_tick_and_a_failure_a_warning() {
+    use mdshared_ui::overlay::Toast;
+    let (mut plain, mut done, mut failed) = (still(), still(), still());
+    plain.docs.set_toast("Copied");
+    done.docs.confirm_toast("Copied");
+    failed.docs.fail_toast("Copied");
+    for a in [&mut plain, &mut done, &mut failed] {
+        a.compose();
+    }
+    let one = |a: &App| a.motion.toast_frame[0].toast.clone();
+    assert_eq!(one(&plain), Toast::new("Copied"));
+    assert_eq!(
+        one(&done),
+        Toast::new("Copied").glyph(crate::chrome::glyph::CHECK)
+    );
+    assert_eq!(
+        one(&failed),
+        Toast::new("Copied").glyph(crate::chrome::glyph::WARN)
+    );
+    // The plain one is where and as wide as the app's own toast was; the glyphed ones are wider.
+    let width = |a: &mut App| {
+        let page = a.areas.text;
+        let mut p = Painter::new(&mut a.screen, &mut a.gfx, a.scale);
+        let plain = Bubble::toast(&mut p, "Copied", page).rect;
+        let t = a.motion.toast_frame[0].toast.clone();
+        let rect = t
+            .place(&mut p, page.cx(), page.bottom() - 28.0, page.w - 32.0)
+            .rect;
+        (plain, rect)
+    };
+    let (old, new) = width(&mut plain);
+    assert_eq!(old, new, "a plain status is placed as it was");
+    let (old, new) = width(&mut done);
+    assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
+    let (old, new) = width(&mut failed);
+    assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
 }

@@ -583,7 +583,7 @@ impl App {
         }
         if let Err(e) = std::fs::rename(file, &to) {
             self.docs
-                .set_toast(&strings::library_failed(&e.to_string()));
+                .fail_toast(&strings::library_failed(&e.to_string()));
             return;
         }
         self.ui.library.cursor = Some(to);
@@ -683,7 +683,7 @@ impl App {
         }
         let read = library::parse(&text, &dir);
         if read.name.as_deref() != Some(name.trim()) || read.home.is_none() {
-            self.docs.set_toast(&strings::library_failed(
+            self.docs.fail_toast(&strings::library_failed(
                 "the file would not read back as its notes",
             ));
             return;
@@ -737,7 +737,7 @@ impl App {
         let text = match library_text(file) {
             Ok((text, _)) => text,
             Err(why) => {
-                self.docs.set_toast(&strings::library_failed(&why));
+                self.docs.fail_toast(&strings::library_failed(&why));
                 return;
             }
         };
@@ -780,7 +780,7 @@ impl App {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             remove_empty_folders(&made);
             self.docs
-                .set_toast(&strings::library_home_failed(&e.to_string()));
+                .fail_toast(&strings::library_home_failed(&e.to_string()));
             return;
         }
         let note = free_name(&dir, &stem);
@@ -788,7 +788,7 @@ impl App {
         if let Err(e) = std::fs::write(&note, format!("# {}\n", heading.trim())) {
             remove_empty_folders(&made);
             self.docs
-                .set_toast(&strings::library_failed(&e.to_string()));
+                .fail_toast(&strings::library_failed(&e.to_string()));
             return;
         }
         let link = crate::library_pane::link_path(&base, &note);
@@ -984,7 +984,7 @@ impl App {
         let group = self.library_group_name(file);
         if let Err(e) = std::fs::remove_file(file) {
             self.docs
-                .set_toast(&strings::library_failed(&e.to_string()));
+                .fail_toast(&strings::library_failed(&e.to_string()));
             return false;
         }
         self.library_changed();
@@ -1061,7 +1061,7 @@ impl App {
             Err(why) => Some(why),
         };
         if let Some(why) = stale {
-            self.docs.set_toast(&strings::library_failed(&why));
+            self.docs.fail_toast(&strings::library_failed(&why));
             return false;
         }
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);

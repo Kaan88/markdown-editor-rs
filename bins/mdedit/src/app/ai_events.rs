@@ -204,7 +204,7 @@ impl App {
         };
         if let Err(e) = crate::ai::ensure_prompts_file(&path) {
             self.docs
-                .set_toast(&format!("Could not create the saved prompts file: {e}"));
+                .fail_toast(&format!("Could not create the saved prompts file: {e}"));
             return;
         }
         // A review is kept, as Escape keeps it: "AI: Show the last result" (or the task
@@ -1098,7 +1098,7 @@ impl App {
                     }
                 } else {
                     self.docs
-                        .set_toast("Could not copy to the clipboard. The result is still here.");
+                        .fail_toast("Could not copy to the clipboard. The result is still here.");
                     self.redraw();
                 }
             }

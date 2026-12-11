@@ -37,6 +37,7 @@ use mdshared_app::watch::FileWatcher;
 use mdshared_text::Bitmap;
 use mdshared_ui::corners::Corners;
 use mdshared_ui::gfx::{Gfx, Painter, Rect};
+use mdshared_ui::overlay::{RichToast, Toast};
 use mdshared_ui::theme::{self, Palette};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
@@ -1721,6 +1722,8 @@ impl App {
         self.motion.sync_toasts(self.docs.toast_line(), frame_at);
         // Each bubble with its presence: 1 at rest.
         let mut bubbles: Vec<(Bubble, f32)> = Vec::new();
+        // The toasts, as the toolkit places them, each with its presence.
+        let mut toasts: Vec<(RichToast, f32, String, bool, f32)> = Vec::new();
         let mut task_tip = None;
         {
             let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
@@ -1731,12 +1734,20 @@ impl App {
             // presence. One that would reach above the page (a short window) is left out,
             // except the bottom one: a window however short still shows its one status.
             for s in self.motion.toast_frame.iter().rev() {
-                let mut b = Bubble::toast(&mut p, &s.text, page);
-                b.rect.y = crate::motion::toast_y(b.rect.y, s.lift, self.scale);
-                if s.lift > 0.0 && b.rect.y < page.y + crate::motion::TOAST_GAP {
+                // Placed at rest, then drawn `up` higher: the lift is a whole number of device
+                // pixels (`toast_y`), so its text stays on the grid it has at rest.
+                let b = s.toast.place(
+                    &mut p,
+                    page.cx(),
+                    page.bottom() - TOAST_BOTTOM,
+                    page.w - 32.0,
+                );
+                let up = b.rect.y - crate::motion::toast_y(b.rect.y, s.lift, self.scale);
+                if s.lift > 0.0 && b.rect.y - up < page.y + crate::motion::TOAST_GAP {
                     continue;
                 }
-                bubbles.push((b, s.t));
+                let glyphed = s.toast != Toast::new(s.text.as_str());
+                toasts.push((b, s.t, s.text.clone(), glyphed, up));
             }
             // The tooltip fades in where the eye already is (`document::TIP`), and is gone at
             // once: with motion off the presence is 1 on its first frame, the pixels of before.
@@ -1784,13 +1795,14 @@ impl App {
             1.0
         };
         // A toast touches more as it rises and sinks than at rest.
-        let mut bounds: Vec<Rect> = bubbles
+        let mut bounds: Vec<Rect> = toasts
             .iter()
-            .map(|(b, _)| match b.kind {
-                mdshared_ui::overlay::Kind::Toast => b.presence_bounds(),
-                _ => b.bounds(),
+            .map(|(b, .., up)| {
+                let r = b.presence_bounds();
+                Rect::new(r.x, r.y - up, r.w, r.h)
             })
             .collect();
+        bounds.extend(bubbles.iter().map(|(b, _)| b.bounds()));
         if let Some((tip, _, _)) = &task_tip {
             bounds.push(tip.presence_bounds());
         }
@@ -1832,6 +1844,18 @@ impl App {
         let cards_live = self.ui.settings.is_none();
         let osig = sig((
             (
+                toasts
+                    .iter()
+                    .map(|(b, t, text, glyphed, up)| {
+                        (
+                            text.as_str(),
+                            *glyphed,
+                            b.rect.x.to_bits(),
+                            (b.rect.y - up).to_bits(),
+                            t.to_bits(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
                 bubbles
                     .iter()
                     .map(|(b, t)| {
@@ -1982,6 +2006,7 @@ impl App {
             && w >= 520.0
             && h >= 400.0
             && bubbles.is_empty()
+            && toasts.is_empty()
             && self.ui.popup.is_none()
             && self.ui.dialog.is_none()
             && !self.ai_panel_open()
@@ -2011,6 +2036,7 @@ impl App {
         });
         // A menu on its way in: drawn alone over what was under it, or with everything else.
         let others = !bubbles.is_empty()
+            || !toasts.is_empty()
             || self.ui.dialog.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
@@ -2514,6 +2540,15 @@ impl App {
                         false,
                         &mut self.motion.anim,
                     );
+                }
+                for (b, t, .., up) in &toasts {
+                    let at = c.p.offset(0.0, -up);
+                    if *t >= 1.0 {
+                        b.draw(c.p, &pal, None);
+                    } else {
+                        b.draw_presence(c.p, &pal, *t, None);
+                    }
+                    c.p.restore_offset(at);
                 }
                 for (b, t) in &bubbles {
                     if *t >= 1.0 {
@@ -3828,6 +3863,9 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// How far above the page's bottom a toast at rest stands (the toolkit's own 28 px).
+const TOAST_BOTTOM: f32 = 28.0;
+
 impl App {
     fn banner_flags(&self) -> [bool; 4] {
         [
@@ -4694,12 +4732,17 @@ fn shot_toasts(app: &mut App) {
     let (last, earlier) = (last.clone(), earlier.to_vec());
     app.motion.shot_fade();
     app.compose();
+    // A text that starts with "!" says a failure (a warning glyph), not a confirmation.
+    let say = |docs: &mut crate::docs::Docs, text: &str| match text.strip_prefix('!') {
+        Some(failure) => docs.fail_toast(failure),
+        None => docs.confirm_toast(text),
+    };
     for text in &earlier {
-        app.docs.confirm_toast(text);
+        say(&mut app.docs, text);
         app.compose();
         shot_settle(app);
     }
-    app.docs.confirm_toast(&last);
+    say(&mut app.docs, &last);
     app.compose();
     match app.args.motion_ms {
         Some(ms) => {

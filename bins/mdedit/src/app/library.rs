@@ -552,7 +552,7 @@ impl App {
             Ok(title) => title,
             Err(e) => {
                 self.docs
-                    .set_toast(&strings::library_failed(&e.to_string()));
+                    .fail_toast(&strings::library_failed(&e.to_string()));
                 return;
             }
         };
@@ -630,7 +630,7 @@ impl App {
                 }
                 Err(e) => self
                     .docs
-                    .set_toast(&strings::library_failed(&e.to_string())),
+                    .fail_toast(&strings::library_failed(&e.to_string())),
             }
             return;
         }
