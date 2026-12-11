@@ -124,7 +124,7 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `2fe67cb` (D-323), `ce0a195` (D-314) before it; 1.7.1
+- Shared crates and embedded preview: `05d7f45` (D-334), `2fe67cb` (D-323) before it; 1.7.1
   shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
   colours (D-315), File its parts' new notes (D-324) and the library's sorts, ages and manual
   order (D-327 to D-331) are taken. The 1.0.6 updater test pin `49de4ec` stays: its one user,

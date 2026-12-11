@@ -3981,3 +3981,33 @@ changes mid-way goes one file at a time until the next press.
 **Overturned by.** The owner; or a run that goes one file at a time after a change of Settings
 being slower than the owner will have.
 **From.** D-326; the review of #54.
+
+## D-334 — 2026-12-12 — Toolkit `05d7f45`: pictures in lists, tight lists in new notes, the reviews of #53 and #51, Put in
+
+**Decision.** Replaces D-323's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `2fe67cb` to `05d7f4561e2e37933bac2dcbf8637b97874f695e`, the toolkit's
+`main` after #370 (39 commits: #365, roadmap rows; #366, pictures in list items capped and a
+click that gives one whole, opt-in; #367, a new note of File its parts keeps a tight source list
+tight; #368, the library writers' fixes from the review of mdedit #53; #369, the parts fixes from
+the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken by its own branch). The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
+entries: no item was deprecated, and the build and clippy (`-D warnings`) gave no warning. The
+behaviour changes reach mdedit without a line of its own: new notes join tight lists (#367,
+taken as the next decisions say); `files::create_new` never replaces a file made at the last
+instant; new notes' file names are at most 255 bytes; a rename merges every matching row;
+`save_parts_outcome` refuses on a changed receipt; parts undo leaves a later run's note and needs
+the whole library read; every undo keeps a file saved over just before the bin; the library
+writers keep line endings, match a section exactly first, keep `opened.ini` under 256 KiB, and
+refuse a foreign `library.ini` or `opened.ini`. The opt-ins are taken in the commits after this
+one, #368's last (it waits for `fix/review-53`). `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places again): no third-party package is new or
+moved. Of the 863 shots, 847 are byte-identical to `2fe67cb`'s; the 16 that differ show the
+clock (`runs*`: the fixtures' times), the scratch folder's random name (`parts-undo-new*`) or
+the system clipboard (`parts-review-rename-menu*`: Paste enabled or not; the two builds, run
+one after the other, drew it byte for byte alike).
+The exe grows from 11,559,424 to 11,578,880 bytes (+19 KiB).
+**Why.** The work plan's phase 3, item 1 (pictures in lists), and the owner's word of
+2026-12-11 on tight lists, are in the toolkit from #366 and #367; the reviews' toolkit fixes
+from #368 and #369.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `05d7f45`.
+
