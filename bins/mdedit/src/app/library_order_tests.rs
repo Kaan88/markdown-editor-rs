@@ -495,9 +495,10 @@ fn no_gap_is_offered_outside_the_manual_sort_and_no_group_is_held() {
     hold_at(&mut a, "Cherry", x, y);
     assert_eq!(a.ui.library.gap, None, "between rows is nothing in a sort");
     a.left_release();
-    assert_eq!(
-        read(&l.personal).find("[Banana]").unwrap() < read(&l.personal).find("[Cherry]").unwrap(),
-        true
+    let text = read(&l.personal);
+    assert!(
+        text.find("[Banana]").unwrap() < text.find("[Cherry]").unwrap(),
+        "nothing moved: {text}"
     );
     // A press on a group row is a click (it folds), not a drag.
     a.compose();
