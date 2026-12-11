@@ -121,7 +121,7 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `ce0a195` (D-314), `0251158` (D-310) before it; 1.7.1
+- Shared crates and embedded preview: `2fe67cb` (D-320), `ce0a195` (D-314) before it; 1.7.1
   shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces only the long-line
   colours are taken (D-315). The 1.0.6 updater test pin `49de4ec` stays: its one user,
   `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer

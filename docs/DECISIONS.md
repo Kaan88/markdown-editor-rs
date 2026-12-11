@@ -3658,3 +3658,26 @@ open design stop, and it would have added a third network use and a stored passw
 **Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
 program resolves by losing the library list).
 **From.** The owner's answer of 2026-12-11 on speeding up the work plan.
+
+## D-320 — 2026-12-11 — Toolkit `2fe67cb`: the library's sorts and ages, and parts' new notes
+
+**Decision.** Replaces D-314's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `ce0a195` to `2fe67cbd8fd5492382b2a7a852de3c214df223a5`, the toolkit's
+`main` after #362 (documents only), #363 (the library's sorts, ages and manual order:
+`library::order`, `library::times`, `fmt::age`, `tree::note_drop` and `group_drop`) and #364
+(File its parts' new notes: `parts::parse_new`, run records of version 2). `docs/CHANGES.md` has
+two entries in the span. Both are opt-ins. #363 says "behaviour change: none". #364's behaviour
+change is only for what mdedit does not make yet: `Record::from_json` reads a version-2 parts
+record, and the undo sentence and question name made notes only for such a record; mdedit writes
+none until phase 4. No item was deprecated, and the build gave no warning. `Cargo.lock` changes
+only the nine `mdshared-*` entries' source (and the order two `notify` dependency lines are
+listed in); no third-party package is new or moved. Every one of the 787 shots is
+byte-identical to the old pin's but the ten `runs*` shots, which draw the clock. The exe grows
+from 11,367,424 to 11,383,808 bytes (+16 KiB). Of the new pieces, the library's are taken at
+once (D-321 to D-325). The test-only pin `mdshared-app-106` at `49de4ec` stays, for D-310's
+reason.
+**Why.** The work plan's phase 3, items 2 to 4: the model is the toolkit's (#363), and phase 4
+starts from the same pin (#364).
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `ce0a195` to `2fe67cb`; the shots at
+both pins compared byte for byte.
