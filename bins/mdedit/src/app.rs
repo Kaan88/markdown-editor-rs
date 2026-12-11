@@ -116,6 +116,8 @@ mod menu_join_tests;
 #[cfg(test)]
 mod menu_key_tests;
 #[cfg(test)]
+mod menu_review_tests;
+#[cfg(test)]
 mod menu_rows_tests;
 pub(crate) mod modal;
 #[cfg(test)]
@@ -3557,6 +3559,11 @@ impl App {
     /// The window's events, without the loop they came from: `window_event` itself needs a live
     /// event loop, and a test drives the events here.
     pub(super) fn on_window_event(&mut self, event: WindowEvent) {
+        self.window_event_here(event);
+        self.popup_keeps_its_doc();
+    }
+
+    fn window_event_here(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
                 self.request(After::Exit);

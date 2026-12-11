@@ -1128,7 +1128,7 @@ impl App {
                 self.library_load();
                 // "Preview in mdview" is checked while previewing: is the viewer still there?
                 self.docs.links.check(Instant::now());
-                self.ui.popup = Some(Popup::with_cues(
+                self.show_popup(Popup::with_cues(
                     PopupKind::Tab(i),
                     overlays::tab_menu(&self.docs, i, x, y + 2.0),
                     cues,
@@ -1136,7 +1136,7 @@ impl App {
             }
             Some(Hit::Minimap | Hit::MinimapOther) => {
                 self.ui.find_focused = false;
-                self.ui.popup = Some(Popup::with_cues(
+                self.show_popup(Popup::with_cues(
                     PopupKind::Text,
                     overlays::minimap_menu(x + 2.0, y + 2.0),
                     cues,
@@ -1163,10 +1163,11 @@ impl App {
                     }
                 }
                 self.ui.find_focused = false;
-                self.ui.popup = Some(self.make_popup(
+                let popup = self.make_popup(
                     PopupKind::Text,
                     overlays::text_menu(&self.docs, x + 2.0, y + 2.0),
-                ));
+                );
+                self.show_popup(popup);
             }
             Some(h @ (Hit::Find | Hit::FindClear | Hit::Replace)) => {
                 // The box takes the focus and keeps its selection, so Cut and Copy act on it.
@@ -1563,6 +1564,8 @@ impl App {
         self.ui.hide_tip();
         self.ui.keyboard = true;
         self.redraw();
+        // A menu left for a document that is gone gets no key.
+        self.popup_keeps_its_doc();
         let name = match &key {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
@@ -1705,6 +1708,12 @@ impl App {
             }
             return;
         }
+        // The Menu key or Shift+F10 while the left button holds a press (a button, a tab, a
+        // selection being dragged) opens nothing: the release would still act on what was
+        // pressed, under the menu opened meanwhile (the review of #49, F1).
+        if keys::opens_menu(&key, mods) && (self.ui.pressed.is_some() || self.ui.drag.is_some()) {
+            return;
+        }
         if self.macros.recording.is_some() {
             let command = keys::command_for(&key, mods);
             self.macros.note(&key, mods, typed, command);
@@ -1822,8 +1831,8 @@ impl App {
             let (x, y) = at
                 .filter(|&(x, y, _)| area.contains(x, y))
                 .map_or((area.x + 8.0, area.y + 8.0), |(x, y, lh)| (x, y + lh + 2.0));
-            self.ui.popup =
-                Some(self.make_popup(PopupKind::Text, overlays::text_menu(&self.docs, x, y)));
+            let popup = self.make_popup(PopupKind::Text, overlays::text_menu(&self.docs, x, y));
+            self.show_popup(popup);
             self.ui.hide_tip();
             return true;
         }
@@ -1838,7 +1847,7 @@ impl App {
         };
         self.library_load();
         self.docs.links.check(Instant::now());
-        self.ui.popup = Some(Popup::with_cues(
+        self.show_popup(Popup::with_cues(
             PopupKind::Tab(i),
             overlays::tab_menu(&self.docs, i, tab.x, tab.bottom() + 2.0),
             true,

@@ -1459,8 +1459,49 @@ impl App {
         if !self.ui.keyboard && matches!(kind, PopupKind::Ai | PopupKind::Main) {
             popup.library_row = row;
         }
-        self.ui.popup = Some(popup);
+        self.show_popup(popup);
         self.ui.hide_tip();
+    }
+
+    /// Opens `popup`, tied to the document it acts on (`popup_doc`).
+    pub(super) fn show_popup(&mut self, mut popup: Popup) {
+        popup.doc = self.popup_doc(popup.kind);
+        self.ui.popup = Some(popup);
+    }
+
+    /// The document a menu of `kind` acts on: a tab's menu its tab's, the text's menus and the
+    /// status strip's the active document's; None for the menus that act on no one document.
+    fn popup_doc(&self, kind: PopupKind) -> Option<mdedit_highlight::DocId> {
+        match kind {
+            PopupKind::Tab(i) => self.docs.tabs.get(i).map(|d| d.id),
+            PopupKind::Text
+            | PopupKind::Lines
+            | PopupKind::Convert
+            | PopupKind::Markdown
+            | PopupKind::Table
+            | PopupKind::Complete
+            | PopupKind::Ai
+            | PopupKind::Eol
+            | PopupKind::Encoding => self.docs.active_doc().map(|d| d.id),
+            _ => None,
+        }
+    }
+
+    /// A text or tab menu whose document is no longer the one it would act on closes: its tab
+    /// was closed or moved, or another tab became the active one under it (a held press let go
+    /// on a tab's close button, a file dropped or handed over). Paste chosen there would edit
+    /// another document (the review of #49, F1). Asked after every event.
+    pub(super) fn popup_keeps_its_doc(&mut self) {
+        let gone = self
+            .ui
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.doc.is_some() && self.popup_doc(p.kind) != p.doc);
+        if gone {
+            self.ui.popup = None;
+            self.ui.library.menu_row = None;
+            self.redraw();
+        }
     }
 
     /// The bar button a menu of `kind` opened at `at` hangs from, to be its tab: the menu is
@@ -2427,6 +2468,11 @@ impl App {
     // ---- wakes and timers --------------------------------------------------------------------
 
     pub(super) fn woken(&mut self, wake: Wake) {
+        self.woken_here(wake);
+        self.popup_keeps_its_doc();
+    }
+
+    fn woken_here(&mut self, wake: Wake) {
         match wake {
             Wake::Open(paths) => {
                 for path in paths {

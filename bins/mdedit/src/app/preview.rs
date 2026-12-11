@@ -343,7 +343,7 @@ impl App {
         self.ui.results.set_focus(false);
         // Opened by the pointer, so the access-key underlines stay hidden until a key is used.
         let cues = self.ui.keyboard;
-        self.ui.popup = Some(crate::ui::Popup::with_cues(
+        self.show_popup(crate::ui::Popup::with_cues(
             crate::ui::PopupKind::Text,
             crate::overlays::page_menu(selected, x + 2.0, y + 2.0),
             cues,

@@ -620,6 +620,9 @@ pub struct Popup {
     /// The bar button the menu hangs from as its tab, when it was placed flush under it and
     /// across it (`menu::joins`); set by each frame's layout.
     pub tab: Option<crate::chrome::BarTab>,
+    /// The document a text or tab menu was opened for (`App::show_popup`): the menu closes
+    /// when that document stops being the one it acts on (the review of #49, F1).
+    pub doc: Option<DocId>,
 }
 
 enum PopupBody {
@@ -690,6 +693,7 @@ impl Popup {
             sub_serial: 0,
             sub_over: 0,
             tab: None,
+            doc: None,
         }
     }
 
@@ -739,6 +743,7 @@ impl Popup {
             sub_serial: 0,
             sub_over: 0,
             tab: None,
+            doc: None,
         }
     }
 
