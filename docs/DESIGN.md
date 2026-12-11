@@ -4688,3 +4688,14 @@ that has a command's shortcut is one string with the label and the key apart, cu
 it with `Bubble::tip_shortcut`: the label in the text colour, the key greyed and right of it, as
 the menus draw their shortcuts, in the words and the platform spelling of `hint` ("Ctrl+O",
 "⌘O"). A tooltip with no shortcut stays a `Bubble::tip`; the wrapped task-segment tip is as it was.
+
+## Undo in the bar's boxes (2026-12-11)
+
+`ui.rs` (`undoable_field`), `app/input.rs` (`find_key`), `app/ai_events.rs`. The find, replace and
+go to boxes and the AI instruction box are `TextField`s with `set_undo(true)`: Ctrl+Z undoes the
+box's own text and Ctrl+Y or Ctrl+Shift+Z redoes it, by the toolkit's steps (a word, a paste, a run
+of Backspace). `find_key`, which routes the bar's keys by hand, takes the three chords; the
+instruction box takes them in `handle_key`. The document's undo is not reached while a box has
+the keyboard (`command` still refuses `Undo` then). A text put in by the app (a remembered query
+chosen with Up) forgets the box's history, as `set_text` does. The boxes' right-click menus
+have no Undo entry yet.

@@ -334,6 +334,14 @@ pub enum Hit {
     MinimapOther,
 }
 
+/// A one-line box of the bar that takes Ctrl+Z and Ctrl+Y itself: they undo its own text, not the
+/// document's.
+pub fn undoable_field() -> TextField {
+    let mut f = TextField::new();
+    f.set_undo(true);
+    f
+}
+
 impl Hit {
     /// The region whose look depends on this hit being hovered or pressed.
     pub fn region(self) -> Option<Region> {
@@ -1194,7 +1202,7 @@ impl Ui {
                 files_view: 0.0,
             },
             tree: new_tree(),
-            find: TextField::new(),
+            find: undoable_field(),
             find_focused: false,
             field: BarField::Find,
             match_case: false,
@@ -1204,9 +1212,9 @@ impl Ui {
             outline: Default::default(),
             library: Default::default(),
             runs: RunsDialog::default(),
-            replace: TextField::new(),
+            replace: undoable_field(),
             replace_open: false,
-            goto: TextField::new(),
+            goto: undoable_field(),
             find_recall: crate::recall::Recall::default(),
             replace_recall: crate::recall::Recall::default(),
             naming: false,

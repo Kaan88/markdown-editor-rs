@@ -2144,6 +2144,10 @@ impl App {
                 }
                 f.delete_selection()
             }
+            // The box's own undo and redo (Ctrl+Y, or Ctrl+Shift+Z), not the document's.
+            (KeyName::Char('z'), true) if !mods.alt && mods.shift => f.redo(),
+            (KeyName::Char('z'), true) if !mods.alt => f.undo(),
+            (KeyName::Char('y'), true) if !mods.alt && !mods.shift => f.redo(),
             (KeyName::Char('v'), true) if !mods.alt => match platform::clipboard_line() {
                 Some(t) => f.insert(&t),
                 None => false,

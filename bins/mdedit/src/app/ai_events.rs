@@ -10,7 +10,6 @@ use crate::preview_pane::Pane;
 use mdedit_core::ai::{self as core_ai, Connection, PromptKind, SavedPrompt};
 use mdedit_core::hunks::Hunks;
 use mdshared_ui::infobar::Severity;
-use mdshared_ui::textfield::TextField;
 use serde_json::json;
 
 /// The most text one rewrite takes: models answer slowly and lose the thread on more.
@@ -912,7 +911,7 @@ impl App {
         self.ai_load_prompts();
         self.close_for_ai_panel();
         self.ai.panel = Some(Panel::Instruction(Instruction {
-            field: TextField::new(),
+            field: crate::ui::undoable_field(),
             spec: None,
             source: (scope.doc, scope.start, scope.end, scope.text),
             changed: false,

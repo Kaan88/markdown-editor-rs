@@ -1222,3 +1222,76 @@ fn the_ai_bar_buttons_work_by_the_pointer() {
     assert!(a.ui.settings.is_some(), "and opens the AI settings");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn ctrl(a: &mut App, key: char, shift: bool) {
+    a.mods.ctrl = true;
+    a.mods.shift = shift;
+    a.key_pressed(keys::Key::Name(KeyName::Char(key)), None);
+    a.mods = Default::default();
+}
+
+fn type_chars(a: &mut App, text: &str) {
+    for c in text.chars() {
+        let s = c.to_string();
+        a.key_pressed(keys::Key::Name(KeyName::Char(c)), Some(&s));
+    }
+}
+
+/// Ctrl+Z and Ctrl+Y in the find, replace and go to boxes undo their own text; the document's
+/// own undo history is not touched.
+#[test]
+fn ctrl_z_in_the_bar_boxes_undoes_their_text_not_the_documents() {
+    let (mut a, dir) = ai_app("text\n");
+    // Something in the document to undo, so a stray Ctrl+Z would show.
+    a.docs.edit(EditOp::Insert("zz"), a.service.as_ref());
+    let doc = |a: &App| {
+        let mut t = String::new();
+        let r = a.docs.active_ready().unwrap();
+        r.buffer.text(0..r.buffer.len_bytes(), &mut t);
+        t
+    };
+    let before = doc(&a);
+    a.command(C::Find);
+    type_chars(&mut a, "one two");
+    assert_eq!(a.ui.find.text(), "one two");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.find.text(), "one ");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.find.text(), "");
+    ctrl(&mut a, 'y', false);
+    assert_eq!(a.ui.find.text(), "one ");
+    ctrl(&mut a, 'z', true);
+    assert_eq!(a.ui.find.text(), "one two", "Ctrl+Shift+Z redoes too");
+    assert_eq!(doc(&a), before, "the document was not undone");
+    a.command(C::Replace);
+    a.ui.focus_field(crate::ui::BarField::Replace);
+    type_chars(&mut a, "new");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.replace.text(), "");
+    assert_eq!(a.ui.find.text(), "one two");
+    a.ui.focus_field(crate::ui::BarField::Goto);
+    type_chars(&mut a, "12");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(a.ui.goto.text(), "");
+    assert_eq!(doc(&a), before, "still not undone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same in the AI instruction box.
+#[test]
+fn ctrl_z_in_the_ai_instruction_box_undoes_its_text() {
+    let (mut a, dir) = ai_app("text\n");
+    a.command(C::AiRewrite);
+    type_chars(&mut a, "make it shorter");
+    let said = |a: &App| match &a.ai.panel {
+        Some(Panel::Instruction(i)) => i.field.text().to_string(),
+        _ => panic!("the instruction box is open"),
+    };
+    assert_eq!(said(&a), "make it shorter");
+    ctrl(&mut a, 'z', false);
+    assert_eq!(said(&a), "make it ");
+    ctrl(&mut a, 'y', false);
+    assert_eq!(said(&a), "make it shorter");
+    assert_eq!(text(&a), "text\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
