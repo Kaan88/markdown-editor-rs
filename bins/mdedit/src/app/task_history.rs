@@ -1,4 +1,4 @@
-//! The AI task window's prompt history (D-305): the ▾ at the right end of the instruction box
+//! The AI task window's prompt history (D-312): the ▾ at the right end of the instruction box
 //! opens the task's last instructions run, newest first. A line fills the box; nothing runs until
 //! the usual button. The file is `prompt-history.txt` beside `ai-prompts.md`, read only when the
 //! list opens and before each change, so nothing is added to the launch path, and written

@@ -85,7 +85,7 @@ pub const AI_AFTER_RUN: u32 = 106;
 pub const AI_TASK_BATCH: u32 = 107;
 pub const AI_REWRITE_FILES: u32 = 108;
 pub const AI_REWRITE_KB: u32 = 109;
-/// "Keep a history of instructions" (D-305).
+/// "Keep a history of instructions" (D-312).
 pub const AI_HISTORY: u32 = 110;
 /// The last of the AI rows' ids.
 pub const AI_LAST: u32 = AI_HISTORY;

@@ -1,4 +1,4 @@
-//! The AI task window's prompt history (D-305): the last instructions run, per task kind, newest
+//! The AI task window's prompt history (D-312): the last instructions run, per task kind, newest
 //! first, kept in `prompt-history.txt` beside `ai-prompts.md`. Read only when the list first
 //! opens; never sent anywhere.
 //!

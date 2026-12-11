@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-12-01, for the prompt history.
+Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
 
 ## Released
 
@@ -76,14 +76,7 @@ Rewritten, not appended to. Last rewritten 2026-12-01, for the prompt history.
 
 ## On main, not released
 
-- **The AI task window's prompt history** (D-305, DESIGN 101; branch `f/prompt-history`, on
-  `main` once its pull request merges): the ▾ in the instruction box, the last ten instructions
-  run per task in `prompt-history.txt`, "Keep a history of instructions" in Settings › AI › AI
-  tasks. Shots `task-history-*`; the owner approved the mock-up, not yet the shots. Not tried
-  by hand in a real window, nor on Linux or macOS (whose dates take the offset from `date +%z`
-  and `localtime_r`). Measured against `main` (7 interleaved runs, `sample.rs`, Windows):
-  first frame 76.3 → 77.2 ms (ranges overlap), idle private 27.6 MiB both, keystroke p50
-  0.50 → 0.49 ms, scroll p50 0.41 ms both.
+Nothing.
 
 ## In hand
 
@@ -102,8 +95,37 @@ Rewritten, not appended to. Last rewritten 2026-12-01, for the prompt history.
    and whether to add the viewer's page rows for R2's tinted preview (D-108); then section 8's
    order.
 3. The closed mdview, still to be tried (D-101).
-4. mdview 1.3.0, released with 1.7.1: toolkit `7613c96` and the "Load local network images"
-   setting (mdview #12, #13, #14).
+4. mdview 1.3.0 was released with 1.7.1 (mdview #12, #13, #14).
+5. **To do, from `docs/ai-tasks-next-plan.md`** (the owner, 2026-12-01: "ok to most", added as
+   to-dos, not started). In the plan's order, with its day estimates:
+   - Prompt history (D-312, DESIGN 101): built, PR #24, to the mockup the owner approved (10 a
+     task, a setting to turn it off); Fable's review fixed on the branch. Waits for the owner's
+     look at the shots `task-history-*`; not tried by hand, nor on Linux or macOS, 3.
+   - File its parts makes new notes, and runs with no note ticked, 10.5. The owner has not said
+     go; see the open questions.
+   - Opening Settings during a review discards the result: find the cause and fix it, about 1.
+   - Example prompts where a task has no saved prompt, 0.75.
+   - "Put in…" on a part, 1.5.
+   - A link from a task's report to the next task, 0.75.
+   - "Keep it in the source too", per part, 1.
+   - Edit each asks for the next file while one is reviewed, 2.
+   - File them names a copy from its title, 2.
+   - File them marks files with the same bytes, 1.
+   - The list-item fix for File its parts is in the toolkit (#142, `dc643a3`); the pin moves to
+     the toolkit's newest `main` in phase 1 of `docs/work-plan-2026-12.md`.
+   The owner (2026-12-07): no 1.7.2 and no release between phases; everything in
+   `docs/work-plan-2026-12.md` ships as one complete 1.8.0. Not started until the owner says.
+   Open, the owner not sure (2026-12-01): when a new note is unticked, do its lines stay in the
+   source or go to an "unsorted" note; and the plan's other questions (section 10).
+6. **To do** (the owner, 2026-12-07; not started): the preview caps a picture inside a list item
+   (a checkbox list most of all) at a sensible width, and shows it whole on a click, so a big
+   picture no longer breaks the list. The files are not changed. In the shared toolkit, so
+   mdview has it too.
+7. Library sort options, and a file's age in place of its group name (D-307): the owner's go,
+   2026-12-11; phase 3 of `docs/work-plan-2026-12.md`.
+8. **To do** (the owner, 2026-12-09; not started): manual sort in the library, and basic library
+   sync over WebDAV. Sync is new network use and needs a decision and a design first
+   (`docs/work-plan-2026-12.md`, phase 3).
 
 ## Known to be wrong on `main`
 
@@ -120,6 +142,10 @@ Rewritten, not appended to. Last rewritten 2026-12-01, for the prompt history.
 - **The 512-file limit.** Past 512 `.md` files in the library folder, those that sort last drop
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
 - Opening Settings during an AI review discards the result.
+- **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
+- **A long line loses its colours**: past a point on a very long line, wrapped or not, the
+  rest of it is drawn in the plain text colour (seen after an image link; the owner,
+  2026-12-07).
 - **Deleting a library file orphans its notes.** It removes the list, never a note, so the folder
   keeps every note unlisted, and splitting that document again writes nothing (every note reads
   "already there" and comes unticked). The question now says the notes are kept on disk; deleting

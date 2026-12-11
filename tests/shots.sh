@@ -412,7 +412,7 @@ for t in "" "-dark"; do
         shot "task-$state$t" "$th" --size 1280x800 --task-demo "$state"
         shot "task-$state-520$t" "$th" --size 520x600 --task-demo "$state"
     done
-    # The prompt history (D-305): the box's button with the list closed, the list open (wide
+    # The prompt history (D-312): the box's button with the list closed, the list open (wide
     # and at 520 px, where its dates go), and the setting off (no button).
     shot "task-history-closed$t" "$th" --size 1280x800 --task-demo parts
     shot "task-history-open$t" "$th" --size 1280x800 --task-demo parts-history-open

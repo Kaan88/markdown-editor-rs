@@ -776,7 +776,7 @@ pub enum Hit {
     GoOn,
     /// The Options popover's own ground: a click there does nothing, and keeps it open.
     Popover,
-    /// The prompt history's button at the right end of the instruction box (D-305).
+    /// The prompt history's button at the right end of the instruction box (D-312).
     HistoryButton,
     /// A line of the open history list.
     HistoryRow(usize),
@@ -801,7 +801,7 @@ impl Hit {
     }
 }
 
-// ---- the prompt history (D-305) ----------------------------------------------------------------
+// ---- the prompt history (D-312) ----------------------------------------------------------------
 
 /// The history's button at the right end of the instruction box.
 pub const HISTORY_BUTTON_W: f32 = 32.0;
@@ -978,7 +978,7 @@ pub struct TaskScreen {
     /// over the foot of the list, with "Add them" and "Leave them out" (D-249). The files are
     /// held by the window and nothing has gone in yet.
     pub ask: Option<String>,
-    /// The prompt history (D-305): kept for this window (the setting is on and there is a
+    /// The prompt history (D-312): kept for this window (the setting is on and there is a
     /// settings folder), so the box has its button.
     pub history_on: bool,
     /// The history list is open under the box.

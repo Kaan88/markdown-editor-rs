@@ -140,7 +140,7 @@ pub struct Prefs {
     pub ai_task: AiTask,
     /// File its parts: remove the lines that reached their notes.
     pub ai_parts_take: bool,
-    /// The task window keeps the last instructions run, per task (D-305): "Keep a history of
+    /// The task window keeps the last instructions run, per task (D-312): "Keep a history of
     /// instructions", on by default.
     pub ai_history: bool,
     /// The task window's limits (D-203), in their ranges by [`Prefs::clamp`].

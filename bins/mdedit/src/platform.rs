@@ -562,7 +562,7 @@ mod tests {
 }
 
 /// How many minutes the local clock is ahead of UTC at `unix_secs`: what the AI task window's
-/// prompt history tells "today" and "yesterday" by (D-305). Asked only when that list opens.
+/// prompt history tells "today" and "yesterday" by (D-312). Asked only when that list opens.
 /// 0 when the system does not say.
 #[cfg(windows)]
 pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {

@@ -2312,6 +2312,28 @@ draft belongs to the slot it was typed for and is dropped when the endpoint chan
 URL's key is looked up 500 ms after typing stops. A key is at least 4 characters. mdedit sends a
 key to the engine once, when it is saved, and never writes it to settings.ini.
 
+A base URL is checked before its key is read from the store (`api::check_base`, audit S-06):
+`https://` to any host; `http://` only to this computer, `localhost` or a loopback address
+(127.0.0.0/8, `[::1]`, `[::ffff:127.x.y.z]`), with or without a port, so a local Ollama or LM
+Studio works. A model server elsewhere on the network, even one that takes no key, needs
+`https://`: the text sent is private too. The host is read as ureq reads it: the authority ends at
+the first `/`, `?` or `#`, and a user name and password up to its last `@` are dropped. Anything
+else is refused, before any request, with "The base URL must start with https://, or with http://
+only for a server on this computer.": another scheme, an empty host, a port that is not a number,
+a space, a control character or a backslash, a name such as `localhost.evil.com`, a number the
+resolver would read loosely (`127.1`, `0x7f.1`), and `localhost.` with its trailing dot (a
+resolver may look it up elsewhere). `localhost` itself is resolved by the system, so the hosts
+file decides where it goes; whoever can edit that file already has this computer. The check
+applies to the run and the model list of both the Claude API (`ANTHROPIC_BASE_URL`) and
+OpenAI-compatible servers; in Settings › AI the refusal shows where the model list's error does.
+
+The check also gives the agent to send with (`api::agent`). Neither follows a redirect: ureq would
+carry `x-api-key` to wherever a 3xx points, an address nobody checked, so a 3xx is an error that
+says the server has moved and to put its new address in Settings › AI. A server on this computer
+is asked with no proxy: ureq sends even `localhost` to a proxy from `HTTP_PROXY`/`ALL_PROXY` or
+the Windows system setting unless `NO_PROXY` names it, and that proxy may be another machine. A
+server elsewhere keeps the proxy of the environment or the system.
+
 The engine takes keys out of every error message before it leaves the process (`proto::redact`):
 the active key wherever it appears (from the raw error body, before the body is cut for the
 message); a credential-looking word after `Bearer ` or `x-api-key:` (16+ characters with a digit,
@@ -4487,7 +4509,7 @@ fixtures. Other run kinds keep their dialog and undo behavior.
 
 ## 101. The AI task window's prompt history (2026-12-01)
 
-D-305, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
+D-312, from the owner's approved mock-up. The core is `mdedit-core`'s `prompt_history`: a
 `History` of five lists (one per task kind, the kinds of saved prompts), each at most `MAX` (10)
 newest first. `record` trims the text, takes an equal line out and puts the new one on top;
 `remove`, `clear` and `list` work on one kind. The file `prompt-history.txt` is a comment line

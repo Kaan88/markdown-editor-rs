@@ -178,7 +178,7 @@ pub fn draw(
         pal.field,
         if busy { pal.line } else { pal.accent },
     );
-    // The prompt history's button at the box's right end (D-305): the field is the rest.
+    // The prompt history's button at the box's right end (D-312): the field is the rest.
     let history_button = (s.history_on && !busy).then(|| {
         Rect::new(
             field.right() - task_ui::HISTORY_BUTTON_W,
@@ -1683,7 +1683,7 @@ fn draw_dest_menu(
     }
 }
 
-/// The prompt history (D-305), open under the instruction box and as wide as it: RECENT and the
+/// The prompt history (D-312), open under the instruction box and as wide as it: RECENT and the
 /// task's name, its last instructions newest first with when each ran (no dates in a narrow
 /// window), then "Save this one…" and "Clear this list". Above the box when there is no room
 /// under it. Its hits are pushed last, over everything under it.

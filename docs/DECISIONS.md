@@ -3309,7 +3309,61 @@ below it. With #95, `start_parts` refuses a note hard-linked to the source on Wi
 **Overturned by.** The owner asking for the variables to be debug-only, in which case `tests/mac-update.sh` and the preview tests need another way to name them.
 **From.** Toolkit commit `addac76` (ROADMAP R3); the apps session's brief for this pin.
 
-## D-305 — 2026-12-01 — The AI task window keeps a history of the instructions run
+## D-305 — 2026-12-11 — No signing of updates or binaries
+
+**Decision.** The update manifest is not signed, and the binaries get no code signing on any
+platform. The updater keeps checking each download against the SHA-256 in the manifest, fetched
+over HTTPS.
+**Why.** The owner (2026-12-11), on z.ai's audit, findings S-01 and R-01: "signing will never be
+done." The audit's case: the hash comes from the same place as the file, so a compromised release
+account or an intercepted TLS connection could serve a matching, hostile update.
+**Overturned by.** The owner only.
+**From.** `mdedit-mdview-code-audit-2026-12-11.md` (z.ai), sections S-01 and R-01.
+
+## D-306 — 2026-12-11 — Library sync over WebDAV is a third allowed network use
+
+**Decision.** Besides its own updates and the AI, mdedit (and mdview, on the shared library) may
+talk to one WebDAV server the owner names, to sync the library folder. It is off by default; the
+request is made off the launch path; the password is kept in the system's credential store. The
+design is Fable's, and the owner looks at it before it is built.
+**Why.** The owner (2026-12-09): "basic library sync. I'm thinking of webdav, nothing too
+complicated"; (2026-12-11) "Allow, show design".
+**Overturned by.** The owner; or a design that cannot keep it off the launch path or keep a
+conflict from losing a file.
+**From.** `docs/work-plan-2026-12.md`, phase 3.
+
+## D-307 — 2026-12-11 — Inside a library group, a file's age replaces its group name
+
+**Decision.** A library item inside a group no longer repeats the group's name beside it; it
+shows how long ago the file changed ("2 h", "3 d"). Search results, which mix groups, keep the
+group name. Both apps; built in the toolkit.
+**Why.** The owner's note: "remove these redundant library names next to item. replace it with
+something useful, or remove entirely"; on 2026-12-11 the owner chose the file's age.
+**Overturned by.** The owner's look at the shots.
+**From.** The owner's issue note `apps/mdedit.md`; `docs/work-plan-2026-12.md`, phase 3.
+
+## D-308 — 2026-12-11 — An unticked new note leaves its lines in the source
+
+**Decision.** When File its parts proposes a new note and the owner unticks it in the review,
+the lines that would have gone there stay in the source note, unchanged. No "unsorted" note.
+**Why.** Fable's advice in `docs/ai-tasks-next-plan.md` (question 2); the owner chose it on
+2026-12-11. Nothing moves that the owner did not tick.
+**Overturned by.** The owner.
+**From.** `docs/ai-tasks-next-plan.md`, section 10.
+
+## D-309 — 2026-12-11 — Sync may use plain `http://` on the home network
+
+**Decision.** The sync server may be `https://` anywhere, or `http://` to this PC, a private
+address (192.168.x, 10.x, 172.16–31.x, fd00::/8) or a name ending in `.local`, `.lan` or
+`.home`, with a warning under the address that the password travels unencrypted on the home
+network. A name that resolves to a public address is refused. The AI keeps its own stricter rule
+(`https://` or this PC). Extends D-306.
+**Why.** The owner's answer to `docs/sync-plan.md`'s question 2 (2026-12-11): Stalwart over
+`https://` and a NAS at home over `http://`, with home names counted as home.
+**Overturned by.** The owner.
+**From.** `docs/sync-plan.md`, section 9.
+
+## D-312 — 2026-12-01 — The AI task window keeps a history of the instructions run
 
 **Decision.** The instruction box of the AI task window gets a ▾ at its right end that opens the
 task's last instructions run, as approved in the owner's mock-up: RECENT and the task's name, at

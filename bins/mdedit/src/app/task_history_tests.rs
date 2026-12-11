@@ -1,4 +1,4 @@
-//! The AI task window's prompt history (D-305): what is kept and when, per task, the file that
+//! The AI task window's prompt history (D-312): what is kept and when, per task, the file that
 //! keeps it, the setting, and the list's keys, mouse and lost focus.
 
 use super::ai_tests::engine;

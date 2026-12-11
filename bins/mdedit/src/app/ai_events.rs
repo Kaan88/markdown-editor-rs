@@ -121,7 +121,7 @@ impl App {
     /// `text` at the end of the saved prompts file as a prompt of `kind`, under a name made of
     /// its first words: the name, or what to say when it was not saved. The file is made from
     /// its template first when there is none, and written only when it reads back. The task
-    /// window's "Save this one…" (D-305) and the instruction panel's Save prompt both come here.
+    /// window's "Save this one…" (D-312) and the instruction panel's Save prompt both come here.
     pub(super) fn ai_save_prompt_of(
         &mut self,
         text: &str,

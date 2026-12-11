@@ -1074,7 +1074,7 @@ impl App {
             return;
         }
         let mods = self.mods;
-        // The open prompt history has the keys first (D-305); a key it does not take closes it
+        // The open prompt history has the keys first (D-312); a key it does not take closes it
         // and goes on.
         if self.task.as_ref().is_some_and(|s| s.history_open) && self.task_history_key(&name, mods)
         {
@@ -1968,7 +1968,7 @@ impl App {
         self.task_history_after_run(task, &instruction);
     }
 
-    /// A run that sent a request keeps its instruction in the prompt history (D-305); one that
+    /// A run that sent a request keeps its instruction in the prompt history (D-312); one that
     /// was refused, or sent nothing, does not.
     fn task_history_after_run(&mut self, task: TaskKind, instruction: &str) {
         if self.task.as_ref().is_some_and(TaskScreen::busy) {
@@ -3780,7 +3780,7 @@ impl App {
                 }
             }
             "parts-history-open" => {
-                // The owner's approved picture (D-305): 2026-12-01 at noon, UTC, so the dates
+                // The owner's approved picture (D-312): 2026-12-01 at noon, UTC, so the dates
                 // are the same on every run.
                 let now = 1_796_126_400;
                 let day = 86_400;
