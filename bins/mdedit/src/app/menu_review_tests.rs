@@ -420,4 +420,29 @@ fn losing_the_focus_closes_the_menu() {
     assert!(a.ui.popup.is_none());
 }
 
-/
+/// F11: a tab opened since the last frame (its file not read yet, so the tab's menu is the
+/// one the key opens) has no hit yet; its menu opens under it, where the next frame draws it.
+#[test]
+fn the_key_opens_the_menu_of_a_tab_no_frame_has_drawn_yet() {
+    let dir = scratch("menu-new-tab");
+    let mut a = app();
+    open_now(&mut a, &file(&dir, "a.rs", 10));
+    a.compose();
+    let i = a.docs.open(&file(&dir, "b.rs", 10));
+    assert!(a.hit_rect(Hit::Tab(i)).is_none(), "not drawn yet");
+    assert!(a.docs.active_ready().is_none());
+    a.key_pressed(Key::Menu, None);
+    assert_eq!(
+        a.ui.popup.as_ref().map(|p| p.kind),
+        Some(PopupKind::Tab(i)),
+        "the new tab's menu"
+    );
+    a.compose();
+    let tab = a.hit_rect(Hit::Tab(i)).expect("drawn now");
+    let menu = a.ui.popup.as_ref().unwrap().root().rect();
+    assert!(
+        (menu.x - tab.x).abs() < 1.0 && (menu.y - (tab.bottom() + 2.0)).abs() < 1.0,
+        "under the tab: {menu:?} {tab:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

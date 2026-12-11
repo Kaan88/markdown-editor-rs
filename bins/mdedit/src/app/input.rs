@@ -1849,10 +1849,17 @@ impl App {
         let Some(i) = self.docs.active() else {
             return false;
         };
-        if self.hit_rect(Hit::Tab(i)).is_none() {
+        // Its place from the title row's layout: a tab opened since the last frame has no hit
+        // yet, and the layout of a frame lays none (F11).
+        if self.areas.title.w <= 0.0 {
             self.compose_layout_only();
         }
-        let Some(tab) = self.hit_rect(Hit::Tab(i)) else {
+        let title = self.areas.title;
+        let tab = {
+            let mut p = Painter::new(&mut self.screen, &mut self.gfx, self.scale);
+            crate::chrome::tab_rect(&mut p, &self.docs, title, i)
+        };
+        let Some(tab) = tab else {
             return false;
         };
         self.library_load();
