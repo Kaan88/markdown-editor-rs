@@ -1487,6 +1487,14 @@ impl App {
         }
     }
 
+    /// Closes the open menu, if any, with the row it remembered.
+    pub(super) fn close_popup(&mut self) {
+        if self.ui.popup.take().is_some() {
+            self.ui.library.menu_row = None;
+            self.redraw();
+        }
+    }
+
     /// A text or tab menu whose document is no longer the one it would act on closes: its tab
     /// was closed or moved, or another tab became the active one under it (a held press let go
     /// on a tab's close button, a file dropped or handed over). Paste chosen there would edit
@@ -1498,9 +1506,7 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.doc.is_some() && self.popup_doc(p.kind) != p.doc);
         if gone {
-            self.ui.popup = None;
-            self.ui.library.menu_row = None;
-            self.redraw();
+            self.close_popup();
         }
     }
 
@@ -2538,6 +2544,7 @@ impl App {
                 self.ui.outline.poll();
             }
             Wake::Motion => self.motion.refresh(),
+            Wake::HighContrast(on) => self.high_contrast_came(on),
             Wake::Compare => {
                 self.compare_timer(Instant::now());
             }

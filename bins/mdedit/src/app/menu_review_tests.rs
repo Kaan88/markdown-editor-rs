@@ -255,4 +255,62 @@ fn a_key_that_opens_a_menu_is_left_out_of_a_macro_and_passed_over_in_an_older_on
     assert!(a.ui.popup.is_none());
 }
 
+/// A high contrast read that waits, as the settings portal can on Linux.
+fn slow_high_contrast() -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    true
+}
+
+/// F6: the window gains the focus and asks after high contrast; the window's thread does not
+/// wait for the answer. It comes by a wake, and the menus opened after it are opaque.
+#[test]
+fn high_contrast_is_read_off_the_window_s_thread_when_the_focus_comes_back() {
+    let (tx, rx) = std::sync::mpsc::channel::<Wake>();
+    let tx = std::sync::Mutex::new(tx);
+    let waker: crate::docs::Waker = Arc::new(move |w| {
+        let _ = tx.lock().unwrap().send(w);
+    });
+    let mut a = App::new(
+        Args::default(),
+        Docs::new(1252, waker),
+        Trace::new(false, Instant::now()),
+        None,
+        Session::default(),
+        None,
+    );
+    a.size = (1280, 800);
+    a.docs.new_untitled();
+    a.high_contrast_read = slow_high_contrast;
+    crate::ui::set_high_contrast(false);
+    let t0 = Instant::now();
+    a.on_window_event(WindowEvent::Focused(true));
+    let took = t0.elapsed();
+    assert!(
+        took < std::time::Duration::from_millis(200),
+        "the focus waited for the read: {took:?}"
+    );
+    // A menu opened before the answer keeps the last value: frosted.
+    a.compose();
+    a.open_popup(PopupKind::Main);
+    a.compose();
+    assert!(a.ui.popup.as_ref().unwrap().root().glass().is_some());
+    let wake = loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(w @ Wake::HighContrast(_)) => break w,
+            Ok(_) => continue,
+            Err(e) => panic!("no answer: {e}"),
+        }
+    };
+    a.woken(wake);
+    assert!(crate::ui::high_contrast());
+    assert!(a.ui.popup.is_none(), "the frosted menu closed");
+    a.open_popup(PopupKind::Main);
+    a.compose();
+    assert!(
+        a.ui.popup.as_ref().unwrap().root().glass().is_none(),
+        "opaque under high contrast"
+    );
+    crate::ui::set_high_contrast(false);
+}
+
 /

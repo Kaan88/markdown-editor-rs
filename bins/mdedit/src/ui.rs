@@ -644,6 +644,11 @@ pub fn set_high_contrast(on: bool) {
     HIGH_CONTRAST.set(on);
 }
 
+/// Whether the system asked for high contrast when it was last read.
+pub fn high_contrast() -> bool {
+    HIGH_CONTRAST.get()
+}
+
 /// Whether the popups of this kind are frosted (`menu::Glass`): every menu but the word
 /// completion list, which opens again on each letter typed and would take a new blur each time.
 pub fn frosted(kind: PopupKind) -> bool {

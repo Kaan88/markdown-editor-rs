@@ -248,6 +248,8 @@ pub enum Wake {
     Highlight,
     /// An updater thread has an answer.
     Update(crate::updater::Answer),
+    /// The system's high contrast, read on its own thread when the window gained the focus.
+    HighContrast(bool),
     /// A file dialog (off Windows they run on a helper thread) was answered or cancelled.
     #[cfg(not(windows))]
     Dialog(Picked),
@@ -424,6 +426,10 @@ struct App {
     /// macOS: the left press held now was made with the Control key, which a Mac takes for a
     /// right click; its release is not a left release.
     control_click: bool,
+    /// How the system's high contrast is read (`platform::system_high_contrast`; a test puts a
+    /// slow one here), and whether a read is out on its thread (`ask_high_contrast`).
+    high_contrast_read: fn() -> bool,
+    high_contrast_asking: Arc<std::sync::atomic::AtomicBool>,
     /// A trackpad pinch on its way to the next zoom step.
     pinch: mdshared_ui::window::PinchZoom,
     /// The mouse in the bar's focused box: clicks, drags and the scroll past its ends
@@ -657,6 +663,8 @@ impl App {
             restart: None,
             mods: Mods::default(),
             control_click: false,
+            high_contrast_read: mdshared_ui::platform::system_high_contrast,
+            high_contrast_asking: Default::default(),
             pinch: Default::default(),
             field_pointer: mdshared_ui::textfield::Pointer::new(
                 platform::double_click_time(),
