@@ -542,15 +542,18 @@ impl Worker {
             let range = slot.view.clone().unwrap_or(0..0);
             let total = doc.rope.len_lines();
             let first_line = range.start.min(total);
-            if std::mem::take(&mut doc.quick)
-                && over_limit(&doc.highlighter, &doc.rope, &range).contains(&true)
-            {
+            let long = if std::mem::take(&mut doc.quick) {
+                over_limit(&doc.highlighter, &doc.rope, &range)
+            } else {
+                Vec::new()
+            };
+            if long.contains(&true) {
                 // The first answer leaves long lines plain, so the first frame has the colours
                 // of every other line without waiting for theirs; the request stays pending and
                 // the full answer follows. Given up, and made in full, if it is not quick.
                 let deadline = Instant::now() + QUICK_SLICE;
                 if let Some(lines) =
-                    spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline)
+                    spans_short_only(&mut doc.highlighter, &doc.rope, range, &long, deadline)
                 {
                     let _ = self.results.send(Colored {
                         doc: id,
@@ -623,7 +626,8 @@ impl Worker {
         // The minimap draws the first columns of a line at one pixel or two a character: a long
         // line's colours, which cost what the view's do and as much memory again for a window
         // of many lines, are left out, and its long lines are drawn in the text colour.
-        match spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline) {
+        let long = over_limit(&doc.highlighter, &doc.rope, &range);
+        match spans_short_only(&mut doc.highlighter, &doc.rope, range, &long, deadline) {
             Some(lines) => {
                 slot.map_pending = false;
                 let _ = self.results.send(Colored {
@@ -682,15 +686,16 @@ pub fn line_over(rope: &Rope, index: usize, max: usize) -> bool {
 /// [`LineHighlighter::spans`] for `range`, with every line over the language's limit left
 /// plain: the runs of lines between them are asked for one by one, so the long lines are passed
 /// over as the background parse passes over them, and cost nothing. `None` when `deadline`
-/// passed first; a later call starts again.
+/// passed first; a later call starts again. `long` is [`over_limit`] of `range`, worked out once
+/// by the caller.
 fn spans_short_only(
     h: &mut LineHighlighter,
     rope: &Rope,
     range: Range<usize>,
+    long: &[bool],
     deadline: Instant,
 ) -> Option<Vec<Vec<Span>>> {
     let src = RopeLines(rope);
-    let long = over_limit(h, rope, &range);
     if !long.contains(&true) {
         return h.spans(&src, range, deadline);
     }
