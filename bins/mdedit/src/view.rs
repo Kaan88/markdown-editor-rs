@@ -521,6 +521,9 @@ pub struct DrawState {
 /// searches: a long line has thousands of spans (D-315), and each frame looks at the spans of
 /// every chunk on screen for its cache key.
 fn chunk_spans(spans: &[Span], from: usize, to: usize) -> &[Span] {
+    if from >= to {
+        return &[];
+    }
     let a = spans.partition_point(|s| (s.end as usize) <= from);
     let b = spans.partition_point(|s| (s.start as usize) < to).max(a);
     &spans[a..b]
@@ -1882,6 +1885,71 @@ mod tests {
         assert!(chunk_spans(&[], 0, 10).is_empty());
         // Every span the drawing would cut to the chunk and keep is there, and only those.
         for (from, to) in [(0, 7), (5, 5_000), (99_995, 100_010), (37, 38)] {
+            let kept: Vec<Span> = line
+                .iter()
+                .filter(|s| (s.end as usize) > from && (s.start as usize) < to)
+                .copied()
+                .collect();
+            assert_eq!(chunk_spans(&line, from, to), &kept[..], "{from}..{to}");
+        }
+    }
+
+    #[test]
+    fn an_empty_range_inside_a_span_returns_nothing() {
+        let span = |start, end| Span {
+            start,
+            end,
+            color: [start as u8, 0, 0],
+        };
+        // 505 sits inside the span over bytes 500..510: the empty range 505..505 there, or a
+        // reversed one, reads no span at all, not the span it falls in.
+        let line = [span(500, 510)];
+        assert!(chunk_spans(&line, 505, 505).is_empty());
+        assert!(chunk_spans(&line, 506, 505).is_empty());
+    }
+
+    #[test]
+    fn a_chunk_over_multibyte_text_reads_the_spans_its_bytes_overlap() {
+        let span = |start, end| Span {
+            start,
+            end,
+            color: [start as u8, 0, 0],
+        };
+        // A line of Turkish: `İ` and `ğ` take two bytes, so a chunk's byte edges cut through
+        // characters. Its spans are its words, each on character edges counted in bytes, and a
+        // chunk takes exactly those its byte range overlaps.
+        let text = "İstanbul'da gayet güzel bir gün, değil mi? ".repeat(40);
+        let mut line = Vec::new();
+        let mut word = 0;
+        for (i, c) in text.char_indices() {
+            if c == ' ' {
+                if word < i {
+                    line.push(span(word as u32, i as u32));
+                }
+                word = i + 1;
+            }
+        }
+        if word < text.len() {
+            line.push(span(word as u32, text.len() as u32));
+        }
+        assert!(!line.is_empty());
+        assert!(
+            line.iter().all(|s| {
+                text.is_char_boundary(s.start as usize) && text.is_char_boundary(s.end as usize)
+            }),
+            "a word's span lies on character edges"
+        );
+        // One edge inside a character for sure, and steps that land mid character more often
+        // than not; each range gets exactly the spans that overlap its bytes.
+        let mid = (1_000..text.len())
+            .find(|&i| !text.is_char_boundary(i))
+            .expect("a byte inside a character past the thousandth");
+        let mut ranges: Vec<(usize, usize)> = (0..text.len())
+            .step_by(37)
+            .map(|from| (from, (from + 1_024).min(text.len())))
+            .collect();
+        ranges.extend([(mid, text.len()), (0, mid + 1), (mid - 200, mid - 100)]);
+        for (from, to) in ranges {
             let kept: Vec<Span> = line
                 .iter()
                 .filter(|s| (s.end as usize) > from && (s.start as usize) < to)

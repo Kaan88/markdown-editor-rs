@@ -3631,3 +3631,16 @@ chosen.
 **From.** The toolkit's `docs/features/selfupdate-unix-exchange.md`; the survey row of
 2026-12-06 (#311). Not built or run on macOS here: only the Windows build and tests ran; the entry is
 checked by `cargo metadata` and by `cargo tree --target x86_64-apple-darwin -e features`.
+
+## D-318 — 2026-12-11 — Correction to D-314: pull request #38 also moved two third-party packages
+
+**Decision.** D-314's sentence "`Cargo.lock` changes only the nine `mdshared-*` entries … `sha2`
+stays at 0.11.1" is untrue for pull request #38 as merged. That pull request also moved two
+third-party packages, `sha2` 0.11.1 → 0.11.3 and `regex-automata` 0.4.18 → 0.4.19, the bumps from
+dependabot's #36. `ureq` 3.6.0 was left out on purpose: it would move rustls to aws-lc on Linux.
+**Why.** The review of #38 compared the lock the merge produced with `main`'s and found the two
+third-party moves, which D-314's line, written from the branch's account of its own diff, had
+passed over. A decision is never edited; a wrong one is corrected by a new entry that names it.
+**Overturned by.** Nothing: this entry is the record of #38's lock and stands until it moves
+again.
+**From.** The ChatGPT Pro review of #38; `git diff 15862a3^1 15862a3 -- Cargo.lock`.
