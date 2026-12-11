@@ -1821,6 +1821,44 @@ mod tests {
         assert_ne!(spans_hash(Some(&a)), spans_hash(Some(&b)));
     }
 
+    /// A long line drawn plain in the first frame and coloured a moment later (D-316) changes
+    /// colour only: every glyph keeps its place, so nothing on screen moves when the colours come.
+    #[test]
+    fn colours_coming_late_move_no_glyph() {
+        let mut text = String::new();
+        let mut n = 0;
+        while text.len() < 1500 {
+            text.push_str(&format!(
+                "var a{n}=function(b){{return \"s {n}\"+b}};/*c{n}*/ "
+            ));
+            n += 1;
+        }
+        let palette = [[200, 0, 0], [0, 120, 0], [0, 0, 200]];
+        let brushes: Vec<(Range<usize>, Rgb)> = (0..text.len() / 7)
+            .map(|i| (i * 7..i * 7 + 5, palette[i % 3]))
+            .collect();
+        let mut view = View::new();
+        let glyphs = |layout: &Layout<Brush>| {
+            let mut out = Vec::new();
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let parley::PositionedLayoutItem::GlyphRun(run) = item {
+                        for g in run.positioned_glyphs() {
+                            out.push((g.id, g.x.to_bits(), g.y.to_bits()));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let plain = view.build(&text, 14.0, [20, 20, 20], &[]);
+        let coloured = view.build(&text, 14.0, [20, 20, 20], &brushes);
+        let (a, b) = (glyphs(&plain), glyphs(&coloured));
+        assert!(a.len() > 1000, "{}", a.len());
+        assert_eq!(a, b);
+        assert_eq!(plain.width().to_bits(), coloured.width().to_bits());
+    }
+
     #[test]
     fn a_chunk_reads_only_the_spans_over_it() {
         let span = |start, end| Span {

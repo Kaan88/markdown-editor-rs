@@ -32,7 +32,8 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
   - prompt history in the AI task window (#24, D-312, DESIGN 101);
   - CI: pull requests wait for Apple Silicon only, Intel runs on `main` (D-313);
   - the toolkit pin to `ce0a195` (D-314; a `target/release` build no longer counts as installed,
-    #359), and lines over the old limits coloured up to 50,000 characters (D-315).
+    #359), and lines over the old limits coloured up to 50,000 characters (D-315), a moment
+    after the first frame and never in the minimap (D-316).
 - The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
   +602 KiB).
 
@@ -90,6 +91,11 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 - Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
   a long string's can stop at a cut between two pieces of 10,000 characters.
+- **Memory over the budget with coloured Markdown**: a note with inline markup takes 32 to
+  34 MiB idle (the 30 MiB budget is measured on `sample.rs`, 27.4 MiB): the grammar's compiled
+  rules, on every build since before D-315 (D-316). A 1.5 MB file of 5,000-character lines of
+  JavaScript takes 38.6 MiB (21.1 with them plain), and 6.4 MiB more with the minimap on, not
+  explained.
 - **A closed mdview is still missed** (D-101): closing it by hand can leave "Stop the preview" in
   mdedit. D-102 and D-105 are merged but not tried; the failing case was not reproduced.
 - **The 512-file limit**: past 512 `.md` files in the library folder, those that sort last drop

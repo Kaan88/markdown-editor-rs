@@ -1133,15 +1133,36 @@ impl App {
         self.map_lines[pane] = asked.flatten();
     }
 
+    /// The hidden first frame waits until `deadline` for the colours of the lines it shows, but
+    /// not for those of lines over the language's limit, which the worker's first answer leaves
+    /// plain and its next one colours (D-316).
+    fn wait_first_colours(&mut self, deadline: Instant) {
+        loop {
+            self.compose_layout_only();
+            let want =
+                self.docs.active_ready().is_some_and(|r| r.colourable) && !self.settled_with(false);
+            if !want || Instant::now() >= deadline {
+                break;
+            }
+            let Some(s) = &self.service else { break };
+            let colored = s.wait(deadline);
+            if !colored.is_empty() {
+                self.docs.colored(colored);
+                self.trace_colours();
+            }
+        }
+    }
+
     /// Loading, colouring and searching have nothing left for the active document.
     fn is_settled(&self) -> bool {
         self.settled_with(true)
     }
 
-    /// [`is_settled`](Self::is_settled), with or without the minimap's colours: the first frame
-    /// does not wait for them (the minimap draws in the text colour until they come), a `--shot`
-    /// does.
-    fn settled_with(&self, minimap: bool) -> bool {
+    /// [`is_settled`](Self::is_settled), or with `full` false what the first frame waits for: it
+    /// does not wait for the minimap's colours (the minimap draws in the text colour until they
+    /// come), nor for those of lines over the language's limit (the worker's first answer leaves
+    /// them plain, D-316); a `--shot` and the idle trace wait for both.
+    fn settled_with(&self, full: bool) -> bool {
         let Some(doc) = self.docs.active_doc() else {
             return true;
         };
@@ -1160,10 +1181,11 @@ impl App {
                 // The minimaps' windows too, once they have been laid out.
                 let dark = self.dark();
                 let mapped = |pane: usize, v: &crate::docs::ViewState| {
-                    !minimap
-                        || self.map_lines[pane]
-                            .as_ref()
-                            .is_none_or(|w| v.map_colors.covers(w, dark))
+                    !full
+                        || (!v.colors.partial
+                            && self.map_lines[pane]
+                                .as_ref()
+                                .is_none_or(|w| v.map_colors.covers(w, dark)))
                 };
                 mapped(0, &r.view)
                     && r.view.colors.covers(&view::shown_lines(r), self.dark())
@@ -3678,21 +3700,7 @@ impl ApplicationHandler<Wake> for App {
             self.trace_load();
         }
         self.drain();
-        let colour_deadline = self.started + COLOUR_WAIT;
-        loop {
-            self.compose_layout_only();
-            let want =
-                self.docs.active_ready().is_some_and(|r| r.colourable) && !self.settled_with(false);
-            if !want || Instant::now() >= colour_deadline {
-                break;
-            }
-            let Some(s) = &self.service else { break };
-            let colored = s.wait(colour_deadline);
-            if !colored.is_empty() {
-                self.docs.colored(colored);
-                self.trace_colours();
-            }
-        }
+        self.wait_first_colours(self.started + COLOUR_WAIT);
         self.draw();
         // `--place`, for the launch that opened this window.
         if let Some(rect) = self.args.place {
@@ -5117,6 +5125,67 @@ mod tests {
             started: Instant::now(),
         };
         App::new(args, docs, trace, None, Session::default(), None)
+    }
+
+    /// D-316: the first frame takes the worker's first answer, which leaves lines over the
+    /// language's limit plain, instead of waiting for their colours; the full answer colours
+    /// them a moment later.
+    #[test]
+    fn the_first_frame_does_not_wait_for_long_lines_and_colours_them_after() {
+        let dir = super::files_tests::scratch("first-colours");
+        let mut text = String::from("# Notes with **long** paragraphs\n\n");
+        for n in 0..40 {
+            let mut p = format!("Paragraph {n}: **bold**, `code` and ");
+            while p.len() < 3000 {
+                p.push_str("[a link](https://example.com/page) with *emphasis*, ");
+            }
+            text.push_str(&p);
+            text.push_str("\n\n");
+        }
+        let path = dir.join("note.md");
+        std::fs::write(&path, &text).unwrap();
+        let mut app = super::files_tests::app();
+        app.service = Some(HighlightService::spawn(|| {}));
+        let dark = app.dark();
+        let i = app.docs.open(&path);
+        app.docs.load_now(i, app.service.as_ref(), dark);
+        app.wait_first_colours(Instant::now() + Duration::from_secs(20));
+        let spans = |r: &crate::docs::Ready, line: usize| {
+            r.view.colors.line(line, dark).map_or(0, <[_]>::len)
+        };
+        let r = app.docs.active_ready().expect("loaded");
+        let shown = view::shown_lines(r);
+        assert!(shown.end > 6, "{shown:?}");
+        assert!(
+            r.view.colors.covers(&shown, dark),
+            "the first frame has colours"
+        );
+        assert!(r.view.colors.partial, "it did not wait for the long lines");
+        assert!(
+            spans(r, 0) > 0,
+            "the heading is coloured in the first frame"
+        );
+        assert_eq!(
+            spans(r, 2),
+            0,
+            "a long paragraph is plain in the first frame"
+        );
+        assert!(!app.is_settled(), "the full colours are still to come");
+        // The next answer colours the paragraphs.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app
+            .docs
+            .active_ready()
+            .is_some_and(|r| r.view.colors.partial)
+        {
+            assert!(Instant::now() < deadline, "the full colours never came");
+            let got = app.service.as_ref().unwrap().wait(deadline);
+            app.docs.colored(got);
+        }
+        let r = app.docs.active_ready().unwrap();
+        assert!(spans(r, 2) > 10, "the long paragraph is coloured after");
+        assert!(spans(r, 0) > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The update bar offers Restart in the installed state only, and only with a file to start.

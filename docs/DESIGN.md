@@ -374,8 +374,15 @@ Rules:
    spans that reach into it (`view.rs` `chunk_spans`, two binary searches) for its cache key and
    its brushes, so a frame does not hash a 50,000 character line's spans once per chunk. While
    typing above long lines, their colours below the caret settle a moment after typing pauses.
-   The first frame's wait for colours (80 ms from launch) is now used up by a screen of long
-   Markdown paragraphs, which are then drawn plain for a moment.
+   The first frame does not wait for long lines (D-316): the first view request of a newly
+   opened document is answered twice, first with every line over the limit left plain
+   (`Colored::partial`; the runs of lines between them are asked for one by one, so the long
+   ones cost nothing), then in full. The first frame's wait for colours (80 ms from launch)
+   ends at the first answer (`LineColors::partial`), so the other lines are coloured in it and
+   the long ones a moment later; colours move no glyph, so nothing shifts when they come. A
+   `--shot` and the idle trace wait for the full answer. The minimap's answers always leave
+   long lines plain: it draws a line's first columns, and their colours would cost the
+   worker's time and as much memory again for a window of many lines.
 6. **Layout** (UI, per visible line). Read the line's display text (`DisplayLine::build` from the
    buffer text of the line, or of one chunk), shape it with parley in the monospace family with a
    brush per colour span (span byte offsets mapped through `DisplayLine::to_display`), cache the

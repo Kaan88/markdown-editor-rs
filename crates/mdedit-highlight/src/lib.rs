@@ -32,6 +32,9 @@ const MAP_SLICE: Duration = Duration::from_millis(2);
 const VIEW_SLICE_MAX: Duration = Duration::from_secs(2);
 /// How long one step of the background parse runs before the commands are looked at again.
 const ADVANCE_SLICE: Duration = Duration::from_millis(2);
+/// The longest the first answer of a newly opened document, with its long lines left plain, is
+/// tried for; past it the full answer is made at once (the first frame waits 80 ms at most).
+const QUICK_SLICE: Duration = Duration::from_millis(100);
 
 /// [`Lines`] over a rope: line text without its LF, CRLF or CR.
 pub struct RopeLines<'a>(pub &'a Rope);
@@ -74,6 +77,11 @@ pub struct Colored {
     /// The request key the answer is for (see [`HighlightService::view_slot`]); 0 unless the
     /// shell shows the document in two views.
     pub slot: u8,
+    /// Lines over the language's limit (200 characters of Markdown, 1,000 of code) are left
+    /// plain (no spans) in this answer. The first answer of a view of a newly opened document is
+    /// such, so the first frame need not wait for them, and the full answer for the same lines
+    /// follows; a minimap's answers are always such.
+    pub partial: bool,
 }
 
 enum Command {
@@ -307,6 +315,9 @@ struct Doc {
     highlighter: LineHighlighter,
     /// One parse serves every view; each has its own requests.
     slots: [Slot; SLOTS],
+    /// The next view request is the document's first: it is answered first with its long lines
+    /// left plain (`Colored::partial`), then in full.
+    quick: bool,
 }
 
 impl Doc {
@@ -403,6 +414,7 @@ impl Worker {
                         rope,
                         highlighter,
                         slots: [Slot::new(), Slot::new()],
+                        quick: true,
                     },
                 );
                 if self.active.is_none() {
@@ -528,6 +540,30 @@ impl Worker {
             let range = slot.view.clone().unwrap_or(0..0);
             let total = doc.rope.len_lines();
             let first_line = range.start.min(total);
+            if std::mem::take(&mut doc.quick)
+                && over_limit(&doc.highlighter, &doc.rope, &range).contains(&true)
+            {
+                // The first answer leaves long lines plain, so the first frame has the colours
+                // of every other line without waiting for theirs; the request stays pending and
+                // the full answer follows. Given up, and made in full, if it is not quick.
+                let deadline = Instant::now() + QUICK_SLICE;
+                if let Some(lines) =
+                    spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline)
+                {
+                    let _ = self.results.send(Colored {
+                        doc: id,
+                        revision: doc.revision,
+                        dark: doc.highlighter.dark(),
+                        first_line,
+                        lines,
+                        map: false,
+                        slot: k as u8,
+                        partial: true,
+                    });
+                    return Work::Sent;
+                }
+                return Work::Ran;
+            }
             let deadline = Instant::now() + slot.slice;
             if doc.highlighter.frontier() < first_line {
                 // The parse has not reached the first requested line: run it on.
@@ -545,6 +581,7 @@ impl Worker {
                         lines,
                         map: false,
                         slot: k as u8,
+                        partial: false,
                     });
                     Work::Sent
                 }
@@ -581,7 +618,10 @@ impl Worker {
             doc.highlighter.advance(&src, deadline);
             return Work::Ran;
         }
-        match doc.highlighter.spans(&src, range, deadline) {
+        // The minimap draws the first columns of a line at one pixel or two a character: a long
+        // line's colours, which cost what the view's do and as much memory again for a window
+        // of many lines, are left out, and its long lines are drawn in the text colour.
+        match spans_short_only(&mut doc.highlighter, &doc.rope, range, deadline) {
             Some(lines) => {
                 slot.map_pending = false;
                 let _ = self.results.send(Colored {
@@ -592,6 +632,7 @@ impl Worker {
                     lines,
                     map: true,
                     slot: k as u8,
+                    partial: true,
                 });
                 Work::Sent
             }
@@ -601,6 +642,74 @@ impl Worker {
             }
         }
     }
+}
+
+/// The characters of line `index` of `rope`, its line break left out.
+fn line_chars(rope: &Rope, index: usize) -> usize {
+    let line = rope.line(index);
+    let mut n = line.len_chars();
+    if n > 0 && line.char(n - 1) == '\n' {
+        n -= 1;
+    }
+    if n > 0 && line.char(n - 1) == '\r' {
+        n -= 1;
+    }
+    n
+}
+
+/// For each line of `range` (clamped to the text), whether it is over the language's limit, so
+/// that the highlighter colours it only under its `long_lines` opt-in, in pieces.
+fn over_limit(h: &LineHighlighter, rope: &Rope, range: &Range<usize>) -> Vec<bool> {
+    let total = rope.len_lines();
+    let (start, end) = (range.start.min(total), range.end.min(total));
+    if h.is_plain() || start >= end {
+        return Vec::new();
+    }
+    let max = h.language().limits().max_line_chars;
+    (start..end)
+        .map(|i| rope.line(i).len_bytes() > max && line_chars(rope, i) > max)
+        .collect()
+}
+
+/// [`LineHighlighter::spans`] for `range`, with every line over the language's limit left
+/// plain: the runs of lines between them are asked for one by one, so the long lines are passed
+/// over as the background parse passes over them, and cost nothing. `None` when `deadline`
+/// passed first; a later call starts again.
+fn spans_short_only(
+    h: &mut LineHighlighter,
+    rope: &Rope,
+    range: Range<usize>,
+    deadline: Instant,
+) -> Option<Vec<Vec<Span>>> {
+    let src = RopeLines(rope);
+    let long = over_limit(h, rope, &range);
+    if !long.contains(&true) {
+        return h.spans(&src, range, deadline);
+    }
+    let start = range.start.min(rope.len_lines());
+    let end = start + long.len();
+    let mut out = Vec::with_capacity(long.len());
+    let mut i = start;
+    while i < end {
+        if long[i - start] {
+            out.push(Vec::new());
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < end && !long[j - start] {
+            j += 1;
+        }
+        while h.frontier() < i {
+            let more = h.advance(&src, deadline);
+            if h.frontier() < i && (!more || Instant::now() >= deadline) {
+                return None;
+            }
+        }
+        out.extend(h.spans(&src, i..j, deadline)?);
+        i = j;
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -655,13 +764,98 @@ mod tests {
     }
 
     /// The colours of one line, asked for alone, through the service.
+    /// The colours of one line, asked for alone, through the service: the full answer, after the
+    /// first one that leaves long lines plain.
     fn colours_of(text: &str, language: Language, line: usize) -> Vec<Span> {
         let f = fixture();
         f.service.open(1, 0, Rope::from_str(text), language, false);
         f.service.view(1, 0, line..line + 1);
+        full_answer(&f).lines[0].clone()
+    }
+
+    /// The next answer that is not partial; panics after 20 s without one.
+    fn full_answer(f: &Fixture) -> Colored {
+        let deadline = within(20);
+        loop {
+            let got = f.service.wait(deadline);
+            assert!(!got.is_empty(), "the view is answered");
+            if let Some(c) = got.into_iter().find(|c| !c.partial) {
+                return c;
+            }
+        }
+    }
+
+    /// A Markdown text whose lines 2, 4 and 6 are long paragraphs between short lines.
+    fn paragraphs() -> String {
+        let long = |n: usize| {
+            let mut s = format!("Paragraph {n} with **bold** and `code`, ");
+            while s.len() < 600 {
+                s.push_str("then [a link](https://example.com) and *more* words, ");
+            }
+            s
+        };
+        format!(
+            "# Title\n\n{}\n\n{}\n\n{}\n\n## After **them**\n",
+            long(1),
+            long(2),
+            long(3)
+        )
+    }
+
+    #[test]
+    fn the_first_answer_leaves_long_lines_plain_and_the_full_one_follows() {
+        let f = fixture();
+        let text = paragraphs();
+        let rope = Rope::from_str(&text);
+        let total = rope.len_lines();
+        f.service.open(1, 0, rope.clone(), markdown(), false);
+        f.service.view(1, 0, 0..total);
+        let mut got = Vec::new();
+        let deadline = within(20);
+        while !got.iter().any(|c: &Colored| !c.partial) {
+            let more = f.service.wait(deadline);
+            assert!(!more.is_empty(), "both answers come");
+            got.extend(more);
+        }
+        assert_eq!(got.len(), 2, "a partial answer, then the full one");
+        let (first, full) = (&got[0], &got[1]);
+        assert!(first.partial && !full.partial);
+        assert_eq!((first.first_line, first.lines.len()), (0, total));
+        // The long lines are plain in the first, coloured in the full one.
+        for i in [2, 4, 6] {
+            assert!(first.lines[i].is_empty(), "line {i}");
+            assert!(coloured_after(&full.lines[i], 200) > 0, "line {i}");
+        }
+        // Every other line has its colours in both, the same as the highlighter alone gives.
+        let mut direct = LineHighlighter::new(markdown(), false, total, rope.len_bytes());
+        let alone = direct
+            .spans(&RopeLines(&rope), 0..total, within(60))
+            .unwrap();
+        for i in [0, 8] {
+            assert!(coloured_after(&first.lines[i], 0) > 0, "line {i}");
+            assert_eq!(first.lines[i], alone[i], "line {i}");
+            assert_eq!(full.lines[i], alone[i], "line {i}");
+        }
+        // Only the first request of a document is answered twice.
+        f.service.view(1, 0, 0..4);
+        let again = f.service.wait(within(20));
+        assert_eq!(again.len(), 1);
+        assert!(!again[0].partial);
+    }
+
+    #[test]
+    fn a_minimap_answer_leaves_long_lines_plain() {
+        let f = fixture();
+        let rope = Rope::from_str(&paragraphs());
+        let total = rope.len_lines();
+        f.service.open(1, 0, rope, markdown(), false);
+        f.service.map(1, 0, 0..total);
         let got = f.service.wait(within(20));
-        assert_eq!(got.len(), 1, "the view is answered");
-        got[0].lines[0].clone()
+        assert_eq!(got.len(), 1);
+        assert!(got[0].map && got[0].partial);
+        assert!(got[0].lines[2].is_empty());
+        assert!(coloured_after(&got[0].lines[0], 0) > 0);
+        assert!(coloured_after(&got[0].lines[8], 0) > 0);
     }
 
     /// Bytes of `line` from `from` on that some span gives a colour other than the plain text's.

@@ -59,6 +59,10 @@ pub struct LineColors {
     pub generation: u64,
     /// The lines last asked of the service and the theme they were asked in.
     pub requested: Option<(Range<usize>, bool)>,
+    /// The last answer left lines over the language's limit plain (`Colored::partial`): the
+    /// first answer of a newly opened document, which the first frame takes; the full one
+    /// follows.
+    pub partial: bool,
 }
 
 impl LineColors {
@@ -3704,6 +3708,7 @@ impl Docs {
                 store.first = c.first_line;
                 store.lines = c.lines;
                 store.dark = c.dark;
+                store.partial = c.partial;
                 store.generation += 1;
                 changed |= Some(id) == active;
             }
@@ -5975,6 +5980,7 @@ mod tests {
             dark: false,
             generation: 1,
             requested: Some((0..20, false)),
+            partial: false,
         };
         let change = |first_line, lines_before, lines_after| Change {
             first_line,
