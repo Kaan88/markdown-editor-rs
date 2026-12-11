@@ -2311,6 +2311,18 @@ draft belongs to the slot it was typed for and is dropped when the endpoint chan
 URL's key is looked up 500 ms after typing stops. A key is at least 4 characters. mdedit sends a
 key to the engine once, when it is saved, and never writes it to settings.ini.
 
+A base URL is checked before its key is read from the store (`api::check_base`, audit S-06):
+`https://` to any host; `http://` only to this computer, `localhost` or a loopback address
+(127.0.0.0/8, `[::1]`, `[::ffff:127.x.y.z]`), with or without a port, so a local Ollama or LM
+Studio works and a key never crosses the network in clear text. The host is read as ureq reads it:
+the authority ends at the first `/`, `?` or `#`, and a user name and password up to its last `@`
+are dropped. Anything else is refused, before any request, with "The base URL must start with
+https://, or with http:// only for a server on this computer.": another scheme, an empty host, a
+port that is not a number, a space or a backslash, a name such as `localhost.evil.com`, and
+`localhost.` with its trailing dot (a resolver may look it up elsewhere). It applies to the run
+and the model list of both the Claude API (`ANTHROPIC_BASE_URL`) and OpenAI-compatible servers; in
+Settings › AI the refusal shows where the model list's error does.
+
 The engine takes keys out of every error message before it leaves the process (`proto::redact`):
 the active key wherever it appears (from the raw error body, before the body is cut for the
 message); a credential-looking word after `Bearer ` or `x-api-key:` (16+ characters with a digit,

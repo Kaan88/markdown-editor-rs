@@ -32,6 +32,94 @@ fn claude_base() -> String {
         .to_string()
 }
 
+/// Refuses a base URL a key must not be sent to (audit S-06): `https://` goes to any host,
+/// `http://` only to this computer, `localhost` or a loopback address, with or without a port. A
+/// key sent to another machine over plain HTTP can be read on the way. Asked before the key is
+/// read from the store.
+fn check_base(url: &str) -> Result<(), Fail> {
+    if base_ok(url) {
+        Ok(())
+    } else {
+        Err(Fail::new(
+            "bad_request",
+            "The base URL must start with https://, or with http:// only for a server on this computer.",
+        ))
+    }
+}
+
+fn base_ok(url: &str) -> bool {
+    // A space, a control character or a backslash has no place in a base URL, and a backslash
+    // is read as a slash by some parsers: refused rather than guessed at.
+    if url
+        .chars()
+        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    // The authority ends at the path, the query or the fragment; a user name and password, up to
+    // its last `@`, are not the host (as `http::Uri`, which ureq uses, reads it).
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let Some(host) = host_without_port(host_port) else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        is_this_computer(host)
+    } else {
+        false
+    }
+}
+
+/// The host of `host[:port]` or `[v6][:port]`, without the port; `None` when the host is empty or
+/// has a character no host name has, or the port is not a port number.
+fn host_without_port(hp: &str) -> Option<&str> {
+    let (host, port) = if let Some(v6) = hp.strip_prefix('[') {
+        let (inside, after) = v6.split_once(']')?;
+        let port = match after {
+            "" => None,
+            a => Some(a.strip_prefix(':')?),
+        };
+        // Only an IPv6 address goes in brackets.
+        inside.parse::<std::net::Ipv6Addr>().ok()?;
+        (inside, port)
+    } else {
+        let (host, port) = match hp.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hp, None),
+        };
+        if !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        {
+            return None;
+        }
+        (host, port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    if let Some(p) = port
+        && !(p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+    {
+        return None;
+    }
+    Some(host)
+}
+
+/// `localhost`, or a loopback address: 127.0.0.0/8, `::1`, or `::ffff:127.x.y.z`. `localhost.`
+/// with its trailing dot is a name a resolver may look up elsewhere, and is not this computer.
+fn is_this_computer(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -317,6 +405,7 @@ pub fn run_claude(
     job: &Job,
     progress: &dyn Fn(usize),
 ) -> Result<String, Fail> {
+    check_base(&claude_base())?;
     let key = claude_key()?;
     run_claude_with(&key, model, effort, system, prompt, images, job, progress)
         .map_err(|f| f.hide(Some(&key)))
@@ -476,6 +565,7 @@ impl ClaudeStream {
 
 /// The Claude models of the account, newest first as the API lists them.
 pub fn models_claude() -> Result<Vec<Model>, Fail> {
+    check_base(&claude_base())?;
     let key = claude_key()?;
     models_claude_with(&key, None).map_err(|f| f.hide(Some(&key)))
 }
@@ -655,6 +745,7 @@ pub fn run_openai(
             "No base URL is set in Settings › AI.",
         ));
     }
+    check_base(url)?;
     let key = keys::get(slot)?;
     let hide = |f: Fail| f.hide(key.as_deref());
     let mut req = agent()
@@ -835,6 +926,7 @@ pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
             "No base URL is set in Settings › AI.",
         ));
     }
+    check_base(base)?;
     let key = keys::get(slot)?;
     let hide = |f: Fail| f.hide(key.as_deref());
     let mut req = agent().get(format!("{base}/models"));

@@ -495,6 +495,30 @@ fn an_unreachable_server_is_a_network_failure() {
     assert_eq!(a["kind"], "network", "{a}");
 }
 
+/// Audit S-06: a key is not sent over plain HTTP to another machine: the run and the model list,
+/// of the Claude API and of an OpenAI-compatible server, are refused before anything is sent.
+#[test]
+fn http_to_another_machine_is_refused_before_anything_is_sent() {
+    fn refused(a: &Value) {
+        assert_eq!(a["ev"], "error", "{a}");
+        assert_eq!(a["kind"], "bad_request", "{a}");
+        let m = a["message"].as_str().unwrap_or("");
+        assert!(m.contains("https://"), "{a}");
+        assert!(!m.contains("test-key"), "{a}");
+    }
+    let far = "http://0.0.0.0:9";
+    let mut e = Engine::start(&[("ANTHROPIC_BASE_URL", far)]);
+    e.send(run(json!({"kind": "claude-api"}), "", ""));
+    refused(&e.answer());
+    e.send(json!({"op": "models", "id": 8, "conn": {"kind": "claude-api"}}));
+    refused(&e.answer());
+    let conn = json!({"kind": "openai", "base_url": format!("{far}/v1"), "slot": "openai:x"});
+    e.send(run(conn.clone(), "m", ""));
+    refused(&e.answer());
+    e.send(json!({"op": "models", "id": 9, "conn": conn}));
+    refused(&e.answer());
+}
+
 #[test]
 fn a_bad_line_is_answered_and_the_engine_goes_on() {
     let mut e = Engine::start(&[]);

@@ -338,3 +338,117 @@ fn only_the_server_s_words_say_a_model_reads_no_pictures() {
         n.message
     );
 }
+
+/// Audit S-06: a key goes over `https://` to any host.
+#[test]
+fn https_is_accepted_for_any_host() {
+    for url in [
+        "https://api.anthropic.com",
+        "https://openrouter.ai/api/v1",
+        "HTTPS://llm.example.com:8443/v1",
+        "https://me:secret@llm.example.com/v1",
+        "https://[2001:db8::1]:443/v1",
+        "https://localhost:11434/v1",
+    ] {
+        assert!(check_base(url).is_ok(), "{url}");
+    }
+}
+
+/// Audit S-06: `http://` is accepted only for this computer, with or without a port, whatever
+/// the case of the scheme or the name, and with a user name and password before the host. The
+/// patch's first form refused `http://localhost:11434/v1`, the address of a local Ollama.
+#[test]
+fn http_is_accepted_for_this_computer() {
+    for url in [
+        "http://localhost:11434/v1",
+        "http://localhost:1234/v1",
+        "http://localhost",
+        "http://localhost/v1",
+        "HTTP://LocalHost:8080/v1",
+        "http://127.0.0.1:9/v1",
+        "http://127.0.0.1",
+        "http://127.9.8.7:5000",
+        "http://[::1]:11434/v1",
+        "http://[::1]",
+        "http://[::ffff:127.0.0.1]:80/v1",
+        "http://user:pw@localhost:11434/v1",
+        "http://localhost:11434?x=1",
+        "http://localhost:11434#top",
+    ] {
+        assert!(check_base(url).is_ok(), "{url}");
+    }
+}
+
+/// Audit S-06: `http://` to another machine, or to a name that only looks like this computer,
+/// is refused.
+#[test]
+fn http_to_another_machine_is_refused() {
+    for url in [
+        "http://box:8080/v1",
+        "http://192.168.1.20:11434/v1",
+        "http://0.0.0.0:11434/v1",
+        "http://localhost.evil.com/v1",
+        "http://localhost.evil.com:11434/v1",
+        "http://127.0.0.1.evil.com/v1",
+        "http://evil.com#@localhost",
+        "http://evil.com?@localhost",
+        "http://evil.com/@localhost",
+        "http://localhost@evil.com",
+        "http://localhost:11434@evil.com/v1",
+        "http://evil.com\\@localhost",
+        "http://[::2]:80/v1",
+        "http://[fe80::1]/v1",
+        "http://127.1/v1",
+        "http://2130706433/v1",
+        // A trailing dot is a name a resolver may look up elsewhere: refused.
+        "http://localhost./v1",
+        "http://localhost.:11434/v1",
+    ] {
+        assert!(check_base(url).is_err(), "{url}");
+    }
+}
+
+/// Audit S-06: no host, a port that is not a port, a broken bracket, and any other scheme are
+/// refused.
+#[test]
+fn a_malformed_base_url_is_refused() {
+    for url in [
+        "",
+        "localhost:11434/v1",
+        "http://",
+        "https://",
+        "http:///v1",
+        "https:///v1",
+        "http://user@",
+        "https://user@/v1",
+        "http://:11434/v1",
+        "http://localhost:/v1",
+        "http://localhost:port/v1",
+        "http://localhost:99999/v1",
+        "http://localhost:11434:1/v1",
+        "http://::1/v1",
+        "http://[::1/v1",
+        "http://[::1]x/v1",
+        "http://[localhost]/v1",
+        "http://local host/v1",
+        " http://localhost/v1",
+        "ftp://localhost/v1",
+        "ws://localhost:11434/v1",
+        "file:///etc/passwd",
+        "httpx://localhost/v1",
+        "javascript://localhost",
+    ] {
+        assert!(check_base(url).is_err(), "{url}");
+    }
+}
+
+/// Audit S-06: the refusal is plain and carries neither the address nor anything from it.
+#[test]
+fn the_refusal_says_what_to_do() {
+    let f = check_base("http://sk-ant-secret@box:8080/v1").unwrap_err();
+    assert_eq!(f.kind, "bad_request");
+    assert!(f.message.contains("https://"), "{}", f.message);
+    assert!(f.message.contains("this computer"), "{}", f.message);
+    assert!(!f.message.contains("sk-ant"), "{}", f.message);
+    assert!(!f.message.contains("box"), "{}", f.message);
+}
