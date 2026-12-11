@@ -3950,3 +3950,26 @@ way to remove a row from the window (then the marks follow it, as they already d
 **From.** `docs/ai-tasks-next-plan.md` 4.3 row 3 and 9 row 10; `task_ui.rs` (`whole_digest`,
 `same_as_of`), `app/task.rs` (`Probe::file`), `task_draw.rs` (`with_same`); the ignored
 measurement `cost_of_a_whole_file_digest`.
+
+## D-333 — 2026-12-12 — "Put in…": a heading or new note its last part leaves is removed, and the list offers only what the plan takes
+
+**Decision.** On File its parts' card, "Put in…" moves a part by editing the plan the write
+reads (toolkit `parts::Plan::put_part`). When the part was the last of a new heading or of a new
+note, that row is removed from the card and the plan (retired: it composes nothing, its number
+is not used again), rather than left on the card saying it is empty. The list of places shows
+only the places the plan would take the part (`can_put`, `can_name`): a new note unticked or
+with a name the folder has, a note whose end is inside an unclosed block, or any place for lines
+that hold one, is left out, not listed and refused. A name typed in "New note…" can still be
+refused (its words), and says why in the footer with the field kept. A part moved by hand loses
+the AI's confidence and reason on its row ("put here by you"); a note named on the card is the
+owner's words and its title is not marked as the AI's.
+**Why.** An empty row would show a note or a heading that can make nothing, with a tick that does
+nothing, and the AI's answer never gives one; the owner's next move after emptying a note is
+never to fill it again from the same row. Leaving out refused places keeps the list to choices
+that work, as Write them up's list does (DESIGN 94). The AI's confidence was about the place it
+chose, not the one the owner chose.
+**Overturned by.** The owner wanting an emptied note kept to put parts back into it (then the
+row stays, marked empty, and is not written), or wanting the refused places listed greyed with
+the reason.
+**From.** `docs/ai-tasks-next-plan.md` 4.1 ("Missed: Put in…"), `docs/ai-organize-plan.md` phase 7;
+toolkit `docs/features/parts-put-in.md`; DESIGN 106.

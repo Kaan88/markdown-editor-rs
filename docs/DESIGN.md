@@ -5198,3 +5198,74 @@ the mark is on screen).
 task window opens, draws or takes files. The digest is off the draw path — it is made once, at
 add time; the mark is a scan of the digests the visible rows stand over, microseconds even at
 the 2,000-file cap, and no file is read while drawing.
+
+## 106. "Put in…" on a part of File its parts (2026-12-12, phase 2)
+
+**What it is.** On File its parts' card a part's row has a menu: a right press on the row (or its
+tick), the menu key, or Shift+F10 on the selected part (from the keys its first line is lit).
+It holds "Put in…" — there when the part has somewhere to go — and Tick or Untick (Space).
+"Put in…" opens the list of places where the menu was, the shape of Write them up's (DESIGN 94):
+the sent notes but the part's own, headed NOTES; the new notes of the card but the part's own,
+headed NEW NOTES; then "New note…". A place the plan would refuse is not listed (a new note
+unticked or with a name the folder has, a note whose end is inside an unclosed block, every
+place for lines that hold one). Up and Down light a line, Enter and Space choose it, Escape or
+any other key closes, and a press outside closes. Nothing is asked of the AI again.
+
+**The move is an edit of the plan.** `Review::put` calls the toolkit's
+`parts::Plan::put_part` (toolkit `feat/parts-put-in`, `docs/features/parts-put-in.md`), on the
+plan the write reads, at once: the part goes ticked to the end of a sent note (its heading or
+heading line left behind), into a new note among its parts in source order, or into a new note
+named on the card. The card proves every new note and the notes the part left and joined again,
+lays the rows out (the part's row now under its new note), and the right side shows that note,
+the part in it, with the part's row selected. The row says "put here by you" in place of the
+AI's confidence and reason. A note named on the card is marked as yours: its row says "your
+title", its title line is not marked as the AI's words, and the footer's "except the titles
+marked NEW" counts only the AI's. The proofs at the write, the receipts, the record and its undo
+are unchanged and read the edited plan as they read the answer's: a moved part is still the
+source's own lines, byte for byte, and undo takes a note named here away as it takes the AI's.
+
+**Rows left empty go (D-333).** A new heading or a new note whose last part leaves is gone from
+the card, and composes nothing. The AI's answer never gives an empty one either.
+
+**"New note…"** opens a title field on the part's row, under its words, the `#` before it: the
+same `FieldInput` as F2's, wired whole (drag, double and triple click, the right press's edit menu
+in the app's words, the IME, its deadline, a lost press let go). Enter puts the part there: the
+words follow every rule of a new note's title from the answer and F2 (a sent note's name puts the
+part in that note, another new note's name in that one, a name the folder has is refused, at most
+50 new notes). A refusal is said in the footer, in the accent colour, and the field stays with
+its words; Escape, or a press on another row, closes it and nothing moves.
+
+**Code.** `parts_ui.rs`: `PartAct`, `PartMenu`, `Renaming::PutNamed` (the field is a `Rename` of
+that kind, so the routes of F2's field carry it), `open_part_menu`, `places`, `choose`,
+`start_put_named`, `put`, `row_menu_at`, `put_fault`. `parts_draw.rs`: the field under the row
+(the row grows by its height), "your title", the menu drawn last. `app/parts_review.rs`: the
+menu's keys, pointer, press, release and wheel, the menu key and Shift+F10. `app.rs`: a frame in
+which a row menu is open, or has just closed, is drawn whole, not the card's body alone (the menu
+reaches past it).
+
+**Tests** (`app/parts_put_tests.rs`, `app/parts_write_tests.rs`): a right press on a part opens the
+menu and selects the part, nothing on a file row, Tick from the menu; the menu key and Shift+F10
+open it lit under the row, Escape and the menu key close it, Space unticks; the list's lines and
+headings, a part's own note and a taken new note left out, the list where the menu was even when
+two keys come before a frame; lines that hold an unclosed block greyed ("Put in…" and Tick); a note chosen by keys alone takes the
+part ticked and the right side shows it there, the source without it; an emptied new heading and
+an emptied new note gone, a part joining a new note in source order; "New note…" by the mouse
+makes a note in your words (no NEW mark); a taken name refused in the footer with the field
+kept, a sent note's name, and Escape; the field's drag and edit menu; the menu's and list's
+frames equal a full redraw, in both themes, at 520 px; a part the answer left in the source put
+and ticked; and the write and undo of two parts moved by hand (one into a sent note, one into a
+note named on the card), every byte back and the named note gone. Each was seen to fail with its
+piece undone. The toolkit's own tests are in its feature notes.
+
+**Shots** (both themes): `parts-review-new-put-menu` (the row menu, lit, under lines 3–4),
+`parts-review-new-put-list` (the list: NOTES, NEW NOTES, New note…), `parts-review-new-put-field`
+(the title field on the row, words typed), `parts-review-new-put-taken` (a name the folder has,
+refused in the footer, the field kept), `parts-review-new-put-moved` (the card after lines 3–4
+went to bread.md: the row under bread.md, "put here by you", bread.md on the right with them at
+its end); at 520 px `parts-review-new-put-list-520` and `parts-review-new-put-moved-520`.
+
+**Budgets.** Nothing on the launch path: the card exists only after an answer. The menu's list
+asks the plan once per note whether the part can go there (a clone of one part and a scan of that
+note's lines), when the list opens, never per frame. A move proves the notes it touches and every
+new note (at most 50), as a rename that merges rows already does. The whole frames while a menu is
+open are the frames any menu over the card takes.
