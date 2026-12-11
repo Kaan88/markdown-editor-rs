@@ -1162,10 +1162,9 @@ pub enum Drag {
         x: f32,
         y: f32,
     },
-    /// A scrollbar thumb, grabbed `grab` logical px from its start.
+    /// A press on a scroll bar of the main window, until its release (`app/bars.rs`).
     Thumb {
         target: Scroller,
-        grab: f32,
     },
     /// Selecting text: the unit and the range first pressed.
     Select {

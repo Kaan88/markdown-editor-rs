@@ -622,3 +622,59 @@ fn a_held_bar_never_scrolls_the_document_shown_after_it() {
         }
     }
 }
+
+/// Review of #46, 2: a thumb held while a resize takes its bar away (the text now fits). The
+/// toolkit lets go of the thumb and waits for the release; the window must still give it that
+/// release, and must not drag the thumb some other way meanwhile. Before, a move after the bar
+/// came back jumped the thumb to the pointer (`thumb_to`, with the old grab), and the release
+/// never reached the toolkit, which went on waiting for it.
+#[test]
+fn a_thumb_whose_bar_goes_away_mid_hold_neither_jumps_nor_stays_held() {
+    use winit::dpi::PhysicalSize;
+    let dir = scratch("bars-vanish");
+    let text: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    a.compose();
+    let (_, thumb) = a.text_bars(0).unwrap().0.expect("a bar at 800 px");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    press_at(&mut a, x, y);
+    a.pointer_moved(x, y + 20.0);
+    assert!(top(&a) > 0.0, "the thumb was dragged");
+
+    // Taller: the text fits and the bar goes.
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1280, 2400)));
+    a.compose();
+    assert!(a.text_bars(0).unwrap().0.is_none(), "no bar at 2400 px");
+    a.pointer_moved(x, y + 60.0);
+    let gone = top(&a);
+
+    // Back: the bar is there again, and the pointer far from where the thumb is.
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1280, 800)));
+    a.compose();
+    assert!(a.text_bars(0).unwrap().0.is_some(), "the bar is back");
+    let back = top(&a);
+    for to in [y + 200.0, y + 400.0] {
+        a.pointer_moved(x, to);
+        near(top(&a), back, "a move after the bar came back");
+    }
+    assert!(
+        a.ui.bars.held().is_none(),
+        "the toolkit let go of the thumb"
+    );
+    let _ = gone;
+
+    // Released away from the bar: nothing is held or waited for.
+    a.pointer_moved(x - 300.0, y + 400.0);
+    a.left_release();
+    near(top(&a), back, "the release");
+    assert!(a.ui.drag.is_none() && a.ui.bar_hold.is_none());
+    let mut idle = a.ui.bars;
+    idle.cancel();
+    assert_eq!(
+        a.ui.bars, idle,
+        "the toolkit holds nothing and waits for no release"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

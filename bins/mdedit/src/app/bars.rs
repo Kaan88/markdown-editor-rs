@@ -133,7 +133,7 @@ impl App {
         }
         if self.ui.bars.held().is_some() {
             // The marker the drawing and the other holders know a held bar by.
-            self.ui.drag = Some(Drag::Thumb { target, grab: 0.0 });
+            self.ui.drag = Some(Drag::Thumb { target });
             self.ui.bar_hold = Some(BarHold {
                 target,
                 shown: self.bar_shown(),
@@ -144,26 +144,28 @@ impl App {
         }
     }
 
-    /// The pointer moved with a bar held: the thumb follows it, or the track's repeat learns where
-    /// it is. False when no bar is held (the other holders of `Drag::Thumb` drag their own).
-    pub(super) fn bar_drag(&mut self, x: f32, y: f32) -> bool {
-        if self.ui.bars.held().is_none() {
-            return false;
-        }
+    /// The pointer moved with a bar's press still down: the thumb follows it, or the track's
+    /// repeat learns where it is. The press is the bar's until its release even when the bar
+    /// went away under it (a resize that made the content fit): the toolkit then holds nothing
+    /// and moves nothing, and a bar that comes back does not jump to the pointer.
+    pub(super) fn bar_drag(&mut self, x: f32, y: f32) {
         let Some(mut v) = self.held_view() else {
-            return true;
+            return;
         };
         let before = v.vp.at();
         let out = self.ui.bars.pointer_move(&mut v.vp, v.bars, x, y);
         if out.scrolled {
             self.bar_apply(&v, before);
         }
-        true
+        if out.redraw() {
+            self.redraw();
+        }
     }
 
-    /// The left button went up: the bar lets go.
+    /// The left button went up: the bar lets go. The release goes to the toolkit for every press
+    /// a bar took, also one whose bar went away under it, which it is still waiting for.
     pub(super) fn bar_release(&mut self, x: f32, y: f32) {
-        if self.ui.bars.held().is_none() {
+        if self.ui.bar_hold.is_none() {
             return;
         }
         if let Some(v) = self.held_view() {
