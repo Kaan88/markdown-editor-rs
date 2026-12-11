@@ -4695,23 +4695,40 @@ PROMPTS area lists five examples instead of "None of this kind yet" (`task_examp
 table, `of(task)`, the only place their words are). Each is one line at `EXAMPLE_ROW` (16 px,
 so five fit `PROMPTS_H`), quiet, with "an example" at its right; a click (`Hit::Example(k)`)
 fills the instruction box as a saved prompt does, takes back a parts refusal the same way, and
-runs nothing. They are never written: not to `ai-prompts.md`, not to the history. The first
-saved prompt of the kind makes them go (the list is `s.prompts`, empty or not), and a stale
-click on one then fills nothing. In the stacked window (`source_rows`, 64 px) three fit and the
-wheel scrolls the rest, through `prompt_scroll`. English only, like the rest of the window.
+runs nothing. Choosing one saves nothing: not to `ai-prompts.md`, not to the history. Run, its
+text goes into the history as any instruction does. The first saved prompt of the kind makes
+them go (the list is `s.prompts`, empty or not), and a stale click on one then fills nothing; the
+window reads `ai-prompts.md` (`ai_load_prompts`, again only when it changed) when it opens and on
+a switch of task, so a window opened before the AI menu ever read the file shows its prompts, not
+the examples. In the stacked window (`source_rows`, 64 px) three fit and the wheel scrolls the
+rest, through `prompt_scroll`; a row, an example's or a saved prompt's, takes a click only where
+it is inside the list (`task_draw::within`), and a row lit under a still pointer goes dark on a
+scroll or a switch (`drop_list_hover`). The destination menu's ground is a `Hit::Popover`, so its
+disabled line passes no click to an example under it. A plan applied after an example was clicked
+records the instruction it was made with: File them keeps it in `plan_instruction` when the plan
+is asked or made, Write them up in its run's `plan_instruction` when the arrange answers or the
+plan is made here ("Arrange again…"'s own still first). English only, like the rest of the
+window.
 Tests `app/task_examples_tests.rs`; shots `task-examples`, `task-examples-hover`,
 `task-examples-filled`, `task-examples-520`. `prompts_empty` stays for a task that has none.
 
 **A report's link to the next task (4.5, 1).** The report of Write them up (the results panel
-after `notes_write`) carries `Outcome::next`, the first note the run wrote, and draws "File its
-parts from this note…" (`Hit::ResultsNext`) beside "Undo this run", at its left; when the title
-would be left under `TITLE_MIN` the button is not drawn. A click calls `task_open_parts_from`:
+after `notes_write`) carries `Outcome::next`, the first note the run wrote that read back and
+was linked (`next_note`; none when the links failed or the run stopped before them), and draws
+"File its parts from this note…" (`Hit::ResultsNext`) beside "Undo this run", at its left; when
+the title would be left under `TITLE_MIN` and its `TITLE_GAP` the button is not drawn. A click
+calls `task_open_parts_from`. A window parked by "Show what is sent" comes back as it was, the
+note not put in, as the Notes pane's route does. The report may be old, so the note is checked
+first (`parts_from_check`): a file that reads and that the library as it is now lists, wherever
+its group keeps it (a home outside the library's folder is fine); deleted, moved, a folder in its
+place, unreadable or no longer listed, a toast says which and no window opens. Then
 the window opens on File its parts with that note put in and chosen as its source, the same
 `parts.origin` route a note's own menu takes, so the group's other notes are offered as peers.
 It is a link and not a mode: the notes are accepted and written first, and File its parts then
 proves and reviews its own lines (`docs/ai-tasks-next-plan.md` 4.5, 1). Nothing is sent by the
-click. With several notes written the link takes the first, the one opened in front. No other
-report has a next task. English only. Tests in `app/notes_write_tests.rs`; shots
+click. With several notes written the link takes the first that read back and was linked; the
+note opened after the run, if the after-run setting opens one, is the first written, which is
+the same note unless that one failed its read-back. No other report has a next task. English only. Tests in `app/notes_write_tests.rs`; shots
 `task-notes-report` and `task-notes-report-760`.
 
 

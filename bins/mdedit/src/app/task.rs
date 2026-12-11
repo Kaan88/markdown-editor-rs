@@ -134,6 +134,10 @@ impl App {
         } else {
             DestChoice::Decide
         };
+        // The saved prompts as the file holds them now: only the AI menu and the palette read
+        // it otherwise, and a window opened first from a tab's menu would show the examples
+        // over prompts the file has (review of #47, 3). Read again only when it changed.
+        self.ai_load_prompts();
         let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
@@ -938,6 +942,23 @@ impl App {
     /// source, as a note's own menu does (`task_parts_origin`), with the AI task's usual checks
     /// still to come at Run. Nothing is read or sent until the owner presses the button.
     pub(super) fn task_open_parts_from(&mut self, path: PathBuf) {
+        // A window parked by "Show what is sent" comes back as it was, as the Notes pane's route
+        // brings it back (audit 4, B7): the note is not put into it, nor its task changed.
+        if self.task_parked.is_some() {
+            self.task_open(TaskKind::Parts, Vec::new());
+            self.docs.set_toast(
+                "The AI task window you left is back as it was. Close it to start File its parts \
+                 from this note.",
+            );
+            self.redraw();
+            return;
+        }
+        // The report may be old: the note is checked now, and refused plainly when it is gone.
+        if let Err(why) = self.parts_from_check(&path) {
+            self.docs.fail_toast(&why);
+            self.redraw();
+            return;
+        }
         self.task_open(TaskKind::Parts, vec![path.clone()]);
         let Some(s) = self.task.as_mut() else { return };
         let parts = s.task == TaskKind::Parts;
@@ -947,6 +968,41 @@ impl App {
         } else {
             self.task_act(Hit::Kind(TaskKind::Parts));
         }
+    }
+
+    /// Whether the note a report names may still be File its parts' source: a file that reads,
+    /// that the library as it is now lists (wherever its group keeps it, inside the library's
+    /// folder or not). Deleted, moved, a folder in its place, unreadable, or a library switched
+    /// since: why not, in words (review of #47, 5).
+    fn parts_from_check(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let gone = || format!("\u{201c}{name}\u{201d} is not there any more.");
+        let meta = std::fs::metadata(path).map_err(|_| gone())?;
+        if meta.is_dir() {
+            return Err(format!(
+                "\u{201c}{name}\u{201d} is a folder now, not the note the run wrote."
+            ));
+        }
+        if !meta.is_file() {
+            return Err(gone());
+        }
+        std::fs::File::open(path)
+            .map_err(|e| format!("\u{201c}{name}\u{201d} could not be read: {e}"))?;
+        self.library_load();
+        let listed = self
+            .docs
+            .library
+            .entries()
+            .any(|(_, e)| crate::library_pane::same_note(&e.path, path));
+        if !listed {
+            return Err(format!(
+                "\u{201c}{name}\u{201d} is not a note of the library any more."
+            ));
+        }
+        Ok(())
     }
 
     /// A one-note window keeps its original task until File its parts is chosen.
@@ -1675,6 +1731,7 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
+                self.ai_load_prompts();
                 let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
                     if k == s.task {
@@ -1894,6 +1951,7 @@ impl App {
         );
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
+            s.drop_list_hover();
         } else {
             s.list.scroll_by(dy);
         }
@@ -2193,6 +2251,7 @@ impl App {
             f.sections = section.clone();
         }
         s.planned = true;
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.redraw();
     }
@@ -2210,6 +2269,8 @@ impl App {
             .collect();
         s.answers.clear();
         s.planned = false;
+        // The batches are asked this; the box cannot change while they are out.
+        s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
         self.task_send_batch();
     }
@@ -2385,7 +2446,8 @@ impl App {
                 .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
             return;
         }
-        let instruction = s.instruction.text().trim().to_string();
+        // The instruction the plan was made with, not what the box says now (review of #47, 6).
+        let instruction = s.plan_instruction.clone();
         // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
         // each in the folder its group and section give it, and the lines lead to them. A file
         // inside the library's folder or the group's home is linked where it is.

@@ -169,6 +169,13 @@ pub struct Run {
     /// The plan "Arrange again…" replaces, kept until the new one is read: a failure or a stop
     /// gives it back as it was.
     pub previous: Option<Arranged>,
+    /// The instruction the arrange request out was asked with.
+    pub arrange_asked: String,
+    /// The instruction the plan in `arranged` was made with: its arrange request's, or the
+    /// window's when the plan was made here. The record keeps it, not what the box says when
+    /// the notes are written: an example or a history line chosen since is not the plan's
+    /// (review of #47, 6). A failed "Arrange again…" leaves it as it was, with the plan.
+    pub plan_instruction: Option<String>,
     /// The plan card's renames of the copies: a picture's place in the window to its copy's file
     /// name with its extension, set only when the owner renamed one (phase V5 honours it).
     pub copy_names: std::collections::HashMap<usize, String>,
