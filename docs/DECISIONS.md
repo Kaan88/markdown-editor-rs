@@ -3731,3 +3731,19 @@ can only be the one left when the text has none.
 **Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
 has it).
 **From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
+
+## D-323 — 2026-12-11 — An open menu closes when the window loses the focus or changes size
+
+**Decision.** Every popup menu closes when the window loses the focus and when its content size
+changes (a resize that keeps the size keeps it). It is not re-placed from the moved bar button,
+tab or caret, nor kept with its look changed.
+**Why.** The review of #49 (F9, F10): a bar menu kept its anchor and tab when a wider window
+moved "⋯", and a frosted menu left open across a focus loss kept its glass after high contrast
+was turned on meanwhile (D-320 says opaque). A system menu closes in both cases, so closing is
+what a user expects, and one rule covers every menu's anchor (bar buttons, tabs, status fields,
+the caret), where re-placing would need each anchor found again, and a way to move a placed menu
+that the toolkit does not offer.
+**Overturned by.** A menu that must outlive a focus change (none now), or the toolkit's own menus
+re-placing themselves on a resize.
+**From.** `app/menu_review_tests.rs` (`a_new_window_size_closes_the_menu_hung_from_the_bar`,
+`losing_the_focus_closes_the_menu`).

@@ -375,4 +375,49 @@ fn the_key_menu_hangs_under_a_caret_on_a_wrapped_row() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A window tall enough for the main menu to hang from "⋯" and join it.
+fn tall(tag: &str) -> App {
+    let dir = scratch(tag);
+    let mut a = app();
+    a.size = (1280, 1000);
+    open_now(&mut a, &file(&dir, "a.rs", 10));
+    a.compose();
+    a
+}
+
+/// F9: the main menu hangs from "⋯"; the window widened (by the keyboard: Win+arrows) moves the
+/// button. The menu closes rather than hang from where the button was. A resize that keeps
+/// the size keeps it.
+#[test]
+fn a_new_window_size_closes_the_menu_hung_from_the_bar() {
+    use winit::dpi::PhysicalSize;
+    let mut a = tall("menu-resize");
+    a.open_popup(PopupKind::Main);
+    a.compose();
+    assert!(a.ui.popup.as_ref().unwrap().tab.is_some(), "joined");
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1280, 1000)));
+    assert!(a.ui.popup.is_some(), "the same size: it stays");
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1500, 1000)));
+    assert!(a.ui.popup.is_none(), "a new size closes it");
+    a.compose();
+    // Opened again, it hangs from the button where it is now.
+    a.open_popup(PopupKind::Main);
+    a.compose();
+    let more = a.hit_rect(Hit::Bar(crate::ui::BarItem::More)).expect("⋯");
+    assert_eq!(a.ui.popup.as_ref().unwrap().tab.map(|t| t.rect), Some(more));
+}
+
+/// F10: a frosted menu open when the window loses the focus closes, as a system menu does: none
+/// is left with its glass when high contrast is turned on meanwhile.
+#[test]
+fn losing_the_focus_closes_the_menu() {
+    let mut a = tall("menu-focus");
+    a.on_window_event(WindowEvent::Focused(true));
+    a.key_pressed(Key::Menu, None);
+    a.compose();
+    assert!(a.ui.popup.as_ref().unwrap().root().glass().is_some());
+    a.on_window_event(WindowEvent::Focused(false));
+    assert!(a.ui.popup.is_none());
+}
+
 /

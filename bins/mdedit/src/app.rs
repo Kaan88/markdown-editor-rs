@@ -3613,7 +3613,13 @@ impl App {
                 self.update_shadow(None);
                 // The window reports the surface; the app lives in the content inside the margin
                 // (the margin in force was just re-read by `update_shadow`).
+                let was = self.size;
                 self.size = self.content_size(size.width, size.height);
+                // A menu hangs from what was under it: a bar button, a tab, a status field, the
+                // caret, which a new size moves. It closes, as a system menu does (F9, D-323).
+                if self.size != was {
+                    self.close_popup();
+                }
                 if self.motion.theme_fade.is_some() {
                     self.resize_theme_fade(
                         size.width == 0
@@ -3660,6 +3666,10 @@ impl App {
                     self.ui.hide_tip();
                     self.docs.seal();
                     self.end_held();
+                    // An open menu closes, as a system menu does when its window loses the
+                    // focus: none is left frosted when high contrast came on meanwhile (F10,
+                    // D-323).
+                    self.close_popup();
                 }
                 self.redraw();
             }
