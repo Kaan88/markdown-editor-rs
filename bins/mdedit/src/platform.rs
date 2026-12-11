@@ -538,6 +538,12 @@ pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
     (-bias).clamp(-24 * 60, 24 * 60)
 }
 
+// The `libc` crate (0.2.191) declares `tzset` for Windows only, so it is declared here.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+unsafe extern "C" {
+    fn tzset();
+}
+
 /// macOS and Linux: the C library's `localtime_r`, which reads the zone from `TZ` or
 /// `/etc/localtime` and starts no program, so it cannot hang the window. `tzset` reads `TZ`
 /// (through the C library's `getenv`, outside Rust's lock on the environment) once, on the
@@ -546,8 +552,9 @@ pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn utc_offset_minutes(unix_secs: i64) -> i32 {
     static ZONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    // SAFETY: tzset takes no argument and only sets the C library's zone.
-    ZONE.get_or_init(|| unsafe { libc::tzset() });
+    // SAFETY: POSIX `void tzset(void)`, in glibc, musl and macOS's libSystem; it takes nothing
+    // and only sets the C library's zone.
+    ZONE.get_or_init(|| unsafe { tzset() });
     let t = unix_secs as libc::time_t;
     // SAFETY: a zeroed tm is valid; localtime_r writes one into it from a valid time_t.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
