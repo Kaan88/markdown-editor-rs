@@ -48,10 +48,10 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-# Nothing in mdedit's own code catches a panic, so unwinding buys only a dead worker thread instead of an ended
-# process; the unwind tables cost about 0.9 MB of exe. Unwinding to catch a panic in the preview
-# pane's renderer was measured on Windows (2026-11-16): about 0.3 ms more per keystroke and
-# scroll frame, and 3 MB of exe; the owner chose "abort".
+# Nothing in mdedit's own code catches a panic, so unwinding buys only a dead worker thread
+# instead of an ended process; the unwind tables cost about 0.9 MB of exe. Unwinding to catch a
+# panic in the preview pane's renderer was measured on Windows (2026-11-16): about 0.3 ms more
+# per keystroke and scroll frame, and 3 MB of exe; the owner chose "abort".
 # Consequence (audit C-02): the toolkit's image decoders for the preview pane (mdshared-md-render
 # image.rs and anim.rs, mdshared-text image.rs) wrap decoding in catch_unwind, which catches
 # nothing under abort, so a decoder panic there ends mdedit while mdview (unwind) survives it.
