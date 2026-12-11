@@ -3072,6 +3072,13 @@ impl App {
     /// row is left as it is until its turn; a file that cannot be sent is not asked for here,
     /// and its turn says why, as before.
     fn task_ask_ahead(&mut self) {
+        // Settings applies each change as it is made: nothing is asked ahead while it is open,
+        // so no request goes to a connection passed through on the way to another. Closed, it
+        // drops a request ahead that no longer fits, and that file is asked for at its turn
+        // (`task_ahead_still`; review of #54, 2).
+        if self.ui.settings.is_some() {
+            return;
+        }
         let on = self.ai_conn() != Connection::Off;
         let front = self.task_front();
         let with = self.task_rewrite_with();

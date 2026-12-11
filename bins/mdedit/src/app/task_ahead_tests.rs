@@ -453,3 +453,41 @@ fn a_file_added_during_a_run_waits_for_the_next_run() {
     assert_eq!(a.task_sent.requests, 2);
     wait(&mut a, |a| reviewed(a) == Some(1));
 }
+
+/// The id of the request asked ahead.
+fn ahead_id(a: &App) -> Option<u64> {
+    a.task
+        .as_ref()
+        .and_then(|s| s.ahead.as_ref())
+        .map(|h| h.asking.request)
+}
+
+#[test]
+fn an_answer_that_comes_while_settings_is_open_asks_nothing_ahead() {
+    // Review of #54, 2: Settings applies each change at once; an answer that comes meanwhile
+    // sends nothing to the connection chosen at that moment. Closed on another connection, the
+    // request ahead is dropped, and its file is asked for at its turn.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-settings-open",
+        &[
+            ("a.md", "# Pasta\n\nAHEADSLOW\n"),
+            ("b.md", "# Bread\n\nAHEADHANG\n"),
+        ],
+    );
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2);
+    let first = ahead_id(&a).expect("asked ahead");
+    a.ai_open_settings();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    pump(&mut a, 100);
+    assert_eq!(a.task_sent.requests, 2, "nothing sent while Settings is open");
+    assert_eq!(ahead_id(&a), Some(first), "the request ahead is as it was");
+    a.close_settings();
+    assert!(ahead(&a).is_none(), "dropped: it was asked of another connection");
+    assert_eq!(a.task_sent.requests, 2, "and not asked again until its turn");
+    a.task_review_apply();
+    assert_eq!(a.task_sent.requests, 3, "its turn asks for it");
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1));
+}
