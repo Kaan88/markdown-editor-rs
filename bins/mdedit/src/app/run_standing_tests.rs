@@ -279,3 +279,76 @@ fn the_list_marks_what_undo_refuses_and_the_question_agrees() {
         );
     }
 }
+
+/// `m`'s run as an older mdedit left it, writing `file` instead: the mark, and the toolkit's
+/// own undo of the same record, which must say the same.
+#[cfg(windows)]
+fn mark_and_refusal(m: &Made, file: PathBuf) -> (Option<Mark>, Option<String>) {
+    let mut record = unsigned(m);
+    record.originals[0].path = file;
+    (of(&record, &m.library), undo_refusal(m, &record))
+}
+
+/// Windows names are the same in any letter case: a file below the library spelled in other
+/// case is inside it, and the toolkit's undo says the same.
+#[cfg(windows)]
+#[test]
+fn a_path_that_differs_from_the_library_only_in_case_is_inside() {
+    let m = made("standing-case", true);
+    let shouted = PathBuf::from(m.file.to_string_lossy().to_uppercase());
+    assert_ne!(shouted, m.file);
+    let (mark, refusal) = mark_and_refusal(&m, shouted);
+    assert_eq!(mark, Some(Mark::Unsigned));
+    assert_eq!(refusal, None);
+}
+
+/// Another drive is outside, whether or not it is there: the comparison is of the paths.
+#[cfg(windows)]
+#[test]
+fn a_path_on_another_drive_is_outside() {
+    let m = made("standing-drive", true);
+    let own = m.library.to_string_lossy().to_uppercase();
+    let other = if own.starts_with("Z:") { "Y:" } else { "Z:" };
+    let far = PathBuf::from(format!("{other}\\mdedit-no-such-drive\\notes.txt"));
+    let (mark, refusal) = mark_and_refusal(&m, far.clone());
+    assert_eq!(mark, Some(Mark::UnsignedOutside(far)));
+    assert!(
+        refusal
+            .expect("undo refuses")
+            .contains("outside the library folder")
+    );
+}
+
+/// A directory junction inside the library that leads out of it: a run writing through it
+/// reaches outside, and the toolkit's undo says so.
+#[cfg(windows)]
+#[test]
+fn a_junction_inside_the_library_that_leads_outside_is_outside() {
+    let m = made("standing-junction", true);
+    let target = m.dir.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let link = m.library.join("Door");
+    let made_link = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !made_link {
+        eprintln!("skipped: mklink /J failed here");
+        return;
+    }
+    let through = link.join("notes.txt");
+    std::fs::write(&through, "one\n").unwrap();
+    let (mark, refusal) = mark_and_refusal(&m, through.clone());
+    // Leave the junction before the folder is removed: remove_dir_all must not follow it.
+    let _ = std::fs::remove_dir(&link);
+    assert_eq!(mark, Some(Mark::UnsignedOutside(through)));
+    assert!(
+        refusal
+            .expect("undo refuses")
+            .contains("outside the library folder")
+    );
+}
