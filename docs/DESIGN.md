@@ -5068,12 +5068,67 @@ back; the gap is drawn; a group row starts a drag only in the manual sort. The o
 pane, the drag and the folder on a row pass unchanged, but the right-hand text test, now named
 for the age.
 
+**After the outside review of #53** (`app/library_review_tests.rs`, one test per finding):
+
+- *Writes.* `library_attempt_at` reads the file again just before `files::replace` and refuses
+  when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a new
+  text past `library::MAX_FILE_BYTES`, which the reader would take for no group (F18). A drop
+  between rows carries the note it goes above (`library_write::Before`: its line, its file, its
+  heading path); `library_move_before` reads the destination first and refuses, with a toast,
+  when that line is no longer that note under that heading, and the writers' closures check it
+  again (F2). `library_move_group` and `library_set_sort` start from `library.ini` as it is on
+  disk (`library_pane::read_order`), so a sort or an order another window wrote is kept; a group
+  drag under a sort that is no longer the manual one moves nothing and says so (F3). A sort whose
+  write fails is not taken, so choosing it again tries again (F27). `read_order` reads
+  `library.ini` once, with no retries: the toolkit's `Order::read` waits 40 ms twice on a file
+  that is not UTF-8 text, on the event loop (F20).
+- *Held presses.* `Ui::drop_library_press` / `App::library_drag_cancel` is the one let-go for a
+  pressed note or group, moving or not: `Esc` (a press not yet moving lets the key go on to do
+  its job), a pane switched or shut (`set_pane_face`, `hide_pane`), the window's new size, a new
+  library folder, and any screen over the pane (`library_press_lost`, asked at the release and on
+  every pass of `library_tick`) (F9). A read or the times taken while anything is pressed wait
+  for the release (`library_read_take` returns, F4). `RowId::Note` carries which listing of its
+  file under its heading the row is (`listing_of`), so the cursor, a held note and a remembered
+  row stay on a file listed twice (F4). `LibraryPane::painted` is the list as drawn, above the
+  foot rows; the drag aims inside it only (`library_list_area`, F7).
+- *Times and opens.* Every change the window makes to the times (`Docs::library_times_change`:
+  a save, an open) is numbered and kept while a read of them is out; a read carries the number
+  it began at (`LibraryRead::since`, `TimesRead`), and the changes since are put back over it
+  (`take_times`), so an older look at the disk never undoes a newer open or save (F10). The log
+  goes when no read is out. `opened.ini` is written by one thread (`app/library_opens.rs`,
+  `OpenLog`), in order, started at the first open and drained, at most 2 s, when the window
+  closes (F11). A file opened before the library was first read waits in `OpenLog::unlisted` and
+  is written when the library is read (`library_opens_resolve`), or at the close by the thread,
+  which reads the library to look it up: nothing is read on the launch path (F12). The stamp of
+  `opened.ini` is taken with the times; `library_opened_check` looks at it with the folder and
+  reads the times again when another window or mdview wrote it, and `library_times_refresh`
+  reads them again when the pane is shown, a sort chosen, or the window comes to the front (F13).
+- *Drawing.* The Files region's signature carries each note row's file and whether it is
+  missing, so two notes of one title that swap places are drawn again (F24). The "Notes library"
+  list makes its group headers with its entries, from the same library (F23). A row remembered
+  by a press on AI edit or the main menu is kept as a `RowId` and found again when chosen (F25);
+  a right-click while a name is typed opens the menu of the row clicked, found by its `RowId`
+  after the name is used (F22). In the notes head the switches take their names only where they
+  fit beside both buttons, and on a pane too narrow for 28 px buttons beside the icon switches,
+  the sort and the plus share what is left, 24 px each at 160 px (`panes::head_buttons`, F26).
+- *Shots and measuring.* `--library-demo`'s library is made in a folder of its own (`create_dir`,
+  a name with the process and the time) and removed when its shot is written; another run's
+  folder is never touched, and a failure is said on stderr, in a toast and in the shot's exit
+  code (F21). `--notes` opens the notes pane on any launch (`restore_pane`), and `--trace` says
+  what the pane held at the first frame; `tools/compare-builds.py` with `MDEDIT_NOTES=N` stops
+  when a start did not show N notes (F19).
+
+Not changed: a times thread that cannot be started still reads the times on the event loop
+(F20's second half): no test can make a thread fail to start.
+
 **Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
 `library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,
 `library-search`, each also `-dark` (`--library-demo`, `app/library_order_demo.rs`): a small
 library written in a new folder of the temporary folder, each note's change time set back by a
 fixed amount, its `opened.ini` written, its notes made 20 ms apart for "Created". `--notes` opens
 the pane at start, for measuring with a library (`MDEDIT_SETTINGS` naming a scratch one).
+`library-head-160` (also `-dark`, `--library-demo head-160`): the notes head at the narrowest
+pane, the sort and the plus beside the icon switches.
 
 **Not built:** the sort and the drags by keyboard (the menu has access keys; "Move to…" moves a
 note); a reverse order; dragging a section; a timer that redraws an idle pane's ages.

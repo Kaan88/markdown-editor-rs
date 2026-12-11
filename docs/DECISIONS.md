@@ -3921,3 +3921,54 @@ the drag the owner already knows, and every older drag test, as it was.
 **Overturned by.** The owner's look at `library-manual-drag` and `library-group-drag`.
 **From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
 3.4 ("notes only, never sections").
+
+## D-332 — 2026-12-11 — The log of opens has one writer; an open before the library is read waits
+
+**Decision.** `opened.ini` is written by one thread of the window, in the order the opens came,
+in place of a thread per open: two opens close together each read the log and the second write
+lost the first's line. The thread starts at the first open and is drained when the window
+closes (it waits at most 2 s). A file opened before the library was ever read (the pane hidden,
+a file from the command line) is kept, up to 64, and written when the library is first read;
+when it never is, the thread reads the library at the close to find which of them it lists.
+Nothing is read on the launch path for it.
+**Why.** The review of #53 (F11, F12). Reading the library at each open, to look the file up,
+would put a read of every group file on the launch path.
+**Overturned by.** A log that is appended to rather than rewritten (a toolkit change), which two
+writers could share.
+**From.** Review of #53, F11 and F12; `app/library_opens.rs`.
+
+## D-333 — 2026-12-11 — The notes' times are read again when the pane shows, a sort is chosen, or the window comes back
+
+**Decision.** Nothing watches the notes themselves (D-329's times are one look per note). The
+times are read again, on their thread, when the notes pane is shown again, when a sort is chosen,
+when the window comes back to the front, and when the folder watch finds `opened.ini` changed
+(another window, or mdview, opened a note). A change this window made while such a read was out
+(an open, a save) is put back over its result.
+**Why.** The review of #53 (F10, F13): an age or a "Last opened" order left as it was after
+another program changed it, or undone by a read that began before an open.
+**Overturned by.** A watch of the notes' folders, if one is ever wanted for other reasons.
+**From.** Review of #53, F10 and F13.
+
+## D-334 — 2026-12-11 — A press in the notes pane that has not moved yet is let go of as a moving one is
+
+**Decision.** A note or group pressed in the notes pane is let go of, moving or not, by `Esc`, a
+pane switched or shut, a new window size, a new library folder, and the palette or any other
+screen opened over the pane; the release after it does nothing (no drop, no open). An `Esc` that
+lets go of a press not yet moving also does what it does otherwise (closes the palette, leaves
+the pane): nothing showed that a note was held. An `Esc` during a moving drag only puts the note
+back, as before.
+**Why.** The review of #53 (F9): a press within its first 4 px survived all of these and became
+a drop or an open later.
+**Overturned by.** The owner's word.
+**From.** Review of #53, F9.
+
+## D-335 — 2026-12-11 — On a narrow pane the notes head's two buttons share the room left
+
+**Decision.** In the notes head the switches show their names only where they fit beside both
+buttons (sort and plus). On a pane too narrow for two 28 px buttons right of the three icon
+switches (below 174 px), the two buttons share what is left, 2 px apart with a 4 px margin: 24 px
+each at the narrowest pane, 160 px. Neither lies over a switch at any width.
+**Why.** The review of #53 (F26): at 160 px the sort button's hit covered 12 px of the Notes
+switch.
+**Overturned by.** The owner's look at `library-head-160`.
+**From.** Review of #53, F26.

@@ -192,5 +192,6 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 3 | The pane in each sort, each note's age at its right where its folder was (D-327) | `library-sort-name`, `library-sort-changed`, `library-sort-opened`, `library-sort-created`, `library-sort-manual` (each also `-dark`) |
 | 3 | The manual sort: a note held between two rows (the accent line), a group held above another | `library-manual-drag`, `library-group-drag` (each also `-dark`) |
 | 3 | The "Notes library" list searched: each note's group in its hint | `library-search` (also `-dark`) |
+| 3 | The notes head at the narrowest pane (160 px): the sort and the + beside the icon switches, none over another (review of #53, F26) | `library-head-160` (also `-dark`) |
 
 | 5 | Stop on Edit each with the next file asked for ahead: the window says that file was not written (D-326), wide and at 520 px | `task-edit-stopped-ahead`, `task-edit-stopped-ahead-520` (each also `-dark`) |
