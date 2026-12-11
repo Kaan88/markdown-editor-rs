@@ -3151,6 +3151,32 @@ fn a_status_is_plain_a_confirmation_has_a_tick_and_a_failure_a_warning() {
     assert!(new.w > old.w && new.y == old.y, "{old:?} {new:?}");
 }
 
+/// A save that fails says so with a warning, not as a plain status: the file is made read-only
+/// after it was opened, Save is refused, and the toast carries the warning glyph.
+#[test]
+fn a_failed_save_shows_a_warning() {
+    use mdshared_ui::overlay::Toast;
+    let dir = scratch("save-fail");
+    let path = dir.join("a.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let mut a = still_on(&path);
+    let id = a.docs.tabs[0].id;
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert!(
+        !a.save_doc(id, false, crate::ui::After::Nothing),
+        "it failed"
+    );
+    a.compose();
+    let one = a.motion.toast_frame[0].toast.clone();
+    assert_eq!(
+        one,
+        Toast::new("a.txt: The file is read-only.").glyph(crate::chrome::glyph::WARN)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tooltip with a shortcut keeps the label and the key apart and draws them as the toolkit's
 /// shortcut tip does: the key greyed after the label, not glued on as "(Ctrl+O)".
 #[test]

@@ -913,7 +913,7 @@ impl App {
                 SaveAs::Waiting => false,
             },
             Err(SaveFailed::Error(e)) => {
-                self.docs.set_toast(&format!("{name}: {e}"));
+                self.docs.fail_toast(&format!("{name}: {e}"));
                 self.cancel_pending();
                 false
             }
@@ -988,7 +988,7 @@ impl App {
                     || to.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                self.docs.set_toast(&format!("{name}: {e}"));
+                self.docs.fail_toast(&format!("{name}: {e}"));
                 false
             }
             Err(SaveFailed::NotSavable | SaveFailed::Untitled) => {
@@ -2271,11 +2271,14 @@ impl App {
         #[cfg(not(windows))]
         {
             use mdshared_ui::desktop_entry::{EDITOR_MIME_TYPES, make_default};
-            let text = match make_default("mdedit", EDITOR_MIME_TYPES) {
-                Ok(()) => "mdedit is now the default for text files".to_string(),
-                Err(e) => format!("Could not set the default: {e}"),
-            };
-            self.docs.set_toast(&text);
+            match make_default("mdedit", EDITOR_MIME_TYPES) {
+                Ok(()) => self
+                    .docs
+                    .set_toast("mdedit is now the default for text files"),
+                Err(e) => self
+                    .docs
+                    .fail_toast(&format!("Could not set the default: {e}")),
+            }
         }
     }
 
@@ -2467,8 +2470,9 @@ impl App {
                 }
             }
             Wake::Update(updater::Answer::Update(updater::Event::Installed(result))) => {
+                // `finished` answers only when the installation failed.
                 if let Some(text) = self.docs.updates.finished(&updater::APP, result) {
-                    self.docs.set_toast(&text);
+                    self.docs.fail_toast(&text);
                 }
             }
             Wake::Update(updater::Answer::Installed(result)) => {
