@@ -134,6 +134,10 @@ impl App {
         } else {
             DestChoice::Decide
         };
+        // The saved prompts as the file holds them now: only the AI menu and the palette read
+        // it otherwise, and a window opened first from a tab's menu would show the examples
+        // over prompts the file has (review of #47, 3). Read again only when it changed.
+        self.ai_load_prompts();
         let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
@@ -1727,6 +1731,7 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
+                self.ai_load_prompts();
                 let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
                     if k == s.task {
@@ -1946,6 +1951,7 @@ impl App {
         );
         if g.prompts.contains(x, y) {
             s.prompt_scroll = (s.prompt_scroll + dy).max(0.0);
+            s.drop_list_hover();
         } else {
             s.list.scroll_by(dy);
         }

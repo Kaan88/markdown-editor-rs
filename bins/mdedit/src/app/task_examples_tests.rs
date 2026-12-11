@@ -112,3 +112,190 @@ fn an_example_keeps_a_refused_run_refused_until_its_text_changes_like_a_saved_pr
     a.task_act(Hit::Example(1));
     assert!(a.task.as_ref().expect("open").blocked.is_none());
 }
+
+/// The window drawn at `w` × `h`, as the screen draws it.
+fn draw(a: &mut App, w: u32, h: u32) {
+    let mut bm = mdshared_text::Bitmap::new(w, h);
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    let mut p = mdshared_ui::gfx::Painter::new(&mut bm, &mut gfx, 1.0);
+    let s = a.task.as_mut().expect("open");
+    crate::task_draw::draw(
+        &mut p,
+        &mdshared_ui::theme::LIGHT,
+        s,
+        w as f32,
+        h as f32,
+        false,
+        false,
+    );
+}
+
+/// The examples' list as drawn: under the heading SAVED PROMPTS.
+fn examples_list(a: &App) -> mdshared_ui::gfx::Rect {
+    let s = a.task.as_ref().expect("open");
+    let g = crate::task_ui::geo_with_rows(
+        crate::task_ui::card(s.win.0, s.win.1),
+        s.files_row,
+        s.parts.stacked,
+    );
+    let p = g.prompts;
+    mdshared_ui::gfx::Rect::new(p.x, p.y + 16.0, p.w, p.h - 16.0)
+}
+
+/// Review of #47, 2: in the stacked 520 px window, scrolled half a row, an example takes a click
+/// only where it is drawn: not over the heading above the list, nor over what is under it.
+#[test]
+fn a_scrolled_example_takes_a_click_only_inside_the_list() {
+    let (mut a, _dir) = open("examples-clip", TaskKind::Parts);
+    draw(&mut a, 520, 600);
+    let list = examples_list(&a);
+    let fit = (list.h / crate::task_ui::EXAMPLE_ROW).floor() as usize;
+    assert!(
+        fit < examples::MAX,
+        "fewer than five fit, so the list scrolls"
+    );
+    a.task.as_mut().expect("open").prompt_scroll = crate::task_ui::EXAMPLE_ROW / 2.0;
+    draw(&mut a, 520, 600);
+    let s = a.task.as_ref().expect("open");
+    let rows: Vec<_> = s
+        .hits
+        .iter()
+        .filter(|(h, _)| matches!(h, Hit::Example(_)))
+        .map(|(_, r)| *r)
+        .collect();
+    assert!(!rows.is_empty());
+    for r in &rows {
+        assert!(
+            r.y >= list.y && r.bottom() <= list.bottom() + 0.01 && r.h > 0.0,
+            "{r:?} inside {list:?}"
+        );
+    }
+    // Just over the list, on its heading's line, and just under it: no example.
+    let x = list.x + 40.0;
+    for y in [list.y - 3.0, list.bottom() + 3.0] {
+        assert!(
+            !matches!(s.hit_at(x, y), Some(Hit::Example(_))),
+            "y {y}: {:?}",
+            s.hit_at(x, y)
+        );
+    }
+}
+
+/// Review of #47, 3: the window reads the saved prompts file when it opens, so one opened before
+/// the AI menu or the palette ever read it (a tab's "AI task on this file…" right after launch)
+/// shows the file's prompts and no example; and a switch of task reads the file again when it
+/// has changed since.
+#[test]
+fn the_saved_prompts_on_disk_are_read_when_the_window_opens_and_on_a_switch() {
+    let dir = scratch("examples-on-disk");
+    std::fs::create_dir_all(dir.join("library")).expect("library");
+    let file = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    std::fs::write(
+        &file,
+        "# Prompts\n\n## By dish\n\nkind: parts\n\nKeep lists.\n",
+    )
+    .expect("saved");
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.library_rows();
+    // Nothing has read the file yet.
+    assert!(a.docs.ai_parts_prompts.is_empty());
+    a.task_open(TaskKind::Parts, Vec::new());
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.prompts.len(), 1, "the file's prompt");
+    assert_eq!(s.prompts[0].name, "By dish");
+    a.compose();
+    assert!(
+        examples_drawn(&a).is_empty(),
+        "no example over a saved prompt"
+    );
+    // A prompt of Edit each saved since, by another window: a switch shows it.
+    std::fs::write(
+        &file,
+        "# Prompts\n\n## By dish\n\nkind: parts\n\nKeep lists.\n\n## Tidy\n\nKeep the meaning.\n",
+    )
+    .expect("saved again");
+    a.task_act(Hit::Kind(TaskKind::Rewrite));
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.task, TaskKind::Rewrite);
+    assert_eq!(s.prompts.len(), 1, "the prompt saved since");
+    assert_eq!(s.prompts[0].name, "Tidy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn hit_of(a: &App, hit: Hit) -> mdshared_ui::gfx::Rect {
+    a.task
+        .as_ref()
+        .expect("open")
+        .hits
+        .iter()
+        .find(|(h, _)| *h == hit)
+        .map(|(_, r)| *r)
+        .expect("drawn")
+}
+
+/// Review of #47, 7: an example lit under a still pointer goes dark when the task switches or
+/// the list scrolls under it: the row under the pointer is another one now.
+#[test]
+fn an_example_lit_under_a_still_pointer_goes_dark_on_a_switch_or_a_scroll() {
+    let (mut a, _dir) = open("examples-hover", TaskKind::Parts);
+    draw(&mut a, 520, 600);
+    let r = hit_of(&a, Hit::Example(1));
+    a.ui.mouse = (r.cx(), r.cy());
+    a.task_pointer(r.cx(), r.cy());
+    assert_eq!(a.task.as_ref().expect("open").hover, Some(Hit::Example(1)));
+    a.task_wheel(crate::task_ui::EXAMPLE_ROW);
+    let s = a.task.as_ref().expect("open");
+    assert!(s.prompt_scroll > 0.0, "the list scrolled");
+    assert_eq!(s.hover, None, "the row lit is not under the pointer now");
+    draw(&mut a, 520, 600);
+    let r = hit_of(&a, Hit::Example(2));
+    a.task_pointer(r.cx(), r.cy());
+    assert_eq!(a.task.as_ref().expect("open").hover, Some(Hit::Example(2)));
+    a.task_act(Hit::Kind(TaskKind::Rewrite));
+    assert_eq!(
+        a.task.as_ref().expect("open").hover,
+        None,
+        "another task's list"
+    );
+}
+
+/// Review of #47, 7: the destination menu takes every click on it. Its disabled line
+/// ("Decide on the plan" outside Cut into notes) passes none to an example drawn under it.
+#[test]
+fn a_disabled_line_of_the_destination_menu_passes_no_click_under_it() {
+    let (mut a, _dir) = open("examples-dest", TaskKind::File);
+    a.task.as_mut().expect("open").dest_open = true;
+    // A window low enough that the menu opens above its row, over the examples.
+    let mut under = None;
+    for h in (360..=800).rev().step_by(10) {
+        draw(&mut a, 1280, h);
+        let s = a.task.as_ref().expect("open");
+        // Its last line is the disabled one: no hit of its own, 15 px under the last that has.
+        let menu = s
+            .hits
+            .iter()
+            .filter(|(h, _)| matches!(h, Hit::DestItem(_)))
+            .map(|(_, r)| *r)
+            .next_back()
+            .expect("the menu's lines");
+        let (x, y) = (menu.cx(), menu.bottom() + 15.0);
+        if s.hits
+            .iter()
+            .any(|(h, r)| matches!(h, Hit::Example(_)) && r.contains(x, y))
+        {
+            under = Some((x, y));
+            break;
+        }
+    }
+    let (x, y) = under.expect("an example is drawn under the disabled line");
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.hit_at(x, y), Some(Hit::Popover));
+    a.ui.mouse = (x, y);
+    a.task_press();
+    a.task_release();
+    let s = a.task.as_ref().expect("open");
+    assert_eq!(s.instruction.text(), "", "no example was clicked");
+    assert!(s.dest_open, "the menu stays open");
+}
+

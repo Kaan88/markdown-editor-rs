@@ -781,7 +781,8 @@ pub enum Hit {
     /// A look request failed: send the failed ones again, or go on without them.
     TryAgain,
     GoOn,
-    /// The Options popover's own ground: a click there does nothing, and keeps it open.
+    /// The ground of the Options popover and of the destination menu: a click there does
+    /// nothing, keeps it open, and reaches nothing under it (a disabled line of the menu).
     Popover,
     /// The prompt history's button at the right end of the instruction box (D-312).
     HistoryButton,
@@ -1590,12 +1591,24 @@ impl TaskScreen {
             .copied()
     }
 
+    /// Takes the light off a saved prompt or an example: the list under a still pointer has
+    /// changed (a switch of task, a scroll), and the row lit is no longer the one under it. The
+    /// next move lights the row that is (review of #47, 7).
+    pub fn drop_list_hover(&mut self) {
+        if matches!(self.hover, Some(Hit::Example(_) | Hit::Prompt(_))) {
+            self.hover = None;
+            self.tick += 1;
+        }
+    }
+
     /// The task changes: what takes part changes with it, and the prompts are of its kind.
     pub fn set_task(&mut self, task: TaskKind) {
         if self.task == task {
             return;
         }
         self.task = task;
+        // A saved prompt or an example lit under a still pointer is the old task's row.
+        self.drop_list_hover();
         self.cancel_fields();
         for f in &mut self.files {
             if f.limited {

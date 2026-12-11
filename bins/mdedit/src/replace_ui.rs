@@ -46,7 +46,15 @@ const OPTIONS_H: f32 = 30.0;
 const BOX_MAX: f32 = 220.0;
 const BOX_MIN: f32 = 110.0;
 const TITLE_MIN: f32 = 220.0;
+/// The room between the title's end and the first control (`results.rs` draws the title).
+pub const TITLE_GAP: f32 = 12.0;
 const CTRL_H: f32 = 26.0;
+
+/// Whether "File its parts from this note…", `w` wide, fits at the left of a button starting at
+/// `undo_x` with the title, from `left`, still its [`TITLE_MIN`] and the gap after it.
+fn next_fits(undo_x: f32, w: f32, left: f32) -> bool {
+    undo_x - 8.0 - w - TITLE_GAP - (left + TITLE_MIN) >= 0.0
+}
 
 /// What the panel searched: enough to plan the same replacement.
 #[derive(Clone)]
@@ -1214,7 +1222,7 @@ pub fn draw_head(c: &mut Ctx, ui: &mut Ui, r: Rect, search_done: bool) -> f32 {
             if o.next.is_some() {
                 let label = o.next_label();
                 let nw = width(c, &label);
-                if b.x - 8.0 - nw - (r.x + 16.0 + TITLE_MIN) >= 0.0 {
+                if next_fits(b.x, nw, r.x + 16.0) {
                     let nb = Rect::new(b.x - 8.0 - nw, y, nw, CTRL_H);
                     small_button(c, nb, Hit::ResultsNext, &label, true);
                     return nb.x;
@@ -1796,5 +1804,18 @@ mod tests {
             tail(2, 1, true),
             " \u{00B7} 2 skipped \u{00B7} 1 failed \u{00B7} stopped"
         );
+    }
+
+    /// Review of #47, 7: the report's "File its parts from this note…" is drawn only while the
+    /// title keeps its least room and the gap the title is drawn with before the controls.
+    #[test]
+    fn the_next_button_leaves_the_title_its_room_and_its_gap() {
+        let (left, w) = (16.0, 200.0);
+        // Exactly the room: Undo's left, less the 8 between the buttons, the button, the gap and
+        // the title's least.
+        let undo_x = left + TITLE_MIN + TITLE_GAP + w + 8.0;
+        assert!(next_fits(undo_x, w, left));
+        // Less than the gap short: the title would be cut under its least.
+        assert!(!next_fits(undo_x - TITLE_GAP / 2.0, w, left));
     }
 }
