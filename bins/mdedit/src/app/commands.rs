@@ -2651,9 +2651,14 @@ impl App {
                 at(d);
             }
         }
-        // The same for the cards' bars: the AI review.
+        // The same for the cards' bars: the AI review, the task window's list.
         if self.ai_panel_open()
             && let Some(due) = self.ai_bar_tick(now)
+        {
+            at(due);
+        }
+        if self.task_is_open()
+            && let Some(due) = self.task_bar_tick(now)
         {
             at(due);
         }

@@ -3417,7 +3417,11 @@ that can file, split or **rewrite files in place** (D-074, D-076). The drawing i
 window). Card 880 x 704: the header and "Add…" (phase E), the task switch (`Write them up |
 File them | Cut into notes | Edit each | File its parts`, D-299), the 36 px instruction field, the saved prompts
 of the chosen kind (96 px, `kind: file` new in `mdedit_core::ai`), WHERE IT GOES, the list under its three group
-headings, and a footer with "Show what is sent" and the primary button. A review of a file
+headings, and a footer with "Show what is sent" and the primary button. The list's scrollbar is
+the toolkit's `scroll::BarPointer`, kept in `ListState::bar`: a press on the thumb takes it, one
+on the track pages a tenth of the view less and, held, pages again after 200 ms then every 50 ms
+until the thumb reaches the pointer (the repeat is a deadline of `timers`, `task_bar_tick`), the
+drag is worked out in `f64`, and a lost focus calls `cancel`. A review of a file
 (R2's list) is drawn over it as the front panel; keys, pointer, wheel and right click reach the
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
 and in the full-window bounds, so every change paints.

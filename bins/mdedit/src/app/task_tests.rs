@@ -4802,3 +4802,117 @@ fn a_question_with_nothing_left_behind_goes() {
     assert_eq!(s.ask, None, "the question goes with its files");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
+/// A held track on the files list pages once at the press, again 200 ms later and then every
+/// 50 ms, and the release stops it. Time is the `now` the timers are given, as `bars_tests.rs`
+/// does.
+#[test]
+fn the_task_list_track_pages_again_while_held_and_stops_at_release() {
+    let dir = scratch("task-page");
+    let files: Vec<PathBuf> = (0..60)
+        .map(|i| {
+            let p = dir.join(format!("note{i}.md"));
+            std::fs::write(&p, "# A file\n").expect("a file");
+            p
+        })
+        .collect();
+    let (mut a, dir) = open("task-page-list", TaskKind::File, files);
+    a.compose();
+    let (track, thumb) = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar()
+        .expect("a scrollbar: the list is long");
+    let view = f64::from(a.task.as_ref().unwrap().list.view);
+    let page = view * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    // Press near the bottom of the track, far below the thumb.
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.task_press();
+    let scroll = |a: &App| f64::from(a.task.as_ref().unwrap().list.scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar
+        .deadline()
+        .expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        a.task.as_ref().unwrap().list.bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    // Let go: the repeat ends and no wake is asked for.
+    a.task_release();
+    assert!(
+        a.task.as_ref().unwrap().list.bar.deadline().is_none()
+            && a.task.as_ref().unwrap().list.bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A press on the thumb takes it where it is and the drag follows the pointer; a later release
+/// lets it go. The thumb used to take no press at all: its hit won the hit test, so the track
+/// branch was never reached.
+#[test]
+fn a_press_on_the_task_thumb_takes_it_and_the_drag_follows() {
+    let dir = scratch("task-thumb");
+    let files: Vec<PathBuf> = (0..60)
+        .map(|i| {
+            let p = dir.join(format!("note{i}.md"));
+            std::fs::write(&p, "# A file\n").expect("a file");
+            p
+        })
+        .collect();
+    let (mut a, dir) = open("task-thumb-list", TaskKind::File, files);
+    a.compose();
+    let (track, thumb) = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar()
+        .expect("a scrollbar: the list is long");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    a.ui.mouse = (x, y);
+    a.task_press();
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.list.scroll, 0.0, "the press moves nothing");
+    assert!(s.list.bar.held().is_some(), "the thumb is taken");
+    // Past the bar's own width and down: the offset still follows the pointer along the bar.
+    a.task_pointer(x - 200.0, y + 40.0);
+    let moved = a.task.as_ref().unwrap().list.scroll;
+    assert!(moved > 0.0, "{moved}");
+    a.task_pointer(x, track.bottom() + 500.0);
+    let s = a.task.as_ref().unwrap();
+    assert!(
+        s.list.scroll >= s.list.max_scroll() - 1.0,
+        "{} at the end",
+        s.list.scroll
+    );
+    a.task_release();
+    let s = a.task.as_ref().unwrap();
+    assert!(s.list.bar.held().is_none() && s.list.bar.deadline().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

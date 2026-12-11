@@ -1055,7 +1055,7 @@ impl App {
             rv.list.bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
-            s.list.grab = None;
+            s.list.bar.cancel();
             s.pressed = None;
             s.cancel_fields();
             // The prompt history closes, as a menu does when the window loses the focus.

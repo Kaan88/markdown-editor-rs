@@ -756,7 +756,7 @@ pub fn draw(
             pal,
             track,
             thumb,
-            hover == Some(Hit::Track) || s.list.grab.is_some(),
+            hover == Some(Hit::Track) || s.list.bar.held().is_some(),
         );
         hits.push((Hit::Track, track));
         hits.push((Hit::Thumb, thumb));
