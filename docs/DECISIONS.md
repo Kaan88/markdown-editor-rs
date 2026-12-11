@@ -3484,3 +3484,19 @@ security, tray and updater fixes, and the toolkit's new pieces to adopt next.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
 **From.** The toolkit's `docs/CHANGES.md` from `7613c96` to `0251158`; pull request #32's table
 and Fable's review of it.
+
+## D-313 — 2026-12-11 — Pull requests wait for Apple Silicon only; one branch per phase
+
+**Decided.** The `ci` workflow runs the Intel Mac job (`macos-15-intel`) only on a push to `main`
+or `f/macos` and by hand, not on a pull request, as the toolkit's own CI already does. A pull
+request needs Linux, Windows and Apple Silicon. When GitHub's macOS queue is stuck, the same
+steps run on the owner's MacBook at the exact commit, and a pass there counts. Each phase's
+reviewed changes are merged together onto one branch and pull request, so CI runs once per batch
+and the release notes stop conflicting between pull requests; each change still has its own
+builder, branch and Fable review.
+**Why.** The owner, 2026-12-11, asked whether waiting on CI per pull request was a waste: GitHub
+queued the Intel runner for 1.5 hours or more on every run, and each merge made the next pull
+request conflict in `docs/release-notes/1.8.0.md`, restarting that wait.
+**Overturned by.** An Intel-only failure that reaches `main` and costs more than the waits saved.
+**From.** The owner's yes to both, 2026-12-11; the toolkit's `ci.yml` (`macos` matrix).
+
