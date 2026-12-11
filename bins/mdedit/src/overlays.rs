@@ -9,7 +9,7 @@ use crate::session::ThemeChoice;
 use crate::ui::{Act, Dialog, DialogKind, EditAct, FindOpt, Hit, Scroller, Ui};
 use mdedit_core::find::FindOptions;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
-use mdshared_ui::menu::{Item, Menu, escape_access};
+use mdshared_ui::menu::{Item, MarkedItem, Menu, escape_access};
 pub use mdshared_ui::overlay::Bubble;
 use mdshared_ui::overlay::{
     DIALOG_FOOTER, DIALOG_PAD, dialog_button_w, dialog_card, draw_backdrop, draw_dialog_button,
@@ -473,12 +473,14 @@ pub fn preview_menu(docs: &Docs, x: f32, y: f32, align_right: bool) -> Menu<Act>
         modes.push((PreviewMode::Viewer, "In m&dview"));
         modes.push((PreviewMode::SideBySide, "Side by s&ide"));
     }
+    let mut items: Vec<MarkedItem<Act>> = items.into_iter().map(MarkedItem::from).collect();
     if modes.len() > 1 {
         let chosen = crate::chrome::preview_mode(docs);
+        // A heading over the radio rows: never lit, chosen or reached by the arrows.
         items.push(
             Item::new(Act::PreviewDefault(chosen), "The Preview button opens")
                 .sep()
-                .enabled(false),
+                .heading(),
         );
         for (mode, label) in modes {
             let icon = if mode == chosen {
@@ -486,10 +488,14 @@ pub fn preview_menu(docs: &Docs, x: f32, y: f32, align_right: bool) -> Menu<Act>
             } else {
                 crate::chrome::RADIO_OFF
             };
-            items.push(Item::new(Act::PreviewDefault(mode), label).icon(icon));
+            items.push(
+                Item::new(Act::PreviewDefault(mode), label)
+                    .icon(icon)
+                    .into(),
+            );
         }
     }
-    Menu::new(items, x, y, align_right).access_keys(true)
+    Menu::new_marked(items, x, y, align_right).access_keys(true)
 }
 
 /// The View menu, opened from the main menu in its place.

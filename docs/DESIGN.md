@@ -4720,6 +4720,10 @@ when the menu changes or closes. A joined menu fades in place with its tab, with
 as the toolkit's `menu_join` asks of a joined menu that fades. Its submenus stand apart, as the
 toolkit's do.
 
+**The heading row.** "The Preview button opens" over the Preview menu's modes is the toolkit's
+heading row (`Item::heading`, the menu made by `Menu::new_marked`; it was a greyed ordinary row):
+smaller, semibold, muted, never lit or chosen, and the arrows pass it by.
+
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame of the caret's blink under it and a frame that lights a row, opaque and frosted, at
 scale 1 and 1.5; the figures are in D-317.
