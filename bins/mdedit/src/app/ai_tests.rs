@@ -1369,3 +1369,65 @@ fn a_typed_api_key_is_wiped_when_settings_closes_or_the_key_is_saved() {
     assert!(allocation(&a.ai.key_draft).iter().all(|b| *b == 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Narrower than the toolkit keeps a title beside the action, the action sits on a second row and
+/// the strip is as tall as that card: the action's rect is inside the strip, at 360 px and at
+/// every width down to a very narrow window.
+#[test]
+fn the_ai_bar_action_is_not_clipped_in_a_narrow_window() {
+    use mdshared_ui::infobar::Severity;
+    let long = "A very long sentence that says what went wrong with the rewrite. ".repeat(3);
+    for w in [260.0_f32, 320.0, 360.0, 420.0, 439.0] {
+        for action in [BarAction::OpenSettings, BarAction::TryAgain] {
+            let mut bm = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+            let bar = crate::ai::Bar {
+                text: long.clone(),
+                action: Some(action),
+                severity: Severity::Error,
+            };
+            let strip_h = view::ai_bar_h(w);
+            let card = Rect::new(
+                0.0,
+                0.0,
+                w - 2.0 * view::AI_CARD_INSET,
+                strip_h - view::AI_CARD_INSET,
+            );
+            let ib = crate::chrome::ai_infobar(&mut p, &bar, card.w);
+            assert_eq!(
+                ib.height(&mut p, card.w),
+                card.h,
+                "{w}: the card is as tall as its strip"
+            );
+            let parts = ib.parts(&mut p, card);
+            for (_, r) in &parts.actions {
+                assert!(
+                    r.x >= card.x
+                        && r.right() <= card.right()
+                        && r.y >= card.y
+                        && r.bottom() <= card.bottom(),
+                    "{w} {action:?}: {r:?} is not inside {card:?}"
+                );
+            }
+            assert_eq!(parts.actions.len(), 1);
+        }
+    }
+    // In the window: the hit rect of the action lies inside the strip under the command bar.
+    let (mut a, dir) = ai_app("text\n");
+    a.size = (360, 700);
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.command(C::AiFormat);
+    a.compose();
+    let go = a.hit_rect(Hit::AiBarGo).expect("the action is drawn");
+    let close = a.hit_rect(Hit::AiBarClose).expect("the cross is drawn");
+    // The strip is the last thing above the text.
+    let strip_bottom = a.areas.text.y;
+    let strip_top = strip_bottom - view::ai_bar_h(360.0);
+    assert!(
+        go.y >= strip_top && go.bottom() <= strip_bottom && go.right() <= 360.0,
+        "{go:?} in {strip_top}..{strip_bottom}"
+    );
+    assert!(close.bottom() <= strip_bottom);
+    let _ = std::fs::remove_dir_all(&dir);
+}

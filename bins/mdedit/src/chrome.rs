@@ -964,16 +964,17 @@ const AI_ACTION: u32 = 1;
 /// [`view::AI_CARD_H`] that the layout reserves for it.
 pub(crate) fn ai_infobar(p: &mut Painter, ai: &crate::ai::Bar, card_w: f32) -> InfoBar {
     use mdshared_ui::infobar::{CLOSE_SIZE, GAP, ICON, PAD};
+    let narrow = card_w + 2.0 * view::AI_CARD_INSET < view::AI_NARROW_W;
     let mut room = card_w - 2.0 * PAD - ICON - GAP - (CLOSE_SIZE + 4.0);
     let label = ai.action.map(BarAction::label);
-    if let Some(label) = label {
+    if let Some(label) = label.filter(|_| !narrow) {
         room -= mdshared_ui::notice::bar_button_w(p, label) + GAP;
     }
     // Under half a pixel of slack: the bar goes inline only when the title fits whole.
     let title = p.elide(Face::Semibold, 13.0, &ai.text, (room - 0.5).max(0.0));
     let mut bar = InfoBar::new(ai.severity, title, "")
         .closable(true)
-        .inline_actions(true);
+        .inline_actions(!narrow);
     if let Some(label) = label {
         bar = bar.action(AI_ACTION, label);
     }
@@ -994,7 +995,7 @@ pub fn draw_ai_bar(c: &mut Ctx, ai: &crate::ai::Bar, strip: Rect) {
         strip.x + view::AI_CARD_INSET,
         strip.y + view::AI_CARD_INSET / 2.0,
         (strip.w - 2.0 * view::AI_CARD_INSET).max(0.0),
-        view::AI_CARD_H,
+        strip.h - view::AI_CARD_INSET,
     );
     let bar = ai_infobar(c.p, ai, card.w);
     let ib = |h: Option<Hit>| match h {

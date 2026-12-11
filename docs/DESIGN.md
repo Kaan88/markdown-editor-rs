@@ -4741,3 +4741,12 @@ that set `Drag::Thumb` themselves (the outline, the library, the minimap's neigh
 by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
 task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
 yet moved.
+
+**The AI bar in a narrow window (2026-12-11).** The toolkit's `InfoBar` keeps the action on the
+title row only while the title has `MIN_INLINE_TEXT` (160 px) beside it; below that it puts the
+action on a second row, which the fixed 56 px strip clipped. Under `view::AI_NARROW_W` (440 px)
+the strip is now `view::ai_bar_h(w)`: the card as the toolkit lays it out with the action
+below (`AI_CARD_NARROW_H`, 80 px) and its inset; the title keeps the whole row. The strip's
+height is a function of the window's width alone, so layout needs no painter. A toolkit with an
+`inline_actions` that could shrink the title below 160 px would let the strip stay one row:
+roadmap row wanted there.

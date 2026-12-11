@@ -2241,7 +2241,7 @@ impl App {
                     .filter(|_| self.docs.active_doc().is_some());
                 match path {
                     Some(p) => self.task_open_on_file(p),
-                    None => self.docs.set_toast(
+                    None => self.docs.fail_toast(
                         "AI task on this file\u{2026} needs a file on disk: save it first.",
                     ),
                 }

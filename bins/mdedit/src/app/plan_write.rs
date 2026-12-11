@@ -231,13 +231,13 @@ impl App {
                 .unwrap_or_default();
             // The two ways on are in "AI runs…": Finish writes the links, Undo takes the notes
             // out (audit 3 C4, audit 4 F3).
-            self.docs.set_toast(&format!(
+            self.docs.fail_toast(&format!(
                 "The notes are written, but {name} could not be updated: {}. {}",
                 failure.why,
                 strings::LINKS_PENDING_NEXT
             ));
         } else if let Some(Err(why)) = &binned {
-            self.docs.set_toast(&format!(
+            self.docs.fail_toast(&format!(
                 "The notes are written. {} could not be put in the Recycle Bin: {why}. It is where it was.",
                 shown(&request.source)
             ));

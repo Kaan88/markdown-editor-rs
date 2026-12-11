@@ -2269,7 +2269,7 @@ impl App {
                             y += crate::motion::banner_height(self.motion.banner_t[3]);
                         }
                         if let Some(bar) = &self.ai.bar {
-                            let under = Rect::new(rect.x, y, rect.w, view::AI_BAR_H);
+                            let under = Rect::new(rect.x, y, rect.w, view::ai_bar_h(rect.w));
                             chrome::draw_ai_bar(&mut c, bar, under);
                         }
                     }
@@ -3943,7 +3943,7 @@ impl App {
             0.0
         };
         let ai = if self.ai.bar.is_some() {
-            view::AI_BAR_H
+            view::ai_bar_h(self.logical().0)
         } else {
             0.0
         };

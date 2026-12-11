@@ -62,6 +62,19 @@ pub const AI_CARD_H: f32 = 48.0;
 pub const AI_CARD_INSET: f32 = 8.0;
 /// The AI bar's strip: the card and the room around it.
 pub const AI_BAR_H: f32 = AI_CARD_H + AI_CARD_INSET;
+/// A window narrower than this (logical px) cannot keep the toolkit's least title width
+/// (`infobar::MIN_INLINE_TEXT`, 160) beside the action, so the action goes on a second row.
+pub const AI_NARROW_W: f32 = 440.0;
+/// The card with its action on a second row, as the toolkit lays it out.
+pub const AI_CARD_NARROW_H: f32 = 80.0;
+/// The strip for a window `w` wide: the one-row card, or the two-row card when narrow.
+pub fn ai_bar_h(w: f32) -> f32 {
+    if w < AI_NARROW_W {
+        AI_CARD_NARROW_H + AI_CARD_INSET
+    } else {
+        AI_BAR_H
+    }
+}
 /// What shows at a line's end with Show whitespace on: LF, CRLF, CR.
 const EOL_MARKS: [&str; 3] = ["\u{2193}", "\u{21B5}", "\u{2190}"];
 /// The horizontal scrollbar's band at the bottom of the text area.

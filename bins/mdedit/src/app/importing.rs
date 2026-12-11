@@ -54,7 +54,7 @@ impl App {
         if let Some(job) = self.import_job.take() {
             job.cancel();
             let dir = self.import_dir.take();
-            self.docs.set_toast(&format!(
+            self.docs.fail_toast(&format!(
                 "Stopped: {} is not added to the library.",
                 dir.as_deref()
                     .map(import::shown)
@@ -461,7 +461,7 @@ impl App {
             home: plan.folder.clone(),
         };
         if let Err(e) = runs::links_record(&plan.library, "", group, links, before) {
-            self.docs.set_toast(&format!(
+            self.docs.fail_toast(&format!(
                 "The folder's notes are in, but the run's record could not be written ({e}), so \
                  AI runs\u{2026} cannot undo it."
             ));

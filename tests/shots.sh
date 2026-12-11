@@ -429,6 +429,7 @@ for th in light dark; do
         shot "ai-$name-$th" "--$th" --size 1280x800 --ai-demo "$name" "$fx/review-demo.md"
     done
     shot "ai-bar-520-$th" "--$th" --size 520x500 --ai-demo bar-error "$fx/review-demo.md"
+    shot "ai-bar-360-$th" "--$th" --size 360x500 --ai-demo bar-error "$fx/review-demo.md"
 done
 shot review-min --light --size 800x560 --ai-demo review-partial "$fx/review-demo.md"
 
