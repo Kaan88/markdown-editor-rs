@@ -531,6 +531,10 @@ for t in "" "-dark"; do
     # and at 760 px, where the button gives way to keep the title its room.
     shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
     shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
+    # Its link clicked after the note was taken out of the library: the toast says why and no
+    # window opens (review of #47, 5).
+    shot "task-notes-report-gone$t" $th --size 1280x800 --task-demo notes-report \
+        --toast "!“the-kitchen.md” is not a note of the library any more."
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done

@@ -955,7 +955,7 @@ impl App {
         }
         // The report may be old: the note is checked now, and refused plainly when it is gone.
         if let Err(why) = self.parts_from_check(&path) {
-            self.docs.set_toast(&why);
+            self.docs.fail_toast(&why);
             self.redraw();
             return;
         }
