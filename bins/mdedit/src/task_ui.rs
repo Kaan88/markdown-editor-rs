@@ -1087,6 +1087,9 @@ pub struct Ahead {
     pub with: String,
     /// The engine's answer once it came: the text, or the error's kind and message.
     pub answer: Option<Result<String, (String, String)>>,
+    /// A rate limit's wait, when the provider said one: until then its file's turn does not
+    /// ask again into the same limit (review of #54, 9).
+    pub retry_at: Option<std::time::Instant>,
 }
 
 /// A request in flight from the window.

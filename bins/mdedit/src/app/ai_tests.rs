@@ -1,8 +1,8 @@
 //! Headless tests of AI rewriting with a stand-in engine: a shell script that speaks the
 //! engine's protocol and answers every rewrite with "# Done", or with a refused key when the
 //! prompt says FAILPLEASE; for Edit each's one ahead (D-326), a second late ("# Slow") when it
-//! says AHEADSLOW, never for AHEADHANG, with a rate limit for AHEADRATE and a second late with
-//! one for AHEADLATERATE; for AHEADEXIT it answers, then ends at once. A split
+//! says AHEADSLOW, never for AHEADHANG, with a rate limit for AHEADRATE (no wait), for
+//! AHEADRATEWAIT (a wait of 30 s) and a second late for AHEADLATERATE; for AHEADEXIT it answers, then ends at once. A split
 //! (`split_ai_tests`) is answered with a plan when its prompt says SPLITOK, with words that are
 //! not one when it says SPLITJUNK, and never for SPLITSLOW.
 
@@ -79,8 +79,10 @@ while IFS= read -r line; do
       ;;
     *'"op":"run"'*AHEADSLOW*)
       ( sleep 1; printf '%s\n' "{\"ev\":\"done\",\"id\":$id,\"text\":\"# Slow\\n\"}" ) &;;
-    *'"op":"run"'*AHEADRATE*)
+    *'"op":"run"'*AHEADRATEWAIT*)
       printf '%s%s%s\n' '{"ev":"error","id":' "$id" ',"kind":"rate","message":"Too many requests.","retry_after":30}';;
+    *'"op":"run"'*AHEADRATE*)
+      printf '%s%s%s\n' '{"ev":"error","id":' "$id" ',"kind":"rate","message":"Too many requests.","retry_after":0}';;
     *'"op":"run"'*AHEADLATERATE*)
       ( sleep 1; printf '%s%s%s\n' '{"ev":"error","id":' "$id" ',"kind":"rate","message":"Too many requests."}' ) &;;
     *'"op":"run"'*AHEADEXIT*)

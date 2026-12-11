@@ -784,3 +784,27 @@ fn a_file_gone_or_no_longer_text_after_its_request_ahead_is_refused_at_its_revie
         );
     }
 }
+
+#[test]
+fn a_rate_limit_ahead_whose_wait_has_not_passed_is_said_at_its_turn_not_asked_again() {
+    // Review of #54, 9: the provider said how long to wait. At the file's turn the wait has not
+    // passed, so the file is not asked again into the same limit: the limit is said, as for the
+    // file in front, and the window asks one file at a time from then on.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-rate-wait",
+        &[
+            ("a.md", PASTA),
+            ("b.md", "# Bread\n\nAHEADRATEWAIT\n"),
+            ("c.md", SOUP),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_apply();
+    assert_eq!(a.task_sent.requests, 2, "not asked again");
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.blocked.as_deref(), Some("Too many requests."));
+    assert!(s.ahead_off && s.ahead.is_none() && s.asking.is_none());
+}

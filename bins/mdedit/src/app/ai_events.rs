@@ -555,7 +555,7 @@ impl App {
                         self.task_done(&text);
                     } else if ask == Some(Ask::Task) && self.task_ahead_of(id).is_some() {
                         // Asked ahead (D-326): held for its file's turn.
-                        self.task_ahead_answered(id, Ok(text));
+                        self.task_ahead_answered(id, Ok(text), None);
                     } else if self.ai.split.as_ref().is_some_and(|r| r.id == id) {
                         self.split_done(&text);
                     } else if self.ai.run.as_ref().is_some_and(|r| r.id == id) {
@@ -609,12 +609,12 @@ impl App {
                         {
                             // One asked ahead keeps its fallback after its turn came (review
                             // of #54, 8).
-                            if kind != "rate" || !self.task_rate_again(id) {
+                            if kind != "rate" || !self.task_rate_again(id, retry_after) {
                                 self.task_failed(&kind, &message);
                             }
                         } else {
                             // Asked ahead (D-326): said at its file's turn, not before.
-                            self.task_ahead_answered(id, Err((kind, message)));
+                            self.task_ahead_answered(id, Err((kind, message)), retry_after);
                         }
                     }
                     Some(Ask::Note) => {

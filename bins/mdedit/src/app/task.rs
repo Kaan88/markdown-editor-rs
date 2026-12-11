@@ -3147,6 +3147,7 @@ impl App {
                 fresh,
                 with,
                 answer: None,
+                retry_at: None,
             });
         }
     }
@@ -3169,7 +3170,10 @@ impl App {
         if rate {
             s.ahead_off = true;
         }
-        if rate || ahead.with != with || s.task != TaskKind::Rewrite {
+        // A rate limit whose wait has not passed is said at its turn, as an error ahead is: the
+        // file is not asked again into the same limit (review of #54, 9).
+        let waits = rate && ahead.retry_at.is_some_and(|t| t > Instant::now());
+        if (rate && !waits) || ahead.with != with || s.task != TaskKind::Rewrite {
             if ahead.answer.is_none() {
                 self.ai.cancel_task(ahead.asking.request);
             }
@@ -3198,7 +3202,10 @@ impl App {
     /// became the window's at its turn, the file is asked for again now and the window asks one
     /// file at a time from then on, as for a rate limit that came before its turn; `true` then
     /// (review of #54, 8). Any other is said as an error is.
-    pub(super) fn task_rate_again(&mut self, id: u64) -> bool {
+    ///
+    /// With a wait from the provider (`retry_after`, in seconds) the file is not asked again into
+    /// the same limit: `false`, and the limit is said (review of #54, 9).
+    pub(super) fn task_rate_again(&mut self, id: u64, retry_after: Option<u64>) -> bool {
         let Some(s) = self.task.as_mut() else {
             return false;
         };
@@ -3207,7 +3214,8 @@ impl App {
         }
         let Some(index) = s
             .asking
-            .take_if(|q| q.request == id && q.task == TaskKind::Rewrite)
+            .as_ref()
+            .filter(|q| q.request == id && q.task == TaskKind::Rewrite)
             .map(|q| q.index)
         else {
             return false;
@@ -3216,6 +3224,12 @@ impl App {
         s.ahead_off = true;
         s.tick += 1;
         self.task_drop_ahead();
+        if retry_after.is_some_and(|n| n > 0) {
+            return false;
+        }
+        if let Some(s) = self.task.as_mut() {
+            s.asking = None;
+        }
         self.task_rewrite_begin(index);
         true
     }
@@ -3266,6 +3280,7 @@ impl App {
         &mut self,
         id: u64,
         answer: Result<String, (String, String)>,
+        retry_after: Option<u64>,
     ) -> bool {
         // A cancel the window did not make leaves nothing to show: the file's turn asks anew.
         if matches!(&answer, Err((kind, _)) if kind == "cancelled") {
@@ -3280,6 +3295,9 @@ impl App {
         let Some(a) = self.task_ahead_of(id) else {
             return false;
         };
+        a.retry_at = retry_after
+            .filter(|&n| n > 0)
+            .map(|n| Instant::now() + Duration::from_secs(n.min(24 * 60 * 60)));
         a.answer = Some(answer);
         true
     }
