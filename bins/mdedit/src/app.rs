@@ -1230,7 +1230,8 @@ impl App {
     ) -> u64 {
         let state = shown.map(|(r, v)| {
             sig((
-                v.map_colors.generation,
+                // The buffer drawn: a reload installs a new one (F2).
+                (r.revision, v.map_colors.generation),
                 v.colors.generation,
                 v.folds.ranges(),
                 r.buffer.len_lines(),
@@ -1470,7 +1471,9 @@ impl App {
                             .then(|| self.view.preedit.as_ref().map(|p| (&p.text, p.cursor)))
                             .flatten();
                         sig((
-                            (3u8, preedit),
+                            // The buffer shown: a reload installs a new one under the revision
+                            // its start took, which may change nothing else here (F2).
+                            (3u8, preedit, r.revision),
                             (v.top.to_bits(), v.top_row, r.wrap),
                             v.left.to_bits(),
                             (!sel.is_empty()).then_some((sel.start, sel.end)),
@@ -1951,7 +1954,11 @@ impl App {
             ),
             self.ui.popup.as_ref().map(|p| {
                 (
-                    p.kind,
+                    // Which menu, and where: another of the same kind and rows opened elsewhere
+                    // (a right-click in the selection after Shift+F10) is drawn, and the old
+                    // one's place drawn again (F3).
+                    (p.kind, p.serial, p.cues),
+                    (bits(Some(p.root().rect())), bits(p.sub().map(|s| s.rect()))),
                     (p.root().hover, p.root().scroll().to_bits()),
                     p.root().items.len(),
                     (p.kind == PopupKind::Ai)

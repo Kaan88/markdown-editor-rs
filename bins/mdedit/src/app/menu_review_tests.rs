@@ -81,7 +81,9 @@ fn a_text_menu_closes_when_its_document_is_no_longer_the_active_one() {
     a.on_window_event(WindowEvent::DroppedFile(pb.clone()));
     let active = a.docs.active_doc().and_then(|d| d.path.clone());
     assert_eq!(
-        active.as_deref().map(mdshared_app::paths::canonical_or_absolute),
+        active
+            .as_deref()
+            .map(mdshared_app::paths::canonical_or_absolute),
         Some(mdshared_app::paths::canonical_or_absolute(&pb)),
         "the dropped file is in front"
     );
@@ -94,4 +96,99 @@ fn a_text_menu_closes_when_its_document_is_no_longer_the_active_one() {
     a.on_window_event(WindowEvent::DroppedFile(pa.clone()));
     assert_eq!(a.ui.popup.as_ref().map(|p| p.kind), Some(PopupKind::Main));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame as composed, then as a whole new frame of the same state draws it: a frame that
+/// left something old on the screen differs from the whole one.
+fn same_as_whole(a: &mut App, what: &str) {
+    a.compose();
+    let drawn = a.screen.pixels.clone();
+    a.full = true;
+    a.compose();
+    let differ = drawn
+        .chunks(4)
+        .zip(a.screen.pixels.chunks(4))
+        .filter(|(x, y)| x != y)
+        .count();
+    assert_eq!(
+        differ, 0,
+        "{what}: {differ} pixels differ from a whole frame"
+    );
+}
+
+/// F2: a file changed on disk is read again on its own thread. The frame drawn while it is
+/// read shows the old text; the new buffer, installed under the revision its read started
+/// with, has as many lines as wide, the same caret and no colours: it is drawn all the same.
+#[test]
+fn a_reloaded_file_s_new_text_is_drawn_when_nothing_else_about_it_changed() {
+    let dir = scratch("reload-drawn");
+    let path = dir.join("a.txt");
+    std::fs::write(&path, "alpha\nbravo\n").unwrap();
+    let mut a = app();
+    a.docs.minimap = true;
+    open_now(&mut a, &path);
+    a.compose();
+    std::fs::write(&path, "gamma\ndelta\n").unwrap();
+    a.docs.start_load(0);
+    // The frame while it is read.
+    a.compose();
+    let text = |a: &App| {
+        let r = a.docs.active_ready().unwrap();
+        let mut s = String::new();
+        r.buffer.text(0..r.buffer.len_bytes(), &mut s);
+        s
+    };
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    while text(&a) != "gamma\ndelta\n" && Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        a.woken(Wake::Loaded);
+    }
+    assert_eq!(text(&a), "gamma\ndelta\n", "read again");
+    same_as_whole(&mut a, "the reloaded text");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// F3: Shift+F10 opens the text's menu at the caret; a right-click elsewhere in the selection
+/// opens another of the same kind and rows, with no row lit, at the pointer. The frame draws
+/// the new one and the old one's place again, with or without motion.
+#[test]
+fn a_menu_put_in_the_place_of_one_like_it_is_drawn_where_it_is() {
+    for animations in [false, true] {
+        let dir = scratch("menu-again");
+        let mut a = app();
+        a.docs.prefs.animations = animations;
+        open_now(&mut a, &file(&dir, "a.rs", 40));
+        let r = a.docs.active_ready_mut().unwrap();
+        // Lines 2 to 39 selected, the caret at the top.
+        let (from, to) = (r.buffer.line_start(1), r.buffer.line_start(39));
+        r.view.sel = mdedit_core::Selection {
+            anchor: to,
+            caret: from,
+            goal_col: None,
+        };
+        a.compose();
+        shift_f10(&mut a);
+        assert_eq!(a.ui.popup.as_ref().map(|p| p.kind), Some(PopupKind::Text));
+        a.compose();
+        let first = a.ui.popup.as_ref().unwrap().root().rect();
+        // A point in the selection, away from the first menu.
+        let (x, y) = (first.right() + 60.0, first.y + 20.0);
+        assert!(!first.contains(x, y) && a.areas.text.contains(x, y));
+        a.pointer_moved(x, y);
+        a.right_press();
+        let sel = a.docs.active_ready().unwrap().view.sel;
+        assert_eq!((sel.anchor, sel.caret), (to, from), "the selection stays");
+        let second = a.ui.popup.as_ref().expect("a menu").root().rect();
+        assert_eq!(a.ui.popup.as_ref().unwrap().kind, PopupKind::Text);
+        // Let any entrance end, then compare with a whole frame.
+        let end = Instant::now() + std::time::Duration::from_millis(400);
+        while Instant::now() < end {
+            a.compose();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let placed = a.ui.popup.as_ref().unwrap().root().rect();
+        assert_ne!(first, placed, "{second:?}");
+        same_as_whole(&mut a, &format!("the second menu, animations {animations}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
