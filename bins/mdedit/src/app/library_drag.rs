@@ -229,6 +229,20 @@ impl App {
                 ) else {
                     return;
                 };
+                // The note the drop is above, as the rows have it, for the write to find again.
+                let above = match self.ui.library.rows.get(at).map(|r| &r.kind) {
+                    Some(Kind::Note { path, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                let before = match (place.before, above.as_deref()) {
+                    (Some(line), Some(note)) => Some(super::library_write::Before {
+                        line,
+                        note,
+                        section: &place.section,
+                    }),
+                    (Some(_), None) => return,
+                    (None, _) => None,
+                };
                 if self.library_move_before(
                     &from,
                     line,
@@ -236,7 +250,7 @@ impl App {
                     &path,
                     &file,
                     &place.section,
-                    place.before,
+                    before,
                 ) {
                     self.ui.library.unfold_to(&file, &place.section);
                     self.library_rows();

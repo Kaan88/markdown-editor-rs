@@ -270,6 +270,60 @@ fn the_cursor_on_the_second_listing_of_a_file_stays_on_it_through_a_new_read() {
     assert!(!now.contains("[Banana again]"), "{now}");
 }
 
+// ---- F2: the note a drop is above, changed meanwhile ------------------------------------------
+
+#[test]
+fn a_drop_above_a_note_whose_line_another_program_changed_writes_nothing() {
+    use super::library_order_tests::{hold_at, top_of};
+    use super::library_write_tests::{read, slash};
+    // Within one file: Banana and apple swap places while Cherry is held above Banana.
+    let (mut a, l) = Two::new("rv-f2-same");
+    a.compose();
+    let (x, y) = top_of(&a, row_of(&a, "Banana"));
+    hold_at(&mut a, "Cherry", x, y);
+    assert_eq!(a.ui.library.gap, Some(row_of(&a, "Banana")));
+    let swapped = read(&l.personal).replace(
+        &format!(
+            "- [Banana]({})\n- [apple]({})",
+            slash(&l.note["banana"]),
+            slash(&l.note["apple"])
+        ),
+        &format!(
+            "- [apple]({})\n- [Banana]({})",
+            slash(&l.note["apple"]),
+            slash(&l.note["banana"])
+        ),
+    );
+    std::fs::write(&l.personal, &swapped).unwrap();
+    a.left_release();
+    assert_eq!(
+        read(&l.personal),
+        swapped,
+        "nothing written over the change"
+    );
+    assert!(
+        super::library_write_tests::toast(&a).contains("has changed"),
+        "{}",
+        super::library_write_tests::toast(&a)
+    );
+    // Into another file: a note written above Plan while apple is held above it.
+    let (mut a, l) = Two::new("rv-f2-cross");
+    a.compose();
+    let (x, y) = top_of(&a, row_of(&a, "Plan"));
+    hold_at(&mut a, "apple", x, y);
+    assert_eq!(a.ui.library.gap, Some(row_of(&a, "Plan")));
+    let work = format!(
+        "# Work\n\n- [Other]({})\n- [Plan]({})\n",
+        slash(&l.note["taxes"]),
+        slash(&l.note["plan"])
+    );
+    std::fs::write(&l.work, &work).unwrap();
+    let personal = read(&l.personal);
+    a.left_release();
+    assert_eq!(read(&l.work), work, "nothing written above Other");
+    assert_eq!(read(&l.personal), personal, "apple stays where it was");
+}
+
 // ---- F18: a write that would take a group file past the reader's size -------------------------
 
 #[test]

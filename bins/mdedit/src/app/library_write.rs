@@ -94,6 +94,32 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .any(|e| e.line == line && same_path(&e.path, path))
 }
 
+/// The note a drop between two rows goes just above, as the pane read it: its line in the
+/// library file, the file it names and the heading path it is under.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Before<'a> {
+    pub line: usize,
+    pub note: &'a Path,
+    pub section: &'a [String],
+}
+
+impl Before<'_> {
+    /// Whether the library file's `text` still has this note on this line under this heading:
+    /// a line number held from before another program changed the file can be another valid
+    /// note, or the same note under another heading (review of #53, F2).
+    fn holds(&self, text: &str, dir: &Path) -> bool {
+        library::parse(text, dir).entries.iter().any(|e| {
+            e.line == self.line
+                && same_path(&e.path, self.note)
+                && e.sections.len() == self.section.len()
+                && e.sections
+                    .iter()
+                    .zip(self.section)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    }
+}
+
 /// A name as a file name, by the one rule of the shared crate
 /// ([`library::folder_name`]): nothing the file system refuses, no `%` for the reader to take for
 /// `%20`, no dots at the end, not a name Windows keeps for devices. `None` when nothing is left
@@ -1080,9 +1106,26 @@ impl App {
         note: &Path,
         to: &Path,
         section: &[String],
-        before: Option<usize>,
+        before: Option<Before>,
     ) -> bool {
         let dir = self.docs.library.dir.clone();
+        // The place it goes is looked at before anything is written: the note the drop is
+        // above must still be on its line, under its heading (review of #53, F2).
+        if let Some(b) = before {
+            let gone = match library_text(to) {
+                Ok((text, _)) => (!b.holds(&text, &dir)).then(|| {
+                    format!(
+                        "the place in {} has changed since the pane read it",
+                        self.library_group_name(to)
+                    )
+                }),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = gone {
+                self.docs.fail_toast(&strings::library_failed(&why));
+                return false;
+            }
+        }
         if same_path(from, to) {
             let done = self.library_write(
                 from,
@@ -1090,8 +1133,11 @@ impl App {
                     if !note_at(t, &dir, line, note) {
                         return None;
                     }
-                    if let Some(before) = before {
-                        return library::move_note_before(t, line, before);
+                    if let Some(b) = before {
+                        if !b.holds(t, &dir) {
+                            return None;
+                        }
+                        return library::move_note_before(t, line, b.line);
                     }
                     // The group's own row has no section heading: the line goes in the group's
                     // own notes rather than at the end of the file, under its last section.
@@ -1140,7 +1186,8 @@ impl App {
         let added = self.library_write(
             to,
             |t| match before {
-                Some(before) => library::add_note_before(t, before, title, &link),
+                Some(b) if b.holds(t, &dir) => library::add_note_before(t, b.line, title, &link),
+                Some(_) => None,
                 None => Some(library::add_note_in_group(t, section, title, &link)),
             },
             |b, a| a.entries.len() == b.entries.len() + 1,
