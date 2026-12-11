@@ -7,10 +7,10 @@
 alternative for personal use that opens any text file, with the same hand-drawn interface as the
 viewer.
 
-**Status: version 0.7.1, for Windows and Linux. The owner has approved the icons and the minimap
+**Status: version 1.7.1, for Windows, Linux and macOS. The owner has approved the icons and the minimap
 by looking; the rest of the interface has not been explicitly approved.** The release files are built by
 GitHub Actions, Windows natively on a Windows runner. On 2026-11-14 the full test suite and every
-screenshot state ran on a real Windows runner; nobody has yet used it by hand on a Windows desktop.
+screenshot state ran on a real Windows runner.
 Linux has run on KDE Plasma 6 (Wayland) and, headless, on sway; GNOME and other desktops have not
 been tried.
 
@@ -90,10 +90,11 @@ edit (the AI menu) while the AI is on.
   snap-layouts flyout. Vue and Svelte files are highlighted.
 - Changes a file's line endings and encoding from the status bar, wraps long lines (Alt+Z),
   keeps unsaved text when the window closes and puts it back at the next start, keeps a copy of
-  every changed document in the background so unsaved text also survives a crash, a kill or a
+  every changed document (up to 64 MiB) in the background so unsaved text also survives a crash, a kill or a
   power loss (the next start puts it back as modified tabs; nothing is written to your files),
   and updates itself
-  in place like mdview. There is no input-method support yet.
+  in place like mdview. Input methods (IME) are supported: composed text is committed at the caret and the candidate
+  window follows it.
 
 [docs/PLAN.md](docs/PLAN.md) holds the goals, the budgets, the phases and the feature roadmap;
 [docs/DESIGN.md](docs/DESIGN.md) the design (section 16 for editing and saving).
