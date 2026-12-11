@@ -5082,65 +5082,118 @@ note); a reverse order; dragging a section; a timer that redraws an idle pane's 
 Phase 5, item 2 of `docs/work-plan-2026-12.md`; `docs/ai-tasks-next-plan.md` 4.4; D-326, which
 replaces D-142 for Edit each. While the file in front is asked for or reviewed, the request for
 the file whose turn is next is already out, so its review opens without a wait. Always on; no
-setting. Nothing visible is new but the line Stop says.
+setting. Nothing visible is new but three lines the window says: at Stop, when a file added
+during the run waits for the next press, and when a file changed since it was sent stops the run.
 
 **State.** `TaskScreen::ahead` (`task_ui::Ahead`): the request as the window will show it
 (`Asking`), the file as it was read for it (`fresh`, a `FileEntry`), what it was asked with
 besides the file (`with`: the connection's JSON, the model, the effort and the instruction, from
-`task_rewrite_with`), and the engine's answer once it came (`Ok(text)` or `Err((kind,
-message))`). One `Option`: there is never more than one ahead. `ahead_off` is set when an ahead
-request came back rate-limited.
+`task_rewrite_with`), the engine's answer once it came (`Ok(text)` or `Err((kind,
+message))`), and a rate limit's wait when the provider gave one (`retry_at`). One `Option`: there
+is never more than one ahead. `ahead_off` is set when an ahead request came back rate-limited.
+`run_len` is how many files the window held when its button was pressed: the run takes only
+those (review of #54, 1). `promoted` is the id of the request in front when it was asked ahead
+and became the window's before its answer came (review of #54, 8). `ahead_spent` is set when a
+request ahead was dropped for nothing since the last press (review of #54, 16).
 
 **Asking ahead** (`task_ask_ahead`, called when the file in front is sent, in
 `task_rewrite_begin`, when its review opens, at the end of `task_rewrite_answer`, and when an
 ahead request still out becomes the window's). The file in front is `task_front`: the one asked
 for, or the one whose review is open or kept by Escape, when it is this window's. The next is
-the first file taking part, not done and read, other than it: the file `task_rewrite_next` will
-take when the one in front is done, so requests go out in the window's order. An ahead request
-already out for that file, asked with the same `with`, is kept; any other is cancelled first
-(`task_drop_ahead`). The next file is read again from disk (`task_probe`, as the file in front
+the first file taking part, not done and read, among the files the run was started with
+(`in_run`), other than it: the file `task_rewrite_next` will take when the one in front is done,
+so requests go out in the window's order. An ahead request already out for that file, asked with
+the same `with`, is kept; any other is cancelled (`task_drop_ahead`), and nothing more is asked
+ahead until the button is pressed again (`ahead_spent`): its file is asked for at its turn. The next file is read again from disk (`task_probe`, as the file in front
 is, audit 4 B12) into a copy of its row; its row is left as it is until its turn. A file that
 cannot be sent (too long, gone, not text) is not asked for here, and a request that cannot be
 sent is not said here: its turn says why, as before. The request is `task_rewrite_send`, the same
 request the file in front gets; its bytes and its count go into the run's `Sent` as it leaves.
-Nothing is asked ahead with the AI off, for another task, or after `ahead_off`.
+Nothing is asked ahead with the AI off, for another task, after `ahead_off`, after a drop in
+this press (`ahead_spent`), or while Settings is open: Settings applies each change as it is
+made, so an answer that came meanwhile would send the next file to a connection only passed
+through (review of #54, 2). Closed, Settings drops a request ahead that no longer fits
+(`task_ahead_still`), and that file is asked for at its turn.
+
+**A file added during the run** (review of #54, 1). The button's press takes `run_len`; ahead
+and in front, the run takes only files below it (files are only ever added at the end). When
+those are done and files added since wait, `task_rewrite_next` does not end the run: the window
+stays, its record open as after Back, and says "<name> was added during the run, so it was not
+sent. “<button>” sends it." (`added_wait`; shots `task-edit-added-wait` and its 520 px form). The
+next press sends them.
 
 **Its answer** (`app/ai_events.rs`). A delta, a done or an error whose id is the ahead request's
 (`task_ahead_of`, in the window open or parked) is held on it: `task_ahead_delta`,
-`task_ahead_answered`. Nothing is drawn and nothing is written. The engine ending marks an ahead
-request still out with the engine's words (`task_ahead_ended`). A `cancelled` the window did not
-ask for drops it, so its turn asks again.
+`task_ahead_answered` (a rate limit's `retry_after` with it, as `retry_at`). Nothing is drawn and
+nothing is written. The engine ending marks an ahead request still out with the engine's words
+(`task_ahead_ended`). A `cancelled` the window did not ask for drops it, so its turn asks again.
+The engine's events are read in the order they came: `Ai::poll` no longer forgets what is
+waited for when an end is among them; `Ai::ended` does, where the end is read, so an answer
+read in the same look before it is kept (review of #54, 10). A request that cannot be handed to
+the engine (the thread writing to it is gone) no longer drops the client: the engine is ending,
+and its end, read later, tells every request out (review of #54, 11).
+
+**Keys.** Edit each opens the next review at once, so a review's Enter (Apply, or Copy result
+when refused) and Ctrl+C take only a key's own press, never its auto-repeat (`App::key_repeat`,
+set by `key_event` from winit's `repeat`; review of #54, 7).
 
 **Its turn** (`task_ahead_take`, from `task_rewrite_next`). When the file whose turn it is was
 asked ahead: asked with another `with` (the instruction edited, another connection), the request
 is cancelled and the file asked for anew; rate-limited, it is not shown, the file is asked for
 anew and `ahead_off` makes the window one file at a time from then on, as it was before D-326
-(the engine still says a 429 as `rate` with its wait and retries nothing). Otherwise the row
-takes what was read for the request (`take_fresh`), the request becomes the window's `asking`,
-and: an answer opens its review at once (`task_rewrite_answer`); an error is said now
-(`task_failed`), not when it came; a request still out is waited for, the window saying "Asking
-… · name…" as for any request, and the next file is asked ahead of it.
+(the engine still says a 429 as `rate` with its wait and retries nothing). A rate limit whose wait (`retry_at`)
+has not passed is not asked again into the same limit: it is said at its turn as an error ahead
+is, and `ahead_off` is set (review of #54, 9; the tests' engine gives AHEADRATE no wait and
+AHEADRATEWAIT 30 s). Otherwise the row takes what was read for the request (`take_fresh`), the
+request becomes the window's `asking`, and: an answer opens its review at once
+(`task_rewrite_answer`); an error is said now (`task_failed`), not when it came; a request still
+out is waited for, the window saying "Asking … · name…" as for any request, and the next file is
+asked ahead of it. A request so taken keeps its origin (`promoted`): a 429 that comes after its
+turn falls back as one before it (`task_rate_again`): the next request ahead is dropped,
+`ahead_off` set, and the file asked again, or, with a wait from the provider, the limit said
+(review of #54, 8).
 
 **A file changed after its request ahead.** Its review is of the text that was sent: the row took
 it at its turn, so `task_rewrite_answer`'s check (`task_file_changed`) compares the disk with
 those bytes and the byte-order mark. A file changed since is refused at its review with
 `BLOCKED_CHANGED`, as any file changed under a review; Apply writes nothing, and Run again asks
-for it as it is now. Refusing costs nothing until the owner asks; asking again by itself would
+for it as it is now. A file that cannot be read, or is no longer UTF-8, is refused the same way,
+never taken for unchanged (review of #54, 4). An answer that changed nothing is compared with
+the disk too before the file is passed over as done: a file changed since stops the run at it,
+not done, and the window says "<name> changed after it was sent: nothing was written to it.
+“<button>” asks for it as it is now." (`changed_since_sent`; shots
+`task-edit-changed-since-sent` and its 520 px form; review of #54, 3). Refusing costs nothing until the owner asks; asking again by itself would
 spend a request on every edit made during a review.
 
 **Stopping.** Stop (`task_cancel_request`) cancels the request in front and the one ahead through
 the engine (`Ai::cancel_task`: the request leaves `pending` and the engine is sent `cancel`), and
 says "Stopped. <name> was asked for ahead: nothing was written to it." Closing the window
 (`task_close`), a switch of task, the run's end (`task_rewrite_finish`), and Settings closed with
-the AI off or another connection, model or effort (`task_ahead_still`) cancel it the same way. An
-answer that still comes is in no `pending` and on no window: it is read by nothing. The run's
-record holds the originals of the files written and nothing of the file asked ahead; its `Sent`
-counts the request, which was sent. Back from a review keeps the request ahead: the run is only
-paused, and the next press of the button finds it. **Cost:** a run stopped, closed or switched
-has spent at most one request more than before, for a file it never shows.
+the AI off or another connection, model or effort (`task_ahead_still`, for the window open or
+parked behind "Show what is sent") cancel it the same way. A window parked behind "Show what is
+sent" says the connection and the AI's state as they are when it comes back (review of #54, 5).
+With the AI turned off over a review, the run sends nothing more (`task_ai_gone`): Apply writes
+the file, and the window says the AI is off (review of #54, 13). A review kept by Escape and
+shown again after the window switched to another task writes its own file, and the run does not
+go on (`task_review_goes_on` asks for Edit each; review of #54, 6). An answer that still comes
+is in no `pending` and on no window: it is read by nothing. The run's record holds the originals
+of the files written and nothing of the file asked ahead; its `Sent` counts the request, which
+was sent: the record takes the run's `Sent` again when it closes, so one asked ahead after the
+last file written is counted, and `Sent` names the connection and model the requests went to,
+taken as each goes (`task_rewrite_send`), not the ones chosen when a file is written (review of
+#54, 15). "Show what is sent" shows a file asked for ahead as its request went, not as its row
+was read (review of #54, 14). Back from a review keeps the request ahead: the run is only
+paused, and the next press of the button finds it. **Cost:** each press of the button spends at
+most one request asked ahead for nothing: dropped for another instruction, connection or next
+file, after which nothing more is asked ahead until the next press, or stopped, closed or
+switched (review of #54, 16).
 
-**The engine** needed no change: `mdedit-ai` runs every request on a thread of its own and
-cancels each by its id. `two_runs_are_out_at_once_and_each_is_cancelled_alone` (engine tests)
+**The engine** runs every request on a thread of its own and cancels each by its id. A cancel
+that came before a CLI's program was registered found nothing to kill: `cli::run` now looks at
+the cancel before it starts the program and again under the lock that registers it, and
+`api::run_openai` before it sends (review of #54, 12; tests
+`a_run_cancelled_before_its_program_starts_never_starts_it`,
+`a_run_cancelled_before_it_is_sent_reaches_no_server`). `two_runs_are_out_at_once_and_each_is_cancelled_alone` (engine tests)
 holds a first run at a stub server, gets the second's answer and cancels the first alone.
 
 **Budgets.** Nothing on the launch path: the code runs only in an Edit each run. No CPU at idle:
@@ -5155,4 +5208,13 @@ off or another connection in Settings cancels it; a file changed after its reque
 refused at its review; a file edited before its request ahead is reviewed as it was sent; an
 error on the ahead request is said at its turn, not before; a rate-limited one is asked again at
 its turn, one file at a time from then on. `the_second_file_waits_for_the_first_files_review`
-(task tests) now expects the second file asked ahead.
+(task tests) now expects the second file asked ahead. The review of #54 added one test per
+finding: a file added during a run waits for the next press; nothing is asked ahead while
+Settings is open; a held Enter applies no review unseen (`App::key_event` takes the key's
+repeat); a kept review after a switch of task sends nothing; an unchanged answer for a file
+changed since is not passed over; a 429 after the file's turn falls back; an answer read with
+the engine's end is kept; a request that cannot be sent strands nothing (`Ai::break_input`); a
+parked window takes the settings changed meanwhile; the AI off over a review sends nothing; what
+is sent shows the request ahead as it went; a file gone or no longer text is refused; a 429
+whose wait has not passed is said, not asked again; the record counts the request ahead and
+names where requests went; a press spends at most one request ahead for nothing.

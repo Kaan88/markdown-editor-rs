@@ -3921,3 +3921,32 @@ the drag the owner already knows, and every older drag test, as it was.
 **Overturned by.** The owner's look at `library-manual-drag` and `library-group-drag`.
 **From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
 3.4 ("notes only, never sections").
+
+## D-332 — 2026-12-11 — Edit each's run, and its request ahead, after the review of #54
+
+**Decision.** Amends D-326 in five points; the rest of it stands. (1) A run covers the files the
+window held when its button was pressed, ahead and in front; a file added during the run is not
+sent, and when the run's files are done the window stays and says it waits, and the next press
+sends it (the run's record stays open, as after Back). (2) Nothing is asked ahead while Settings
+is open; closed, Settings drops a request ahead that no longer fits and that file is asked for
+at its turn. (3) An answer that changed nothing is compared with the disk before its file is
+passed over: a file changed since it was sent stops the run at it, not done, and the window
+says so; the next press asks for it as it is now. Stopping, not asking again by itself, for the
+reason D-326 refuses a changed file at its review. A file that cannot be read or is no longer
+UTF-8 is refused as changed. (4) A rate limit on a request ahead whose wait, as the provider
+gave it, has not passed at its file's turn is said then, not asked again into the same limit;
+with no wait, or one passed, it is asked again as D-326 says. A request ahead that became the
+window's before its answer came keeps that fallback. (5) D-326's cost, "a run stopped, closed or
+switched has spent at most one request more than before", did not hold after Back, another
+instruction and the button again. It is now: each press of the button spends at most one
+request asked ahead for nothing. A request ahead dropped for another instruction, connection or
+next file stops asking ahead until the button is pressed again; Stop, close and a switch drop
+the one out.
+**Why.** The outside review of #54 (its last comment, items 1, 2, 3, 9 and 16), each shown by a
+test that failed first. (1) and (2): nothing goes to a provider, or for a file, the owner did not
+press the button for. (5): of the two ways the review offered, making the bound true or
+rewording it, the bound was made true; the price is that a run whose instruction or connection
+changes mid-way goes one file at a time until the next press.
+**Overturned by.** The owner; or a run that goes one file at a time after a change of Settings
+being slower than the owner will have.
+**From.** D-326; the review of #54.
