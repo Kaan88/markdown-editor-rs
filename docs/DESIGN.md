@@ -5297,7 +5297,8 @@ refuses, no device name, no leading dot, at most 64 characters), the source's ow
 it (never doubled when the words end in it), and the whole cut at a character's edge to 255
 bytes. Words with no letter or digit in them give no name: the copy keeps the file's own name by
 C1's rules (`-2` and on, the same bytes linked), and the row says "under its own name: the title
-gives no file name". The title is named from only when the model gave it or the owner typed it
+gives no file name"; so does a file the model placed with an empty title, which the answer's
+reader takes as none. The title is named from only when the model gave it or the owner typed it
 (`FileEntry::title_names`); the AI-off plan's titles are the file's own heading or name, and its
 copies keep their own names, as before.
 
@@ -5341,7 +5342,8 @@ a link to a named copy leads to its new name; no names plan as `plan` does; the 
 extension, is cut to 255 bytes at a character, and makes no hidden or device name; undo of a
 named copy and of a named move. mdedit (`app/task_names_tests.rs`, against the AI tests' engine):
 the copy named from the model's title, said on the row before the write, in the line, the record
-and taken away by undo; a punctuation title keeps the own name and says so; Link names nothing;
+and taken away by undo; a punctuation title, and an empty one, keep the own name and say so; the
+row draws the name (its pixels against the same row under its own name); Link names nothing;
 a move names the copy and undo puts the original back; F2 types a title, Escape keeps the old,
 Enter takes the new and the name follows, nothing typed gives the own title and name; a click on
 the title opens the field, a press beside leaves it; a name the folder has is refused on its row
