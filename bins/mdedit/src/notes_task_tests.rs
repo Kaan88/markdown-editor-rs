@@ -241,3 +241,69 @@ fn an_empty_batch_is_never_sent_again() {
     r.again();
     assert_eq!(r.batches, vec![vec![0, 1]]);
 }
+
+/// Audit S-02: a pasted picture's folder is the user's own: beside the settings file when one is
+/// named, else in the data folder, else a per-process name; never the fixed shared one.
+#[test]
+fn the_pasted_folder_is_beside_the_settings_file_or_in_the_data_folder() {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+    let settings = std::env::temp_dir()
+        .join("scratch-s02")
+        .join("settings.ini");
+    let data = PathBuf::from("data-root");
+    assert_eq!(
+        pasted_dir_for(Some(settings.as_os_str()), Some(data.clone())),
+        settings.parent().expect("parent").join("mdedit-pasted")
+    );
+    assert_eq!(
+        pasted_dir_for(None, Some(data.clone())),
+        data.join("mdedit-pasted")
+    );
+    // A bare file name has no folder of its own to be beside: the data folder serves.
+    assert_eq!(
+        pasted_dir_for(Some(OsStr::new("settings.ini")), Some(data.clone())),
+        data.join("mdedit-pasted")
+    );
+    let last = pasted_dir_for(None, None);
+    assert_eq!(last.parent(), Some(std::env::temp_dir().as_path()));
+    let name = last
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(name, format!("mdedit-pasted-{}", std::process::id()));
+}
+
+/// The folder is written whole, holds the bytes, and a file in it counts as pasted.
+#[test]
+fn a_private_write_keeps_the_bytes_and_the_file_is_pasted() {
+    let dir = crate::notes_task::pasted_dir();
+    let path = dir.join(format!("Screenshot s02-{}.png", std::process::id()));
+    write_private(&dir, &path, b"png bytes").expect("write");
+    assert_eq!(std::fs::read(&path).expect("read"), b"png bytes");
+    assert!(is_pasted(&path));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// On Unix the folder is 0700 after a write, also one that was there with a looser mode.
+#[cfg(unix)]
+#[test]
+fn the_pasted_folder_is_private_even_when_it_was_there_already() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("mdedit-s02-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("loose");
+    write_private(&dir, &dir.join("a.png"), b"x").expect("write");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let fresh = dir.join("fresh").join("nested");
+    write_private(&fresh, &fresh.join("b.png"), b"x").expect("write");
+    let mode = std::fs::metadata(&fresh)
+        .expect("meta")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -616,8 +616,58 @@ PROMPT:
 
 /// Where a picture pasted from the clipboard is kept until the window closes: the engine
 /// reads pictures from a path. A note never links one here: it is always copied.
+///
+/// A folder of the user's own, never the shared temporary one: a pasted screenshot is private,
+/// and a fixed name under `/tmp` can be made by another account before this one gets there.
+/// Beside the settings file when `MDEDIT_SETTINGS` names one (a scratch run keeps its own), else
+/// in the data folder; with neither, a name carrying the process id in the temporary folder.
+/// It is a sibling of the library folder, not inside it, and holds only `.png` files, while the
+/// library lists `.md` files of its own folder alone: the Notes pane can never show it.
+/// Computed only when a picture is pasted or a note is checked, never on the launch path.
 pub fn pasted_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("mdedit-pasted")
+    pasted_dir_for(
+        std::env::var_os("MDEDIT_SETTINGS").as_deref(),
+        mdshared_app::settings::data_dir("mdedit"),
+    )
+}
+
+/// [`pasted_dir`] from the settings path and the data folder it was given.
+fn pasted_dir_for(
+    settings: Option<&std::ffi::OsStr>,
+    data: Option<std::path::PathBuf>,
+) -> std::path::PathBuf {
+    let beside = settings
+        .and_then(|p| std::path::Path::new(p).parent())
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf);
+    match beside.or(data) {
+        Some(root) => root.join("mdedit-pasted"),
+        None => std::env::temp_dir().join(format!("mdedit-pasted-{}", std::process::id())),
+    }
+}
+
+/// Makes `dir` for this user alone (mode 0700 on Unix, also when it was there already with a
+/// looser one) and writes `path` in it whole or not at all: a crash leaves no half picture
+/// under the name the engine reads.
+pub fn write_private(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    mdshared_app::settings::write_atomic_bytes(path, bytes)
 }
 
 /// Whether Ctrl+V in the task window adds the clipboard's picture: only on Write notes, and

@@ -889,7 +889,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let path = dir.join(format!("Screenshot {secs}.png"));
-        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &png));
+        let written = notes_task::write_private(&dir, &path, &png);
         match written {
             Ok(()) => {
                 self.task_add_paths(vec![path]);
