@@ -80,6 +80,17 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write("\n".join(lines[:50
 EOF
 fi
 
+# 40 short lines and one long one, for the bottom of a text with the horizontal bar showing.
+if [ ! -f "$data/nowrap-last.txt" ]; then
+    "$py" - "$data/nowrap-last.txt" <<'EOF'
+import sys
+lines = ["line %d" % i for i in range(1, 40)]
+lines[4] = "a long line, longer than the window, so the horizontal bar shows " + "word " * 60
+lines.append("the last line, clear of the horizontal bar")
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+EOF
+fi
+
 parts_review_shots
 shot rs-light --light "$fx/sample.rs"
 shot files-keyboard-focus-light --light --files --folder "$fx" --pane-focus --motion-clock 40 "$fx/cjk.txt"
@@ -187,6 +198,10 @@ shot results-scope --light --folder "$fx" --find the --find-in-files --results-k
 shot outline --light --outline --goto 30:1 "$fx/sample.rs"
 shot outline-dark --dark --outline "$fx/sample.md"
 shot outline-md --light --outline --goto 20:1 "$fx/sample.md"
+shot nowrap-last-line --light --size 700x400 --scroll 1000000 "$data/nowrap-last.txt"
+shot nowrap-last-line-dark --dark --size 700x400 --scroll 1000000 "$data/nowrap-last.txt"
+shot nowrap-mid-bar --light --size 700x400 --scroll 12 "$data/nowrap-last.txt"
+shot nowrap-mid-bar-dark --dark --size 700x400 --scroll 12 "$data/nowrap-last.txt"
 shot wrap-dark --dark --wrap --whitespace --size 520x600 --goto 12:40 "$fx/sample.rs"
 shot whitespace-dark --dark --whitespace "$fx/mixed.txt"
 shot menu-view --light --menu view "$fx/sample.rs"

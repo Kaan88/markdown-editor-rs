@@ -76,7 +76,8 @@ Rewritten, not appended to. Last rewritten 2026-11-30, for the 1.7.1 release.
 
 ## On main, not released
 
-Nothing.
+- **The last line scrolls clear of the horizontal scroll bar** when word wrap is off (the owner,
+  2026-12-07); in the compare view both panes keep the same scroll limit.
 
 ## In hand
 
@@ -142,7 +143,6 @@ Nothing.
 - **The 512-file limit.** Past 512 `.md` files in the library folder, those that sort last drop
   out; the foot says how many are shown but the rest cannot be listed. Flat notes count.
 - Opening Settings during an AI review discards the result.
-- **The scroll bar can cover the last line** when word wrap is off (the owner, 2026-12-07).
 - **A long line loses its colours**: past a point on a very long line, wrapped or not, the
   rest of it is drawn in the plain text colour (seen after an image link; the owner,
   2026-12-07).

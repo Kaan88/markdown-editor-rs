@@ -551,7 +551,10 @@ where it is drawn.
 **Scrollbars.** The vertical one is `mdshared_ui::scroll::scrollbar` / `draw_scrollbar` with content
 and view in lines. The horizontal one is the same geometry turned on its side, written in the view
 module (12 px band at the bottom of the text area, shown only when `extent > view width`). Both are
-draggable, like the viewer's.
+draggable, like the viewer's. When the horizontal bar shows (no word wrap), `geom` takes its 12 px
+from the view's height, so `view_lines`, the scroll limit, the vertical thumb and the minimap all
+measure the lines above the bar and the last line scrolls clear of it. With word wrap there is no
+bar and nothing changes.
 
 **Repaint.** The text region repaints whole on scroll, resize, theme, selection, colours or find
 changes. A caret blink, or a caret move by keyboard with no selection change and no scroll,
