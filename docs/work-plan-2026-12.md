@@ -193,5 +193,7 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 3 | The manual sort: a note held between two rows (the accent line), a group held above another | `library-manual-drag`, `library-group-drag` (each also `-dark`) |
 | 3 | The "Notes library" list searched: each note's group in its hint | `library-search` (also `-dark`) |
 | 3 | The notes head at the narrowest pane (160 px): the sort and the + beside the icon switches, none over another (review of #53, F26) | `library-head-160` (also `-dark`) |
-
 | 5 | Stop on Edit each with the next file asked for ahead: the window says that file was not written (D-326), wide and at 520 px | `task-edit-stopped-ahead`, `task-edit-stopped-ahead-520` (each also `-dark`) |
+| 5 | Edit each's run done with its files while one added during it waits for the next press (review of #54, 1), wide and at 520 px | `task-edit-added-wait`, `task-edit-added-wait-520` (each also `-dark`) |
+| 5 | The AI changed nothing in a file changed on disk since it was sent: the run stops at it (review of #54, 3), wide and at 520 px | `task-edit-changed-since-sent`, `task-edit-changed-since-sent-520` (each also `-dark`) |
+| 5 | File them's rows say "the same as …" for files of the same bytes, wide and at 520 px | `task-files-same`, `task-files-same-520` (each also `-dark`) |

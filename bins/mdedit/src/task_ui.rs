@@ -354,6 +354,10 @@ pub struct FileEntry {
     pub bom: bool,
     /// The first 1,200 bytes of the text, for a digest; empty for a picture or a file not read.
     pub sample: String,
+    /// The SHA-256 of the whole file's bytes, when the window read them: what a row's "the same
+    /// as …" compares (D-332). `None` for a picture, another kind, a file too large for
+    /// the window, and one that could not be read — none of them is marked.
+    pub digest: Option<[u8; 32]>,
     /// The first `# ` heading of the text, without its marker.
     pub heading: Option<String>,
     /// What the model filed it as, and where.
@@ -990,6 +994,22 @@ pub struct TaskScreen {
     /// A request asked ahead came back rate-limited: this window asks one file at a time from
     /// then on, as it did before D-326.
     pub ahead_off: bool,
+    /// Edit each: how many files the window held when its button was last pressed. The run
+    /// takes only those, ahead and in front; a file added during the run waits for the next
+    /// press (review of #54, 1). Files are only ever added at the end.
+    pub run_len: Option<usize>,
+    /// The request in front was asked ahead and became the window's at its file's turn, before
+    /// its answer came: a rate limit on it falls back as one that came before its turn does
+    /// (review of #54, 8).
+    pub promoted: Option<u64>,
+    /// A request asked ahead was dropped since the button was last pressed (another
+    /// instruction, connection or next file): nothing more is asked ahead until the next press,
+    /// so a press spends at most one request ahead for nothing (review of #54, 16).
+    pub ahead_spent: bool,
+    /// Edit each's run came to send its next request while Settings was open: nothing was
+    /// sent, and the run goes on when Settings closes, with the connection settled on (review
+    /// of #54, 2).
+    pub settings_held: bool,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1079,6 +1099,9 @@ pub struct Ahead {
     pub with: String,
     /// The engine's answer once it came: the text, or the error's kind and message.
     pub answer: Option<Result<String, (String, String)>>,
+    /// A rate limit's wait, when the provider said one: until then its file's turn does not
+    /// ask again into the same limit (review of #54, 9).
+    pub retry_at: Option<std::time::Instant>,
 }
 
 /// A request in flight from the window.
@@ -1139,6 +1162,10 @@ impl TaskScreen {
             asking: None,
             ahead: None,
             ahead_off: false,
+            run_len: None,
+            promoted: None,
+            ahead_spent: false,
+            settings_held: false,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,
@@ -1386,6 +1413,12 @@ impl TaskScreen {
         crate::notes_task::blocked(pictures.len(), text_bytes, waiting)
     }
 
+    /// Whether the file at `i` is one Edit each's run covers: it was in the window when the
+    /// button was pressed (review of #54, 1).
+    pub fn in_run(&self, i: usize) -> bool {
+        self.run_len.is_none_or(|n| i < n)
+    }
+
     /// The files that take part, by their place in `files`.
     pub fn taking_part(&self) -> Vec<usize> {
         (0..self.files.len())
@@ -1409,6 +1442,19 @@ impl TaskScreen {
                 .flatten()
                 .map(str::to_string)
         })
+    }
+
+    /// The name of the earlier row whose bytes are the same as file `i`'s, as its row says it
+    /// ("the same as pasta.md"): the first of the set, in the order the rows stand (D-332). The
+    /// first of a set has no mark, and neither has a file whose bytes the window never read —
+    /// a picture, another kind, one too large, one that could not be read. Derived from the
+    /// digests as the rows are drawn, so a file taken out of the window updates the marks.
+    pub fn same_as_of(&self, i: usize) -> Option<&str> {
+        let made = self.files.get(i)?.digest?;
+        self.files[..i]
+            .iter()
+            .find(|f| f.digest == Some(made))
+            .map(|f| f.name.as_str())
     }
 
     /// Write notes: why the text files are not used now, if they are not. With the AI off the
@@ -1889,6 +1935,20 @@ pub fn digest_of(file: &FileEntry) -> String {
 /// The most bytes one file's digest takes in a "File them" request.
 pub const DIGEST_MAX: usize = 2048;
 
+/// The SHA-256 of a whole file's bytes, as a row's "the same as …" compares them (D-332):
+/// two files whose digests are equal have the same bytes. It is made once, when the file is
+/// added, on the thread its bytes were read on — never per frame. `sha2` is already in the lock
+/// through `mdedit-ai`; no new package, and nothing is sent for it.
+pub fn whole_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let made = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    for (o, b) in out.iter_mut().zip(made.iter()) {
+        *o = *b;
+    }
+    out
+}
+
 /// The date of `secs` since 1970, as `YYYY-MM-DD` (UTC), for a digest: the model need only a
 /// rough date, and the program has no date library of its own.
 pub fn date_of(secs: u64) -> String {
@@ -2198,6 +2258,7 @@ mod tests {
             text: Some("text\n".to_string()),
             bom: false,
             sample: "text\n".to_string(),
+            digest: None,
             heading: None,
             title: None,
             sections: Vec::new(),
@@ -2467,5 +2528,23 @@ mod tests {
             moved_text(&plan, &same, &MoveOut::default()),
             format!("2 copied, not moved ({})", ci::UNSAVED)
         );
+    }
+
+    /// The cost of the whole-file digest a row's "the same as …" rests on: SHA-256 over 50 MB of
+    /// bytes, at the worst the window can see — a file the window reads is at most
+    /// [`ADD_MAX`] (8 MB), a fifth of this, and one over that is never read at all. Run with
+    /// `cargo +1.99.1 test --release -p mdedit cost_of_a_whole_file_digest -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_a_whole_file_digest() {
+        let bytes = vec![0x5au8; 50 << 20];
+        let start = std::time::Instant::now();
+        let made = whole_digest(&bytes);
+        let took = start.elapsed();
+        println!(
+            "SHA-256 of 50 MB: {took:.1?} ({:.0} MB/s)",
+            50.0 / took.as_secs_f64()
+        );
+        assert_eq!(made.len(), 32);
     }
 }

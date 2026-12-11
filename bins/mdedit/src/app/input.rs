@@ -1508,7 +1508,14 @@ impl App {
         else {
             return;
         };
-        self.key_pressed(key, event.text.as_deref());
+        self.key_event(key, event.text.as_deref(), event.repeat);
+    }
+
+    /// A key's press, or with `repeat` the system's auto-repeat of a key held down.
+    pub(super) fn key_event(&mut self, key: keys::Key, typed: Option<&str>, repeat: bool) {
+        self.key_repeat = repeat;
+        self.key_pressed(key, typed);
+        self.key_repeat = false;
     }
 
     /// Text an input method committed, typed as a key without modifiers would type it. winit

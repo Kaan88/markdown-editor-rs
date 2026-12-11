@@ -3922,7 +3922,67 @@ the drag the owner already knows, and every older drag test, as it was.
 **From.** Toolkit #363 (`tree::note_drop`, `tree::group_drop`); `docs/archive/library-redesign.md`
 3.4 ("notes only, never sections").
 
-## D-332 — 2026-12-11 — The log of opens has one writer; an open before the library is read waits
+## D-332 — 2026-12-11 — The whole-file digest is made where the file's bytes are read, and only the files added together are marked
+
+**Decision.** "File them" marks files with the same bytes (the plan's 4.3 row 3, without the AI):
+when a file is added, the probe hashes its whole bytes with SHA-256 (`task_ui::whole_digest`,
+`FileEntry.digest`) where the bytes were read anyway, on whatever thread that probing runs on —
+the folder reads and the probes of an answered question on the window's job thread, the single
+file added by name on the interface thread, as that add has always been read there. Nothing is
+hashed per frame, and nothing is hashed over `ADD_MAX` (8 MB): a larger file is never read at
+all. Measured once (the ignored test `cost_of_a_whole_file_digest`): SHA-256 of 50 MB in 21.2 ms
+(about 2.4 GB/s), so the largest file the window can read costs about 3.5 ms, beside its read.
+The mark is derived from the digests as the rows are drawn (`TaskScreen::same_as_of`), never
+kept from the add, so a file taken out of the window updates the marks. Only the files added
+together are compared: the library's own files are not read for this (a note the library lists
+still takes part once it is in the window); a picture, another kind of file, one too large and
+one that cannot be read is never hashed and never marked; two empty files are marked (their
+bytes are the same: none). The mark draws on File them's rows only, greyed at the foot of the
+row's line, in English as the window's words are.
+**Why.** The digest at the read means no second read of the file and no new thread or ordering
+rules beside D-250 to D-254; the bound makes the interface-thread case a few milliseconds.
+Deriving the marks at draw is what makes "removing a file updates the marks" hold without a new
+removal feature (the window has none yet). Reading a whole library to find twins of the added
+files could mean reading hundreds of files for a mark the owner has not asked for.
+**Overturned by.** The owner wanting duplicates against the library's own files, or the mark on
+the other tasks' rows (then the probe scans the library folder, or the draw gate opens), or a
+way to remove a row from the window (then the marks follow it, as they already do).
+**From.** `docs/ai-tasks-next-plan.md` 4.3 row 3 and 9 row 10; `task_ui.rs` (`whole_digest`,
+`same_as_of`), `app/task.rs` (`Probe::file`), `task_draw.rs` (`with_same`); the ignored
+measurement `cost_of_a_whole_file_digest`.
+
+## D-333 — 2026-12-11 — Edit each's run, and its request ahead, after the review of #54
+
+**Decision.** Amends D-326 in five points; the rest of it stands. (1) A run covers the files the
+window held when its button was pressed, ahead and in front; a file added during the run is not
+sent, and when the run's files are done the window stays and says it waits, and the next press
+sends it (the run's record stays open, as after Back). (2) Nothing is sent while Settings is
+open: not the request ahead, and not the file in front either (the next one after an answer that
+changed nothing, or one asked again after a rate limit on its promoted request). Closed, Settings
+drops a request ahead that no longer fits, that file is asked for at its turn, and a run held
+meanwhile goes on with the connection settled on. (3) An answer that changed nothing is compared with the disk before its file is
+passed over: a file changed since it was sent stops the run at it, not done, and the window
+says so; the next press asks for it as it is now. Stopping, not asking again by itself, for the
+reason D-326 refuses a changed file at its review. A file that cannot be read or is no longer
+UTF-8 is refused as changed. (4) A rate limit on a request ahead whose wait, as the provider
+gave it, has not passed at its file's turn is said then, not asked again into the same limit;
+with no wait, or one passed, it is asked again as D-326 says. A request ahead that became the
+window's before its answer came keeps that fallback. (5) D-326's cost, "a run stopped, closed or
+switched has spent at most one request more than before", did not hold after Back, another
+instruction and the button again. It is now: each press of the button spends at most one
+request asked ahead for nothing. A request ahead dropped for another instruction, connection or
+next file stops asking ahead until the button is pressed again; Stop, close and a switch drop
+the one out.
+**Why.** The outside review of #54 (its last comment, items 1, 2, 3, 9 and 16), each shown by a
+test that failed first. (1) and (2): nothing goes to a provider, or for a file, the owner did not
+press the button for. (5): of the two ways the review offered, making the bound true or
+rewording it, the bound was made true; the price is that a run whose instruction or connection
+changes mid-way goes one file at a time until the next press.
+**Overturned by.** The owner; or a run that goes one file at a time after a change of Settings
+being slower than the owner will have.
+**From.** D-326; the review of #54.
+
+## D-334 — 2026-12-11 — The log of opens has one writer; an open before the library is read waits
 
 **Decision.** `opened.ini` is written by one thread of the window, in the order the opens came,
 in place of a thread per open: two opens close together each read the log and the second write
@@ -3937,7 +3997,7 @@ would put a read of every group file on the launch path.
 writers could share.
 **From.** Review of #53, F11 and F12; `app/library_opens.rs`.
 
-## D-333 — 2026-12-11 — The notes' times are read again when the pane shows, a sort is chosen, or the window comes back
+## D-335 — 2026-12-11 — The notes' times are read again when the pane shows, a sort is chosen, or the window comes back
 
 **Decision.** Nothing watches the notes themselves (D-329's times are one look per note). The
 times are read again, on their thread, when the notes pane is shown again, when a sort is chosen,
@@ -3949,7 +4009,7 @@ another program changed it, or undone by a read that began before an open.
 **Overturned by.** A watch of the notes' folders, if one is ever wanted for other reasons.
 **From.** Review of #53, F10 and F13.
 
-## D-334 — 2026-12-11 — A press in the notes pane that has not moved yet is let go of as a moving one is
+## D-336 — 2026-12-11 — A press in the notes pane that has not moved yet is let go of as a moving one is
 
 **Decision.** A note or group pressed in the notes pane is let go of, moving or not, by `Esc`, a
 pane switched or shut, a new window size, a new library folder, and the palette or any other
@@ -3962,7 +4022,7 @@ a drop or an open later.
 **Overturned by.** The owner's word.
 **From.** Review of #53, F9.
 
-## D-335 — 2026-12-11 — On a narrow pane the notes head's two buttons share the room left
+## D-337 — 2026-12-11 — On a narrow pane the notes head's two buttons share the room left
 
 **Decision.** In the notes head the switches show their names only where they fit beside both
 buttons (sort and plus). On a pane too narrow for two 28 px buttons right of the three icon
