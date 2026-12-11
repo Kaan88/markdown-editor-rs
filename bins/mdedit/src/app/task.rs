@@ -934,6 +934,21 @@ impl App {
         }
     }
 
+    /// The link of a report to File its parts: the window opens on that task with `path` as its
+    /// source, as a note's own menu does (`task_parts_origin`), with the AI task's usual checks
+    /// still to come at Run. Nothing is read or sent until the owner presses the button.
+    pub(super) fn task_open_parts_from(&mut self, path: PathBuf) {
+        self.task_open(TaskKind::Parts, vec![path.clone()]);
+        let Some(s) = self.task.as_mut() else { return };
+        let parts = s.task == TaskKind::Parts;
+        s.parts.origin = Some((path, None));
+        if parts {
+            self.task_parts_origin();
+        } else {
+            self.task_act(Hit::Kind(TaskKind::Parts));
+        }
+    }
+
     /// A one-note window keeps its original task until File its parts is chosen.
     fn task_parts_origin(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
@@ -1610,6 +1625,7 @@ impl App {
                     | Hit::Tick(_)
                     | Hit::File(_)
                     | Hit::Prompt(_)
+                    | Hit::Example(_)
                     | Hit::Dest
                     | Hit::DestItem(_)
                     | Hit::AddFiles
@@ -1707,6 +1723,23 @@ impl App {
             Hit::Tick(t) => self.notes_option(Some(t), None),
             Hit::TryAgain => self.notes_again(false),
             Hit::GoOn => self.notes_again(true),
+            Hit::Example(k) => {
+                // Fills the box as a saved prompt does and runs nothing; nothing is saved.
+                if let Some(s) = self.task.as_mut() {
+                    let text = task_ui::examples::of(s.task).get(k).copied();
+                    if let Some(text) = text.filter(|_| s.prompts.is_empty()) {
+                        if s.task == TaskKind::Parts && s.instruction.text() != text.trim() {
+                            s.blocked = None;
+                        }
+                        s.instruction.set_text(text.trim());
+                        s.prompt_sel = None;
+                        s.focus = Focus::Instruction;
+                        s.tick += 1;
+                    }
+                }
+                self.caret_reset();
+                self.redraw();
+            }
             Hit::Prompt(k) => {
                 let prompt = self.task.as_ref().and_then(|s| s.prompts.get(k)).cloned();
                 if let (Some(s), Some(p)) = (self.task.as_mut(), prompt) {
@@ -2575,7 +2608,7 @@ impl App {
                             group.name
                         ),
                     }),
-                    Err(e) => self.docs.set_toast(&format!(
+                    Err(e) => self.docs.fail_toast(&format!(
                         "Added {what} to the library in {}, but its record could not be written \
                          ({e}), so AI runs\u{2026} cannot undo it.",
                         group.name
@@ -3034,7 +3067,7 @@ impl App {
             Ok(closed) => {
                 if let Err(e) = closed {
                     self.docs
-                        .set_toast(&format!("The record could not be updated: {e}"));
+                        .fail_toast(&format!("The record could not be updated: {e}"));
                 }
                 let name = fr
                     .path
@@ -3118,7 +3151,7 @@ impl App {
             record.state = runs::State::Done;
             if let Err(e) = record.close(&path, library) {
                 self.docs
-                    .set_toast(&format!("The record could not be updated: {e}"));
+                    .fail_toast(&format!("The record could not be updated: {e}"));
             }
         }
         if self.task_record.is_none() {
@@ -3249,7 +3282,7 @@ impl App {
         };
         let Some(fr) = rv.file.clone() else { return };
         if !self.task_owns(&fr) {
-            self.docs.set_toast(
+            self.docs.fail_toast(
                 "The task window this file was in is closed, so it cannot be asked again. \
                  Apply, Copy result or Discard this result.",
             );
@@ -3685,6 +3718,8 @@ impl App {
                 | "parts-field-menu"
                 | "parts-history-open"
                 | "parts-history-full"
+                | "parts-examples"
+                | "parts-examples-filled"
         ) {
             return self.task_demo_parts(name);
         }
@@ -3711,13 +3746,18 @@ impl App {
             TaskKind::Parts,
             Vec::new(),
             DestChoice::Decide,
-            vec![core_ai::SavedPrompt {
-                name: "By dish".into(),
-                instruction:
-                    "Each recipe to the note of its dish; shopping lists stay where they are."
-                        .into(),
-                kind: core_ai::PromptKind::Parts,
-            }],
+            // No saved prompt: the task shows its examples (`task_examples.rs`).
+            if name.starts_with("parts-examples") {
+                Vec::new()
+            } else {
+                vec![core_ai::SavedPrompt {
+                    name: "By dish".into(),
+                    instruction:
+                        "Each recipe to the note of its dish; shopping lists stay where they are."
+                            .into(),
+                    kind: core_ai::PromptKind::Parts,
+                }]
+            },
             "Claude Code · Sonnet".into(),
         );
         self.task_seq += 1;
@@ -3728,7 +3768,11 @@ impl App {
         s.from = Some("The notes of Recipes, from the Notes pane.".into());
         s.ai_on = name != "parts-off";
         s.instruction
-            .set_text("Each recipe to the note of its dish.");
+            .set_text(if name.starts_with("parts-examples") {
+                ""
+            } else {
+                "Each recipe to the note of its dish."
+            });
         s.recount_limit();
         if name != "parts-pick" {
             s.parts.select_source(0);
@@ -3829,6 +3873,7 @@ impl App {
             }
         }
         match name {
+            "parts-examples-filled" => self.task_act(Hit::Example(0)),
             "parts-keep" => self.task_act(Hit::PartsTake(false)),
             "parts-stale" | "parts-unblocked" => self.task_act(Hit::File(3)),
             "parts-sent-retry" => {

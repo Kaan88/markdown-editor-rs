@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 pub(crate) mod parts_state;
 use parts_state::PartsState;
 
+#[path = "task_examples.rs"]
+pub(crate) mod examples;
+
 // ---- the numbers of the layout ----------------------------------------------------------------------
 
 pub const CARD_W: f32 = 880.0;
@@ -28,6 +31,8 @@ pub const FIELD_H: f32 = 36.0;
 pub const PROMPTS_H: f32 = 96.0;
 pub const DEST_H: f32 = 40.0;
 pub const PROMPT_ROW: f32 = 44.0;
+/// A line of the examples shown where the task has no saved prompt: five fit [`PROMPTS_H`].
+pub const EXAMPLE_ROW: f32 = 16.0;
 pub const GROUP_H: f32 = 26.0;
 pub const ROW_H: f32 = 34.0;
 /// A picture's row on Write notes: its thumbnail beside the name (pictures plan 5).
@@ -741,6 +746,8 @@ pub enum Hit {
     Card,
     Field,
     Prompt(usize),
+    /// An example shown while the task has no saved prompt (`examples`).
+    Example(usize),
     Kind(TaskKind),
     /// "Add": opens the Add menu.
     AddFiles,

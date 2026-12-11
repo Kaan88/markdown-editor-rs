@@ -9,7 +9,7 @@ use crate::keys::KeyName;
 use crate::preview_pane::Pane;
 use mdedit_core::ai::{self as core_ai, Connection, PromptKind, SavedPrompt};
 use mdedit_core::hunks::Hunks;
-use mdshared_ui::textfield::TextField;
+use mdshared_ui::infobar::Severity;
 use serde_json::json;
 
 /// The most text one rewrite takes: models answer slowly and lose the thread on more.
@@ -203,7 +203,7 @@ impl App {
         };
         if let Err(e) = crate::ai::ensure_prompts_file(&path) {
             self.docs
-                .set_toast(&format!("Could not create the saved prompts file: {e}"));
+                .fail_toast(&format!("Could not create the saved prompts file: {e}"));
             return;
         }
         // A review is kept, as Escape keeps it: "AI: Show the last result" (or the task
@@ -294,7 +294,7 @@ impl App {
             self.ai_set_bar(Bar {
                 text: "AI is off. Choose a connection in Settings › AI to rewrite with it.".into(),
                 action: Some(BarAction::OpenSettings),
-                info: true,
+                severity: Severity::Info,
             });
             return false;
         }
@@ -358,7 +358,7 @@ impl App {
                     AI_TEXT_MAX / 1000
                 ),
                 action: None,
-                info: true,
+                severity: Severity::Info,
             });
             return;
         }
@@ -383,7 +383,7 @@ impl App {
             Err(why) => self.ai_set_bar(Bar {
                 text: why,
                 action: None,
-                info: false,
+                severity: Severity::Error,
             }),
             Ok(id) => {
                 self.ai_drop_kept();
@@ -491,7 +491,7 @@ impl App {
     }
 
     /// The bar for a failed run.
-    fn ai_failed(&mut self, kind: &str, message: String, retry_after: Option<u64>) {
+    pub(super) fn ai_failed(&mut self, kind: &str, message: String, retry_after: Option<u64>) {
         let action = match kind {
             "cancelled" => return,
             "auth" | "keystore" | "not_found" | "bad_request" => Some(BarAction::OpenSettings),
@@ -505,7 +505,11 @@ impl App {
         self.ai_set_bar(Bar {
             text,
             action,
-            info: false,
+            severity: if kind == "rate" {
+                Severity::Warning
+            } else {
+                Severity::Error
+            },
         });
     }
 
@@ -691,7 +695,7 @@ impl App {
                         self.ai_set_bar(Bar {
                             text: why,
                             action: Some(BarAction::TryAgain),
-                            info: false,
+                            severity: Severity::Error,
                         });
                     }
                     settings = true;
@@ -743,7 +747,7 @@ impl App {
             self.ai_set_bar(Bar {
                 text: "The AI sent back no text. Nothing was changed.".into(),
                 action: Some(BarAction::TryAgain),
-                info: false,
+                severity: Severity::Warning,
             });
             return;
         }
@@ -751,7 +755,7 @@ impl App {
             self.ai_set_bar(Bar {
                 text: format!("{}: the AI changed nothing.", run.spec.title),
                 action: None,
-                info: true,
+                severity: Severity::Info,
             });
             return;
         }
@@ -907,7 +911,7 @@ impl App {
         self.ai_load_prompts();
         self.close_for_ai_panel();
         self.ai.panel = Some(Panel::Instruction(Instruction {
-            field: TextField::new(),
+            field: crate::ui::undoable_field(),
             spec: None,
             source: (scope.doc, scope.start, scope.end, scope.text),
             changed: false,
@@ -1093,7 +1097,7 @@ impl App {
                     }
                 } else {
                     self.docs
-                        .set_toast("Could not copy to the clipboard. The result is still here.");
+                        .fail_toast("Could not copy to the clipboard. The result is still here.");
                     self.redraw();
                 }
             }
@@ -1611,7 +1615,33 @@ impl App {
                 // The strip partway across, as it is most of the time.
                 self.docs.ai_phase = 14;
             }
-            "bar" => self.ai_failed("rate", "Claude API is busy (429).".into(), Some(40)),
+            // The bar's four looks: a busy service (warning), a refused key (error), AI off
+            // (information with its action), and a rewrite that changed nothing (information
+            // alone); and an empty answer (warning).
+            "bar" | "bar-warning" => {
+                self.ai_failed("rate", "Claude API is busy (429).".into(), Some(40))
+            }
+            "bar-error" => self.ai_failed(
+                "auth",
+                "Claude API did not accept the key (401). Check it in Settings.".into(),
+                None,
+            ),
+            "bar-info" => self.ai_set_bar(Bar {
+                text: "AI is off. Choose a connection in Settings \u{203A} AI to rewrite with it."
+                    .into(),
+                action: Some(BarAction::OpenSettings),
+                severity: Severity::Info,
+            }),
+            "bar-info-plain" => self.ai_set_bar(Bar {
+                text: "Format as Markdown: the AI changed nothing.".into(),
+                action: None,
+                severity: Severity::Info,
+            }),
+            "bar-empty" => self.ai_set_bar(Bar {
+                text: "The AI sent back no text. Nothing was changed.".into(),
+                action: Some(BarAction::TryAgain),
+                severity: Severity::Warning,
+            }),
             "settings" | "settings-error" => self.ai_open_settings(),
             // A rewrite of the open document by the file `<name>-after.md` beside it, with some
             // changes unticked: the shots of the review's list and its preview (5.5).

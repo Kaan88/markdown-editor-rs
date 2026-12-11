@@ -215,7 +215,7 @@ pub fn tooltip(id: C) -> String {
     if k.is_empty() {
         label.to_string()
     } else {
-        format!("{label} ({k})")
+        format!("{label}{}{k}", crate::chrome::TIP_KEY)
     }
 }
 

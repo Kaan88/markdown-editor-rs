@@ -55,7 +55,7 @@ impl App {
         };
         let name = doc.name();
         if doc.path.is_none() || doc.modified() {
-            self.docs.set_toast(&format!(
+            self.docs.fail_toast(&format!(
                 "Save {name} first: the notes are made from the file on disk."
             ));
             return false;
@@ -106,7 +106,7 @@ impl App {
                 (bytes.len() as u64, mdshared_app::update::sha256_hex(&bytes))
             }
             Err(e) => {
-                self.docs.set_toast(&format!(
+                self.docs.fail_toast(&format!(
                     "{name} could not be read: {e}. The notes are made from the file on disk."
                 ));
                 return false;

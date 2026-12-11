@@ -3615,8 +3615,51 @@ for one by one).
 `the_first_answer_leaves_long_lines_plain_and_the_full_one_follows`,
 `a_minimap_answer_leaves_long_lines_plain`.
 
+## D-317 — 2026-12-11 — macOS updates fail rather than leave no app (`exchange-required`)
 
-## D-317 — 2026-12-11 — Frosted menus: every popup but the completion list, a new copy only when what is under it is drawn anew
+**Decided.** On macOS `mdshared-app` is built with its `exchange-required` feature, by a
+target-specific entry in `bins/mdedit/Cargo.toml`. A bundle update that the volume cannot swap in
+one step (`renamex_np(RENAME_SWAP)` refused, as on a FAT or some network volumes) stops with an
+error and the installed bundle in place, where the default falls back to two renames with a moment
+in which no app exists at the installed path. The user reads "This disk cannot swap the new mdedit
+in as one step, so it was not updated and your mdedit is unchanged." Windows and Linux builds are
+unchanged: the feature is only turned on under `cfg(target_os = "macos")`.
+**Why.** The owner (2026-12-07): an update that cannot swap the app in one step fails and leaves the
+installed bundle. Updates on such volumes fail instead of working; that is the price, and it is
+chosen.
+**Overturned by.** Reports of updates refused on volumes people really use mdedit from.
+**From.** The toolkit's `docs/features/selfupdate-unix-exchange.md`; the survey row of
+2026-12-06 (#311). Not built or run on macOS here: only the Windows build and tests ran; the entry is
+checked by `cargo metadata` and by `cargo tree --target x86_64-apple-darwin -e features`.
+
+## D-318 — 2026-12-11 — Correction to D-314: pull request #38 also moved two third-party packages
+
+**Decision.** D-314's sentence "`Cargo.lock` changes only the nine `mdshared-*` entries … `sha2`
+stays at 0.11.1" is untrue for pull request #38 as merged. That pull request also moved two
+third-party packages, `sha2` 0.11.1 → 0.11.3 and `regex-automata` 0.4.18 → 0.4.19, the bumps from
+dependabot's #36. `ureq` 3.6.0 was left out on purpose: it would move rustls to aws-lc on Linux.
+**Why.** The review of #38 compared the lock the merge produced with `main`'s and found the two
+third-party moves, which D-314's line, written from the branch's account of its own diff, had
+passed over. A decision is never edited; a wrong one is corrected by a new entry that names it.
+**Overturned by.** Nothing: this entry is the record of #38's lock and stands until it moves
+again.
+**From.** The ChatGPT Pro review of #38; `git diff 15862a3^1 15862a3 -- Cargo.lock`.
+
+## D-319 — 2026-12-11 — Library sync over WebDAV is not built; replaces D-306 and D-309
+
+**Decision.** mdedit and mdview do not sync the library over WebDAV. D-306 (sync as a third
+allowed network use) and D-309 (plain `http://` on the home network) no longer stand: the apps'
+network uses stay their own updates and the AI. A library kept in step across computers is a
+library folder pointed at a folder another program syncs (a cloud drive, Syncthing, a NAS share).
+Phase 3 item 5 of the work plan is dropped; `docs/sync-plan.md` is kept as a record.
+**Why.** The owner (2026-12-11): "defer webdav, since pointing the folder to whatever accomplishes
+the same thing. so pretty much scrapped." It was 10.5 of the plan's remaining days and its one
+open design stop, and it would have added a third network use and a stored password.
+**Overturned by.** The owner; or a need a synced folder cannot meet (for example a clash a sync
+program resolves by losing the library list).
+**From.** The owner's answer of 2026-12-11 on speeding up the work plan.
+
+## D-320 — 2026-12-11 — Frosted menus: every popup but the completion list, a new copy only when what is under it is drawn anew
 
 **Decision.** Takes up D-314's frosted menus (toolkit `menu::Glass`, `Glass::DEFAULT`). Every
 popup of the window is frosted, not only the text, tab, notes and bar menus the work plan names:
@@ -3657,7 +3700,7 @@ caret to blink under an open menu (then 8.4 ms a blink at 1.5, frosted), or a me
 stay solid.
 **From.** The toolkit's `docs/features/menu-frosted.md` at `ce0a195`; `app/menu_glass_tests.rs`.
 
-## D-318 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
+## D-321 — 2026-12-11 — The bar's buttons are the tabs of their menus, in place of a joined menu bar
 
 **Decision.** The work plan's "the menu bar joins its open menu as a tab
 (`MenuStrip::joined(true)`)" (the owner: yes, 2026-12-11) is taken as the bar's drop-downs, since
@@ -3675,7 +3718,7 @@ look for the bar's buttons.
 **From.** The toolkit's `docs/features/menu-strip-joined.md` and `menu_join.rs` at `ce0a195`;
 `app/menu_join_tests.rs`.
 
-## D-319 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
+## D-322 — 2026-12-11 — The Menu key and Shift+F10 open the text's menu at the caret, the tab's when there is no text
 
 **Decision.** The Menu key, or Shift+F10 with no Ctrl and no Alt (the toolkit's
 `keys::opens_context_menu`), pressed where no box, pane, list or the preview page takes it, opens
@@ -3688,4 +3731,3 @@ can only be the one left when the text has none.
 **Overturned by.** A keyboard place for the tab strip (then the key opens the menu of the tab that
 has it).
 **From.** The toolkit's `docs/features/menu-key.md` at `ce0a195`; `app/menu_key_tests.rs`.
-

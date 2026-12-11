@@ -177,18 +177,21 @@ shot toast-repeated-dark --dark --toast "File path copied" --toast "Image saved 
 # out and coming in again (which would leave nothing there for this frame).
 shot toast-repeat-newest-light --light --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
 shot toast-repeat-newest-dark --dark --toast "File path copied" --toast "Image saved as a.png" --toast "Image saved as a.png" --motion-ms 0 "$fx/sample.rs"
+# A failure has a warning glyph, a confirmation a tick ("!" starts a failure).
+shot toast-failed-light --light --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
+shot toast-failed-dark --dark --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
 shot toasts-short-light --light --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot toasts-short-dark --dark --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/sample.toml"
 shot menu-tab --dark --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-text --light --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-dark --dark --select 9:1-10:20 --menu text "$fx/sample.rs"
-# Frosted menus (D-317): the text menu over the code at scale 1.5, in both themes (every menu
+# Frosted menus (D-320): the text menu over the code at scale 1.5, in both themes (every menu
 # shot above and below is frosted too).
 shot menu-text-150 --light --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-text-150-dark --dark --scale 1.5 --select 9:1-10:20 --menu text "$fx/sample.rs"
 shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
-# The bar's menus hang from their buttons, drawn as their tab (D-318): the main menu in a window
+# The bar's menus hang from their buttons, drawn as their tab (D-321): the main menu in a window
 # tall enough for it to hang under "⋯" (at 800 px it is pushed up over the bar and drawn apart,
 # as menu-main shows), at scale 1, 1.25 and 1.5, where the menu's edge must stay on the button's,
 # in both themes; menu-recent, preview-menu and bar-ai-menu show the others.
@@ -299,6 +302,9 @@ shot tab-hover-light --light --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/s
 shot tab-hover-dark --dark --hover 210,21 --hover-ms 40 "$fx/sample.md" "$fx/sample.rs"
 # A tooltip part way into its fade (--tip-ms, on the shot's clock), in both themes: the Open
 # button's tip, over a document.
+# The same tip at rest: the label, then its shortcut greyed after it (Bubble::tip_shortcut).
+shot tip-key-light --light --hover 46,63 "$fx/sample.rs"
+shot tip-key-dark --dark --hover 46,63 "$fx/sample.rs"
 shot tip-rising-light --light --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot tip-rising-dark --dark --hover 46,63 --tip-ms 90 "$fx/sample.rs"
 shot scale-150 --light --scale 1.5 "$fx/sample.rs"
@@ -312,6 +318,9 @@ shot recovered-light --light --goto 5:1 --type "edited " --demo-recovered 2 "$fx
 shot recovered-dark --dark --goto 5:1 --type "edited " --demo-recovered 1 "$fx/sample.rs"
 shot update-available --light --update-bar available "$fx/sample.rs"
 shot update-installing --dark --update-bar installing "$fx/sample.rs"
+# A refusal of the guarded update (`updater::refusal_text`, Busy), as the toast says it.
+shot update-busy-light --light --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
+shot update-busy-dark --dark --update-bar available --toast "Another copy of mdedit is installing an update. Wait for it to finish, then try again." "$fx/sample.rs"
 shot update-installed --dark --update-bar installed
 shot update-installed-plain --light --update-bar installed-plain
 
@@ -426,6 +435,15 @@ for t in "" "-dark"; do
     shot "review-preview-partial$t" $th --size 1280x800 --ai-demo review-preview-partial "$fx/review-demo.md"
     shot "review-closed$t" $th --size 1280x800 --ai-demo review-closed "$fx/review-demo.md"
 done
+# The AI bar, an InfoBar card, in each severity: a busy service (warning), a refused key (error),
+# AI off (information with its action), a change-free rewrite (information alone), an empty answer.
+for th in light dark; do
+    for name in bar bar-error bar-info bar-info-plain bar-empty; do
+        shot "ai-$name-$th" "--$th" --size 1280x800 --ai-demo "$name" "$fx/review-demo.md"
+    done
+    shot "ai-bar-520-$th" "--$th" --size 520x500 --ai-demo bar-error "$fx/review-demo.md"
+    shot "ai-bar-360-$th" "--$th" --size 360x500 --ai-demo bar-error "$fx/review-demo.md"
+done
 shot review-min --light --size 800x560 --ai-demo review-partial "$fx/review-demo.md"
 
 # The AI task window over files (5.6, phase W): File them, the plan face, the AI off, Rewrite
@@ -490,6 +508,13 @@ for t in "" "-dark"; do
     # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
     # heading, its foot inside the window and nothing over the box.
     shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
+    # The examples a task shows while it has no saved prompt (4.6, 1): five, each tagged "an
+    # example"; the third under the pointer; one clicked, its text in the box; and the stacked
+    # 520 px window, where three fit and the rest scroll.
+    shot "task-examples$t" "$th" --size 1280x800 --task-demo parts-examples
+    shot "task-examples-hover$t" "$th" --size 1280x800 --task-demo parts-examples --hover 400,268
+    shot "task-examples-filled$t" "$th" --size 1280x800 --task-demo parts-examples-filled
+    shot "task-examples-520$t" "$th" --size 520x600 --task-demo parts-examples
     # Hover inside each segment of the switch, including its narrow strip. The shot clock
     # advances the real tooltip's rest delay, just as it does for the status strip.
     tip_names=(write file cut edit parts)
@@ -515,6 +540,10 @@ for t in "" "-dark"; do
         notes-plan notes-plan-one notes-empty notes-failed-all; do
         shot "task-$d$t" $th --size 1280x800 --task-demo "$d"
     done
+    # The report of Write them up, offering File its parts from the first note (4.5, 1), wide
+    # and at 760 px, where the button gives way to keep the title its room.
+    shot "task-notes-report$t" $th --size 1280x800 --task-demo notes-report
+    shot "task-notes-report-760$t" $th --size 760x700 --task-demo notes-report
     # Options in a low window: drawn whole, its lines closer (finding 15).
     shot "task-notes-options-400$t" $th --size 900x400 --task-demo notes-options
 done
@@ -759,6 +788,9 @@ for t in "" "-dark"; do
     # Its report when a note changed since is kept: the copy that note shows stays with it.
     shot "runs-undone-pictures$t" $th --dialog run-undone-pictures
     shot "runs-newer$t" $th --dialog runs-newer
+    # A run whose signature is not this account's, an unsigned one that reaches outside the
+    # library, and an unsigned one inside it: marked on the row before Undo is pressed.
+    shot "runs-standing$t" $th --dialog runs-standing
 done
 
 # The question before a library file is deleted: it says the notes it lists are kept on disk.

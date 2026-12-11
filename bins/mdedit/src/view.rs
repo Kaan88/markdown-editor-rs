@@ -56,6 +56,25 @@ const WIDE_SAMPLE: &str =
 pub const CHUNK_INDEXES: usize = 256;
 /// The banner over the text.
 pub const BANNER_H: f32 = 34.0;
+/// The AI bar's `InfoBar` card: one line with its action on the title row is this high.
+pub const AI_CARD_H: f32 = 48.0;
+/// The space left at the card's sides, and twice that above and below it.
+pub const AI_CARD_INSET: f32 = 8.0;
+/// The AI bar's strip: the card and the room around it.
+pub const AI_BAR_H: f32 = AI_CARD_H + AI_CARD_INSET;
+/// A window narrower than this (logical px) cannot keep the toolkit's least title width
+/// (`infobar::MIN_INLINE_TEXT`, 160) beside the action, so the action goes on a second row.
+pub const AI_NARROW_W: f32 = 440.0;
+/// The card with its action on a second row, as the toolkit lays it out.
+pub const AI_CARD_NARROW_H: f32 = 80.0;
+/// The strip for a window `w` wide: the one-row card, or the two-row card when narrow.
+pub fn ai_bar_h(w: f32) -> f32 {
+    if w < AI_NARROW_W {
+        AI_CARD_NARROW_H + AI_CARD_INSET
+    } else {
+        AI_BAR_H
+    }
+}
 /// What shows at a line's end with Show whitespace on: LF, CRLF, CR.
 const EOL_MARKS: [&str; 3] = ["\u{2193}", "\u{21B5}", "\u{2190}"];
 /// The horizontal scrollbar's band at the bottom of the text area.
@@ -521,6 +540,9 @@ pub struct DrawState {
 /// searches: a long line has thousands of spans (D-315), and each frame looks at the spans of
 /// every chunk on screen for its cache key.
 fn chunk_spans(spans: &[Span], from: usize, to: usize) -> &[Span] {
+    if from >= to {
+        return &[];
+    }
     let a = spans.partition_point(|s| (s.end as usize) <= from);
     let b = spans.partition_point(|s| (s.start as usize) < to).max(a);
     &spans[a..b]
@@ -1882,6 +1904,71 @@ mod tests {
         assert!(chunk_spans(&[], 0, 10).is_empty());
         // Every span the drawing would cut to the chunk and keep is there, and only those.
         for (from, to) in [(0, 7), (5, 5_000), (99_995, 100_010), (37, 38)] {
+            let kept: Vec<Span> = line
+                .iter()
+                .filter(|s| (s.end as usize) > from && (s.start as usize) < to)
+                .copied()
+                .collect();
+            assert_eq!(chunk_spans(&line, from, to), &kept[..], "{from}..{to}");
+        }
+    }
+
+    #[test]
+    fn an_empty_range_inside_a_span_returns_nothing() {
+        let span = |start, end| Span {
+            start,
+            end,
+            color: [start as u8, 0, 0],
+        };
+        // 505 sits inside the span over bytes 500..510: the empty range 505..505 there, or a
+        // reversed one, reads no span at all, not the span it falls in.
+        let line = [span(500, 510)];
+        assert!(chunk_spans(&line, 505, 505).is_empty());
+        assert!(chunk_spans(&line, 506, 505).is_empty());
+    }
+
+    #[test]
+    fn a_chunk_over_multibyte_text_reads_the_spans_its_bytes_overlap() {
+        let span = |start, end| Span {
+            start,
+            end,
+            color: [start as u8, 0, 0],
+        };
+        // A line of Turkish: `İ` and `ğ` take two bytes, so a chunk's byte edges cut through
+        // characters. Its spans are its words, each on character edges counted in bytes, and a
+        // chunk takes exactly those its byte range overlaps.
+        let text = "İstanbul'da gayet güzel bir gün, değil mi? ".repeat(40);
+        let mut line = Vec::new();
+        let mut word = 0;
+        for (i, c) in text.char_indices() {
+            if c == ' ' {
+                if word < i {
+                    line.push(span(word as u32, i as u32));
+                }
+                word = i + 1;
+            }
+        }
+        if word < text.len() {
+            line.push(span(word as u32, text.len() as u32));
+        }
+        assert!(!line.is_empty());
+        assert!(
+            line.iter().all(|s| {
+                text.is_char_boundary(s.start as usize) && text.is_char_boundary(s.end as usize)
+            }),
+            "a word's span lies on character edges"
+        );
+        // One edge inside a character for sure, and steps that land mid character more often
+        // than not; each range gets exactly the spans that overlap its bytes.
+        let mid = (1_000..text.len())
+            .find(|&i| !text.is_char_boundary(i))
+            .expect("a byte inside a character past the thousandth");
+        let mut ranges: Vec<(usize, usize)> = (0..text.len())
+            .step_by(37)
+            .map(|from| (from, (from + 1_024).min(text.len())))
+            .collect();
+        ranges.extend([(mid, text.len()), (0, mid + 1), (mid - 200, mid - 100)]);
+        for (from, to) in ranges {
             let kept: Vec<Span> = line
                 .iter()
                 .filter(|s| (s.end as usize) > from && (s.start as usize) < to)

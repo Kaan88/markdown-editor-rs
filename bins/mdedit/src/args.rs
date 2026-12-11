@@ -91,6 +91,9 @@ pub enum ShotDialog {
     RunUndoRecycled,
     /// "AI runs…" with record files a later version wrote, listed with nothing to press.
     RunsNewer,
+    /// "AI runs…" with a run whose signature is not this account's, an unsigned run that reaches
+    /// outside the library, and one that is unsigned and inside it (`run_standing`).
+    RunsStanding,
     /// The question when the original the notes were cut from is gone: what undo says instead.
     RunUndoOriginal,
     /// The question for a run that died before its notes, some of which a later run wrote: they
@@ -288,7 +291,7 @@ pub struct Args {
     pub update_bar: Option<String>,
     /// Open the command palette with this text in its box, for a shot.
     pub palette: Option<String>,
-    /// `--ai-demo instruction|review|preview|stale|closed|result-kept|working|bar|settings|review-hunks|review-partial|review-nothing|review-long|review-preview-partial|review-closed`: an AI panel or state
+    /// `--ai-demo instruction|review|preview|stale|closed|result-kept|working|bar|bar-error|bar-info|bar-info-plain|bar-empty|settings|review-hunks|review-partial|review-nothing|review-long|review-preview-partial|review-closed`: an AI panel or state
     /// for a shot, with a made-up result and no engine.
     pub ai_demo: Option<String>,
     /// `--plan-demo split|split-gaps|split-rest|split-warn|split-again|split-rename|split-many|split-small|folder|folder-sections|folder-taken|folder-small|folder-over|folder-scheme|folder-scheme-rename|folder-ai|folder-ai-sorting|folder-ai-asking|folder-ai-off|folder-ai-failed|folder-unsorted`:
@@ -670,6 +673,7 @@ impl Args {
                         "run-undo" => Some(ShotDialog::RunUndo),
                         "run-undo-recycled" => Some(ShotDialog::RunUndoRecycled),
                         "runs-newer" => Some(ShotDialog::RunsNewer),
+                        "runs-standing" => Some(ShotDialog::RunsStanding),
                         "run-undo-original" => Some(ShotDialog::RunUndoOriginal),
                         "run-undo-later" => Some(ShotDialog::RunUndoLater),
                         "run-undone-later" => Some(ShotDialog::RunUndoneLater),
@@ -815,6 +819,10 @@ mod tests {
         assert_eq!(
             parse("--dialog runs-newer").dialog,
             Some(ShotDialog::RunsNewer)
+        );
+        assert_eq!(
+            parse("--dialog runs-standing").dialog,
+            Some(ShotDialog::RunsStanding)
         );
         assert_eq!(
             parse("--dialog run-undo-original").dialog,

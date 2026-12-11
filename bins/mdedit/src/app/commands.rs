@@ -221,6 +221,18 @@ impl App {
                     self.run_undo_ask(path);
                 }
             }
+            Hit::ResultsNext => {
+                if let Some(path) = self
+                    .ui
+                    .results
+                    .replace
+                    .outcome
+                    .as_ref()
+                    .and_then(|o| o.next.clone())
+                {
+                    self.task_open_parts_from(path);
+                }
+            }
             Hit::DlgRunShow => {
                 if let Some(run) = self.ui.runs.list.get(self.ui.runs.sel) {
                     let path = run.path.clone();
@@ -678,7 +690,7 @@ impl App {
             return false;
         };
         if !platform::set_clipboard_text(&text) {
-            self.docs.set_toast("Could not copy to the clipboard");
+            self.docs.fail_toast("Could not copy to the clipboard");
             return false;
         }
         true
@@ -723,7 +735,7 @@ impl App {
             }
         }
         if !platform::set_clipboard_text(&text) {
-            self.docs.set_toast("Could not copy to the clipboard");
+            self.docs.fail_toast("Could not copy to the clipboard");
             return false;
         }
         true
@@ -846,7 +858,7 @@ impl App {
             }
             Err(e) => self
                 .docs
-                .set_toast(&format!("Could not save the image: {e}")),
+                .fail_toast(&format!("Could not save the image: {e}")),
         }
     }
 
@@ -871,7 +883,7 @@ impl App {
                         let _ = std::fs::remove_file(&c.path);
                     }
                     self.docs
-                        .set_toast(&format!("Could not copy the image: {e}"));
+                        .fail_toast(&format!("Could not copy the image: {e}"));
                     return;
                 }
             }
@@ -918,7 +930,7 @@ impl App {
                 false
             }
             Err(SaveFailed::NotSavable) => {
-                self.docs.set_toast(&format!("{name} cannot be saved"));
+                self.docs.fail_toast(&format!("{name} cannot be saved"));
                 self.cancel_pending();
                 false
             }
@@ -992,7 +1004,7 @@ impl App {
                 false
             }
             Err(SaveFailed::NotSavable | SaveFailed::Untitled) => {
-                self.docs.set_toast("This file cannot be saved");
+                self.docs.fail_toast("This file cannot be saved");
                 false
             }
         }
@@ -2269,7 +2281,7 @@ impl App {
                     .filter(|_| self.docs.active_doc().is_some());
                 match path {
                     Some(p) => self.task_open_on_file(p),
-                    None => self.docs.set_toast(
+                    None => self.docs.fail_toast(
                         "AI task on this file\u{2026} needs a file on disk: save it first.",
                     ),
                 }
@@ -2485,7 +2497,7 @@ impl App {
             Wake::Update(updater::Answer::Repaired(result)) => {
                 if let Err(e) = result {
                     eprintln!("mdedit: could not put the AI engine in place: {e}");
-                    self.docs.set_toast(&strings::repair_failed(&e));
+                    self.docs.fail_toast(&strings::repair_failed(&e));
                 }
             }
             Wake::Update(updater::Answer::Update(updater::Event::Checked { manual, result })) => {
@@ -2496,6 +2508,18 @@ impl App {
             }
             Wake::Update(updater::Answer::Update(updater::Event::Installed(result))) => {
                 if let Some(text) = self.docs.updates.finished(&updater::APP, result) {
+                    self.docs.set_toast(&text);
+                }
+            }
+            Wake::Update(updater::Answer::Installed(result)) => {
+                // The bar puts the offer back on a failure; a refusal the toolkit names says why
+                // in the app's words, and anything else keeps the bar's own message.
+                let refusal = result.as_ref().err().and_then(updater::refusal_text);
+                let ordinary = self
+                    .docs
+                    .updates
+                    .finished(&updater::APP, result.map_err(|e| e.to_string()));
+                if let Some(text) = refusal.map(str::to_string).or(ordinary) {
                     self.docs.set_toast(&text);
                 }
             }
@@ -2513,10 +2537,13 @@ impl App {
     /// launch without a session or for a copy that cannot update itself, and all of it is on
     /// its own thread.
     pub(super) fn updates_at_launch(&mut self) {
+        // The session is made here, once, whether or not this launch looks: the identity of the
+        // executable it checks must be the one this process started from.
+        updater::start_session();
         if self.session_path.is_none() || !self.save {
             return;
         }
-        let Some(files) = updater::installed_files() else {
+        let Some(Ok(session)) = updater::session() else {
             return;
         };
         let due = updater::check_due(
@@ -2526,35 +2553,45 @@ impl App {
             updater::unix_now(),
         );
         let wake = self.docs.waker();
-        updater::spawn_look(Some(files), true, due.then_some(false), move |a| {
-            wake(Wake::Update(a))
-        });
+        updater::spawn_look(
+            Some(session.clone()),
+            true,
+            due.then_some(false),
+            move |a| wake(Wake::Update(a)),
+        );
     }
 
     /// Looks for a newer version now, because the user asked: the answer always shows. A
     /// program missing beside the executable is put in place first, from this version's release.
     pub(super) fn check_for_updates(&mut self) {
         let wake = self.docs.waker();
-        updater::spawn_look(updater::installed_files(), false, Some(true), move |a| {
-            wake(Wake::Update(a))
-        });
+        let session = updater::session().and_then(|s| s.as_ref().ok()).cloned();
+        updater::spawn_look(session, false, Some(true), move |a| wake(Wake::Update(a)));
     }
 
     /// Downloads and swaps in the version that was offered, on its own thread.
     pub(super) fn install_update(&mut self) {
-        let Some(files) = updater::installed_files() else {
-            self.docs.set_toast(updater::NOT_INSTALLED);
-            return;
+        let session = match updater::session() {
+            None => {
+                self.docs.set_toast(updater::NOT_INSTALLED);
+                return;
+            }
+            Some(Err(e)) => {
+                let text = updater::refusal_text(e).map_or_else(|| e.to_string(), str::to_string);
+                self.docs.set_toast(&text);
+                return;
+            }
+            Some(Ok(session)) => session,
         };
         let Some(offer) = self.docs.updates.begin() else {
             return;
         };
         self.docs
             .updates
-            .set_relaunch(mdshared_app::relaunch::target(Some(&files)));
+            .set_relaunch(mdshared_app::relaunch::target(Some(session.files())));
         let wake = self.docs.waker();
-        updater::spawn_install(updater::APP, offer, files, updater::fetch, move |e| {
-            wake(Wake::Update(updater::Answer::Update(e)))
+        updater::spawn_install(session, offer, updater::fetch, move |r| {
+            wake(Wake::Update(updater::Answer::Installed(r)))
         });
     }
 
@@ -2645,6 +2682,15 @@ impl App {
                 }
             } else {
                 at(due);
+            }
+        }
+        // A held scroll bar's track pages again; nothing is held, no deadline, no wake.
+        if let Some(due) = self.ui.bars.deadline() {
+            if now >= due {
+                self.bar_tick(now);
+            }
+            if let Some(d) = self.ui.bars.deadline() {
+                at(d);
             }
         }
         if let Some(until) = self.toast_until {

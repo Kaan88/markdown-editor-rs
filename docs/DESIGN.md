@@ -792,13 +792,20 @@ mdedit updates itself with the code mdview uses, all of it in `markdown-shared-r
 
 | Where | What |
 |---|---|
-| `bins/mdedit/src/updater.rs` | `APP` (name, version, manifest address, the engine and the AI engine, the installer's uninstall key), `fetch` with the user agent `mdedit`, `--check-update` |
+| `bins/mdedit/src/updater.rs` | `APP` (name, version, manifest address, the engine and the AI engine, the installer's uninstall key), `fetch` with the user agent `mdedit`, `--check-update`; `Session` (the toolkit's `Guarded` and its `Files`, opened once at launch by `start_session` and kept: one lock per install, the main executable's identity checked), `spawn_install`, `repair`, `refusal_text` (Busy, InstallerRequired, InstallationChanged in the app's words). `--install-update` is `install_and_restart_guarded` |
 | `docs.rs` | `Docs::updates` (the shared `Updates`) and `Docs::check_updates` (the setting), so drawing code sees them |
 | `session.rs` | `check_updates=0\|1` (default 1) and `update_checked=<seconds since 1970>` |
 | `ui.rs` | `Areas::compute` takes the height of a bar under the command bar; it is part of the Bar region. `Hit::UpdateGo`, `Hit::UpdateClose` |
 | `chrome.rs` `draw_update_bar` | Places the shared bar and records its hits |
 | `overlays.rs` (About) | "Check for updates" (or "Update to x") and "Check at launch: on/off" |
 | `app/commands.rs` ("updates") | `updates_at_launch`, `check_for_updates`, `install_update`: each starts a shared thread that posts `Wake::Update` |
+
+The session is opened on the launch path (`start_session`, before the event loop, also with
+`--no-session`): `Guarded::new` canonicalizes the executable and reads its metadata and file
+identity. Measured 2026-12-11 on this PC (Windows 11, release build of the test binary): 41 calls
+of `Guarded::new` on fresh scratch installs in the temp folder, each timed with `Instant` around
+the call alone; median 84 us, minimum 75 us, maximum 232 us. Far under 1 ms, so it stays on the
+launch path.
 
 The look at launch runs only with a session file and for a copy outside a cargo output folder
 (`release`, `debug`, `deps`). `--update-bar available|installing|installed|installed-plain` shows the bar with a
@@ -2560,6 +2567,15 @@ re-exported as `mdedit_core::runs` (shared since phase S3, D-081; no window, no 
   or undo it." Finish under a section writes the heading the file lacks, and the record learns of
   it (`sections_added`), so undo takes the heading out with the line. The undo question of a
   rewrite names every file it puts back (D-162).
+  The list marks, when it is opened (`RunsDialog::marks`, by record file; never while drawing),
+  what undo will not act on, from `run_standing::of`: the toolkit's `runs::standing` (`Signed`
+  no mark; `Refused`, and any standing it adds later, "can't be undone"), and for `Unsigned` the
+  same reach the toolkit's undo checks (`seal.rs` `refusal_of`, `library_files_refusal`,
+  `move_refusal`): an unsigned move is never undone; any other kind only when every file it
+  writes is inside the library (absolute, no `..`, below the library once links are resolved).
+  The mark is in the warning colour on the row's second line and says nothing of undo's other
+  refusals (a changed original); an undone run has none. "Undo this run…" stays pressable: its
+  question shows the toolkit's own refusal, which the mark's tests keep equal to the mark.
 - **"Split into notes…"** is in the tab's menu, the palette, the AI menu and the Notes library
   submenu. It is disabled with "Save {name} first: the notes are made from the file on disk."
   until the document in front has a file and no unsaved changes. A tab that has not read its file
@@ -2568,12 +2584,19 @@ re-exported as `mdedit_core::runs` (shared since phase S3, D-081; no window, no 
   tab read it. Reload it first: the notes are made from the file on disk." (`app/plan.rs`, D-155).
 - **The Notes pane's foot** draws "Plan ready: N notes · Show · Drop" while a plan is parked; the
   count and the parked flag are in the Files region's signature.
-- Shots: `--dialog runs|run-undo|run-undo-recycled|run-undo-original|run-undo-later|run-undone-later|runs-newer`, and `--plan-demo split --plan-parked`.
+- Shots: `--dialog runs|run-undo|run-undo-recycled|run-undo-original|run-undo-later|run-undone-later|runs-newer|runs-standing`, and `--plan-demo split --plan-parked`.
 - Tests: `mdshared_app::runs` (24 in the module, in the shared repo) and `crates/mdedit-core/tests/undo_rules.rs` (28: each
   of D-069 to D-072 forced on disk, and each one fails with its fix reverted; a finished run under
   a section undone with its heading), `app::plan_write_tests` and `app::undo_rules_tests` (5: the
   window's gate, the flat undo, the refusal when the original is gone, the list of unreadable
-  records). The links-pending test stands the group's file there beforehand and blocks every
+  records). `app::run_standing_tests` (12: the mark of each standing and kind, signed, unsigned inside,
+  unsigned outside, an unsigned move, a foreign signature, a library file leading out, an undone
+  run, a path that climbs or is relative, and the opened list of three records with each row's
+  mark and undo question; on Windows also a path in another letter case, another drive letter,
+  and a directory junction leading out; each compared with the toolkit's `runs::prepare` and
+  `runs::undo`). Opening the list with 300 records (half unsigned) took a median of about
+  40 ms (release, 7 runs, three times over: 37 to 42 ms) on this PC, with the toolkit's own
+  `list_all` read included; nothing is done per frame. The links-pending test stands the group's file there beforehand and blocks every
   temporary name `files::replace` would take, so the write of step 6 is the one thing that fails;
   it then checks Finish once the names are free. Links pending with a group file the run made
   is staged by a switch compiled into the tests only (`plan_write::REFUSE_LINKS`): the file
@@ -4336,6 +4359,18 @@ each earlier toast is stepped to rest, and the last one by `--motion-ms`, or to 
 part way in), `toasts-stacked-*`, `toast-repeated-*` (the first said again, at the bottom),
 `toasts-short-*` (520 × 220, the third left out).
 
+**The toolkit's toast (2026-12-11).** The stack's items are the toolkit's `overlay::Toast`
+(`Stack<Toast>`, `ToastShown::toast`), placed by `Toast::place` and drawn by `RichToast::draw` /
+`draw_presence` in `compose`; the stack's rules above (replace, stack, wait for the lift, three
+at most, 2.5 s) are unchanged and stay the app's. A plain status (`set_toast`) is a toast of text
+alone, which the toolkit places and draws as `Bubble::toast` did, pixel for pixel. A confirmation
+(`confirm_toast`) has a tick before its text and a failure (`fail_toast`: "Could not ...",
+"... cannot be saved", the library's and the run's failures) a warning, and the card is wider by
+the glyph. The card is placed at rest and drawn `up` higher by `Painter::offset`, so the lift
+stays a whole number of device pixels. `toast_stack` itself is not used: it draws at once, and
+the window needs each toast's bounds and signature before the overlays are drawn. The crash-copy
+notice on the status strip is not a toast.
+
 ## 98. Motion: the Settings form and the tree's chevrons (M-D, 2026-11-26)
 
 `motion.rs` (`DISCLOSURE`, `SIDEBAR`, `SETTINGS`), `panes.rs` (`draw_files`), `app.rs` (`compose`,
@@ -4655,13 +4690,113 @@ may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still 
 and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
 call, so `TZ` is read through the C library's `getenv` that once only.
 
+**The examples beside it (4.6, 1).** While a task has no saved prompt of its kind, its SAVED
+PROMPTS area lists five examples instead of "None of this kind yet" (`task_examples.rs`: one
+table, `of(task)`, the only place their words are). Each is one line at `EXAMPLE_ROW` (16 px,
+so five fit `PROMPTS_H`), quiet, with "an example" at its right; a click (`Hit::Example(k)`)
+fills the instruction box as a saved prompt does, takes back a parts refusal the same way, and
+runs nothing. They are never written: not to `ai-prompts.md`, not to the history. The first
+saved prompt of the kind makes them go (the list is `s.prompts`, empty or not), and a stale
+click on one then fills nothing. In the stacked window (`source_rows`, 64 px) three fit and the
+wheel scrolls the rest, through `prompt_scroll`. English only, like the rest of the window.
+Tests `app/task_examples_tests.rs`; shots `task-examples`, `task-examples-hover`,
+`task-examples-filled`, `task-examples-520`. `prompts_empty` stays for a task that has none.
+
+**A report's link to the next task (4.5, 1).** The report of Write them up (the results panel
+after `notes_write`) carries `Outcome::next`, the first note the run wrote, and draws "File its
+parts from this note…" (`Hit::ResultsNext`) beside "Undo this run", at its left; when the title
+would be left under `TITLE_MIN` the button is not drawn. A click calls `task_open_parts_from`:
+the window opens on File its parts with that note put in and chosen as its source, the same
+`parts.origin` route a note's own menu takes, so the group's other notes are offered as peers.
+It is a link and not a mode: the notes are accepted and written first, and File its parts then
+proves and reviews its own lines (`docs/ai-tasks-next-plan.md` 4.5, 1). Nothing is sent by the
+click. With several notes written the link takes the first, the one opened in front. No other
+report has a next task. English only. Tests in `app/notes_write_tests.rs`; shots
+`task-notes-report` and `task-notes-report-760`.
+
+
+## The AI bar (an `InfoBar`, 2026-12-11)
+
+`chrome.rs` (`draw_ai_bar`, `ai_infobar`), `ai.rs` (`Bar`), `view.rs` (`AI_BAR_H`). The bar under
+the command bar that says why an AI run did not happen or ended without a change is the toolkit's
+`infobar::InfoBar`, drawn as a card inset 8 px in a 56 px strip (`AI_BAR_H`; it was 34 px). Its text is the
+card's one-line title (cut with an ellipsis before the bar is built, so the layout stays at the
+height the window reserves), its one action sits on the title row beside the close button
+(`inline_actions`), and `Bar::severity` picks the glyph and colours: Info (AI off, text too long,
+a rewrite that changed nothing), Warning (a busy service, an empty answer), Error (a failed run).
+Hover and press come from the app's own `Hit::AiBarGo` / `Hit::AiBarClose`. Like the other strips
+it takes no keyboard focus; its action is also reachable from the commands. Under about 380 px the
+toolkit puts the action on a second row, which the strip clips.
+
+## Tooltips with a shortcut (2026-12-11)
+
+`chrome.rs` (`tooltip`, `TIP_KEY`), `format_bar.rs` (`tooltip`), `app.rs` (`compose`). A tooltip
+that has a command's shortcut is one string with the label and the key apart, cut at `TIP_KEY`
+(a tab, never in a label), because `tooltip::Over` carries one text. `compose` splits it and draws
+it with `Bubble::tip_shortcut`: the label in the text colour, the key greyed and right of it, as
+the menus draw their shortcuts, in the words and the platform spelling of `hint` ("Ctrl+O",
+"⌘O"). A tooltip with no shortcut stays a `Bubble::tip`; the wrapped task-segment tip is as it was.
+
+## Undo in the bar's boxes (2026-12-11)
+
+`ui.rs` (`undoable_field`), `app/input.rs` (`find_key`), `app/ai_events.rs`. The find, replace and
+go to boxes and the AI instruction box are `TextField`s with `set_undo(true)`: Ctrl+Z undoes the
+box's own text and Ctrl+Y or Ctrl+Shift+Z redoes it, by the toolkit's steps (a word, a paste, a run
+of Backspace). `find_key`, which routes the bar's keys by hand, takes the three chords; the
+instruction box takes them in `handle_key`. The document's undo is not reached while a box has
+the keyboard (`command` still refuses `Undo` then). A text put in by the app (a remembered query
+chosen with Up) forgets the box's history, as `set_text` does. The boxes' right-click menus
+have no Undo entry yet.
+
+## The API key is wiped from memory (2026-12-11)
+
+`ai.rs` (`wipe`, `Secret`, `Ai::wipe_key_draft`, `Ai::set_key_draft`), `app/modal.rs`. The key
+row of Settings is a toolkit secret row, which wipes its own copies (edits, replacement, rebuilt
+pages, drop). The app owns the rest: `Ai::key_draft` (the text each keystroke hands back), and the
+copy Save sends. `wipe` overwrites a string's whole allocation, spare room included, and leaves
+it empty; `key_draft` is wiped when Settings closes, when a draft replaces another, when the
+connection or provider changes, and when Save sends it; `Secret` is the copy Save makes, wiped
+when it goes out of scope. Not covered, as in the toolkit's note: the `serde_json::Value` of the
+`key_set` request, which the engine's writer thread owns once sent, the clipboard, IME and
+winit's own event text, and stack or swap. The toolkit's own `wipe_string` is crate private; the
+app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the optimizer with
+`black_box`), as no `unsafe` is added to the app.
+
+## The main window's scroll bars (`BarPointer`, 2026-12-11)
+
+`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `drag_to`, `left_release`, `end_held`),
+`app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_target`). The text of both panes (down
+and across), the files pane, the dialogs' list, the results list and the visual editing page use
+the toolkit's `scroll::BarPointer`. Each call builds the bars and a `Viewport` from the
+geometry (the text in rows down and px across, kept in `view.top` and `view.left`, written back
+with `view::scroll_to` and `clamp_left` after each outcome that scrolled). A press on a thumb
+holds it and moves nothing; the drag is worked out in `f64` from the bars as they are, also
+outside the bar. A press on the track pages once (a row less than the view in the text, a tenth
+less elsewhere and sideways, as before) and, held, pages again after 200 ms and then every 50 ms
+until the thumb reaches the pointer. The next page is a deadline of `timers`, so an idle window
+has none and no wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets
+`Drag::Thumb` as it always did, which the drawing and the other holders know it by; the panes
+that set `Drag::Thumb` themselves (the outline, the library, the minimap's neighbours) still drag
+by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
+task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
+yet moved.
+
+**The AI bar in a narrow window (2026-12-11).** The toolkit's `InfoBar` keeps the action on the
+title row only while the title has `MIN_INLINE_TEXT` (160 px) beside it; below that it puts the
+action on a second row, which the fixed 56 px strip clipped. Under `view::AI_NARROW_W` (440 px)
+the strip is now `view::ai_bar_h(w)`: the card as the toolkit lays it out with the action
+below (`AI_CARD_NARROW_H`, 80 px) and its inset; the title keeps the whole row. The strip's
+height is a function of the window's width alone, so layout needs no painter. A toolkit with an
+`inline_actions` that could shrink the title below 160 px would let the strip stay one row:
+roadmap row wanted there.
+
 ## 102. Menus: frosted, joined to the bar, heading and danger rows, the menu key (2026-12-11)
 
 `bins/mdedit/src/ui.rs` (`frosted`, `popup_look`, `Popup::under_changed`, `Popup::glass_over`,
 `Popup::tab`), `motion.rs` (`glass_reach`, `draw_popup`), `chrome.rs` (`bar_tab`,
 `draw_tab_face`), the frame in `app.rs` (`compose`); tests in `app/menu_glass_tests.rs` and
 `app/menu_join_tests.rs`. The toolkit's `menu::Glass` and `gfx::Blurred` (its
-`docs/features/menu-frosted.md`), from the pin `ce0a195` (D-314). D-317.
+`docs/features/menu-frosted.md`), from the pin `ce0a195` (D-314). D-320.
 
 **Frosted menus.** Every popup of the window but the word completion list is drawn with
 `look.glass = Some(Glass::DEFAULT)` (`popup_look`, from `Popup::new` and `Popup::cascade`, so a
@@ -4750,4 +4885,4 @@ blinks again.
 
 **Cost.** `menu_glass_cost` (ignored; release, one thread) measures the frame that opens the text
 menu, a frame at the caret's blink time (the caret held: nothing drawn again) and a frame that
-lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-317.
+lights a row, opaque and frosted, at scale 1 and 1.5; the figures are in D-320.

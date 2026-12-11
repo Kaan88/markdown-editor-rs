@@ -26,7 +26,7 @@ use mdshared_ui::anim::stack::Stack;
 use mdshared_ui::anim::{Animator, Clock, Id, ManualClock, Policy, Snapshot, document, pop};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::menu::MENU_DROP;
-use mdshared_ui::overlay::TOAST_H;
+use mdshared_ui::overlay::{TOAST_H, Toast};
 use mdshared_ui::theme::Palette;
 use std::time::{Duration, Instant};
 
@@ -167,7 +167,7 @@ pub struct Motion {
     /// A clock moved by hand: a test's, or a shot's half way fade. Real time without one.
     pub clock: Option<ManualClock>,
     /// The toasts on screen and leaving ([`toasts`]).
-    pub toasts: Stack<String>,
+    pub toasts: Stack<Toast>,
     /// The serial of the status message the toasts last took in (`Docs::toast_line`).
     toast_seen: Option<u64>,
     /// The toast last pushed onto a stack that already held something: with the wait for the
@@ -604,7 +604,7 @@ pub const TOASTS_MAX: usize = 3;
 /// The toasts' stack: entering and leaving by [`TOAST`], at most [`TOASTS_MAX`] shown and as
 /// many kept, and a new one entering only once the toasts above it have lifted ("New waits for
 /// the lift", D-257).
-pub fn toasts() -> Stack<String> {
+pub fn toasts() -> Stack<Toast> {
     Stack::new()
         .with_motion(TOAST.enter, TOAST.exit)
         .with_max(TOASTS_MAX)
@@ -618,6 +618,8 @@ pub fn toasts() -> Stack<String> {
 pub struct ToastShown {
     pub key: u64,
     pub text: String,
+    /// The toast as the toolkit draws it: the text and, for a confirmation or a failure, its glyph.
+    pub toast: Toast,
     pub t: f32,
     pub lift: f32,
 }
@@ -631,6 +633,9 @@ pub struct ToastLine<'a> {
     pub text: &'a str,
     pub until: Instant,
     pub stack: bool,
+    /// The glyph before the text: a tick on a confirmation, a warning on a failure, none on a
+    /// plain status.
+    pub glyph: Option<&'static str>,
 }
 
 impl Motion {
@@ -663,6 +668,10 @@ impl Motion {
             match line {
                 // A message already past its time (set long before this frame) is not shown.
                 Some(l) if left.is_some_and(|d| !d.is_zero()) => {
+                    let toast = match l.glyph {
+                        Some(g) => Toast::new(l.text).glyph(g),
+                        None => Toast::new(l.text),
+                    };
                     let until = left.map(|d| now + d);
                     if l.stack {
                         // A confirmation said again that is not the newest goes to the bottom:
@@ -670,7 +679,7 @@ impl Motion {
                         // window. The newest keeps its toast, its key and its presence, so a
                         // repeat never makes it blink; `show` only resets its time.
                         let newest = self.toasts.current().last().map(|(k, _)| k);
-                        let equal = self.toasts.find(|t| t.as_str() == l.text);
+                        let equal = self.toasts.find(|t| t.text() == l.text);
                         let kept = equal.is_some() && equal.map(|(k, _)| k) == newest;
                         if let Some((old, _)) = equal
                             && !kept
@@ -685,10 +694,10 @@ impl Motion {
                         // and stays the one to snap.
                         if !kept {
                             let held = !self.toasts.is_empty();
-                            let key = self.toasts.show(l.text.to_string(), until);
+                            let key = self.toasts.show(toast, until);
                             self.toast_waiting = held.then_some(key);
                         } else {
-                            self.toasts.show(l.text.to_string(), until);
+                            self.toasts.show(toast, until);
                         }
                     } else {
                         // A status replaces in place, and every other toast goes at once — the
@@ -707,7 +716,7 @@ impl Motion {
                         if newest.is_none() {
                             debug_assert!(self.toasts.is_empty());
                         }
-                        let key = self.toasts.replace_newest(l.text.to_string(), until);
+                        let key = self.toasts.replace_newest(toast, until);
                         // The toast it takes over may still have been waiting for its lift, and
                         // the animator keeps that wait even after the stack gives it up (a new
                         // motion for an unchanged target is ignored): it stands there now. Both
@@ -743,7 +752,8 @@ impl Motion {
         self.toast_frame
             .extend(shown.into_iter().map(|s| ToastShown {
                 key: s.key,
-                text: s.item.clone(),
+                text: s.item.text().to_string(),
+                toast: s.item.clone(),
                 t: s.t,
                 lift: s.lift,
             }));

@@ -10,7 +10,7 @@
 
 use crate::chrome::Ctx;
 use crate::docs::Ready;
-use mdedit_highlight::{Span, foreground};
+use mdedit_highlight::{Span, foreground, line_over};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Rect, Rgb, mix};
 use std::hash::{Hash, Hasher};
@@ -581,12 +581,16 @@ fn paint(bmp: &mut Bitmap, r: &Ready, plan: &Plan, scale: f32, dark: bool, page:
         // Down to the start of the character it falls in.
         let end = rope.char_to_byte(rope.byte_to_char(end));
         let chars = rope.byte_slice(range.start..end).chars();
-        let spans = r
-            .view
-            .map_colors
-            .line(line, dark)
-            .or_else(|| r.view.colors.line(line, dark))
-            .unwrap_or(&[]);
+        // The view's colours stand in for the map's own until its answer lands, but not for a
+        // line over the language's limit: the map draws those in the text colour.
+        let long = r
+            .language
+            .is_some_and(|l| line_over(rope, line, l.limits().max_line_chars));
+        let spans = spans_for(
+            r.view.map_colors.line(line, dark),
+            r.view.colors.line(line, dark),
+            long,
+        );
         segs.clear();
         segments(chars, spans, crate::live::tab_width(), max_cols, &mut segs);
         for s in &segs {
@@ -595,6 +599,12 @@ fn paint(bmp: &mut Bitmap, r: &Ready, plan: &Plan, scale: f32, dark: bool, page:
             fill(bmp, x, y, x + s.len as i32 * px.col, y + px.ink, c);
         }
     }
+}
+
+/// The spans a line of the map is drawn with: the map's own, else the view's while the map's
+/// answer has not come, but never the view's for a long line, which the map leaves plain.
+fn spans_for<'a>(own: Option<&'a [Span]>, view: Option<&'a [Span]>, long: bool) -> &'a [Span] {
+    own.or(if long { None } else { view }).unwrap_or(&[])
 }
 
 #[cfg(test)]
@@ -609,6 +619,24 @@ mod tests {
         let mut out = Vec::new();
         segments(text.chars(), spans, 4, max_cols, &mut out);
         out.iter().map(|s| (s.col, s.len, s.color)).collect()
+    }
+
+    #[test]
+    fn a_long_line_is_plain_in_the_map_before_its_answer() {
+        let red = [200, 0, 0];
+        let view = [span(0, 5, red)];
+        // The map's store does not cover the line yet; the view's holds colours for it.
+        assert!(spans_for(None, Some(&view), true).is_empty());
+        // A short line borrows the view's until the map answers.
+        assert_eq!(spans_for(None, Some(&view), false), &view);
+        // The map's own answer wins.
+        let own = [span(1, 2, red)];
+        assert_eq!(spans_for(Some(&own), Some(&view), false), &own);
+        assert_eq!(spans_for(Some(&own), Some(&view), true), &own);
+        // The line is long by the language's limit, as the highlighter counts it.
+        let rope = ropey::Rope::from_str(&format!("{}\nshort\n", "x".repeat(300)));
+        assert!(line_over(&rope, 0, 200));
+        assert!(!line_over(&rope, 1, 200));
     }
 
     #[test]

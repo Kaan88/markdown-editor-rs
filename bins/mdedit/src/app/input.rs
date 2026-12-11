@@ -258,7 +258,13 @@ impl App {
                 let room = self.areas.text.h + self.areas.results.map_or(0.0, |r| r.h);
                 self.ui.results.height = crate::results::dragged_height(h + (start - y), room);
             }
-            Drag::Thumb { target, grab } => self.thumb_to(target, x - grab, y - grab),
+            Drag::Thumb { target, grab } => {
+                // A bar the main window holds is `BarPointer`'s; the panes that set this drag
+                // themselves still drag by the grab.
+                if !self.bar_drag(x, y) {
+                    self.thumb_to(target, x - grab, y - grab);
+                }
+            }
             Drag::Minimap { grab, doc, slot } => self.minimap_drag(doc, slot, y, grab),
             Drag::Column { line, col } => {
                 let Some((to_line, to_col)) = self.column_at(x, y) else {
@@ -391,7 +397,7 @@ impl App {
 
     /// The text's scroll geometry: (vertical track and thumb, horizontal track and thumb, lines,
     /// view lines, extent, view width).
-    fn text_bars(&mut self, pane: usize) -> Option<TextBars> {
+    pub(super) fn text_bars(&mut self, pane: usize) -> Option<TextBars> {
         let region = self.pane_region(pane)?;
         let (view, scale) = (&mut self.view, self.scale);
         self.docs
@@ -554,59 +560,9 @@ impl App {
         self.minimap_scroll(pane, &g, first);
     }
 
-    /// A press on a scrollbar: grabs the thumb, or pages towards the press.
+    /// A press on a scrollbar: grabs the thumb, or pages towards the press (`app/bars.rs`).
     fn scrollbar_press(&mut self, target: Scroller, x: f32, y: f32) {
-        match target {
-            Scroller::Text | Scroller::OtherText => {
-                let pane = usize::from(target == Scroller::OtherText);
-                let Some((Some((_, thumb)), _, g)) = self.text_bars(pane) else {
-                    return;
-                };
-                if y >= thumb.y && y < thumb.bottom() {
-                    self.ui.drag = Some(Drag::Thumb {
-                        target,
-                        grab: y - thumb.y,
-                    });
-                } else {
-                    let step = (g.view_lines - 1.0).max(1.0) * if y < thumb.y { -1.0 } else { 1.0 };
-                    self.with_pane_ready(pane, |r| view::scroll_rows(r, step));
-                }
-            }
-            Scroller::TextH | Scroller::OtherTextH => {
-                let pane = usize::from(target == Scroller::OtherTextH);
-                let Some((_, Some((_, thumb)), g)) = self.text_bars(pane) else {
-                    return;
-                };
-                if x >= thumb.x && x < thumb.right() {
-                    self.ui.drag = Some(Drag::Thumb {
-                        target,
-                        grab: x - thumb.x,
-                    });
-                } else {
-                    let step = g.view_w as f64 * 0.9 * if x < thumb.x { -1.0 } else { 1.0 };
-                    self.with_pane_ready(pane, |r| {
-                        r.view.left = metrics::clamp_left(r.view.left + step, g.extent, g.view_w);
-                    });
-                }
-            }
-            _ => {
-                let Some((area, content, view, offset)) = self.scroll_geom(target) else {
-                    return;
-                };
-                let Some((_, thumb)) = scrollbar(area, content, view, offset) else {
-                    return;
-                };
-                if y >= thumb.y && y < thumb.bottom() {
-                    self.ui.drag = Some(Drag::Thumb {
-                        target,
-                        grab: y - thumb.y,
-                    });
-                } else {
-                    let step = view * 0.9 * if y < thumb.y { -1.0 } else { 1.0 };
-                    self.set_scroll(target, offset + step);
-                }
-            }
-        }
+        self.bar_press(target, x, y);
     }
 
     /// A left press in the text (or its gutter) of the pane that has the keyboard: puts the
@@ -976,6 +932,7 @@ impl App {
         }
         let (x, y) = self.ui.mouse;
         self.ui.autoscroll_due = None;
+        self.bar_release(x, y);
         if self.plan_is_open() {
             self.plan_release();
             return;
@@ -1063,6 +1020,7 @@ impl App {
         self.hide_tip();
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
+        self.bar_cancel();
         self.field_pointer.cancel();
         // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
         // fields ends with the selection kept.
@@ -2199,6 +2157,10 @@ impl App {
                 }
                 f.delete_selection()
             }
+            // The box's own undo and redo (Ctrl+Y, or Ctrl+Shift+Z), not the document's.
+            (KeyName::Char('z'), true) if !mods.alt && mods.shift => f.redo(),
+            (KeyName::Char('z'), true) if !mods.alt => f.undo(),
+            (KeyName::Char('y'), true) if !mods.alt && !mods.shift => f.redo(),
             (KeyName::Char('v'), true) if !mods.alt => match platform::clipboard_line() {
                 Some(t) => f.insert(&t),
                 None => false,

@@ -131,7 +131,7 @@ impl App {
                 .and_then(|_| std::fs::write(&path, snippets::TEMPLATE));
             if let Err(e) = made {
                 self.docs
-                    .set_toast(&format!("Could not create the snippets file: {e}"));
+                    .fail_toast(&format!("Could not create the snippets file: {e}"));
                 return;
             }
         }
