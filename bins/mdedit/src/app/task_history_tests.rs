@@ -400,9 +400,7 @@ fn the_dates_go_in_a_narrow_window() {
 
 /// The width at and under which the list says no dates: 600 px (the mock-up said 520).
 fn history_no_dates() -> u32 {
-    let w = crate::task_ui::HISTORY_NO_DATES_W;
-    assert_eq!(w, 600.0);
-    w as u32
+    crate::task_ui::HISTORY_NO_DATES_W as u32
 }
 
 /// A Markdown file with headings, for Cut into notes.
@@ -577,8 +575,18 @@ fn a_short_window_shows_fewer_lines_and_its_foot() {
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     seed(&dir, PromptKind::Parts, &refs);
     alt_down(&mut a);
-    for h in [700u32, 460, 400, 340] {
-        draw(&mut a, 1000, h);
+    for (w, h) in [
+        (1000u32, 700u32),
+        (1000, 460),
+        (1000, 400),
+        (1000, 360),
+        (520, 360),
+    ] {
+        draw(&mut a, w, h);
+        assert!(
+            a.task.as_ref().unwrap().history_rows >= 1,
+            "{w} x {h}: a line at least"
+        );
         let field = hit_rect(&a, Hit::Field).expect("the box");
         let list = hit_rect(&a, Hit::HistoryList).expect("the list");
         assert!(list.y >= 0.0 && list.bottom() <= h as f32, "{h}: {list:?}");
@@ -616,4 +624,94 @@ fn a_short_window_shows_fewer_lines_and_its_foot() {
     a.task_wheel(1000.0);
     draw(&mut a, 1000, 400);
     assert!(hit_rect(&a, Hit::HistoryRow(9)).is_some());
+}
+
+/// Fable's second review: a window too short even for the heading, the foot and one line (below
+/// the 520 x 360 minimum) still shows one line, the list inside the window.
+#[test]
+fn a_window_too_short_for_one_line_still_shows_one_inside_it() {
+    let field = mdshared_ui::gfx::Rect::new(20.0, 60.0, 600.0, 36.0);
+    for win_h in [150.0, 120.0, 60.0] {
+        let place = crate::task_ui::history_place(field, 10, 0, win_h);
+        assert_eq!(place.rows, 1, "{win_h}");
+        assert!(place.rect.y >= 8.0, "{win_h}: {place:?}");
+        if win_h >= 8.0 + place.rect.h + 8.0 {
+            assert!(place.rect.bottom() <= win_h - 8.0, "{win_h}: {place:?}");
+        }
+    }
+    // With room, nothing changes: all ten under the box.
+    let place = crate::task_ui::history_place(field, 10, 0, 800.0);
+    assert_eq!((place.rows, place.first), (10, 0));
+    assert_eq!(place.rect.y, field.bottom() + 4.0);
+}
+
+/// Fable's second review: the wheel moves a line for each line's height of movement, halves
+/// added up; and the line lit under the pointer is let go when the lines slide under it.
+#[test]
+fn the_wheel_adds_up_halves_and_lets_go_of_the_lit_line() {
+    let (mut a, dir) = open("hist-wheel", TaskKind::Parts, false);
+    let lines: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    seed(&dir, PromptKind::Parts, &refs);
+    alt_down(&mut a);
+    draw(&mut a, 1000, 400);
+    let row = hit_rect(&a, Hit::HistoryRow(1)).expect("a line");
+    a.ui.mouse = (row.cx(), row.cy());
+    a.task_pointer(row.cx(), row.cy());
+    assert_eq!(a.task.as_ref().unwrap().hover, Some(Hit::HistoryRow(1)));
+    let half = crate::task_ui::HISTORY_ROW_H / 2.0;
+    a.task_wheel(half);
+    assert_eq!(a.task.as_ref().unwrap().history_top, 0, "half a line");
+    assert_eq!(a.task.as_ref().unwrap().hover, Some(Hit::HistoryRow(1)));
+    a.task_wheel(half);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.history_top, 1, "two halves are a line");
+    assert_eq!(s.hover, None, "the line that slid away is not left lit");
+}
+
+/// Fable's second review: a resize that changes how many lines fit keeps the keys' line in
+/// view, without a key pressed.
+#[test]
+fn a_resize_keeps_the_keys_line_in_view() {
+    let (mut a, dir) = open("hist-resize", TaskKind::Parts, false);
+    let lines: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    seed(&dir, PromptKind::Parts, &refs);
+    alt_down(&mut a);
+    draw(&mut a, 1000, 700);
+    for _ in 0..10 {
+        key(&mut a, KeyName::Down);
+    }
+    assert_eq!(a.task.as_ref().unwrap().history_sel, Some(9));
+    assert_eq!(a.task.as_ref().unwrap().history_top, 0, "all ten fit");
+    draw(&mut a, 1000, 400);
+    assert!(
+        hit_rect(&a, Hit::HistoryRow(9)).is_some(),
+        "the keys' line is still seen"
+    );
+}
+
+/// Fable's second review: Cut into notes with the AI on, its request refused before it goes
+/// (an outline too long for one request), keeps nothing.
+#[test]
+fn cut_into_notes_refused_before_its_request_keeps_nothing() {
+    let (mut a, dir) = open("hist-split-long", TaskKind::Split, true);
+    let p = dir.join("long.md");
+    let mut text = String::from("# Long\n\n");
+    // Past the outline's size even as headings alone.
+    let words = "a heading long enough that a few thousand of them are past the outline's size";
+    for i in 0..3000 {
+        text.push_str(&format!("## {i} {words}\n\nA line.\n\n"));
+    }
+    std::fs::write(&p, text).expect("long");
+    a.task_add_paths(vec![p]);
+    a.task
+        .as_mut()
+        .expect("open")
+        .instruction
+        .set_text("SPLITSLOW one note per heading");
+    a.task_run();
+    assert!(a.plan.is_some(), "the file's plan");
+    assert!(a.ai.split.is_none(), "nothing went out");
+    assert!(!file(&dir).exists(), "nothing kept");
 }

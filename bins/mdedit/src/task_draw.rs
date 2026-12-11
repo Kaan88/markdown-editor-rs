@@ -1241,7 +1241,14 @@ pub fn draw(
         draw_options(p, pal, s, &mut hits, hover);
     }
     if s.history_open && history_button.is_some() {
-        let place = task_ui::history_place(field, s.history.len(), s.history_top, s.win.1);
+        let mut place = task_ui::history_place(field, s.history.len(), s.history_top, s.win.1);
+        // A new number of lines (the window resized, or the list just opened) keeps the keys'
+        // line in view; the wheel alone may scroll it out.
+        if place.rows != s.history_rows
+            && let Some(k) = s.history_sel
+        {
+            place.first = task_ui::history_keep(place.first, k, place.rows);
+        }
         s.history_top = place.first;
         s.history_rows = place.rows;
         draw_history(p, pal, s, place, &mut hits, hover);
@@ -1705,7 +1712,7 @@ fn draw_history(
     let inner = r.inset(4.0);
     let head_y = inner.y + task_ui::HISTORY_HEAD_H / 2.0;
     let mut head_w = inner.w - 20.0;
-    if place.rows < s.history.len() {
+    if place.rows > 0 && place.rows < s.history.len() {
         let which = format!(
             "{}\u{2013}{} of {}",
             place.first + 1,

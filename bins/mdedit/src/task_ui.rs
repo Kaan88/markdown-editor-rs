@@ -825,7 +825,9 @@ pub struct HistoryPlace {
 /// Where the open list goes: under the box and as wide as it, or above it when the window has
 /// room for all of it only there. When neither side has room for every line, the side with more
 /// room shows as many as fit, from `top` (clamped), and the list stays inside the window, so its
-/// heading and its foot are always seen. `lines` is how many instructions it lists.
+/// heading and its foot are always seen. It always shows one line at least: in a window too
+/// short even for that (only below the 520 x 360 minimum) it is kept inside the window, over
+/// the box if it must. `lines` is how many instructions it lists.
 pub fn history_place(field: Rect, lines: usize, top: usize, win_h: f32) -> HistoryPlace {
     let foot = if lines == 0 {
         0.0
@@ -852,18 +854,26 @@ pub fn history_place(field: Rect, lines: usize, top: usize, win_h: f32) -> Histo
         (b, a) if b >= a => (true, b),
         (_, a) => (false, a),
     };
-    let rows = if lines == 0 { 1 } else { rows.min(lines) };
+    let rows = if lines == 0 { 1 } else { rows.clamp(1, lines) };
     let h = fixed + rows as f32 * HISTORY_ROW_H;
-    let y = if under {
-        below
-    } else {
-        (field.y - 4.0 - h).max(8.0)
-    };
+    let y = if under { below } else { field.y - 4.0 - h };
+    let y = y.min(win_h - 8.0 - h).max(8.0);
     let first = if lines == 0 { 0 } else { top.min(lines - rows) };
     HistoryPlace {
         rect: Rect::new(field.x, y, field.w, h),
         first,
         rows: if lines == 0 { 0 } else { rows },
+    }
+}
+
+/// The first line to show so that line `sel` is among the `rows` shown from `top`.
+pub fn history_keep(top: usize, sel: usize, rows: usize) -> usize {
+    if sel < top {
+        sel
+    } else if rows > 0 && sel >= top + rows {
+        sel + 1 - rows
+    } else {
+        top
     }
 }
 

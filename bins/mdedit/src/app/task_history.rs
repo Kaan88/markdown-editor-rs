@@ -99,6 +99,7 @@ impl App {
             s.history_open = true;
             s.history_sel = None;
             s.history_top = 0;
+            s.history_rows = 0;
             s.history_wheel = 0.0;
             s.history_now = (now, offset);
             s.dest_open = false;
@@ -234,11 +235,7 @@ impl App {
                     };
                     s.history_sel = Some(k);
                     // In a window too short for every line, the list follows the keys.
-                    if k < s.history_top {
-                        s.history_top = k;
-                    } else if s.history_rows > 0 && k >= s.history_top + s.history_rows {
-                        s.history_top = k + 1 - s.history_rows;
-                    }
+                    s.history_top = crate::task_ui::history_keep(s.history_top, k, s.history_rows);
                     s.tick += 1;
                     self.redraw();
                 }
@@ -291,6 +288,11 @@ impl App {
         };
         if top != s.history_top {
             s.history_top = top;
+            // The lit line was the one under the pointer before the lines moved: it is lit
+            // again by the pointer's next move, never left on a line that slid away.
+            if matches!(s.hover, Some(Hit::HistoryRow(_))) {
+                s.hover = None;
+            }
             s.tick += 1;
             self.redraw();
         }

@@ -539,9 +539,15 @@ pub fn utc_offset_minutes(_unix_secs: i64) -> i32 {
 }
 
 /// macOS and Linux: the C library's `localtime_r`, which reads the zone from `TZ` or
-/// `/etc/localtime` and starts no program, so it cannot hang the window.
+/// `/etc/localtime` and starts no program, so it cannot hang the window. `tzset` reads `TZ`
+/// (through the C library's `getenv`, outside Rust's lock on the environment) once, on the
+/// first call; glibc's `localtime_r` then uses the zone it read and does not read `TZ` again.
+/// The program changes no variable after it starts; only tests do, on other threads.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn utc_offset_minutes(unix_secs: i64) -> i32 {
+    static ZONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    // SAFETY: tzset takes no argument and only sets the C library's zone.
+    ZONE.get_or_init(|| unsafe { libc::tzset() });
     let t = unix_secs as libc::time_t;
     // SAFETY: a zeroed tm is valid; localtime_r writes one into it from a valid time_t.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -597,5 +603,24 @@ mod tests {
         assert_eq!(first_line(&long, PASTE_MAX_CHARS).len(), PASTE_MAX_CHARS);
         // An unpaired surrogate.
         assert_eq!(first_line(&[0xD800, u16::from(b'x')], 10), "\u{FFFD}x");
+    }
+}
+
+#[cfg(test)]
+mod utc_offset_tests {
+    use super::utc_offset_minutes;
+
+    /// Every zone in use is a whole number of quarter hours from UTC, and within 14 hours of it
+    /// (Kiribati, +14:00, is the farthest): a figure in seconds or hours, or of the wrong sign
+    /// convention's size, would not read as one. The same answer twice in a row.
+    #[test]
+    fn the_offset_reads_as_a_zone() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let m = utc_offset_minutes(now);
+        assert_eq!(m % 15, 0, "{m}");
+        assert!(m.abs() <= 14 * 60, "{m}");
+        assert_eq!(utc_offset_minutes(now), m);
     }
 }

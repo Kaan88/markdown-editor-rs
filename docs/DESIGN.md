@@ -4541,7 +4541,11 @@ draws the list last with the window's other menus, under the box and as wide as 
 when only there is there room for all of it; its hits are pushed last so they win. In a window
 too short for every line, `task_ui::history_place` gives the side with more room as many lines
 as fit, from `history_top`: the list stays inside the window and off the box, its heading says
-"3–6 of 10", and its foot is always drawn. Over 600 px wide each line says when it ran; at and
+"3–6 of 10", and its foot is always drawn. It shows one line at least; at the 520 x 360 minimum
+window at least one always fits, and below it the list is kept inside the window over the box.
+When the number of lines that fit changes (a resize, or the list opening) the first line shown
+moves to keep the keys' line in view (`history_keep`); the wheel alone may scroll it out, and a
+scroll lets go of the lit line, which the pointer's next move lights again. Over 600 px wide each line says when it ran; at and
 under 600 it does not (the mock-up said 520), and lines are cut at the list's width.
 
 Input: while the list is open it has the keys first (`task_history_key`): Up and Down move
@@ -4559,10 +4563,12 @@ panel's Save prompt made to take a kind: the line is appended to `ai-prompts.md`
 of its first words with the task's `kind:` line, only when the file reads it back, and the
 window says the name.
 
-The toolkit's `menu::Menu` was looked at first: it has rows, hints and separators but no
-heading row and no foot of two links side by side, so the list is drawn as the window's Add and
-destination menus are. Tests: `prompt_history`'s own and `app/task_history_tests.rs`; shots
+The toolkit's `menu::Menu` was looked at first: at the current pin (`7613c96`) it has rows,
+hints and separators but no heading row and no foot of two links side by side, so the list is
+drawn as the window's Add and destination menus are. A newer toolkit has heading rows; the list
+may move to it when the pin moves (`docs/work-plan-2026-12.md`), the foot still missing there. Tests: `prompt_history`'s own and `app/task_history_tests.rs`; shots
 `task-history-closed`, `task-history-open`, `task-history-open-520`, `task-history-short` and
 `task-history-off`. Dates: `platform::utc_offset_minutes`, `GetTimeZoneInformation` on Windows
-and `localtime_r` on macOS and Linux, which starts no program.
+and `localtime_r` on macOS and Linux, which starts no program; `tzset` runs once on the first
+call, so `TZ` is read through the C library's `getenv` that once only.
 
