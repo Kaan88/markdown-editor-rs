@@ -2069,6 +2069,8 @@ impl App {
                 // next press (review of #54, 1).
                 if let Some(s) = self.task.as_mut() {
                     s.run_len = Some(s.files.len());
+                    // Each press may spend one request ahead for nothing (review of #54, 16).
+                    s.ahead_spent = false;
                 }
                 self.task_rewrite_next();
             }
@@ -3105,9 +3107,11 @@ impl App {
     /// Edit each asks for the next file while the one in front is asked for or reviewed
     /// (D-326): one request ahead, never more, and always for the file whose turn is next, so
     /// the requests go out in the window's order. One asked ahead for another file, or with
-    /// another instruction or connection, is cancelled first. The next file is read now and its
-    /// row is left as it is until its turn; a file that cannot be sent is not asked for here,
-    /// and its turn says why, as before.
+    /// another instruction or connection, is cancelled, and nothing more is asked ahead until
+    /// the button is pressed again (review of #54, 16). Only files the run was started with are
+    /// asked for (review of #54, 1). The next file is read now and its row is left as it is
+    /// until its turn; a file that cannot be sent is not asked for here, and its turn says why,
+    /// as before.
     fn task_ask_ahead(&mut self) {
         // Settings applies each change as it is made: nothing is asked ahead while it is open,
         // so no request goes to a connection passed through on the way to another. Closed, it
@@ -3121,7 +3125,7 @@ impl App {
         let with = self.task_rewrite_with();
         let Some(s) = self.task.as_ref() else { return };
         let next = front
-            .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off)
+            .filter(|_| on && s.task == TaskKind::Rewrite && !s.ahead_off && !s.ahead_spent)
             .and_then(|front| {
                 s.taking_part().into_iter().find(|&i| {
                     i != front && s.in_run(i) && !s.files[i].done && s.files[i].text.is_some()
@@ -3133,7 +3137,13 @@ impl App {
         {
             return;
         }
-        self.task_drop_ahead();
+        // One asked for another file, or with another instruction or connection, is dropped,
+        // and nothing more is asked ahead until the button is pressed again: its file is asked
+        // for at its turn (review of #54, 16).
+        if self.task_drop_ahead().is_some() {
+            self.task_ahead_spent();
+            return;
+        }
         let Some(next) = next else { return };
         let Some(mut fresh) = self.task.as_ref().and_then(|s| s.files.get(next)).cloned() else {
             return;
@@ -3179,6 +3189,10 @@ impl App {
         // file is not asked again into the same limit (review of #54, 9).
         let waits = rate && ahead.retry_at.is_some_and(|t| t > Instant::now());
         if (rate && !waits) || ahead.with != with || s.task != TaskKind::Rewrite {
+            if !rate {
+                // Spent for nothing: nothing more ahead until the next press (review of #54, 16).
+                s.ahead_spent = true;
+            }
             if ahead.answer.is_none() {
                 self.ai.cancel_task(ahead.asking.request);
             }
@@ -3267,6 +3281,18 @@ impl App {
             .is_some_and(|a| off || a.with != with)
         {
             self.task_drop_ahead();
+            self.task_ahead_spent();
+        }
+    }
+
+    /// A request asked ahead was dropped for nothing: nothing more is asked ahead, in the window
+    /// open or parked, until its button is pressed again (review of #54, 16).
+    fn task_ahead_spent(&mut self) {
+        for s in [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            s.ahead_spent = true;
         }
     }
 

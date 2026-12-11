@@ -810,13 +810,34 @@ fn a_rate_limit_ahead_whose_wait_has_not_passed_is_said_at_its_turn_not_asked_ag
 }
 
 #[test]
-fn the_record_counts_the_request_ahead_and_names_the_connection_it_went_to() {
+fn the_record_counts_the_request_ahead_at_close() {
     // Review of #54, 15: the record's Sent counts every request the run made, the one asked
-    // ahead after the last file written included, and names the connection the requests went
-    // to, not the one chosen when a file was written.
+    // ahead after the last file written included.
     let (mut a, dir, _paths) = edit_each(
-        "ahead-record-sent",
+        "ahead-record-count",
         &[("a.md", PASTA), ("b.md", BREAD), ("c.md", "# Soup\n\nAHEADHANG\n")],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    a.task_review_apply();
+    assert_eq!(reviewed(&a), Some(1));
+    assert_eq!(ahead(&a), Some((2, false)), "the third is out");
+    assert_eq!(a.task_sent.requests, 3);
+    a.task_close();
+    let runs = runs::list(&dir.join("library"));
+    let sent = runs[0].record.sent.clone().expect("sent");
+    assert_eq!(sent.requests, 3, "the one asked ahead at close is counted");
+}
+
+#[test]
+fn the_record_names_the_connection_the_requests_went_to() {
+    // Review of #54, 15: the record names the connection the requests went to, not the one
+    // chosen when a file was written.
+    let (mut a, dir, _paths) = edit_each(
+        "ahead-record-conn",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", SOUP)],
     );
     a.task_run();
     wait(&mut a, |a| {
@@ -831,12 +852,46 @@ fn the_record_counts_the_request_ahead_and_names_the_connection_it_went_to() {
     let sent = runs[0].record.sent.clone().expect("sent");
     assert_eq!(sent.connection, Connection::ClaudeApi.key(), "where they went");
     assert_eq!(sent.requests, 2);
-    // The second is asked anew of the connection chosen now, and the third ahead of it.
+    // The second is asked anew of the connection chosen now.
     wait(&mut a, |a| reviewed(a) == Some(1));
-    assert_eq!(a.task_sent.requests, 4);
+    let made = a.task_sent.requests;
     a.task_close();
     let runs = runs::list(&dir.join("library"));
     let sent = runs[0].record.sent.clone().expect("sent");
-    assert_eq!(sent.requests, 4, "the one asked ahead at close is counted");
-    assert_eq!(sent.connection, Connection::OpenAi.key());
+    assert_eq!(sent.requests, made);
+    assert_eq!(sent.connection, Connection::OpenAi.key(), "where the last went");
+}
+
+#[test]
+fn a_request_ahead_dropped_is_the_only_one_a_press_spends_for_nothing() {
+    // Review of #54, 16: Back, another instruction, and the button again. The request asked
+    // ahead with the old instruction is dropped; nothing more is asked ahead until the button
+    // is pressed again, so Stop spends nothing more. At most one request asked ahead is spent
+    // for nothing per press of the button.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-bound",
+        &[("a.md", PASTA), ("b.md", BREAD), ("c.md", SOUP)],
+    );
+    a.task_run();
+    wait(&mut a, |a| {
+        reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
+    });
+    assert_eq!(a.task_sent.requests, 2, "the first and the one ahead");
+    a.task_review_back();
+    a.task
+        .as_mut()
+        .expect("the window")
+        .instruction
+        .set_text("Tidy them more");
+    a.task_run();
+    // The first again; the one ahead, asked with the instruction before, is dropped and not
+    // asked again.
+    assert_eq!(a.task_sent.requests, 3, "the first again, nothing ahead");
+    assert!(ahead(&a).is_none(), "nothing more ahead in this press");
+    a.task_cancel_request();
+    assert_eq!(a.task_sent.requests, 3, "Stop spends nothing more");
+    // The next press asks ahead again.
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 5);
+    assert_eq!(ahead(&a).map(|h| h.0), Some(1));
 }

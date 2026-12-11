@@ -998,6 +998,10 @@ pub struct TaskScreen {
     /// its answer came: a rate limit on it falls back as one that came before its turn does
     /// (review of #54, 8).
     pub promoted: Option<u64>,
+    /// A request asked ahead was dropped since the button was last pressed (another
+    /// instruction, connection or next file): nothing more is asked ahead until the next press,
+    /// so a press spends at most one request ahead for nothing (review of #54, 16).
+    pub ahead_spent: bool,
     /// "File them"'s batches still to send, and the answers read so far.
     pub batch_queue: Vec<Vec<usize>>,
     pub answers: Vec<(Vec<usize>, Filing)>,
@@ -1152,6 +1156,7 @@ impl TaskScreen {
             ahead_off: false,
             run_len: None,
             promoted: None,
+            ahead_spent: false,
             batch_queue: Vec::new(),
             answers: Vec::new(),
             blocked: None,
