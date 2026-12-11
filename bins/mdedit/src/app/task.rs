@@ -90,6 +90,15 @@ impl App {
         // cancelled (D-326).
         self.task_ahead_still();
         self.task_finish_open();
+        // A run held while Settings was open goes on now, with the connection settled on
+        // (review of #54, 2).
+        if self
+            .task
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.settings_held))
+        {
+            self.task_rewrite_next();
+        }
     }
 
     /// ""AI task…" and a tab's "AI task on this file…": the window, with `add` in it.
@@ -2071,6 +2080,7 @@ impl App {
                     s.run_len = Some(s.files.len());
                     // Each press may spend one request ahead for nothing (review of #54, 16).
                     s.ahead_spent = false;
+                    s.settings_held = false;
                 }
                 self.task_rewrite_next();
             }
@@ -2955,6 +2965,9 @@ impl App {
             self.task_rewrite_finish();
             return;
         };
+        if self.task_settings_hold() {
+            return;
+        }
         if self.task_ai_gone() {
             return;
         }
@@ -2980,7 +2993,25 @@ impl App {
         true
     }
 
+    /// Settings is open: Edit each sends nothing now, as it asks nothing ahead, so no request
+    /// goes to a connection only passed through on the way to another. The run goes on when
+    /// Settings closes; `true` then (review of #54, 2).
+    fn task_settings_hold(&mut self) -> bool {
+        if self.ui.settings.is_none() {
+            return false;
+        }
+        if let Some(s) = self.task.as_mut() {
+            s.settings_held = true;
+        }
+        true
+    }
+
     fn task_rewrite_begin(&mut self, index: usize) {
+        // From the run's next file, or a rate limit on a request promoted to its turn: with
+        // Settings open, the file is asked for when it closes (review of #54, 2).
+        if self.task_settings_hold() {
+            return;
+        }
         if self.task_ai_gone() {
             return;
         }

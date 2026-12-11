@@ -934,3 +934,75 @@ fn a_request_ahead_dropped_is_the_only_one_a_press_spends_for_nothing() {
     assert_eq!(a.task_sent.requests, 5);
     assert_eq!(ahead(&a).map(|h| h.0), Some(1));
 }
+
+#[test]
+fn an_unchanged_answer_while_settings_is_open_sends_the_next_file_once_it_closes() {
+    // Review of #54, 2, its second half: an answer that changed nothing goes on to the next
+    // file. With Settings open, that sends nothing to the connection chosen at that moment;
+    // closed, the run goes on with the connection settled on.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-settings-unchanged",
+        &[("a.md", "# Done\n"), ("b.md", "# Bread\n\nAHEADHANG\n")],
+    );
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 2, "the first file and the one ahead");
+    a.ai_open_settings();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    wait(&mut a, |a| a.task.as_ref().is_some_and(|s| s.files[0].done));
+    pump(&mut a, 100);
+    assert_eq!(
+        a.task_sent.requests, 2,
+        "nothing sent while Settings is open"
+    );
+    a.close_settings();
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1), "the next file");
+    assert_eq!(
+        a.task_sent.requests, 3,
+        "asked anew: the one ahead was another's"
+    );
+    assert_eq!(a.task_sent.connection, Connection::OpenAi.key());
+}
+
+#[test]
+fn a_rate_limit_after_promotion_while_settings_is_open_asks_again_once_it_closes() {
+    // Review of #54, 2 with 8: a rate limit on a request promoted to its turn asks for the file
+    // again. With Settings open, that waits for it to close, and goes to the connection
+    // settled on.
+    let (mut a, _dir, _paths) = edit_each(
+        "ahead-settings-rate",
+        &[
+            ("a.md", PASTA),
+            ("b.md", "# Bread\n\nAHEADLATERATE\n"),
+            ("c.md", SOUP),
+        ],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    a.task_review_apply();
+    let s = a.task.as_ref().expect("the window");
+    let b = s.asking.as_ref().map(|q| (q.index, q.request));
+    assert_eq!(b.map(|b| b.0), Some(1), "its turn waits for it");
+    assert_eq!(a.task_sent.requests, 3);
+    a.ai_open_settings();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    wait(&mut a, |a| {
+        a.task
+            .as_ref()
+            .is_some_and(|s| s.asking.as_ref().map(|q| (q.index, q.request)) != b)
+    });
+    pump(&mut a, 100);
+    assert_eq!(
+        a.task_sent.requests, 3,
+        "nothing sent while Settings is open"
+    );
+    a.close_settings();
+    let s = a.task.as_ref().expect("the window");
+    assert_eq!(
+        s.asking.as_ref().map(|q| q.index),
+        Some(1),
+        "asked for again"
+    );
+    assert_eq!(a.task_sent.requests, 4);
+    assert_eq!(a.task_sent.connection, Connection::OpenAi.key());
+}
