@@ -63,6 +63,9 @@ impl App {
     pub(super) fn task_settings_closed(&mut self) {
         let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
         else {
+            // A window parked behind "Show what is sent" drops a request asked ahead that no
+            // longer fits now; it reads the rest when it comes back (review of #54, 5).
+            self.task_ahead_still();
             return;
         };
         self.ai_load_prompts();
@@ -99,9 +102,13 @@ impl App {
             let before = t.limits.rewrite_bytes;
             t.limits = task_ui::Limits::of(&self.docs.prefs);
             t.recount_limit();
+            // Settings may have changed while the window was parked: it says the connection as
+            // it is now, and a request asked ahead of another is dropped (review of #54, 5).
+            t.ai_on = self.ai_conn() != Connection::Off;
+            t.via = self.ai_via();
             t.tick += 1;
             self.task = Some(t);
-            // Settings may have changed while the window was parked.
+            self.task_ahead_still();
             self.task_history_sync();
             self.task_read_again(before);
             self.task_add_paths(add);
@@ -3033,11 +3040,14 @@ impl App {
     /// What a rewrite is asked with besides its file: the connection, the model, the effort
     /// and the instruction. A request asked ahead with something else is not used (D-326).
     fn task_rewrite_with(&self) -> String {
+        self.task_rewrite_with_of(self.task.as_ref())
+    }
+
+    /// [`Self::task_rewrite_with`] for the window `s`, open or parked.
+    fn task_rewrite_with_of(&self, s: Option<&TaskScreen>) -> String {
         let p = &self.docs.prefs;
         let c = p.ai_connection;
-        let instruction = self
-            .task
-            .as_ref()
+        let instruction = s
             .map(|s| s.instruction.text().trim().to_string())
             .unwrap_or_default();
         json!([
@@ -3207,10 +3217,11 @@ impl App {
     /// connection, the model or the effort changed (D-326). The file's turn asks anew.
     fn task_ahead_still(&mut self) {
         let off = self.ai_conn() == Connection::Off;
-        let with = self.task_rewrite_with();
+        let with = self.task_rewrite_with_of(self.task.as_ref().or(self.task_parked.as_ref()));
         if self
             .task
             .as_ref()
+            .or(self.task_parked.as_ref())
             .and_then(|s| s.ahead.as_ref())
             .is_some_and(|a| off || a.with != with)
         {

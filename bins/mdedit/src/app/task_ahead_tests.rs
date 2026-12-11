@@ -683,3 +683,34 @@ fn a_request_that_cannot_be_sent_ahead_strands_nothing() {
         "the second file's answer or the engine's end was heard"
     );
 }
+
+#[test]
+fn a_window_parked_behind_what_is_sent_takes_the_settings_changed_meanwhile() {
+    // Review of #54, 5: the window waits behind "Show what is sent" while Settings turns the AI
+    // off or changes the connection. Brought back, it says the connection as it is now, and the
+    // request it asked ahead of the old one is dropped.
+    for (tag, conn) in [
+        ("ahead-parked-off", Connection::Off),
+        ("ahead-parked-conn", Connection::OpenAi),
+    ] {
+        let (mut a, _dir, _paths) =
+            edit_each(tag, &[("a.md", PASTA), ("b.md", "# Bread\n\nAHEADHANG\n")]);
+        a.task_run();
+        wait(&mut a, |a| reviewed(a) == Some(0));
+        a.task_review_back();
+        assert_eq!(ahead(&a), Some((1, false)), "{tag}: Back keeps it");
+        let id = ahead_id(&a).expect("out");
+        a.task_show_sent();
+        assert!(a.task.is_none() && a.task_parked.is_some(), "{tag}: parked");
+        a.ai_open_settings();
+        a.docs.prefs.ai_connection = conn;
+        a.close_settings();
+        a.task_open(TaskKind::Rewrite, Vec::new());
+        let via = a.ai_via();
+        let s = a.task.as_ref().expect("brought back");
+        assert_eq!(s.via, via, "{tag}: the connection as it is now");
+        assert_eq!(s.ai_on, conn != Connection::Off, "{tag}");
+        assert!(s.ahead.is_none(), "{tag}: dropped");
+        assert!(a.ai.answered(id, false).is_none(), "{tag}: cancelled");
+    }
+}
