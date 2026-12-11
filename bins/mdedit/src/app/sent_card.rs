@@ -284,9 +284,7 @@ impl App {
         let mut paged = false;
         let next = {
             let c = self.sent_card_mut()?;
-            let Some(due) = c.bar.deadline() else {
-                return None;
-            };
+            let due = c.bar.deadline()?;
             if now < due {
                 return Some(due);
             }

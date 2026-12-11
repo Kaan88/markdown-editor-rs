@@ -1409,12 +1409,8 @@ impl App {
     pub(super) fn ai_bar_tick(&mut self, now: Instant) -> Option<Instant> {
         let mut paged = false;
         let next = {
-            let Some(rv) = self.ai.review() else {
-                return None;
-            };
-            let Some(due) = rv.list.bar.deadline() else {
-                return None;
-            };
+            let rv = self.ai.review()?;
+            let due = rv.list.bar.deadline()?;
             if now < due {
                 return Some(due);
             }

@@ -1646,9 +1646,7 @@ impl App {
         let mut paged = false;
         let next = {
             let s = self.task.as_mut()?;
-            let Some(due) = s.list.bar.deadline() else {
-                return None;
-            };
+            let due = s.list.bar.deadline()?;
             if now < due {
                 return Some(due);
             }
