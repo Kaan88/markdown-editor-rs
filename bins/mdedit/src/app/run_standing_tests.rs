@@ -198,7 +198,6 @@ fn a_path_that_is_not_absolute_or_climbs_out_is_outside() {
 /// marked run says what the mark says.
 #[test]
 fn the_list_marks_what_undo_refuses_and_the_question_agrees() {
-    let signed = made("standing-list-signed", true);
     let dir = scratch("standing-list");
     let library = dir.join("library");
     std::fs::create_dir_all(&library).unwrap();
@@ -207,10 +206,14 @@ fn the_list_marks_what_undo_refuses_and_the_question_agrees() {
     // its text changed (unsigned, outside), and one whose text changed under its signature.
     let make = |tag: &str, inside: bool| -> Made {
         let m = made(tag, inside);
-        // Moved into this library's runs folder, read from there.
+        // Copied into this library's runs folder, read from there.
         let runs_dir = library.join(runs::RUNS_DIR);
         std::fs::create_dir_all(&runs_dir).unwrap();
-        let to = runs_dir.join(m.path.file_name().unwrap());
+        // The names are made from the second, so each copy gets its own.
+        let to = runs_dir.join(format!(
+            "{tag}-{}",
+            m.path.file_name().unwrap().to_string_lossy()
+        ));
         std::fs::copy(&m.path, &to).unwrap();
         Made {
             dir: m.dir.clone(),
@@ -220,8 +223,9 @@ fn the_list_marks_what_undo_refuses_and_the_question_agrees() {
             record: m.record.clone(),
         }
     };
-    let _ = signed;
+    let signed = make("standing-list-signed", true);
     let outside = make("standing-list-outside", false);
+    let changed = make("standing-list-changed", true);
     let text = std::fs::read_to_string(&outside.path).unwrap();
     let cut = text.find(",\n  \"signature\"").expect("signed");
     std::fs::write(
@@ -233,21 +237,45 @@ fn the_list_marks_what_undo_refuses_and_the_question_agrees() {
         ),
     )
     .unwrap();
+    let text = std::fs::read_to_string(&changed.path).unwrap();
+    assert!(text.contains("\"instruction\": \"x\""), "{text}");
+    std::fs::write(
+        &changed.path,
+        text.replacen("\"instruction\": \"x\"", "\"instruction\": \"y\"", 1),
+    )
+    .unwrap();
+    assert_ne!(signed.path, outside.path);
+    assert_ne!(signed.path, changed.path);
+    assert_ne!(outside.path, changed.path);
+
     a.open_runs();
-    let run = a.ui.runs.list.first().expect("the run is listed");
-    assert_eq!(runs::standing(&run.record), runs::Standing::Unsigned);
-    let path = run.path.clone();
-    let mark = a.ui.runs.marks.get(&path).cloned();
-    assert!(
-        matches!(mark, Some(Mark::UnsignedOutside(_))),
-        "{mark:?} for {:?}",
-        run.record.originals
-    );
-    a.run_undo_ask(path);
-    let (_, sentence, can) = a.ui.runs.undo.clone().expect("the question");
-    assert!(!can, "the question refuses too: {sentence}");
-    assert!(
-        sentence.contains("outside the library folder"),
-        "{sentence}"
-    );
+    assert_eq!(a.ui.runs.list.len(), 3, "all three are listed");
+    let mark_of = |a: &App, p: &Path| a.ui.runs.marks.get(p).cloned();
+    assert_eq!(mark_of(&a, &signed.path), None);
+    assert!(matches!(
+        mark_of(&a, &outside.path),
+        Some(Mark::UnsignedOutside(_))
+    ));
+    assert_eq!(mark_of(&a, &changed.path), Some(Mark::Refused));
+
+    for (m, why) in [
+        (&signed, None),
+        (&outside, Some("outside the library folder")),
+        (&changed, Some(runs::RECORD_NOT_CHECKED)),
+    ] {
+        a.run_undo_ask(m.path.clone());
+        let (_, sentence, can) = a.ui.runs.undo.clone().expect("the question");
+        match why {
+            None => assert!(can, "a signed run is not refused: {sentence}"),
+            Some(why) => {
+                assert!(!can, "the question refuses too: {sentence}");
+                assert!(sentence.contains(why), "{sentence}");
+            }
+        }
+        assert_eq!(
+            can,
+            !mark_of(&a, &m.path).is_some_and(|k| k.blocks()),
+            "the question and the mark agree"
+        );
+    }
 }
