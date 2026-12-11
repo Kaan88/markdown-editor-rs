@@ -35,6 +35,17 @@ thread_local! {
 
 impl Gate for PlanGate<'_> {
     fn add_links(&mut self, file: &Path, links: &[mdedit_core::runs::Link]) -> Result<(), String> {
+        self.add_links_read(file, links).map(|_| ())
+    }
+
+    /// The add, and the text it read and the text it wrote: the record keeps that text, so
+    /// undo gives the library file back byte for byte, a last line with no line break included
+    /// (toolkit #371, the review of #369, finding 8).
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[mdedit_core::runs::Link],
+    ) -> Result<Option<runs::LinksAdded>, String> {
         #[cfg(test)]
         if REFUSE_LINKS.with(|r| r.get()) {
             return Err("a test refused the write".to_string());
@@ -51,13 +62,21 @@ impl Gate for PlanGate<'_> {
                 ));
             }
         }
+        let mut seen = None;
         match self.app.library_attempt_at(
             file,
             &base,
-            |text| Some(runs::with_links_added(text, links)),
+            |text| {
+                let after = runs::with_links_added(text, links);
+                seen = Some(runs::LinksAdded {
+                    before: text.to_string(),
+                    after: after.clone(),
+                });
+                Some(after)
+            },
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
-            Wrote::Done => Ok(()),
+            Wrote::Done => Ok(seen),
             Wrote::Nothing => Err("the file was not changed".to_string()),
             Wrote::Refused(why) => Err(why),
         }
@@ -1520,6 +1539,36 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         words.push(format!(
             "New notes kept because a line in the library lists them: {}.",
             paths(&plan.held)
+        ));
+    }
+    if !plan.later.is_empty() {
+        words.push(format!(
+            "New notes a later run made again, kept with their lines: {}.",
+            paths(&plan.later)
+        ));
+    }
+    if !plan.restore_later.is_empty() {
+        words.push(format!(
+            "Notes a later run wrote again, not put back: {}.",
+            paths(&plan.restore_later)
+        ));
+    }
+    if !plan.later_unread.is_empty() {
+        // Its own words, after the toolkit's (`unread_sentence`): a record that cannot be read
+        // may be a later run's, which may own what this one made (toolkit #371, finding 3).
+        let names: Vec<String> = plan
+            .later_unread
+            .iter()
+            .map(|p| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        words.push(format!(
+            "A run started at the same time or later may have made some of these files again, and its record cannot be read ({}): whatever it may own is kept.",
+            names.join(", ")
         ));
     }
     words.join("\n")

@@ -4707,7 +4707,7 @@ toolkit removes a made note only after the source is back, only with the run's o
 and only when no library line lists it; the question names the notes it removes, the link lines
 it takes out, and the notes it keeps because they changed or are listed.
 
-**The review of #51** (D-341; toolkit `05d7f45`, its `docs/features/parts-new-notes.md`,
+**The review of #51** (D-341; toolkit `3e8f27b`, its `docs/features/parts-new-notes.md`,
 "The review of mdedit #51"). The made notes' link lines go in through `Record::link_made_notes`
 and the window's gate, so the record keeps what the add really did: undo gives the library file
 back byte for byte, and a refused add leaves the record without those lines, so undo takes out
@@ -4731,6 +4731,19 @@ the report will (`Review::filing`: under "Leave it whole" a note that already ho
 not counted), the footer's sentence is `Review::footer_note` (ticked lines kept for unticked or
 taken new notes say so), and with only the source in the window the list still says every part
 goes to a new note.
+
+**The review of toolkit #369** (D-343; toolkit `3e8f27b`, #371). The window's gate says what its
+add read and wrote (`Gate::add_links_read`, `LinksAdded`), for every run kind's add: the record
+keeps that text, so undo gives a library file back byte for byte, a last line with no line break
+included. An error from `link_made_notes` (the gate refused, or the record could not keep what
+was added) stops the run there: the notes made stay, no other note is written, each passed to
+`save_parts_outcome` as failed, and the source is left whole, the report's warning saying so.
+`files::create_new`'s `Unsupported` (a drive with neither a rename that refuses a taken name nor
+hard links) is said in the row ("this drive cannot make … without the risk of writing over a
+file made there at the same moment") and the note's lines stay in the source. The parts undo
+question names the later runs' notes it keeps, the destinations a later run wrote again, and a
+record named as started in the same second or later that cannot be read (`later_unread`), whose
+run may own what this one made, kept.
 
 Nothing of it is on the launch path: all of it is reached from the task window, and the folder
 is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
@@ -5186,7 +5199,7 @@ for the age.
 Not changed: a times thread that cannot be started still reads the times on the event loop
 (F20's second half): no test can make a thread fail to start.
 
-**On the toolkit's `05d7f45`** (D-342, its #368). A note moved into another group's file is
+**On the toolkit's `3e8f27b`** (D-342, its #368). A note moved into another group's file is
 written there as it was written in the first (`library::written_note`, then
 `add_written_before` or `add_written_in_group`): its link as the owner wrote it, not rebuilt
 from its title and path; a line that is no note line, or one that links by a whole path (from a

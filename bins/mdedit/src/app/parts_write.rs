@@ -212,13 +212,8 @@ impl App {
             let attempt = before(Step::NewNote(m.row)).and_then(|()| {
                 plan.prove_new_note(m.row, &m.edit.file_name, &m.edit.text)
                     .map_err(|_| format!("{name} did not pass the check of its proposed text"))?;
-                files::create_new(&m.path, m.edit.text.as_bytes()).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        format!("there is now a {name} in the folder")
-                    } else {
-                        format!("{name} could not be made: {e}")
-                    }
-                })
+                files::create_new(&m.path, m.edit.text.as_bytes())
+                    .map_err(|e| why_not_made(&name, &e))
             });
             let lines = line_count(&m.edit.text);
             let (status, detail) = match attempt {
@@ -274,6 +269,10 @@ impl App {
             });
         }
         let made_rows = rows.len();
+        // The links could not be added, or the record could not keep what was added: the run
+        // stops there, as the toolkit asks (#371). The notes made stay made, their lines stay in
+        // the source too, no other note is written and the source is left whole.
+        let mut stopped = None;
         // Step 3: the made notes' link lines, through the window's library writer, and what the
         // add really did, in the record (review of #51, 7): undo gives the file back as it was,
         // and takes out no line a refused add did not write.
@@ -304,11 +303,14 @@ impl App {
                         row.detail.push_str(&format!(" · listed in {group}"));
                     }
                 }
-                Err(why) => warnings.push(format!(
-                    "The new notes are made but not listed in {}: {}.",
-                    file.file_stem().unwrap_or_default().to_string_lossy(),
-                    why.trim_end_matches('.')
-                )),
+                Err(why) => {
+                    warnings.push(format!(
+                        "The new notes are made but not listed in {}: {}. The run stopped there: no other note was written and the source is left whole.",
+                        file.file_stem().unwrap_or_default().to_string_lossy(),
+                        why.trim_end_matches('.')
+                    ));
+                    stopped = Some(());
+                }
             }
         }
         for d in destinations {
@@ -316,7 +318,15 @@ impl App {
             let unchanged = note.text == d.edit.text;
             let count = d.parts;
             let headings = d.edit.heading_lines.len();
-            let attempt = before(Step::Note(d.index)).and_then(|()| {
+            // Every destination not written is passed as failed, so the record keeps no
+            // original of it (#371).
+            let attempt = if stopped.is_some() {
+                Err("the run stopped before it".to_string())
+            } else {
+                Ok(())
+            }
+            .and_then(|()| before(Step::Note(d.index)))
+            .and_then(|()| {
                 plan.prove_note(d.index, &d.edit.text)
                     .map_err(|_| failed_proof(note))?;
                 checked_write(note, &d.edit.text)
@@ -376,7 +386,9 @@ impl App {
 
         // The record needs the exact after-digest before the source can go on disk. If the
         // second proof fails, persist the note outcome with the source left whole.
-        let after = source_edit(plan, source, input.take, &receipts);
+        // A run that stopped cuts nothing from the source.
+        let cut: &[PlacedParts] = if stopped.is_some() { &[] } else { &receipts };
+        let after = source_edit(plan, source, input.take, cut);
         let source_text = after
             .as_ref()
             .ok()
@@ -645,6 +657,19 @@ fn checked_write(file: &File, after: &str) -> Result<(), String> {
         return Err(format!("{} could not be replaced.", file.name));
     }
     Ok(())
+}
+
+/// Why a new note was not made, in the report's words. A drive with neither a rename that
+/// refuses a taken name nor hard links cannot make a file without the risk of writing over one
+/// made there at the same moment, so the toolkit makes none (`Unsupported`, #371).
+fn why_not_made(name: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("there is now a {name} in the folder"),
+        std::io::ErrorKind::Unsupported => format!(
+            "this drive cannot make {name} without the risk of writing over a file made there at the same moment"
+        ),
+        _ => format!("{name} could not be made: {e}"),
+    }
 }
 
 /// File names, for a sentence: "a.md", "a.md and b.md", "a.md, b.md and c.md".

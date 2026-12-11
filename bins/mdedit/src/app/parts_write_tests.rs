@@ -1100,11 +1100,8 @@ fn a_refused_link_leaves_the_owners_line_that_reads_the_same_at_undo() {
     crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(true));
     c.a.parts_apply();
     crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(false));
-    assert!(
-        c.report().warning.contains("not listed"),
-        "{}",
-        c.report().warning
-    );
+    // Since toolkit #371 the line the library holds already is not the run's at all: it is not
+    // added again, and the refusal is never reached.
     assert_eq!(text(&group), listed);
     c.undo_now();
     assert_eq!(text(&group), listed, "the owner's line stays");
@@ -1296,4 +1293,95 @@ fn unticked_new_notes_say_their_lines_stay_in_the_source() {
     let (said, _) = card.footer_note();
     assert!(said.contains("stay in the source"), "{said}");
     assert!(!said.contains("already filed"), "{said}");
+}
+
+// ---- Toolkit #371, the review of toolkit #369: what mdedit does on it ----
+
+/// #371 (a): a library file whose last line has no line break is given back byte for byte by
+/// undo: the gate says what its add read and wrote (`add_links_read`).
+#[test]
+fn a_group_file_with_no_last_line_break_is_given_back_byte_for_byte() {
+    let mut c = Case::new("parts-new-unended-group");
+    let group = c.library.join("Recipes.md");
+    let line = mdshared_app::library::link_line("Loose", &c.src);
+    let listed = format!("# Recipes\r\n\r\n{line}");
+    fs::write(&group, &listed).unwrap();
+    c.a.library_rows();
+    c.review_new();
+    c.a.parts_apply();
+    assert!(text(&group).contains("bread-baking.md"), "{}", text(&group));
+    c.undo_now();
+    assert!(!c.new_note().exists());
+    assert_eq!(text(&group), listed);
+}
+
+/// #371 (b, c): when the made notes' lines cannot be added, the run stops there: no other note
+/// is written, the source is left whole, and the report says so.
+#[test]
+fn a_refused_link_stops_the_run_and_leaves_the_notes_and_source_whole() {
+    let mut c = Case::new("parts-new-link-stops");
+    let group = c.list_source();
+    let listed = text(&group);
+    c.review_new();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(true));
+    c.a.parts_apply();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(false));
+    assert_eq!(text(&c.new_note()), NEW_NOTE, "the note made stays");
+    assert_eq!(text(&group), listed);
+    assert_eq!(text(&c.pasta), PASTA, "no other note is written");
+    assert_eq!(text(&c.src), SOURCE, "the source is left whole");
+    assert!(
+        c.report().warning.contains("stopped"),
+        "{}",
+        c.report().warning
+    );
+    let pasta = c
+        .report()
+        .rows
+        .iter()
+        .find(|r| r.name == "pasta.md")
+        .unwrap();
+    assert!(pasta.status == Status::Failed, "{}", pasta.detail);
+    // Undo takes the made note away and leaves the rest as it is.
+    c.undo_now();
+    assert!(!c.new_note().exists());
+    c.all_source_and_pasta();
+}
+
+/// #371 (d): a drive that cannot make a file without the risk of writing over one is said so in
+/// the report's words.
+#[test]
+fn a_drive_that_cannot_make_a_note_safely_says_so() {
+    let unsupported = std::io::Error::new(std::io::ErrorKind::Unsupported, "no way");
+    let said = why_not_made("bread-baking.md", &unsupported);
+    assert!(
+        said.contains("this drive cannot make bread-baking.md"),
+        "{said}"
+    );
+    let taken = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "taken");
+    assert_eq!(
+        why_not_made("bread-baking.md", &taken),
+        "there is now a bread-baking.md in the folder"
+    );
+}
+
+/// #371 (e): a record named as started in the same second or later that cannot be read may own
+/// what the run made: the question names it, and what it may own stays.
+#[test]
+fn the_undo_question_names_a_later_record_it_cannot_read() {
+    let mut c = Case::new("parts-new-unread-later");
+    c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    let stem = run.file_stem().unwrap().to_string_lossy().into_owned();
+    let later = run.with_file_name(format!("{stem}-2.json"));
+    fs::write(&later, "{ not a record").unwrap();
+    c.a.run_undo_ask(run);
+    let (_, words, _) = c.a.ui.runs.undo.clone().unwrap();
+    assert!(words.contains("cannot be read"), "{words}");
+    assert!(
+        words.contains(&later.file_name().unwrap().to_string_lossy().into_owned()),
+        "{words}"
+    );
 }

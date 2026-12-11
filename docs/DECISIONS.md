@@ -4060,14 +4060,16 @@ switch.
 **Overturned by.** The owner's look at `library-head-160`.
 **From.** Review of #53, F26.
 
-## D-339 — 2026-12-12 — Toolkit `05d7f45`: pictures in lists, tight lists in new notes, the reviews of #53 and #51, Put in
+## D-339 — 2026-12-12 — Toolkit `3e8f27b`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in
 
 **Decision.** Replaces D-323's toolkit pin: every live `markdown-shared-rs` crate in the root
-`Cargo.toml` moves from `2fe67cb` to `05d7f4561e2e37933bac2dcbf8637b97874f695e`, the toolkit's
-`main` after #370 (39 commits: #365, roadmap rows; #366, pictures in list items capped and a
+`Cargo.toml` moves from `2fe67cb` to `3e8f27b0c1d6537a69fcad8d3084a8a4fee2cde5`, the toolkit's
+`main` after #371 (57 commits: #365, roadmap rows; #366, pictures in list items capped and a
 click that gives one whole, opt-in; #367, a new note of File its parts keeps a tight source list
 tight; #368, the library writers' fixes from the review of mdedit #53; #369, the parts fixes from
-the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken by its own branch). The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
+the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken by its own branch;
+#371, the fixes from the review of toolkit #369). The branch moved first to `05d7f45` (#370) and
+then on to `3e8f27b`, on the coordinator's word, one move in the end. The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
 entries: no item was deprecated, and the build and clippy (`-D warnings`) gave no warning. The
 behaviour changes reach mdedit without a line of its own: new notes join tight lists (#367,
 taken as the next decisions say); `files::create_new` never replaces a file made at the last
@@ -4075,10 +4077,15 @@ instant; new notes' file names are at most 255 bytes; a rename merges every matc
 `save_parts_outcome` refuses on a changed receipt; parts undo leaves a later run's note and needs
 the whole library read; every undo keeps a file saved over just before the bin; the library
 writers keep line endings, match a section exactly first, keep `opened.ini` under 256 KiB, and
-refuse a foreign `library.ini` or `opened.ini`. The opt-ins are taken in the commits after this
+refuse a foreign `library.ini` or `opened.ini`; and from #371, `create_new` writes nothing
+(`Unsupported`) where no way refuses a taken name, undo orders runs of one second and keeps
+what an unreadable later record may own, `link_made_notes` claims no line the gate did not add,
+a planned line the library holds already is not the run's, and a destination put back to its
+original counts as changed. The test `undo_gives_the_owners_group_file_back_byte_for_byte`
+failed on `3e8f27b` until the window's gate said what its add read (D-343). The opt-ins are taken in the commits after this
 one, #368's last (it waits for `fix/review-53`). `Cargo.lock` changes only the nine `mdshared-*`
 entries (the two `mdshared-app` entries trade places again): no third-party package is new or
-moved. Of the 863 shots, 847 are byte-identical to `2fe67cb`'s; the 16 that differ show the
+moved. At `05d7f45`, of the 863 shots, 847 were byte-identical to `2fe67cb`'s; the 16 that differ show the
 clock (`runs*`: the fixtures' times), the scratch folder's random name (`parts-undo-new*`) or
 the system clipboard (`parts-review-rename-menu*`: Paste enabled or not; the two builds, run
 one after the other, drew it byte for byte alike).
@@ -4087,7 +4094,7 @@ The exe grows from 11,559,424 to 11,578,880 bytes (+19 KiB).
 2026-12-11 on tight lists, are in the toolkit from #366 and #367; the reviews' toolkit fixes
 from #368 and #369.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
-**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `05d7f45`.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `3e8f27b`.
 
 ## D-340 — 2026-12-12 — A new note keeps a tight source list tight
 
@@ -4146,4 +4153,21 @@ owner wrote, and refuse rather than replace a file that is not theirs; the windo
 the first and say the second.
 **Overturned by.** The toolkit changing how a moved note is written.
 **From.** The toolkit's `docs/CHANGES.md`, 2026-12-11 (`fix/review-53-library`).
+
+## D-343 — 2026-12-12 — File its parts on the toolkit's #371
+
+**Decision.** Amends D-341. On the toolkit's `3e8f27b` (#371, the review of toolkit #369), the
+window's gate implements `Gate::add_links_read`, for every run kind's add; an error from
+`Record::link_made_notes` stops the run (the notes made stay, nothing else is written, every
+destination not written is passed as failed, the source is left whole); `create_new`'s
+`Unsupported` is said in the report's words and the note's lines stay in the source; and the
+parts undo question names `UndoPlan::later`, `restore_later` and `later_unread` in its own words
+(the toolkit's `unread_sentence` is not part of mdedit's own parts sentence). Stopping rather than
+going on unlisted: the toolkit's record may then claim nothing for the lines, and a source cut
+for notes listed nowhere is what the review's finding 4 guards against.
+**Why.** The toolkit's #371 asks it of mdedit (its CHANGES entry, "action"); the coordinator's
+item 6. `undo_gives_the_owners_group_file_back_byte_for_byte` failed on `3e8f27b` without the
+first.
+**Overturned by.** The owner wanting the run to go on with its notes unlisted, as it did.
+**From.** The toolkit's `docs/features/parts-new-notes.md`, "The review of toolkit #369".
 
