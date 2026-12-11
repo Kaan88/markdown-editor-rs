@@ -723,7 +723,10 @@ fn a_picture_that_was_there_is_not_removed_and_one_the_run_made_is() {
 
 // ---- A9, B2: a record is a file format -------------------------------------------------------------
 
-fn hostile_record(_library: &Path, source: &Path, group: &str, notes: &str) -> String {
+fn hostile_record(library: &Path, source: &Path, group: &str, notes: &str) -> String {
+    // The library's runs folder is there, as it is for every record a run wrote: since toolkit
+    // #371 a runs folder that cannot be listed counts as a later run that may own every note.
+    std::fs::create_dir_all(library.join(".runs")).expect("the runs folder");
     let bytes = std::fs::read(source).expect("the source");
     format!(
         "{{\"version\": 1, \"kind\": \"split\", \"started\": \"{STAMP}\", \"state\": \"done\",\n\

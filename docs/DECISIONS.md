@@ -4060,16 +4060,19 @@ switch.
 **Overturned by.** The owner's look at `library-head-160`.
 **From.** Review of #53, F26.
 
-## D-339 — 2026-12-12 — Toolkit `3e8f27b`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in
+## D-339 — 2026-12-12 — Toolkit `5f1b1d2`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in, copy names
 
 **Decision.** Replaces D-323's toolkit pin: every live `markdown-shared-rs` crate in the root
-`Cargo.toml` moves from `2fe67cb` to `3e8f27b0c1d6537a69fcad8d3084a8a4fee2cde5`, the toolkit's
-`main` after #371 (57 commits: #365, roadmap rows; #366, pictures in list items capped and a
+`Cargo.toml` moves from `2fe67cb` to the toolkit's `main` after #372,
+`5f1b1d2871d3035f823020d43200c26653d819de` (60 commits: #365, roadmap rows; #366, pictures in list items capped and a
 click that gives one whole, opt-in; #367, a new note of File its parts keeps a tight source list
 tight; #368, the library writers' fixes from the review of mdedit #53; #369, the parts fixes from
 the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken by its own branch;
-#371, the fixes from the review of toolkit #369). The branch moved first to `05d7f45` (#370) and
-then on to `3e8f27b`, on the coordinator's word, one move in the end. The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
+#371, the fixes from the review of toolkit #369; #372, copy names for "Copy them in", opt-in,
+taken by its own branch). The branch moved first to `05d7f45` (#370), then to `3e8f27b` (#371),
+then to `5f1b1d2`, on the coordinator's word. The pin itself is the head of the toolkit branch
+`feat/preview-pictures`, which is `5f1b1d2` and the preview's picture request (D-344), until that
+branch is merged. The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
 entries: no item was deprecated, and the build and clippy (`-D warnings`) gave no warning. The
 behaviour changes reach mdedit without a line of its own: new notes join tight lists (#367,
 taken as the next decisions say); `files::create_new` never replaces a file made at the last
@@ -4094,7 +4097,10 @@ The exe grows from 11,559,424 to 11,578,880 bytes (+19 KiB).
 2026-12-11 on tight lists, are in the toolkit from #366 and #367; the reviews' toolkit fixes
 from #368 and #369.
 **Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
-**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `3e8f27b`.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `5f1b1d2`. Four tests
+of `crates/mdedit-core/tests/undo_rules.rs` built a record with no runs folder in its library;
+since #371 a runs folder that cannot be listed counts as a later run that may own every note,
+so their fixture now makes the folder, as every run's record has it.
 
 ## D-340 — 2026-12-12 — A new note keeps a tight source list tight
 
