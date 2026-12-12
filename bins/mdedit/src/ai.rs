@@ -290,6 +290,8 @@ pub fn parse_event(line: &str) -> Option<Event> {
 pub struct Client {
     input: Sender<String>,
     events: Receiver<Event>,
+    #[cfg(test)]
+    end_queued: Receiver<()>,
     child: Arc<Mutex<Child>>,
     /// The protocol version the engine's greeting said; 0 until it came.
     version: Arc<std::sync::atomic::AtomicU32>,
@@ -360,6 +362,8 @@ impl Client {
         let reaper = child.clone();
         let version = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let said = version.clone();
+        #[cfg(test)]
+        let (end_queued_tx, end_queued) = mpsc::channel();
         std::thread::Builder::new()
             .name("ai-out".into())
             .spawn(move || {
@@ -383,6 +387,8 @@ impl Client {
                 if hello.is_none() {
                     let _ = tx.send(Event::Ended("The AI engine stopped.".into()));
                     wake(Wake::Ai);
+                    #[cfg(test)]
+                    let _ = end_queued_tx.send(());
                 }
                 if let Ok(mut c) = reaper.lock() {
                     let _ = c.wait();
@@ -392,6 +398,8 @@ impl Client {
         Ok(Client {
             input,
             events,
+            #[cfg(test)]
+            end_queued,
             child,
             version,
         })
@@ -786,6 +794,22 @@ impl Ai {
         if let Some(c) = self.client.as_mut() {
             c.input = mpsc::channel().0;
         }
+    }
+
+    /// Wait for the reader to queue the engine's end without consuming any events.
+    #[cfg(test)]
+    pub fn wait_for_engine_end(&self) {
+        self.client
+            .as_ref()
+            .expect("the engine's client")
+            .end_queued
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the reader did not queue the engine's end");
+    }
+
+    #[cfg(test)]
+    pub fn has_engine(&self) -> bool {
+        self.client.is_some()
     }
 
     /// How many requests are waited for.
