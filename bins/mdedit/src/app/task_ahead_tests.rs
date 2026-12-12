@@ -656,9 +656,10 @@ fn an_answer_ahead_read_with_the_engines_end_is_kept() {
     );
     a.task_run();
     assert_eq!(a.task_sent.requests, 2);
-    // Both answers and the end are in before the window looks.
-    std::thread::sleep(Duration::from_millis(1500));
+    // The reader queues both answers before it sees EOF and queues the end.
+    a.ai.wait_for_engine_end();
     a.ai_wake();
+    assert!(!a.ai.has_engine(), "the same wake handled the engine's end");
     assert_eq!(reviewed(&a), Some(0));
     let kept = a
         .task

@@ -5423,6 +5423,8 @@ parked window takes the settings changed meanwhile; the AI off over a review sen
 is sent shows the request ahead as it went; a file gone or no longer text is refused; a 429
 whose wait has not passed is said, not asked again; the record counts the request ahead and
 names where requests went; a press spends at most one request ahead for nothing.
+The engine-exit test waits for the reader to queue the end, then reads both answers and the end
+in one wake.
 
 ## 105. File them marks files with the same bytes (2026-12-11, phase 5)
 
