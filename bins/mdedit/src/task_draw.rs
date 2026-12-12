@@ -843,6 +843,11 @@ pub fn draw(
                         String::new()
                     };
                     let titled = s.can_edit_title(*i);
+                    let field_w = s
+                        .title_edit
+                        .as_ref()
+                        .filter(|e| e.row == *i)
+                        .map(|_| (row.w * 0.5).clamp(160.0, 360.0));
                     let right = row.right() - 12.0;
                     let title_room = row.w * 0.5;
                     let mut dest_w = if dest.is_empty() {
@@ -879,8 +884,10 @@ pub fn draw(
                     let refused =
                         plan_row && matches!(copy_name, task_ui::CopyName::Refused { .. });
                     let beside = if plan_row {
-                        let spare = right - name_x - dest_w;
-                        if dest.is_empty() { spare } else { spare - 14.0 }
+                        // The editor can be wider than the text it covers.
+                        let occupied = field_w.map_or(dest_w, |w| w + 4.0);
+                        let spare = right - name_x - occupied;
+                        if occupied == 0.0 { spare } else { spare - 14.0 }
                     } else {
                         (row.w - 260.0).max(80.0)
                     };
@@ -892,7 +899,7 @@ pub fn draw(
                             .zip(place.as_ref())
                             .map(|((note, name), place)| format!("{place} \u{00B7} {note} {name}"))
                     };
-                    let lift = !dest.is_empty()
+                    let lift = (field_w.is_some() || !dest.is_empty())
                         && whole.is_some_and(|t| p.measure(Face::Ui, 11.0, &t) > beside);
                     let sub_room = if lift { right - name_x } else { beside };
                     // With the title lifted to its line, the name keeps clear of it.
@@ -965,11 +972,9 @@ pub fn draw(
                         sub_room,
                     );
                     // On the plan a row's title is typed anew by a click on it, as by F2.
-                    let editing = s.title_edit.as_ref().is_some_and(|e| e.row == *i);
-                    if editing {
+                    if let Some(fw) = field_w {
                         // Over the title's place: its own line when it was lifted, so the
                         // second line stays in sight below it.
-                        let fw = (row.w * 0.5).clamp(160.0, 360.0);
                         let (fy, fh) = if lift {
                             (row.y + 1.0, 21.0)
                         } else {

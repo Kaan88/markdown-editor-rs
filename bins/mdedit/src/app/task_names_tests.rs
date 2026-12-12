@@ -519,6 +519,8 @@ fn review_move_stops_when_a_refused_row_becomes_writable() {
     let blocker = folder.join("fresh-pasta-for-sunday.md");
     std::fs::write(&blocker, "already there").unwrap();
     let (mut a, dir) = planned_into(&dir, FilesGo::Move, "COPYNAMES");
+    let group = dir.join("library").join("Recipes.md");
+    let before = std::fs::read(&group).unwrap();
     let (bread, pasta) = (row(&a, "bread.md"), row(&a, "pasta.md"));
     let s = a.task.as_ref().unwrap();
     assert_eq!(s.to_write(), vec![bread]);
@@ -533,7 +535,8 @@ fn review_move_stops_when_a_refused_row_becomes_writable() {
     assert!(dir.join("bread.md").is_file());
     assert!(!blocker.exists());
     assert!(!folder.join("bread.md").exists());
-    assert!(!dir.join("library").join("Recipes.md").exists());
+    assert_eq!(std::fs::read(&group).unwrap(), before);
+    assert!(runs::list(&dir.join("library")).is_empty());
     let s = a.task.as_ref().expect("the changed plan stays open");
     assert_eq!(s.to_write(), vec![bread, pasta]);
     assert_eq!(s.notice.as_deref(), Some(crate::task_ui::NAMES_CHANGED));
@@ -704,6 +707,8 @@ fn review_an_overlong_named_destination_is_refused_on_the_plan() {
 #[test]
 fn review_a_named_copy_cannot_turn_into_a_link_at_write_time() {
     let (mut a, dir) = planned("names-source-changed", FilesGo::Copy, "COPYNAMES");
+    let group = dir.join("library").join("Recipes.md");
+    let before = std::fs::read(&group).unwrap();
     let source = dir.join("pasta.md");
     std::fs::remove_file(&source).unwrap();
     std::fs::create_dir(&source).unwrap();
@@ -718,7 +723,8 @@ fn review_a_named_copy_cannot_turn_into_a_link_at_write_time() {
             .is_some_and(|why| why.contains("not a file"))
     );
     assert!(!pasta_folder(&dir).exists());
-    assert!(!dir.join("library").join("Recipes.md").exists());
+    assert_eq!(std::fs::read(&group).unwrap(), before);
+    assert!(runs::list(&dir.join("library")).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -778,6 +784,34 @@ fn review_a_named_copy_filed_with_another_row_shows_its_name() {
     assert!(
         row_pixels(&a, pasta) != named,
         "the name should affect the with row"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_narrow_title_field_leaves_the_copy_note_visible() {
+    let (mut a, dir) = planned("names-narrow-field", FilesGo::Copy, "COPYEMPTY");
+    a.size = (520, 600);
+    let bread = row(&a, "bread.md");
+    point_at(&mut a, Hit::File(bread));
+    key(&mut a, KeyName::F(2));
+    a.compose();
+    let s = a.task.as_ref().unwrap();
+    let file = s
+        .hits
+        .iter()
+        .find(|(h, _)| *h == Hit::File(bread))
+        .unwrap()
+        .1;
+    let field = s
+        .hits
+        .iter()
+        .find(|(h, _)| *h == Hit::TitleField)
+        .unwrap()
+        .1;
+    assert!(
+        field.bottom() <= file.y + 22.0,
+        "the field overlaps the copy note"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
