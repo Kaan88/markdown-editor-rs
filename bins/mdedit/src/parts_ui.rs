@@ -113,6 +113,7 @@ pub struct Rename {
 /// list in the menu's place).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartAct {
+    Keep,
     /// "Put in…": the list of places follows.
     PutIn,
     /// Tick the part, or untick it.
@@ -415,6 +416,19 @@ impl Review {
         }
     }
 
+    pub fn toggle_keep(&mut self, id: RowId) {
+        let RowId::Part(i) = id else { return };
+        let Some(part) = self.plan.parts().get(i) else {
+            return;
+        };
+        if self.plan.set_part_kept(i, !part.keep_in_source()) {
+            if self.files.take {
+                self.refresh_previews([], true);
+            }
+            self.build_rows();
+        }
+    }
+
     pub fn set_take(&mut self, take: bool) {
         if self.files.take != take {
             self.files.take = take;
@@ -549,7 +563,7 @@ impl Review {
         (0..parts.len())
             .filter(|&i| self.plan.part_moves(i))
             .filter(|&i| match parts[i].note {
-                Some(n) if !self.files.take => self
+                Some(n) if !self.files.take || parts[i].keep_in_source() => self
                     .notes
                     .get(n)
                     .is_some_and(|r| r.as_ref().is_ok_and(|s| s.lines != 0)),
@@ -728,7 +742,7 @@ impl Review {
                 }
             }
             (Some(n), _) if duplicate => {
-                if self.files.take {
+                if self.files.take && !part.keep_in_source() {
                     format!(
                         "already in {}: only taken out of the source",
                         self.name(FileId::Note(n))
@@ -740,6 +754,11 @@ impl Review {
             (_, Some(h)) if h.ticked => format!("under “{}”", h.words),
             (Some(n), _) => self.place(n, part.under, heading.is_some()),
             _ => "stays in the source".into(),
+        };
+        let keep = if part.keep_in_source() {
+            " · Keep in source"
+        } else {
+            ""
         };
         let mut details: Vec<String> = part
             .checks
@@ -763,7 +782,7 @@ impl Review {
         }
         Row {
             id: RowId::Part(i),
-            title: format!("{} · {place}", lines(&part.range)),
+            title: format!("{} · {place}{keep}", lines(&part.range)),
             detail: details.join(" · "),
             check: Some((part.ticked, part.can_tick())),
             indent: heading.is_some() || new_note.is_some(),
@@ -1218,7 +1237,17 @@ impl Review {
         .hint("Space");
         let places = self.places(part);
         let put = Item::new(PartAct::PutIn, "Put in\u{2026}").enabled(!places.is_empty());
-        let mut menu = Menu::new(vec![put, tick], x, y, false);
+        let keep = Item::new(
+            PartAct::Keep,
+            if p.keep_in_source() {
+                "Use the run’s source setting"
+            } else {
+                "Keep it in the source too"
+            },
+        )
+        .hint("K")
+        .enabled(p.can_tick());
+        let mut menu = Menu::new(vec![put, tick, keep], x, y, false);
         if keyboard {
             menu.step(true);
         }
@@ -1327,6 +1356,10 @@ impl Review {
         let to = match act {
             PartAct::Tick => {
                 self.toggle(RowId::Part(part));
+                return false;
+            }
+            PartAct::Keep => {
+                self.toggle_keep(RowId::Part(part));
                 return false;
             }
             PartAct::Named => {
@@ -1513,7 +1546,7 @@ pub fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 { one } else { many }
 }
 
-fn range_text(r: &Range<usize>) -> String {
+pub(crate) fn range_text(r: &Range<usize>) -> String {
     if r.len() == 1 {
         r.end.to_string()
     } else {
@@ -1722,7 +1755,7 @@ pub fn demo(name: &str) -> Option<(Plan, Files)> {
             {"from":15,"to":15,"note":2,"heading":"Yogurt dressings","confidence":0.90}
         ]}"#
         .to_vec();
-    } else if name == "parts-review-bench" {
+    } else if matches!(name, "parts-review-bench" | "parts-review-keep-bench") {
         let line = "A pasta shape with a different sauce or seasoning, photographed in the kitchen and tasted warm.\n";
         let text = &mut files.notes[0].text;
         text.push_str(&line.repeat((200_000 - text.len()) / line.len()));

@@ -312,6 +312,7 @@ impl App {
                 c.move_row(name == KeyName::Up)
             }
             KeyName::Space if !c.narrow || !c.changes => c.toggle(c.selected),
+            KeyName::Char('k' | 'K') if !c.narrow || !c.changes => c.toggle_keep(c.selected),
             KeyName::F(2) if !c.narrow || !c.changes => {
                 match c.selected {
                     RowId::Heading(i) => c.start_rename(i),
@@ -653,6 +654,7 @@ impl App {
                 | "parts-undone"
                 | "parts-undo-refused"
                 | "parts-report-new"
+                | "parts-report-keep-new"
                 | "parts-report-link-record-failed-new"
                 | "parts-undo-new"
                 | "parts-undo-permanent-new"
@@ -679,6 +681,10 @@ impl App {
                 | "parts-review-nothing"
                 | "parts-review-changed"
                 | "parts-review-bench"
+                | "parts-review-keep-bench"
+                | "parts-review-keep"
+                | "parts-review-keep-menu"
+                | "parts-review-keep-menu-off"
                 | "parts-review-new"
                 | "parts-review-new-clash"
                 | "parts-review-new-off"
@@ -706,6 +712,9 @@ impl App {
             let heading = c.selected;
             match name {
                 "parts-review-source" => c.pick(RowId::File(FileId::Source)),
+                "parts-review-keep" | "parts-review-keep-menu" | "parts-review-keep-menu-off" => {
+                    c.pick(RowId::Part(0));
+                }
                 "parts-review-changed" => {
                     c.write_error = Some(
                         "pasta.md changed since it was read. Nothing was written. Ask again."
@@ -808,6 +817,19 @@ impl App {
                 self.parts_key(Key::Name(KeyName::Enter), None);
             }
         }
+        if matches!(name, "parts-review-keep" | "parts-review-keep-menu") {
+            self.parts_key(Key::Name(KeyName::Char('k')), None);
+        }
+        if name.starts_with("parts-review-keep-menu") {
+            self.compose();
+            self.parts_key(Key::Menu, None);
+        } else if name == "parts-review-keep"
+            && let Some(c) = self.parts_review.as_mut()
+        {
+            c.pick(RowId::File(FileId::Source));
+            // Keep the marked part in view while the wide card previews the source.
+            c.reveal = false;
+        }
         if name == "parts-review-rename-menu" {
             // Layout the field, then open precisely the menu a user gets from Shift+F10.
             self.compose();
@@ -824,18 +846,23 @@ impl App {
         let Some(name) = self.args.task_demo.clone() else {
             return;
         };
-        if !self.parts_demo(&name) || name != "parts-review-bench" || !self.trace.on {
+        if !self.parts_demo(&name) || !self.trace.on {
             return;
         }
+        let (action, key) = match name.as_str() {
+            "parts-review-bench" => ("tick", KeyName::Space),
+            "parts-review-keep-bench" => ("keep", KeyName::Char('k')),
+            _ => return,
+        };
         if let Some(c) = self.parts_review.as_mut() {
             c.pick(RowId::Part(0));
         }
         self.draw();
         let start = Instant::now();
-        self.key_pressed(Key::Name(KeyName::Space), None);
+        self.key_pressed(Key::Name(key), None);
         let changes_ms = start.elapsed().as_secs_f64() * 1000.0;
         self.draw();
-        self.trace.line(&format!("parts review tick (200000-byte note): {changes_ms:.3} ms update, {:.3} ms through present",
+        self.trace.line(&format!("parts review {action} (200000-byte note): {changes_ms:.3} ms update, {:.3} ms through present",
             start.elapsed().as_secs_f64() * 1000.0));
     }
 }

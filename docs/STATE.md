@@ -34,12 +34,14 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
   - the toolkit pin to `ce0a195` (D-314; a `target/release` build no longer counts as installed,
     #359), and lines over the old limits coloured up to 50,000 characters (D-315), a moment
     after the first frame and never in the minimap (D-316).
+- Phase 2 adds “Put in…” to the parts card (#61, D-350, DESIGN 107).
 - The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
   +602 KiB).
 
 ## In hand
 
-- Phase 2's "Put in…" is on `feat/p2-put-in` (D-350, DESIGN 107).
+- Phase 5 item 1, “Keep it in the source too”, is on `feat/p5-keep-source` (D-351, DESIGN
+  108). It depends on toolkit `feat/parts-keep` after the `feat/pin-final` update.
 
 Phase 1 of `docs/work-plan-2026-12.md`; the process is D-313 (one builder per change, Fable's
 review, Windows checks here, merged to `main`, CI looked at on `main` afterwards).
@@ -85,7 +87,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - From `docs/ai-tasks-next-plan.md` (the owner, 2026-12-01, "ok to most"): File its parts makes
   new notes (built, D-324, but for its one real run on a copy of the owner's wiki), example
   prompts, a report's link
-  to the next task, "keep it in the source too", Edit each asking ahead, File them
+  to the next task, Edit each asking ahead, File them
   marking copies. Phase 2 of the work plan takes the small ones.
 - **Dependabot**: mdview #3 (`windows-sys`) and toolkit #320 to #323 are not handled; mdedit's
   #36: `regex-automata` 0.4.19 and `sha2` 0.11.3 are taken; `ureq` 3.6.0 waits for the owner,
@@ -135,7 +137,7 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
   only the long-line colours (D-315), File its parts' new notes (D-324) and their review fixes
   (D-342, D-344), the library's sorts, ages and manual order (D-327 to D-331) and #368's
   opt-ins (D-343), pictures in lists (D-345) and title-based copy names (D-349) are taken.
-  Put in (#370) is still pending. The 1.0.6 updater test pin `49de4ec` serves
+  Put in (#370) is used by the parts card (#61). The 1.0.6 updater test pin `49de4ec` serves
   `tests/release_manifest.rs`, which reads the format-1 manifest the release still publishes.
   winit `62fa727`, softbuffer `dd18fec`. On Linux, mdedit finds a co-installed viewer off
   `PATH` (D-286).
