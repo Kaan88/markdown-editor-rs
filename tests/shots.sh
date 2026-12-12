@@ -988,5 +988,7 @@ shot library-move-target-refused-light --light --library-demo move-target-refuse
 shot library-move-target-refused-dark --dark --library-demo move-target-refused
 shot parts-undo-bin-changed-new-light --light --task-demo parts-undo-bin-changed-new
 shot parts-undo-bin-changed-new-dark --dark --task-demo parts-undo-bin-changed-new
+shot runs-undo-many-permanent-light --light --dialog runs-undo-many-permanent
+shot runs-undo-many-permanent-dark --dark --dialog runs-undo-many-permanent
 
 ls "$out" | wc -l

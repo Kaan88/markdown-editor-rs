@@ -87,6 +87,7 @@ pub enum ShotDialog {
     RunsParts,
     RunUndoParts,
     RunUndoPartsKept,
+    RunUndoManyPermanent,
     RunUndo,
     RunUndoRecycled,
     /// "AI runs…" with record files a later version wrote, listed with nothing to press.
@@ -681,6 +682,7 @@ impl Args {
                         "runs-parts" => Some(ShotDialog::RunsParts),
                         "runs-undo-parts" => Some(ShotDialog::RunUndoParts),
                         "runs-undo-parts-kept" => Some(ShotDialog::RunUndoPartsKept),
+                        "runs-undo-many-permanent" => Some(ShotDialog::RunUndoManyPermanent),
                         "run-undo" => Some(ShotDialog::RunUndo),
                         "run-undo-recycled" => Some(ShotDialog::RunUndoRecycled),
                         "runs-newer" => Some(ShotDialog::RunsNewer),

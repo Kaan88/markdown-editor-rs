@@ -160,14 +160,11 @@ impl runs::Bin for Through<'_> {
 /// stays to be undone again (review of #51, 2).
 pub struct ForUndo<'a> {
     bin: &'a mut dyn RecycleBin,
-    permanent: Option<&'a [std::path::PathBuf]>,
+    permanent: &'a [std::path::PathBuf],
 }
 
 impl<'a> ForUndo<'a> {
-    pub fn with_approval(
-        bin: &'a mut dyn RecycleBin,
-        permanent: Option<&'a [std::path::PathBuf]>,
-    ) -> Self {
+    pub fn with_approval(bin: &'a mut dyn RecycleBin, permanent: &'a [std::path::PathBuf]) -> Self {
         Self { bin, permanent }
     }
 }
@@ -182,11 +179,10 @@ impl runs::Bin for ForUndo<'_> {
 
     fn removes_for_good_at(&self, path: &Path) -> bool {
         self.bin.bin_refusal(path) == Some(BinRefusal::NoBin)
-            && self.permanent.is_none_or(|files| {
-                files
-                    .iter()
-                    .any(|p| mdshared_app::paths::same_path(p, path))
-            })
+            && self
+                .permanent
+                .iter()
+                .any(|p| mdshared_app::paths::same_path(p, path))
     }
 }
 

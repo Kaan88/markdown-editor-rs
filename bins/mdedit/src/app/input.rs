@@ -601,6 +601,14 @@ impl App {
         if self.picture_dismiss_press(MouseButton::Left) {
             return;
         }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo && !d.presented)
+        {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         // A bar still held: its release was lost (winit sends none when the window loses the
         // mouse), so it lets go before this press acts, as the toolkit's press elsewhere does.
@@ -671,8 +679,11 @@ impl App {
             return;
         }
         if !self.visual_on() && self.on_page(x, y) {
+            let previous = self.ui.last_press;
             let clicks = self.click_count(x, y);
-            self.preview_press(x, y, clicks);
+            if !self.preview_press(x, y, clicks) {
+                self.ui.last_press = previous;
+            }
             return;
         }
         let hit = self.hit_at(x, y);
@@ -1056,7 +1067,7 @@ impl App {
             c.tree_bar.cancel();
             c.page_bar.cancel();
         }
-        if let Some(c) = self.parts_review.as_mut() {
+        if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
             c.let_go();
         }
         if let Some(c) = self.importer.as_mut() {
@@ -1686,17 +1697,12 @@ impl App {
                     }
                 }
                 Some(KeyName::Enter) if kind == DialogKind::RunUndo => {
-                    match self.ui.runs.undo.clone() {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        _ => self.close_dialog(),
+                    if !self.key_repeat {
+                        self.confirm_run_undo();
                     }
                 }
                 Some(KeyName::Up | KeyName::Down | KeyName::PageUp | KeyName::PageDown)
-                    if kind == DialogKind::RunUndo && self.ui.runs.undo_parts =>
+                    if kind == DialogKind::RunUndo =>
                 {
                     let delta = match name {
                         Some(KeyName::Up) => -32.0,

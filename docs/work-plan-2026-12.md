@@ -204,3 +204,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 3 | A refusal to save a note's last-opened time, visible after dismissing a preview picture on close | `library-open-log-refused`, `library-open-log-refused-picture` (each `-light` and `-dark`) |
 | 4 | Cross-group drop refused because the rewritten link would change the target | `library-move-target-refused` (each `-light` and `-dark`) |
 | 4 | Undo asks again and names the permanent removal after the Recycle Bin disappears | `parts-undo-bin-changed-new` (each `-light` and `-dark`) |
+| 4 | A long permanent-removal question scrolls and shows the folders of identically named notes | `runs-undo-many-permanent` (each `-light` and `-dark`) |

@@ -727,7 +727,6 @@ impl App {
         (self.ui.runs.list, self.ui.runs.unread) = (list, unread);
         self.ui.runs.sel = 0;
         self.ui.runs.undo = None;
-        self.ui.runs.undo_parts = false;
         self.open_dialog(DialogKind::Runs);
         self.redraw();
     }
@@ -891,7 +890,6 @@ impl App {
         self.ui.runs.list.insert(1, links);
         self.ui.runs.sel = 0;
         self.ui.runs.unread = Vec::new();
-        self.ui.runs.undo_parts = false;
         match which {
             Some(
                 ShotDialog::RunsParts | ShotDialog::RunUndoParts | ShotDialog::RunUndoPartsKept,
@@ -951,7 +949,6 @@ impl App {
                         parts_undo_sentence(&run.record, &plan),
                         plan.acts(),
                     ));
-                    self.ui.runs.undo_parts = true;
                     self.open_dialog(DialogKind::RunUndo);
                 }
             }
@@ -1058,6 +1055,18 @@ impl App {
                 self.ui.runs.undo = Some((run.path.clone(), sentence, can));
                 self.open_dialog(DialogKind::RunUndo);
             }
+            Some(ShotDialog::RunUndoManyPermanent) => {
+                let path = self.ui.runs.list[0].path.clone();
+                let notes = (1..=16)
+                    .flat_map(|n| {
+                        ["D:/Notes/Recipes", "D:/Notes/Travel"]
+                            .into_iter()
+                            .map(move |folder| PathBuf::from(folder).join(format!("Note {n}.md")))
+                    })
+                    .collect::<Vec<_>>();
+                self.ui.runs.undo = Some((path, permanent_warning(&notes), true));
+                self.open_dialog(DialogKind::RunUndo);
+            }
             Some(ShotDialog::RunUndoMoved) => {
                 // A "Move them in" run (D-210): its copy and its picture go, and each original
                 // and the note it rewrote are put back, named (Fable's review of C2, 4).
@@ -1129,17 +1138,19 @@ impl App {
 
     /// "Undo this run" on the report: the question first, then the undo.
     pub(super) fn run_undo_ask(&mut self, path: PathBuf) {
+        self.ui.runs.asked = None;
         let Some(library) = self.library_dir() else {
-            self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
+            self.refuse_undo_question(path, strings::LIBRARY_NO_FOLDER);
             return;
         };
         let Some(record) = runs::load(&path, &library) else {
-            self.docs
-                .fail_toast("The record of that run cannot be read.");
+            self.refuse_undo_question(
+                path,
+                "Undo stopped because the record of that run cannot be read.",
+            );
             return;
         };
         self.ui.runs.bin = false;
-        self.ui.runs.undo_parts = record.kind == runs::Kind::Parts;
         // A move is undone by its own machine (`moves::undo`), under the same gate.
         if record.kind == runs::Kind::Move {
             return self.move_undo_ask(path, &record, &library);
@@ -1183,17 +1194,7 @@ impl App {
                 });
             }
             if !permanent.is_empty() {
-                let names: Vec<_> = permanent
-                    .iter()
-                    .map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
-                    .collect();
-                sentence.insert_str(
-                    0,
-                    &format!(
-                        "Permanently removes {}. No Recycle Bin is available for these files.\n",
-                        names.join(", ")
-                    ),
-                );
+                sentence.insert_str(0, &permanent_warning(&permanent));
             }
         }
         let can = if parts {
@@ -1203,6 +1204,7 @@ impl App {
         };
         self.ui.runs.asked = Some(crate::ui::UndoApproval {
             run: path.clone(),
+            kind: record.kind,
             removals,
             permanent,
         });
@@ -1238,23 +1240,85 @@ impl App {
         }
     }
 
+    pub(super) fn confirm_run_undo(&mut self) {
+        if !self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo && d.presented)
+        {
+            return;
+        }
+        if let Some((path, _, true)) = &self.ui.runs.undo {
+            if self.run_undo(path.clone()) {
+                self.open_runs();
+            }
+        } else {
+            self.close_dialog();
+        }
+    }
+
+    fn refuse_undo_question(&mut self, path: PathBuf, why: &str) {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo)
+        {
+            self.refuse_run_undo(path, why);
+        } else {
+            // No question was on screen, so keep the Runs list open and show the error there.
+            self.ui.runs.undo = None;
+            self.ui.runs.bin = false;
+            self.docs.fail_toast(why);
+            self.redraw();
+        }
+    }
+
+    fn refuse_run_undo(&mut self, path: PathBuf, why: &str) {
+        self.ui.runs.asked = None;
+        self.ui.runs.bin = false;
+        self.ui.runs.undo = Some((path, why.into(), false));
+        self.docs.fail_toast(why);
+        self.open_dialog(DialogKind::RunUndo);
+        self.redraw();
+    }
+
     /// The question's answer: undo the run whose record it holds.
     /// Returns whether the caller should reopen the runs list. Parts have their own visible
     /// undo result instead of putting a modal list on top of it.
     pub(super) fn run_undo(&mut self, path: PathBuf) -> bool {
         let Some(library) = self.library_dir() else {
-            return true;
+            self.refuse_run_undo(path, strings::LIBRARY_NO_FOLDER);
+            return false;
         };
         let Some(record) = runs::load(&path, &library) else {
-            self.ui.runs.asked = None;
-            self.ui.runs.bin = false;
-            self.ui.runs.undo = Some((
+            self.refuse_run_undo(
                 path,
-                "Undo stopped because the record of that run cannot be read.".into(),
-                false,
-            ));
-            self.open_dialog(DialogKind::RunUndo);
-            self.redraw();
+                "Undo stopped because the record of that run cannot be read.",
+            );
+            return false;
+        };
+        let Some(approval) = self
+            .ui
+            .runs
+            .asked
+            .take()
+            .filter(|asked| same_path(&asked.run, &path) && asked.kind == record.kind)
+        else {
+            // Keep the read error visible if the stale question was already disabled.
+            if !self
+                .ui
+                .runs
+                .undo
+                .as_ref()
+                .is_some_and(|(run, _, can)| !can && same_path(run, &path))
+            {
+                self.refuse_run_undo(
+                    path,
+                    "Undo stopped. Open the run's question again to confirm.",
+                );
+            }
             return false;
         };
         if record.kind == runs::Kind::Move {
@@ -1269,15 +1333,7 @@ impl App {
         } else {
             runs::prepare(&record, &library)
         };
-        let asked = self
-            .ui
-            .runs
-            .asked
-            .take()
-            .filter(|approval| same_path(&approval.run, &path));
-        if let Some(approval) = &asked
-            && fresh.refusal.is_none()
-        {
+        if fresh.refusal.is_none() {
             let files = removals(&fresh);
             let new_file = files
                 .iter()
@@ -1288,15 +1344,17 @@ impl App {
             });
             if new_file || new_permanent {
                 self.run_undo_ask(path);
-                self.docs.set_toast(if new_permanent {
-                    "The Recycle Bin changed while the question was open. Check what undo now removes permanently."
-                } else {
-                    "The run's files changed while the question was open. Undo now removes what it says."
-                });
+                if self.ui.runs.undo.as_ref().is_some_and(|(_, _, can)| *can) {
+                    self.docs.set_toast(if new_permanent {
+                        "The Recycle Bin changed while the question was open. Check what undo now removes permanently."
+                    } else {
+                        "The run's files changed while the question was open. Undo now removes what it says."
+                    });
+                }
                 return false;
             }
         }
-        let permanent = asked.as_ref().map(|a| a.permanent.as_slice());
+        let permanent = approval.permanent.as_slice();
         if record.kind == runs::Kind::Parts {
             let plan = fresh;
             let undone = if let Some(why) = plan.refusal {
@@ -1333,7 +1391,6 @@ impl App {
             };
             self.ui.dialog = None;
             self.ui.runs.undo = None;
-            self.ui.runs.undo_parts = false;
             self.ui.runs.bin = false;
             if let Some(card) = self.parts_review.as_mut()
                 && let Some(report) = card.report.as_mut()
@@ -1393,6 +1450,20 @@ impl App {
         self.show_outcome(Outcome::undone(&report, &library));
         self.redraw();
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_undo_for_test(&mut self, path: PathBuf) -> bool {
+        if !self
+            .ui
+            .runs
+            .asked
+            .as_ref()
+            .is_some_and(|asked| same_path(&asked.run, &path))
+        {
+            self.run_undo_ask(path.clone());
+        }
+        self.run_undo(path)
     }
 
     fn parts_undo_plan(&self, record: &runs::Record, library: &Path) -> runs::UndoPlan {
@@ -1641,6 +1712,36 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         ));
     }
     words.join("\n")
+}
+
+fn permanent_warning(files: &[PathBuf]) -> String {
+    format!(
+        "Permanently removes {}. No Recycle Bin is available for these files.\n",
+        permanent_names(files).join(", ")
+    )
+}
+
+/// Give matching base names their full paths so every proposed removal can be identified.
+fn permanent_names(files: &[PathBuf]) -> Vec<std::borrow::Cow<'_, str>> {
+    let basename = |path: &PathBuf| path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+    let mut seen = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<_> = files
+        .iter()
+        .map(basename)
+        .filter(|name| !seen.insert(name.clone()))
+        .collect();
+    files
+        .iter()
+        .map(|path| {
+            if duplicates.contains(&basename(path)) {
+                path.to_string_lossy()
+            } else {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            }
+        })
+        .collect()
 }
 
 /// The files an undo plan removes: its notes and its pictures.

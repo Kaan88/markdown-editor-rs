@@ -282,18 +282,7 @@ impl App {
                 Some(DialogKind::ReplaceFiles) => self.replace_dialog_button(n),
                 Some(DialogKind::Runs) if n == 0 => self.close_dialog(),
                 // Button 0 is the answer, as the drawing puts it first; anything else closes.
-                Some(DialogKind::RunUndo) if n == 0 => {
-                    let ask = self.ui.runs.undo.clone();
-                    match ask {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        // Refused: the only button closes the question.
-                        _ => self.close_dialog(),
-                    }
-                }
+                Some(DialogKind::RunUndo) if n == 0 => self.confirm_run_undo(),
                 Some(DialogKind::Recent) if n == 1 => self.docs.recents.clear(),
                 Some(DialogKind::Macros) if n == 1 => self.macros.delete_all_saved(),
                 Some(DialogKind::About) if n == 1 => {
@@ -1695,6 +1684,11 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.end_held();
+        self.picture_close();
+        if kind != DialogKind::RunUndo {
+            self.ui.runs.asked = None;
+        }
         self.ui.popup = None;
         self.ui.hide_tip();
         self.ui.find_focused = false;
@@ -1716,6 +1710,7 @@ impl App {
         {
             self.ui.results.replace.confirm = None;
         }
+        self.ui.runs.asked = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;

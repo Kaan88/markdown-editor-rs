@@ -266,23 +266,23 @@ impl App {
     }
 
     /// The main button went down at `x, y`: on the page, a selection starts there and the page
-    /// takes the keyboard. False when the point is not on the page.
+    /// takes the keyboard. False if the point could not be read against the presented page.
     pub(super) fn preview_press(&mut self, x: f32, y: f32, clicks: u32) -> bool {
         let Some(r) = self.page_area().filter(|_| self.on_page(x, y)) else {
             return false;
         };
         let (px, py) = self.page_point(r, x, y);
-        if self
+        let accepted = self
             .preview
             .as_mut()
-            .is_some_and(|pane| pane.press(px, py, clicks))
-        {
+            .is_some_and(|pane| pane.press(r, px, py, clicks));
+        if accepted {
             self.ui.find_focused = false;
             self.ui.results.set_focus(false);
             self.ui.drag = Some(Drag::Preview);
+            self.redraw();
         }
-        self.redraw();
-        true
+        accepted
     }
 
     /// The pointer moved with the button down after a press on the page. Past its top or
@@ -429,7 +429,7 @@ impl App {
             .active_doc()
             .filter(|d| d.id == id)
             .and_then(|d| d.ready().map(|r| (d.revision, r.buffer.revision())));
-        if current == Some(version) {
+        if current == Some(version) && self.ui.dialog.is_none() {
             self.edit(EditOp::SetTask(at, if checked { 'x' } else { ' ' }));
         }
     }
@@ -441,12 +441,14 @@ impl App {
         else {
             return;
         };
-        if !self.docs.active_doc().is_some_and(|doc| {
-            doc.id == id
-                && doc
-                    .ready()
-                    .is_some_and(|r| (doc.revision, r.buffer.revision()) == version)
-        }) {
+        if self.ui.dialog.is_some()
+            || !self.docs.active_doc().is_some_and(|doc| {
+                doc.id == id
+                    && doc
+                        .ready()
+                        .is_some_and(|r| (doc.revision, r.buffer.revision()) == version)
+            })
+        {
             return;
         }
         self.picture_serial += 1;
@@ -771,6 +773,17 @@ mod tests {
     }
 
     fn review_picture() -> (App, PathBuf, (f32, f32)) {
+        let (mut a, dir) = picture_document();
+        a.viewer_path = Some(test_viewer());
+        a.command(C::PreviewPane);
+        pump(&mut a, |a| {
+            red_box(a).is_some() && a.preview.as_ref().unwrap().idle()
+        });
+        let at = picture_point(&a);
+        (a, dir, at)
+    }
+
+    fn picture_document() -> (App, PathBuf) {
         let dir = scratch("review63-preview-picture");
         let image =
             mdshared_text::image::Image::new(1600, 900, [200, 30, 40, 255].repeat(1600 * 900))
@@ -783,21 +796,66 @@ mod tests {
         let md = dir.join("a.md");
         std::fs::write(
             &md,
-            "- [ ] Keep this unchecked\n\n# Title\n\n- Open the installer.\n\n  ![Picture](shot.png)\n\nMore text.\n",
+            format!(
+                "- [ ] Keep this unchecked\n\n# Title\n\n- Open the installer.\n\n  ![Picture](shot.png)\n\nMore text.\n\n{}",
+                "A line below the picture.\n\n".repeat(80),
+            ),
         )
         .unwrap();
         let mut a = app();
         a.size = (1600, 900);
         open_now(&mut a, &md);
-        a.viewer_path = Some(test_viewer());
-        a.command(C::PreviewPane);
-        pump(&mut a, |a| red_box(a).is_some());
-        let (x0, y0, x1, y1) = red_box(&a).expect("the picture is rendered in the pane");
-        let at = (
+        (a, dir)
+    }
+
+    fn picture_point(a: &App) -> (f32, f32) {
+        let (x0, y0, x1, y1) = red_box(a).expect("the picture is rendered in the pane");
+        (
             (x0 + x1) as f32 / 2.0 / a.scale,
             (y0 + y1) as f32 / 2.0 / a.scale,
-        );
-        (a, dir, at)
+        )
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    fn batch_picture() -> (App, PathBuf, crate::preview_pane::PreviewBatches) {
+        let (mut a, dir) = picture_document();
+        let (pane, mut server) = crate::preview_pane::PreviewBatches::new();
+        a.preview = Some(pane);
+        a.docs.pane_open = true;
+        settle_batches(&mut a, &mut server);
+        (a, dir, server)
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    fn settle_batches(a: &mut App, server: &mut crate::preview_pane::PreviewBatches) {
+        for _ in 0..20 {
+            a.compose();
+            a.preview_sync();
+            if !server.answer() {
+                a.compose();
+                assert!(a.preview.as_ref().unwrap().idle());
+                return;
+            }
+        }
+        panic!("the controlled renderer did not settle");
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    fn batch_checkbox(a: &mut App, server: &mut crate::preview_pane::PreviewBatches) -> (f32, f32) {
+        let pane = a.page_area().unwrap();
+        for y in (0..52).step_by(4) {
+            for x in (0..160).step_by(4) {
+                let at = (pane.x + x as f32, pane.y + y as f32);
+                a.preview_hover(at.0, at.1);
+                assert!(server.answer());
+                a.preview.as_mut().unwrap().poll();
+                if a.preview.as_ref().unwrap().pointer == mdview_preview::Pointer::Hand {
+                    a.compose();
+                    return at;
+                }
+            }
+        }
+        panic!("the checkbox should answer with a hand cursor");
     }
 
     fn left(a: &mut App, state: ElementState) {
@@ -1003,8 +1061,7 @@ mod tests {
     fn review63_a_checkbox_click_supersedes_a_queued_picture() {
         let (mut a, _, at) = review_picture();
         let checkbox = checkbox_in_preview(&mut a);
-        click(&mut a, at);
-        assert!(a.preview.as_ref().unwrap().picture_pending());
+        receive_picture_for_review(&mut a, at);
         a.pointer_moved(checkbox.0, checkbox.1);
         left(&mut a, ElementState::Pressed);
         await_picture_batch(&mut a);
@@ -1017,6 +1074,200 @@ mod tests {
         await_picture_batch(&mut a);
         a.preview_task();
         assert!(now_text(&a).contains("- [x] Keep this unchecked"));
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_checkbox_supersedes_a_picture_with_two_batches_waiting() {
+        let (mut a, _, mut server) = batch_picture();
+        let at = picture_point(&a);
+        let checkbox = batch_checkbox(&mut a, &mut server);
+        click(&mut a, at);
+        let first = server.build_reply().expect("picture release");
+        assert!(first.picture.is_some());
+        a.pointer_moved(checkbox.0, checkbox.1);
+        left(&mut a, ElementState::Pressed);
+        let second = server.build_reply().expect("checkbox press");
+        assert!(second.task.is_some());
+
+        server.deliver(first);
+        server.deliver(second);
+        a.preview.as_mut().unwrap().poll();
+        a.preview_picture(Instant::now() + platform::double_click_time());
+        assert!(
+            !a.picture_open(),
+            "the pending picture is gone before applying the task edit"
+        );
+        a.preview_task();
+        assert!(now_text(&a).contains("- [x] Keep this unchecked"));
+        left(&mut a, ElementState::Released);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_two_presses_in_one_batch_cannot_guess_which_task_toggled() {
+        let (mut a, _, mut server) = batch_picture();
+        let at = picture_point(&a);
+        let checkbox = batch_checkbox(&mut a, &mut server);
+        click(&mut a, checkbox);
+        click(&mut a, at);
+        let reply = server.build_reply().expect("a batch with both clicks");
+        assert!(
+            reply.task.is_some(),
+            "the renderer kept the first press's task"
+        );
+        server.deliver(reply);
+        a.preview_sync();
+        assert!(now_text(&a).contains("- [ ] Keep this unchecked"));
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_late_task_reply_keeps_the_document_that_was_clicked() {
+        let (mut a, dir, mut server) = batch_picture();
+        let first_tab = a.docs.active().unwrap();
+        let checkbox = batch_checkbox(&mut a, &mut server);
+        click(&mut a, checkbox);
+        let reply = server.build_reply().expect("task press");
+        assert!(reply.task.is_some());
+        let other = dir.join("other.md");
+        std::fs::copy(dir.join("a.md"), &other).unwrap();
+        open_now(&mut a, &other);
+        a.preview_sync(); // Send the new document before the old click's answer arrives.
+        server.deliver(reply);
+        a.preview_sync();
+        assert!(now_text(&a).contains("- [ ] Keep this unchecked"));
+        a.docs.activate(first_tab);
+        assert!(now_text(&a).contains("- [ ] Keep this unchecked"));
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_scrolled_preview_refuses_input_while_the_request_is_in_flight() {
+        check_scrolled_preview_press(false);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_scrolled_preview_refuses_input_until_its_frame_is_presented() {
+        check_scrolled_preview_press(true);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    fn check_scrolled_preview_press(answer_first: bool) {
+        let (mut a, _, mut server) = batch_picture();
+        let at = picture_point(&a);
+        a.pointer_moved(at.0, at.1);
+        a.on_window_event(WindowEvent::MouseWheel {
+            device_id: winit::event::DeviceId::dummy(),
+            delta: winit::event::MouseScrollDelta::LineDelta(0.0, -1.0),
+            phase: TouchPhase::Moved,
+        });
+        let original_top = a.preview.as_ref().unwrap().top;
+
+        if answer_first {
+            assert!(server.answer());
+            a.preview_sync();
+            assert!(a.preview.as_ref().unwrap().top > original_top);
+        }
+        left(&mut a, ElementState::Pressed);
+        assert!(
+            a.ui.drag.is_none(),
+            "the new geometry has not reached the screen"
+        );
+        left(&mut a, ElementState::Released);
+
+        assert!(
+            a.ui.last_press.is_none(),
+            "rejected presses do not arm a double click"
+        );
+        settle_batches(&mut a, &mut server);
+        left(&mut a, ElementState::Pressed);
+        assert_eq!(a.ui.drag, Some(Drag::Preview));
+        assert_eq!(a.ui.last_press.unwrap().2, 1);
+        left(&mut a, ElementState::Released);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_a_rejected_press_does_not_count_as_a_first_click() {
+        let (mut a, _, _server) = batch_picture();
+        let at = picture_point(&a);
+        let mut moved = a.areas.preview.unwrap();
+        moved.x += 1.0;
+        a.areas.preview = Some(moved);
+        click(&mut a, at);
+        assert!(
+            a.ui.last_press.is_none(),
+            "the rejected click must not arm a double click"
+        );
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_a_painted_placeholder_cannot_authorize_a_picture_press() {
+        let (mut a, dir, _server) = batch_picture();
+        let md = a.docs.active().unwrap();
+        let at = picture_point(&a);
+        let plain = dir.join("other.txt");
+        std::fs::write(&plain, "No preview here.").unwrap();
+        open_now(&mut a, &plain);
+        a.compose();
+        // Switch back before drawing the returned tab. The display still shows the placeholder.
+        a.docs.activate(md);
+        a.pointer_moved(at.0, at.1);
+        left(&mut a, ElementState::Pressed);
+        assert!(
+            a.ui.drag.is_none(),
+            "the placeholder never presented the Markdown frame"
+        );
+        left(&mut a, ElementState::Released);
+        a.compose();
+        left(&mut a, ElementState::Pressed);
+        assert_eq!(a.ui.drag, Some(Drag::Preview));
+        left(&mut a, ElementState::Released);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_a_picture_deadline_wakes_an_otherwise_idle_window() {
+        let (mut a, _, mut server) = batch_picture();
+        a.focused = false;
+        let at = picture_point(&a);
+        click(&mut a, at);
+        let response = server
+            .build_reply()
+            .expect("the click is answered in one batch");
+        assert!(response.picture.is_some());
+        server.deliver(response);
+        a.preview.as_mut().unwrap().poll();
+        let at = a.preview.as_ref().unwrap().picture_deadline().unwrap();
+        assert_eq!(a.next_wake(at - Duration::from_nanos(1)), Some(at));
+        assert!(!a.picture_open());
+        a.next_wake(at);
+        assert!(
+            a.picture_open(),
+            "no new input or renderer answer was needed"
+        );
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn review63_third_an_unsaved_prompt_cancels_a_pending_picture() {
+        let (mut a, _, mut server) = batch_picture();
+        assert!(a.edit(EditOp::Insert("Unsaved ")));
+        settle_batches(&mut a, &mut server);
+        let at = picture_point(&a);
+        click(&mut a, at);
+        assert!(server.answer());
+        a.preview.as_mut().unwrap().poll();
+        assert!(a.preview.as_ref().unwrap().picture_buffered());
+
+        a.command(C::CloseTab);
+        assert_eq!(a.ui.dialog.as_ref().unwrap().kind, DialogKind::Unsaved);
+        assert!(!a.preview.as_ref().unwrap().picture_pending());
+        a.preview_picture(Instant::now() + platform::double_click_time());
+        assert!(!a.picture_open(), "the unsaved question remains visible");
     }
 
     #[test]
@@ -1354,7 +1605,9 @@ mod tests {
             for x in (0..(r.w.min(80.0) as u32)).step_by(3) {
                 a.preview_press(r.x + x as f32, r.y + y as f32, 1);
                 a.left_release();
+                await_picture_batch(&mut a);
                 a.preview_sync();
+                a.compose();
                 if now(&a) != text {
                     break 'scan;
                 }

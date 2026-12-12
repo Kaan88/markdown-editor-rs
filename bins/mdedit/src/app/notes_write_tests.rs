@@ -304,7 +304,7 @@ fn undo_removes_the_notes_copies_and_links_and_never_an_original() {
     let (_, question, can) = a.ui.runs.undo.clone().expect("the question");
     assert!(can, "{question}");
     assert!(question.contains("3 notes and 3 pictures"), "{question}");
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     assert!(
         !home(&dir).exists(),
         "the notes, the copies and the folders are gone: {:?}",
@@ -333,7 +333,7 @@ fn undo_keeps_a_copy_whose_original_is_gone() {
     std::fs::remove_file(&shots[0]).expect("deleted");
     std::fs::remove_file(&shots[2]).expect("deleted");
     let path = records(&a)[0].path.clone();
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     let pics = home(&dir).join("pictures");
     assert!(
         pics.join("Shot 0.png").is_file(),
@@ -363,7 +363,7 @@ fn a_run_that_died_before_its_notes_is_undone_from_its_record() {
     assert!(!home(&dir).join("shot-0.md").exists());
     let list = records(&a);
     assert_eq!(list[0].record.state, runs::State::Writing);
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert!(
         !home(&dir).exists(),
         "{:?}",
@@ -456,7 +456,7 @@ fn undo_runs_when_the_owner_deleted_or_changed_a_copy() {
         let (_, question, can) = a.ui.runs.undo.clone().expect("the question");
         assert!(can, "{question}");
         assert!(!question.contains("cut from"), "{question}");
-        a.run_undo(path);
+        a.run_undo_for_test(path);
         assert!(!home(&dir).join("shot-0.md").exists(), "the notes go");
         assert!(!home(&dir).join("pictures").join("Shot 1.png").exists());
         assert_eq!(
@@ -483,7 +483,7 @@ fn with_copy_off_undo_runs_when_an_original_is_gone() {
     a.run_undo_ask(path.clone());
     let (_, question, can) = a.ui.runs.undo.clone().expect("the question");
     assert!(can, "{question}");
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     assert!(
         !home(&dir).exists(),
         "{:?}",
@@ -511,7 +511,7 @@ fn undo_keeps_a_changed_note_and_the_copy_it_shows() {
         question.contains("1 picture stays with the note that shows it."),
         "{question}"
     );
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     let pics = home(&dir).join("pictures");
     assert_eq!(std::fs::read_to_string(&note).expect("kept"), text);
     assert!(
@@ -543,7 +543,7 @@ fn a_run_that_died_at_any_step_is_undone_from_its_record() {
         let list = records(&a);
         assert_eq!(list.len(), 1, "{step}");
         assert_eq!(list[0].record.state, runs::State::Writing, "{step}");
-        a.run_undo(list[0].path.clone());
+        a.run_undo_for_test(list[0].path.clone());
         assert!(
             !home(&dir).exists(),
             "{step}: {:?}",
@@ -653,7 +653,7 @@ fn a_pasted_picture_s_copy_is_undone_after_the_window_closed() {
     assert_eq!(r.pictures.len(), 1);
     assert!(r.pictures[0].created);
     assert_eq!(r.pictures[0].original, None, "{:?}", r.pictures[0]);
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert!(
         !home(&dir).exists(),
         "{:?}",

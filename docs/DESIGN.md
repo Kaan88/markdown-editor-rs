@@ -4578,11 +4578,13 @@ old to know the request (the comparison build) reads past it. The window shows t
 (`overlay::draw_scrim`) and the picture at its own size, one of its pixels on one of the
 screen's, shrunk to fit 24 px inside the window when larger, never enlarged
 (`Painter::image`). It is drawn last, over everything, with a full frame when it opens and closes.
-The pane tracks which text request supplied the pixels painted and presented. A press can ask
-for a picture when that frame and the renderer's text agree. The release's answer batch still
-has to match the active document and revision when its single-click deadline is reached. Losing
-the press, changing the text, scrolling, zooming or starting another click (including on a
-checkbox) drops the pending picture. Escape or a press dismisses the view. The view holds a
+The pane tracks the text and geometry of its painted and presented bitmap. It accepts a press
+after the renderer has answered the pending geometry requests and the resulting page has been
+shown. A placeholder presents no page. A checkbox reply belongs to its press's document and
+revision and is discarded when the batch could refer to more than one press. A picture reply
+must still match the active revision at the single-click deadline, which can wake an idle window.
+Losing the press, changing the text, scrolling, zooming, starting another click or opening a
+dialog drops the pending picture. Escape or a press dismisses the view. The view holds a
 default cursor and consumes its dismissing release, wheel and trackpad zoom. The theme fade
 also drops a snapshot of a dismissed picture. The first pane request enables these options,
 including in the AI comparisons. Shots `preview-list-picture-*` and `preview-picture-open-*`
@@ -4747,9 +4749,11 @@ pending, never a delete by path; `SparingUnsaved` passes that answer through and
 by the file they hold (`recycle::same_file`). A made note a tab holds unsaved refuses the parts
 undo before anything changes. The question remembers the files it said undo removes and which
 ones it said it removes permanently (`RunsDialog::asked`). Undo asks again if either list gains
-a file by the time the user confirms. The bin adapter allows permanent removal during execution
-only for files in that question's permanent list. The filing report counts links actually written
-when saving their run record fails.
+a file by the time the user confirms. A renewed question takes a fresh key or press after
+presentation. A failed reread disables Undo and leaves its error in the question. Undo requires
+the matching approval and the bin adapter permanently removes only files named for that mode.
+The question scrolls and uses full paths for matching base names. The filing report counts links
+actually written and says when their ownership could not be saved.
 A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
 the report will (`Review::filing`: under "Leave it whole" a note that already holds its lines is
 not counted), the footer's sentence is `Review::footer_note` (ticked lines kept for unticked or

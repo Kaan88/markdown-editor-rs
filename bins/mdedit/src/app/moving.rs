@@ -276,8 +276,13 @@ impl App {
         if let Some(why) = &plan.refusal {
             self.docs.set_toast(why);
         }
+        self.ui.runs.asked = Some(crate::ui::UndoApproval {
+            run: path.clone(),
+            kind: record.kind,
+            removals: Vec::new(),
+            permanent: Vec::new(),
+        });
         self.ui.runs.undo = Some((path, plan.sentence(), plan.acts()));
-        self.ui.runs.undo_parts = false;
         self.open_dialog(DialogKind::RunUndo);
     }
 

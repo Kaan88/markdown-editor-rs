@@ -260,7 +260,7 @@ fn undo_waits_for_the_source_offers_the_bin_then_hands_the_notes_to_it() {
     let (_, question, can) = a.ui.runs.undo.clone().expect("the question");
     assert!(!can, "{question}");
     assert!(a.ui.runs.bin, "Open the Recycle Bin is offered");
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(
         library.join("Trip/Tokyo/asakusa.md").is_file(),
         "nothing was undone"
@@ -276,7 +276,7 @@ fn undo_waits_for_the_source_offers_the_bin_then_hands_the_notes_to_it() {
         "{question}"
     );
     assert!(!a.ui.runs.bin);
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     let handed = calls.borrow().clone();
     assert!(
@@ -318,7 +318,7 @@ fn undo_on_a_drive_without_a_bin_removes_the_notes_as_before() {
             && !question.contains("go to the Recycle Bin"),
         "{question}"
     );
-    a.run_undo(record_path);
+    a.run_undo_for_test(record_path);
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(calls.borrow().is_empty(), "the bin was not asked");
     assert!(!dir.join("bin/asakusa.md").exists());
@@ -342,7 +342,7 @@ fn a_note_the_bin_refuses_at_undo_is_kept_and_listed_apart() {
     bin.refuse = Some("the item is too large for the Recycle Bin".to_string());
     a.recycle = Box::new(bin);
     a.run_undo_ask(record_path.clone());
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(
         library.join("Trip/Tokyo/asakusa.md").is_file(),
         "kept, not deleted"
@@ -365,7 +365,7 @@ fn a_note_the_bin_refuses_at_undo_is_kept_and_listed_apart() {
     bin.calls = calls.clone();
     a.recycle = Box::new(bin);
     a.run_undo_ask(record_path.clone());
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists(), "taken out");
     assert_eq!(
         mdedit_core::runs::load(&record_path, &library).map(|r| r.state),
@@ -394,7 +394,7 @@ fn undo_keeps_a_note_a_tab_holds_with_changes_not_saved() {
     a.key_pressed(Key::Name(KeyName::Char('x')), Some("x"));
     assert!(a.docs.active_doc().is_some_and(|d| d.modified()), "unsaved");
     a.run_undo_ask(record_path.clone());
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(note.is_file(), "kept");
     assert!(
         !calls.borrow().iter().any(|p| p.ends_with("asakusa.md")),
@@ -415,7 +415,7 @@ fn undo_keeps_a_note_a_tab_holds_with_changes_not_saved() {
         a.docs.close(i, None);
     }
     a.run_undo_ask(record_path.clone());
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(!note.exists(), "taken out");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -460,7 +460,7 @@ fn undo_keeps_a_note_when_the_bin_is_only_not_available_now() {
     ));
     a.recycle = Box::new(bin);
     a.run_undo_ask(record_path.clone());
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     let note = library.join("Trip/Tokyo/asakusa.md");
     assert!(note.is_file(), "kept, not deleted for good");
     let rows = rows(&a);
@@ -498,7 +498,8 @@ fn only_a_drive_with_no_bin_is_said_to_remove_for_good_through_both_bins() {
     ] {
         let mut bin = FolderBin::new(&dir.join("bin"));
         bin.refusal = refusal.clone();
-        let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, None);
+        let approved = [file.clone()];
+        let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, &approved);
         assert_eq!(undo.removes_for_good_at(&file), for_good, "{refusal:?}");
         let spare = crate::recycle::SparingUnsaved {
             unsaved: &[],
@@ -510,7 +511,7 @@ fn only_a_drive_with_no_bin_is_said_to_remove_for_good_through_both_bins() {
     let mut bin = FolderBin::new(&dir.join("bin"));
     bin.refusal = Some(crate::platform::BinRefusal::NoBin);
     assert!(
-        crate::recycle::ForUndo::with_approval(&mut bin, None)
+        crate::recycle::ForUndo::with_approval(&mut bin, &[])
             .recycle(&file)
             .is_err()
     );
@@ -551,7 +552,7 @@ fn a_tab_holding_a_note_through_another_path_is_spared() {
     let unsaved = vec![alias.join("note.md")];
     let mut bin = FolderBin::new(&dir.join("bin"));
     let calls = bin.calls.clone();
-    let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, None);
+    let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, &[]);
     let mut spare = crate::recycle::SparingUnsaved {
         unsaved: &unsaved,
         bin: &mut undo,
@@ -568,4 +569,47 @@ fn a_tab_holding_a_note_through_another_path_is_spared() {
     assert!(note.is_file());
     let _ = std::fs::remove_dir(&alias);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn review63_third_permanent_undo_distinguishes_matching_names() {
+    let mut a = super::files_tests::app();
+    a.runs_demo(Some(crate::args::ShotDialog::RunUndoManyPermanent));
+    a.compose();
+    let body = &a.ui.runs.undo.as_ref().unwrap().1;
+    assert!(
+        body.contains(
+            &Path::new("D:/Notes/Recipes")
+                .join("Note 1.md")
+                .display()
+                .to_string()
+        )
+    );
+    assert!(
+        body.contains(
+            &Path::new("D:/Notes/Travel")
+                .join("Note 1.md")
+                .display()
+                .to_string()
+        )
+    );
+}
+
+#[test]
+fn review63_third_large_permanent_undo_scrolls() {
+    let mut a = super::files_tests::app();
+    a.runs_demo(Some(crate::args::ShotDialog::RunUndoManyPermanent));
+    a.compose();
+    let dialog = a.ui.dialog.as_ref().unwrap();
+    assert!(dialog.content > dialog.view, "the warning has overflow");
+    assert!(
+        a.hit_rect(crate::ui::Hit::ScrollBar(crate::ui::Scroller::Dialog))
+            .is_some()
+    );
+    let button = a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+
+    press(&mut a, KeyName::PageDown);
+    a.compose();
+    assert!(a.ui.dialog.as_ref().unwrap().scroll > 0.0);
+    assert_eq!(a.hit_rect(crate::ui::Hit::DlgButton(0)), Some(button));
 }

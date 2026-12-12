@@ -316,13 +316,13 @@ impl App {
                         self.library_rows();
                         let added = crate::import_ui::count(links_written, "link", "links");
                         format!(
-                            "Added {added} to {group}, but the record could not save the new links"
+                            "Added {added} to {group}, but the run record could not track those links"
                         )
                     } else {
                         format!("The run could not add its links to {group}")
                     };
                     warnings.push(format!(
-                        "{listing}: {}. The run stopped there: no other note was written and the source is left whole.",
+                        "{listing}. {}. The run stopped before filing into existing notes. The source was left whole.",
                         why.trim_end_matches('.')
                     ));
                     stopped = Some(());

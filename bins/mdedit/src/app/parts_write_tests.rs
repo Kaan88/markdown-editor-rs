@@ -120,7 +120,8 @@ impl Case {
     }
 
     fn undo_enter(&mut self) {
-        self.a.key_pressed(Key::Name(KeyName::Enter), None);
+        self.a.compose();
+        self.a.key_event(Key::Name(KeyName::Enter), None, false);
     }
 }
 
@@ -396,6 +397,7 @@ fn undo_from_ai_runs_restores_every_byte() {
     );
     assert!(!crate::overlays::offers_finish(rec));
     c.a.activate(crate::ui::Hit::DlgRunUndo);
+    c.a.compose();
     c.a.activate(crate::ui::Hit::DlgButton(0));
     c.all_original();
     assert!(c.a.ui.dialog.is_none(), "the undo result is visible");
@@ -414,7 +416,7 @@ fn a_note_changed_since_is_kept_and_named_but_a_changed_source_blocks_undo() {
     c.a.run_undo_ask(run.clone());
     let (_, why, can) = c.a.ui.runs.undo.as_ref().unwrap();
     assert!(!can && why.contains("nothing is put back") && why.contains("uncategorized.md"));
-    c.a.run_undo(run.clone());
+    c.a.run_undo_for_test(run.clone());
     assert_eq!(text(&c.src), "A later source.");
     assert!(text(&c.bread).contains("A sourdough loaf."));
     fs::write(&c.src, filed_source).unwrap();
@@ -479,7 +481,7 @@ fn a_failed_outcome_save_leaves_the_full_writing_record_and_source_whole() {
     assert!(text(&c.pasta).contains("A tomato sauce."));
     assert_eq!(text(&c.bread), BREAD);
     assert!(c.report().warning.contains("record is busy"));
-    c.a.run_undo(run.path);
+    c.a.run_undo_for_test(run.path);
     c.all_original();
 }
 
@@ -541,7 +543,7 @@ fn a_failed_close_keeps_actual_digests_and_undo_still_works() {
     );
     assert_ne!(text(&c.src), SOURCE);
     assert!(c.report().warning.contains("could not be marked done"));
-    c.a.run_undo(run.path);
+    c.a.run_undo_for_test(run.path);
     c.all_original();
 }
 
@@ -687,10 +689,10 @@ fn undo_in_runs_never_drops_an_unrelated_parked_review() {
     c.a.parts_back();
     let tick = c.a.parts_review.as_ref().unwrap().tick;
     fs::write(&c.src, "Edited later.").unwrap();
-    c.a.run_undo(run.clone());
+    c.a.run_undo_for_test(run.clone());
     assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
     fs::write(&c.src, filed).unwrap();
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     c.all_original();
     assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
     assert!(!c.a.parts_review_open());
@@ -785,7 +787,7 @@ fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_wr
             .contains("The record could not be updated: bread.md holds the text")
     );
     assert!(!c.report().warning.contains(c.bread.to_str().unwrap()));
-    c.a.run_undo(disk.path);
+    c.a.run_undo_for_test(disk.path);
     c.all_original();
 }
 
@@ -1013,7 +1015,7 @@ fn undo_keeps_a_made_note_changed_since_and_says_so() {
         )),
         "{words}"
     );
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     assert_eq!(text(&c.new_note()), edited);
     c.all_source_and_pasta();
 }
@@ -1068,7 +1070,7 @@ impl Case {
     fn undo_now(&mut self) {
         let run = self.report().run.clone();
         self.a.run_undo_ask(run.clone());
-        self.a.run_undo(run);
+        self.a.run_undo_for_test(run);
     }
 }
 
@@ -1138,7 +1140,7 @@ fn undo_refuses_while_a_made_note_has_changes_not_saved_and_changes_nothing() {
     let run = c.report().run.clone();
     c.a.run_undo_ask(run.clone());
     assert!(!c.a.ui.runs.undo.as_ref().unwrap().2, "refused");
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     assert_eq!(text(&group), listed, "its line stays");
     assert_eq!(text(&c.src), filed);
     assert_eq!(text(&note), NEW_NOTE);
@@ -1161,7 +1163,7 @@ fn undo_asks_again_when_a_note_it_said_it_keeps_would_now_go() {
     assert!(!asked.contains("Removes the new note"), "{asked}");
     fs::write(&other, "# Other\n").unwrap();
     c.a.library_rows();
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     assert!(c.new_note().is_file(), "kept: the question said so");
     let (_, again, can) = c.a.ui.runs.undo.clone().expect("asked again");
     assert!(can && again.contains("Removes the new note"), "{again}");
@@ -1445,7 +1447,8 @@ fn review63_the_report_keeps_credit_for_links_written_before_the_record_failed()
     let warning = &c.report().warning;
     assert!(
         warning.contains("Added 1 link to Recipes")
-            && warning.contains("could not save the new links"),
+            && warning.contains("the run record could not track those links")
+            && warning.contains("stopped before filing into existing notes"),
         "{warning}"
     );
 }
@@ -1535,6 +1538,169 @@ fn review63_second_undo_asks_again_when_the_bin_becomes_permanent() {
     );
     c.undo_enter();
     assert!(!c.new_note().exists());
+}
+
+fn recycling_question(tag: &str) -> Case {
+    let mut c = Case::new(tag);
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::FolderBin::new(&c.dir.join("bin")));
+    c.click_report(Hit::Undo);
+    c.a.compose();
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+    c
+}
+
+#[test]
+fn review63_third_a_held_enter_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-repeated-enter");
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.undo_enter();
+    c.a.compose();
+    c.a.key_event(Key::Name(KeyName::Enter), None, true);
+    assert!(
+        c.new_note().exists(),
+        "auto-repeat did not confirm permanent removal"
+    );
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .starts_with("Permanently removes")
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_fresh_key_before_presentation_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-early-enter");
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.undo_enter();
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    assert!(
+        c.new_note().exists(),
+        "the new question has yet to be shown"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_held_button_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-held-button");
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    assert_eq!(c.a.ui.pressed, Some(crate::ui::Hit::DlgButton(0)));
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    c.a.compose();
+    c.a.left_release();
+    assert!(
+        c.new_note().exists(),
+        "the release belonged to the earlier question"
+    );
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    c.a.left_release();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_mouse_press_before_the_renewed_question_is_shown_does_not_arm_it() {
+    let mut c = recycling_question("review63-third-early-button");
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    c.a.compose();
+    c.a.left_release();
+    assert!(
+        c.new_note().exists(),
+        "the press preceded the renewed question"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_failed_reread_disables_the_question_and_keeps_the_error() {
+    struct BinThatObscuresRecord(PathBuf);
+    impl crate::recycle::RecycleBin for BinThatObscuresRecord {
+        fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+            fs::write(&self.0, "unreadable").unwrap();
+            Some(crate::platform::BinRefusal::NoBin)
+        }
+        fn recycle(&mut self, _: &Path) -> Result<(), String> {
+            panic!("the bin cannot be reached")
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+
+    let mut c = recycling_question("review63-third-reread");
+    let run = c.report().run.clone();
+    let record = fs::read(&run).unwrap();
+    c.a.recycle = Box::new(BinThatObscuresRecord(run.clone()));
+    c.undo_enter();
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("cannot be read"), "{words}");
+    assert!(
+        c.a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("cannot be read")
+    );
+    fs::write(&run, record).unwrap();
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    assert!(!c.a.run_undo(run));
+    assert!(c.new_note().exists());
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("cannot be read")
+    );
+}
+
+#[test]
+fn review63_third_undo_without_an_approval_refuses_permanent_removal() {
+    let mut c = Case::new("review63-third-missing-approval");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let run = c.report().run.clone();
+    let filed = text(&c.src);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+
+    assert!(!c.a.run_undo(run));
+    assert!(c.new_note().exists());
+    assert_eq!(text(&c.src), filed);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("question again"), "{words}");
 }
 
 #[test]

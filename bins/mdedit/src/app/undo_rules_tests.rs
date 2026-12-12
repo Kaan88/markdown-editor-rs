@@ -64,7 +64,7 @@ fn undo_of_notes_under_no_section_takes_their_lines_out_through_the_window() {
     let group = library.join("Trip.md");
     assert!(library.join("Trip/asakusa.md").is_file());
     assert!(read(&group).contains("[Asakusa]"));
-    a.run_undo(record.clone());
+    a.run_undo_for_test(record.clone());
     assert!(
         !library.join("Trip/asakusa.md").exists(),
         "the notes are removed"
@@ -114,7 +114,7 @@ fn undo_of_notes_into_a_group_that_was_there_leaves_the_groups_other_lines() {
             .and_then(|o| o.run.clone())
             .expect("the record");
     assert!(read(&library.join("Trip.md")).contains("[Nara]"));
-    a.run_undo(record);
+    a.run_undo_for_test(record);
     assert!(!library.join("Trip/nara.md").exists());
     assert_eq!(
         read(&library.join("Trip.md")),
@@ -156,7 +156,7 @@ fn the_question_of_a_run_whose_original_is_gone_is_a_refusal_and_nothing_is_remo
     assert!(sentence.contains("may be the only copy"), "{sentence}");
     assert!(toast(&a).contains("is not where it was"), "{}", toast(&a));
     // Even when the answer is sent as it would be from the keyboard.
-    a.run_undo(record.clone());
+    a.run_undo_for_test(record.clone());
     assert!(
         library.join("Trip/asakusa.md").is_file(),
         "the only copy is still there"

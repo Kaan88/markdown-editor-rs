@@ -1654,11 +1654,9 @@ impl App {
             times.paint += clean.paint;
             times.compose += clean.compose;
         }
-        if self.window.is_none()
-            && let Some(pane) = self.preview.as_mut()
-        {
+        if self.window.is_none() {
             // Tests and headless shots use the composed bitmap as their display.
-            pane.frame_presented();
+            self.frame_presented();
         }
         (damage, times)
     }
@@ -2523,7 +2521,7 @@ impl App {
                         }
                     }
                     Region::Preview => {
-                        crate::preview_pane::draw(
+                        let painted = crate::preview_pane::draw(
                             &mut c,
                             self.preview.as_ref(),
                             &self.docs,
@@ -2531,7 +2529,7 @@ impl App {
                             page_bar_active,
                         );
                         if let Some(pane) = self.preview.as_mut() {
-                            pane.frame_painted();
+                            pane.frame_painted(painted.then_some(rect));
                         }
                         if let Some(b) = visual_box {
                             c.p.frame(b, 6.0, visual::box_fill(&pal), pal.accent);
@@ -2694,6 +2692,7 @@ impl App {
                             self.ui.dlg_hover_row,
                         ),
                     }
+                    d.drawn = true;
                 }
                 if let (Some(f), Some(t)) = (self.ui.settings.as_mut(), settings_t) {
                     let window = Rect::new(0.0, 0.0, w, h);
@@ -3165,12 +3164,19 @@ impl App {
             );
         }
         let copied = t.elapsed();
-        if buffer.present_with_damage(&rects).is_ok()
-            && let Some(pane) = self.preview.as_mut()
-        {
-            pane.frame_presented();
+        if buffer.present_with_damage(&rects).is_ok() {
+            self.frame_presented();
         }
         copied
+    }
+
+    fn frame_presented(&mut self) {
+        if let Some(pane) = self.preview.as_mut() {
+            pane.frame_presented();
+        }
+        if let Some(dialog) = self.ui.dialog.as_mut() {
+            dialog.presented = dialog.drawn;
+        }
     }
 
     // ---- hit testing -------------------------------------------------------------------------
@@ -4530,7 +4536,20 @@ fn shot(mut app: App, path: &Path) -> i32 {
         }
     }
     if let Some((x, y)) = app.args.preview_click {
-        app.compose();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.compose();
+            if app
+                .page_area()
+                .zip(app.preview.as_ref())
+                .is_none_or(|(area, pane)| pane.can_press(area))
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            app.preview_sync();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         app.ui.mouse = (x, y);
         if app.preview_press(x, y, 1) {
             app.left_release();
@@ -4779,6 +4798,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             | ShotDialog::RunsParts
             | ShotDialog::RunUndoParts
             | ShotDialog::RunUndoPartsKept
+            | ShotDialog::RunUndoManyPermanent
             | ShotDialog::RunUndo
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer

@@ -4232,3 +4232,13 @@ or zoom cancels it. An exit refusal dismisses the picture so the message can be 
 **Why.** The renderer can answer before the second press and can have newer pixels than the
 window. A picture click belongs to the frame on screen.
 **From.** The second review of #63.
+
+## D-348 — 2026-12-12 — Confirm the visible undo question and click the visible preview
+
+**Decision.** Amends D-347. Undo consumes the matching approval once, and a replacement
+question waits for a fresh key or click after presentation. An unreadable record disables the
+question. The preview refuses input while its geometry is ahead of the displayed page, and
+drops a checkbox reply when multiple presses could have supplied it.
+**Why.** The replacement question can authorize permanent removal. The preview server's
+batches identify how many requests they took, so a task reply needs a single eligible press.
+**From.** The third review of #63.
