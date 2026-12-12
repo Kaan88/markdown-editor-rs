@@ -178,16 +178,36 @@ impl App {
         if name == "open-log-refused" {
             if std::fs::write(
                 dir.join(mdshared_app::library::times::OPENED_FILE),
-                "foreign log\n",
+                "not the library's log\n",
             )
             .is_err()
             {
                 DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }
-            self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
-            self.open(&dir.join("work/plan.md"));
+            let settings = self.settings_override.replace(dir.join("settings.ini"));
+            let library = std::mem::replace(
+                &mut self.docs.prefs.library_dir,
+                dir.to_string_lossy().into_owned(),
+            );
+            self.docs.forget_library();
+            let note = dir.join("work/plan.md");
+            let tab = self.docs.open(&note);
+            self.docs.load_now(tab, None, false);
+            self.library_opened(&note);
             self.on_window_event(WindowEvent::CloseRequested);
+            self.settings_override = settings;
+            self.docs.prefs.library_dir = library;
+            if let Some(line) = self.docs.toast_line().filter(|line| {
+                line.text
+                    .starts_with("The last note opens could not be kept")
+            }) {
+                // Shots clear ordinary toasts. Pass the actual refusal to the toast renderer.
+                self.args.toasts.push(format!("!{}", line.text));
+            } else {
+                eprintln!("mdedit: the library close shot did not get the expected refusal");
+                DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             return true;
         }
         self.docs.hold_library_read(read_library(&dir));
