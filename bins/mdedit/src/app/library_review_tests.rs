@@ -500,6 +500,7 @@ fn opens_close_together_are_all_written_in_the_log() {
         }
     }
     a.library_opens_drain();
+    assert_eq!(a.library_opens.take_failure(), None, "the writer succeeded");
     let log = super::library_write_tests::read(&l.lib.join(OPENED_FILE));
     for name in ["plan", "banana", "apple", "cherry", "taxes"] {
         assert!(log.contains(&format!("{name}.md")), "{name}: {log}");

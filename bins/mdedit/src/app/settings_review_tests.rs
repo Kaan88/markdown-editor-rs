@@ -216,7 +216,12 @@ fn an_edit_each_review_survives_settings() {
     assert!(a.task.is_some(), "the window is still there under it");
     a.task_review_apply();
     let now = std::fs::read_to_string(&pasta).expect("pasta");
-    assert_ne!(now, was, "and Apply still writes it");
+    assert_ne!(
+        now,
+        was,
+        "and Apply still writes it: {:?}",
+        a.ai.review().and_then(|rv| rv.blocked.as_deref())
+    );
 }
 
 /// File its parts: the filing review waits behind Settings with a part unticked, a heading

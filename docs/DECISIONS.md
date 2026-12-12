@@ -4441,3 +4441,16 @@ The task used to accept both a queued press and auto-repeat after an overlay clo
 Options also let the initial Enter through to the task.
 
 **From.** The live File its parts run before 1.8.0 and #61's fresh-press handling.
+
+## D-361 — 2026-12-12 — Edit each retries a briefly busy run record
+
+**Decision.** Edit each retries a contended run lock for up to 100 ms. It checks the previous
+checkpoint before retrying a state or request-total update. If it cannot close a full record,
+it leaves that record in place and refuses to write the next file. If the final close fails,
+it reports the error.
+
+**Why.** The toolkit closes the lock's descriptor when it is done. A Unix child can inherit
+the descriptor while starting, so an immediate follow-up write can find the lock busy. An
+explicit unlock in the toolkit would remove that interval.
+
+**From.** The 1.8.0 CI failures in Edit each. DESIGN 83.

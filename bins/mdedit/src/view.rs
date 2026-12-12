@@ -1855,18 +1855,30 @@ mod tests {
         let glyphs = |layout: &Layout<Brush>| {
             let mut out = Vec::new();
             for line in layout.lines() {
+                let metrics = line.metrics();
+                let mut x = f64::from(metrics.inline_min_coord) + f64::from(metrics.offset);
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::GlyphRun(run) = item {
-                        for g in run.positioned_glyphs() {
-                            out.push((g.id, g.x.to_bits(), g.y.to_bits()));
+                        // Parley sums f32 advances at brush boundaries. Use the same
+                        // addition order for both layouts to compare the glyph geometry
+                        // exactly even when the font has fractional advances.
+                        for g in run.glyphs() {
+                            out.push((
+                                g.id,
+                                (x + f64::from(g.x)).to_bits(),
+                                (g.y + run.baseline()).to_bits(),
+                                g.advance.to_bits(),
+                            ));
+                            x += f64::from(g.advance);
                         }
                     }
                 }
             }
             out
         };
-        let plain = view.build(&text, 14.0, [20, 20, 20], &[]);
-        let coloured = view.build(&text, 14.0, [20, 20, 20], &brushes);
+        let size = 14.0 * 0.9;
+        let plain = view.build(&text, size, [20, 20, 20], &[]);
+        let coloured = view.build(&text, size, [20, 20, 20], &brushes);
         let (a, b) = (glyphs(&plain), glyphs(&coloured));
         assert!(a.len() > 1000, "{}", a.len());
         assert_eq!(a, b);

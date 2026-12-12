@@ -5527,23 +5527,33 @@ mod tests {
     #[test]
     fn the_first_frame_does_not_wait_for_long_lines_and_colours_them_after() {
         let dir = super::files_tests::scratch("first-colours");
-        let mut text = String::from("# Notes with **long** paragraphs\n\n");
+        let mut text = String::from("# Notes with **long** lines");
         for n in 0..40 {
             let mut p = format!("Paragraph {n}: **bold**, `code` and ");
             while p.len() < 3000 {
                 p.push_str("[a link](https://example.com/page) with *emphasis*, ");
             }
+            text.push('\n');
             text.push_str(&p);
-            text.push_str("\n\n");
         }
         let path = dir.join("note.md");
         std::fs::write(&path, &text).unwrap();
         let mut app = super::files_tests::app();
-        app.service = Some(HighlightService::spawn(|| {}));
+        // The quick pass always handles its first short line. Keep the worker at its wake
+        // after that answer so the full reply cannot be queued until we release it.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        app.service = Some(HighlightService::spawn(move || {
+            let _ = gate.recv();
+        }));
         let dark = app.dark();
         let i = app.docs.open(&path);
         app.docs.load_now(i, app.service.as_ref(), dark);
-        app.wait_first_colours(Instant::now() + Duration::from_secs(20));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        app.wait_first_colours(deadline);
+        assert!(
+            Instant::now() < deadline,
+            "the partial answer ends the wait"
+        );
         let spans = |r: &crate::docs::Ready, line: usize| {
             r.view.colors.line(line, dark).map_or(0, <[_]>::len)
         };
@@ -5560,12 +5570,13 @@ mod tests {
             "the heading is coloured in the first frame"
         );
         assert_eq!(
-            spans(r, 2),
+            spans(r, 1),
             0,
             "a long paragraph is plain in the first frame"
         );
         assert!(!app.is_settled(), "the full colours are still to come");
         // The next answer colours the paragraphs.
+        drop(release);
         let deadline = Instant::now() + Duration::from_secs(60);
         while app
             .docs
@@ -5577,7 +5588,7 @@ mod tests {
             app.docs.colored(got);
         }
         let r = app.docs.active_ready().unwrap();
-        assert!(spans(r, 2) > 10, "the long paragraph is coloured after");
+        assert!(spans(r, 1) > 10, "the long paragraph is coloured after");
         assert!(spans(r, 0) > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

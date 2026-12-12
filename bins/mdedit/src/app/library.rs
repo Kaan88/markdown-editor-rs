@@ -755,16 +755,21 @@ impl App {
         }
     }
 
-    /// Writes the opens handed to the writer, and those still waiting for the library, before the
-    /// window closes (and in a test, before it reads the log).
+    /// Tests that read the completed log wait for the writer, with a watchdog for a stuck job.
+    #[cfg(test)]
     pub(super) fn library_opens_drain(&mut self) {
         let dir = self.library_dir();
-        self.library_opens.drain(dir);
+        assert!(
+            self.library_opens.drain(dir, Duration::from_secs(60)),
+            "the library opens writer did not finish"
+        );
     }
 
     /// Drains queued opens while the window can still show a refusal. Each reason is said once.
     pub(super) fn library_opens_closing(&mut self) -> Option<String> {
-        self.library_opens_drain();
+        let dir = self.library_dir();
+        self.library_opens
+            .drain(dir, super::library_opens::DRAIN_WAIT);
         let mut failures = Vec::new();
         while let Some(why) = self.library_opens.take_failure() {
             failures.push(why);

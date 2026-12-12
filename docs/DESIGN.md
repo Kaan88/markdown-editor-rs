@@ -3546,12 +3546,14 @@ endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
 is started and each file's original is written into it before the file is** (`runs::start_rewrite`,
 `runs::rewrite_into`, D-076), so a crash between leaves the original where undo finds it. The
-toolkit checks the record revision before writing. Edit each saves its updated request totals
-after that write. The file is written only while it still holds the text the answer was made
-from, to the byte and the
-byte-order mark; a file changed since is refused with the review staying open and its list and
-ticks kept. Undo is in "AI runs…" with the other runs: every original goes back while the file
-still holds what the run wrote; a file changed since is kept and listed (`undo`, `UndoPlan`).
+toolkit checks the record revision before writing. A busy record lock is retried briefly because
+a Unix child starting at the same time can hold the lock until exec. A full record must close
+before the next one starts. Edit each saves its updated request totals after the file is written,
+and reports a failure to close its final record. The file is written only while it still holds
+the text the answer was made from, to the byte and the byte-order mark. A file changed since is
+refused with the review staying open and its list and ticks kept. Undo is in "AI runs…" with the
+other runs. Every original goes back while the file still holds what the run wrote. A file
+changed since is kept and listed (`undo`, `UndoPlan`).
 Discard leaves a file as it was and the run goes on with the next; Copy result copies and goes on;
 Escape keeps the review (R2), and the run waits. The run's record says `done` when the last file
 is applied or the window is closed; an empty record (nothing applied) is removed.

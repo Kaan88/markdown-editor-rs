@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 const UNLISTED_MAX: usize = 64;
 
 /// How long the close waits for the thread to write what it was handed.
-const DRAIN_WAIT: Duration = Duration::from_secs(2);
+pub(super) const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 enum Job {
     /// The note at this path, as the library lists it, opened at this time; the window is woken
@@ -112,12 +112,11 @@ impl OpenLog {
     }
 
     /// Writes what is waiting and lets the thread end: the opens waiting for a read of the
-    /// library `dir` are handed to it to look up, and the close waits for it, at most
-    /// [`DRAIN_WAIT`].
+    /// library `dir` are handed to it to look up. True when the writer has finished.
     ///
     /// With no library folder on disk there is no library to look an open up in: no thread is
     /// started and nothing is read for it (release review 1.8.0, 6).
-    pub(super) fn drain(&mut self, dir: Option<PathBuf>) {
+    pub(super) fn drain(&mut self, dir: Option<PathBuf>, wait: Duration) -> bool {
         let unlisted = std::mem::take(&mut self.unlisted);
         if let Some(dir) = dir
             && !unlisted.is_empty()
@@ -126,9 +125,9 @@ impl OpenLog {
             self.send(Job::Resolve(dir, unlisted));
         }
         self.jobs = None;
-        if let Some(done) = self.done.take() {
-            let _ = done.recv_timeout(DRAIN_WAIT);
-        }
+        self.done
+            .take()
+            .is_none_or(|done| done.recv_timeout(wait).is_ok())
     }
 }
 

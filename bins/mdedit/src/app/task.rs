@@ -23,7 +23,133 @@ use mdshared_ui::scroll::Bars;
 use mdshared_ui::viewport::Viewport;
 use serde_json::json;
 use std::collections::HashSet;
+use std::io;
 use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
+
+/// A child starting on Unix can inherit the toolkit's run lock until exec, even after the
+/// parent closes its descriptor. Give that contention a short chance to clear. Each attempt
+/// still takes the toolkit lock and checks the record before writing.
+fn retry_record_lock<T, E>(
+    mut write: impl FnMut() -> Result<T, E>,
+    busy: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    match write() {
+        Err(e) if busy(&e) => {}
+        result => return result,
+    }
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        match write() {
+            Err(e) if busy(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Saves the run's state and totals. A retry can only continue from the checkpoint we wrote.
+fn save_rewrite_checkpoint(
+    path: &Path,
+    record: &mut runs::Record,
+    library: &Path,
+    state: runs::State,
+    sent: Option<Sent>,
+) -> io::Result<()> {
+    let old_state = std::mem::replace(&mut record.state, state);
+    let old_sent = std::mem::replace(&mut record.sent, sent);
+    let mut retried = false;
+    let result = retry_record_lock(
+        || {
+            if retried {
+                let mut previous = record.clone();
+                previous.state = old_state;
+                previous.sent = old_sent.clone();
+                let unchanged = runs::load(path, library).is_some_and(|saved| {
+                    saved == previous || saved.to_json(library) == previous.to_json(library)
+                });
+                if !unchanged {
+                    return Err(io::Error::other(
+                        "The run record changed while waiting for its lock.",
+                    ));
+                }
+            }
+            retried = true;
+            record.close(path, library)
+        },
+        |e| e.kind() == io::ErrorKind::WouldBlock,
+    );
+    if result.is_err() {
+        record.state = old_state;
+        record.sent = old_sent;
+    }
+    result
+}
+
+pub(super) fn write_rewrite_record(
+    path: &Path,
+    record: &mut runs::Record,
+    library: &Path,
+    file: &runs::RewriteFile,
+) -> Result<(), String> {
+    retry_record_lock(
+        || runs::rewrite_into(path, record, library, file),
+        |why| rewrite_record_busy(why),
+    )
+}
+
+fn rewrite_record_busy(why: &str) -> bool {
+    // At this toolkit pin rewrite_into exposes the acquisition error as text.
+    let busy = io::Error::from(io::ErrorKind::WouldBlock);
+    why == format!("The record could not be written, so nothing was: {busy}")
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn a_rewrite_retries_when_the_record_lock_is_released() {
+        let dir = super::super::files_tests::scratch("rewrite-lock");
+        let library = dir.join("library");
+        let file = runs::RewriteFile {
+            path: dir.join("note.md"),
+            before: "# Before\n".to_string(),
+            after: "# After\n".to_string(),
+            bom: false,
+        };
+        std::fs::write(&file.path, &file.before).unwrap();
+        let (path, mut record) =
+            runs::start_rewrite(&library, "Tidy it", None, &file.path).unwrap();
+        let lock_path = library
+            .join(".run-locks")
+            .join(path.file_name().unwrap())
+            .with_extension("lock");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        let mut held = Some(lock);
+        retry_record_lock(
+            || {
+                let result = runs::rewrite_into(&path, &mut record, &library, &file);
+                if let Some(lock) = held.take() {
+                    let why = result.as_ref().expect_err("the record lock is held");
+                    assert!(rewrite_record_busy(why), "{why}");
+                    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.before);
+                    lock.unlock().unwrap();
+                }
+                result
+            },
+            |why| rewrite_record_busy(why),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.after);
+        assert_eq!(runs::load(&path, &library).unwrap().originals.len(), 1);
+    }
+}
 
 impl App {
     pub(super) fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
@@ -3832,13 +3958,12 @@ impl App {
         let full = self.task_record.as_ref().is_some_and(|(_, record)| {
             !record.originals.is_empty() && !runs::rewrite_fits(record, library, file)
         });
-        if full && let Some((path, mut record)) = self.task_record.take() {
+        if full && let Some((path, record)) = self.task_record.as_mut() {
+            let sent = record.sent.clone();
+            save_rewrite_checkpoint(path, record, library, runs::State::Done, sent)
+                .map_err(|e| format!("The record could not be updated: {e}"))?;
             self.task_rewritten += record.originals.len();
-            record.state = runs::State::Done;
-            if let Err(e) = record.close(&path, library) {
-                self.docs
-                    .fail_toast(&format!("The record could not be updated: {e}"));
-            }
+            self.task_record = None;
         }
         if self.task_record.is_none() {
             let sent = self.task_sent_now();
@@ -3853,13 +3978,15 @@ impl App {
         };
         // The guarded write compares this record to the last checkpoint on disk.
         // Save the newer request totals only after the file's rewrite succeeds.
-        runs::rewrite_into(record_path, record, library, file)?;
-        let previous = record.sent.replace(sent);
-        let closed = record.close(record_path, library);
-        if closed.is_err() {
-            record.sent = previous;
-        }
-        Ok(closed)
+        write_rewrite_record(record_path, record, library, file)?;
+        let state = record.state;
+        Ok(save_rewrite_checkpoint(
+            record_path,
+            record,
+            library,
+            state,
+            Some(sent),
+        ))
     }
 
     /// A review kept from a window since closed: its file is a run of its own, done at once, so
@@ -3872,12 +3999,17 @@ impl App {
         let (path, mut record) =
             runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
                 .map_err(|e| format!("The run's record could not be made: {e}"))?;
-        if let Err(why) = runs::rewrite_into(&path, &mut record, library, file) {
+        if let Err(why) = write_rewrite_record(&path, &mut record, library, file) {
             let _ = std::fs::remove_file(&path);
             return Err(why);
         }
-        record.state = runs::State::Done;
-        Ok(record.close(&path, library))
+        Ok(save_rewrite_checkpoint(
+            &path,
+            &mut record,
+            library,
+            runs::State::Done,
+            Some(fr.sent.clone()),
+        ))
     }
 
     /// Discard on a rewrite's review: this file stays as it was, and the run goes on.
@@ -4006,22 +4138,7 @@ impl App {
                 .as_ref()
                 .map(|(_, r)| r.originals.len())
                 .unwrap_or(0);
-        let library = self.library_dir();
-        let sent = self.task_sent_now();
-        if let Some((path, mut record)) = self.task_record.take() {
-            // A record that took no file's original is removed, as Cancel does (audit 4, B6).
-            if record.originals.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                record.state = runs::State::Done;
-                // Every request the run made, the one asked ahead after the last file written
-                // included (review of #54, 15).
-                record.sent = Some(sent);
-                if let Some(library) = library {
-                    let _ = record.close(&path, &library);
-                }
-            }
-        }
+        let closed = self.task_finish_record();
         self.task_rewritten = 0;
         self.task_sent = Sent::default();
         self.task_remember_kind();
@@ -4031,7 +4148,10 @@ impl App {
         self.task = None;
         self.task_parked = None;
         self.task_plan = None;
-        if written > 0 {
+        if let Err(e) = closed {
+            self.docs
+                .fail_toast(&format!("The record could not be updated: {e}"));
+        } else if written > 0 {
             self.docs.set_toast(&format!(
                 "{} rewritten. Undo is in AI runs.",
                 if written == 1 {
@@ -4042,6 +4162,28 @@ impl App {
             ));
         }
         self.redraw();
+    }
+
+    /// Closes the active rewrite record on completion or Cancel. An empty record goes away.
+    fn task_finish_record(&mut self) -> io::Result<()> {
+        let Some((path, mut record)) = self.task_record.take() else {
+            return Ok(());
+        };
+        if record.originals.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return Ok(());
+        }
+        let Some(library) = self.library_dir() else {
+            return Ok(());
+        };
+        // Count every request, including one asked ahead after the last file was written.
+        save_rewrite_checkpoint(
+            &path,
+            &mut record,
+            &library,
+            runs::State::Done,
+            Some(self.task_sent_now()),
+        )
     }
 
     /// What the window has sent: its bytes and requests, and the connection and model the last
@@ -4374,19 +4516,9 @@ impl App {
             self.ai.cancel_task(asking.request);
         }
         self.task_drop_ahead();
-        let sent = self.task_sent_now();
-        if let Some((path, mut record)) = self.task_record.take() {
-            if record.originals.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                record.state = runs::State::Done;
-                // Every request the run made, the one asked ahead after the last file written
-                // included (review of #54, 15).
-                record.sent = Some(sent);
-                if let Some(library) = self.library_dir() {
-                    let _ = record.close(&path, &library);
-                }
-            }
+        if let Err(e) = self.task_finish_record() {
+            self.docs
+                .fail_toast(&format!("The record could not be updated: {e}"));
         }
         self.task_sent = Sent::default();
         self.task_rewritten = 0;

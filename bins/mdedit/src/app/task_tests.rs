@@ -1987,7 +1987,9 @@ fn discard_leaves_the_file_and_the_run_asks_for_the_next() {
     let (mut a, dir) = ai_open("task-discard", TaskKind::Rewrite, Vec::new());
     let one = pasta(&dir);
     let two = dir.join("bread.md");
-    std::fs::write(&two, "# Bread\n\nBake it.\n").expect("bread");
+    // Keep the ahead request pending so Discard has to promote it, regardless of how
+    // many engine events the first wake collects.
+    std::fs::write(&two, "# Bread\n\nAHEADHANG\n").expect("bread");
     a.task_add_paths(vec![one.clone(), two]);
     instruct(&mut a, "Tidy them");
     a.task_run();
@@ -2227,7 +2229,7 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     while runs::rewrite_fits(&record, &lib, &file_of(&last, body("Last"))) {
         let p = dir.join(format!("f{fillers}.md"));
         std::fs::write(&p, body("F")).expect("filler");
-        runs::rewrite_into(&record_path, &mut record, &lib, &file_of(&p, body("F")))
+        super::task::write_rewrite_record(&record_path, &mut record, &lib, &file_of(&p, body("F")))
             .expect("a filler is rewritten");
         fillers += 1;
     }
@@ -2265,7 +2267,12 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     assert_eq!(listed.len(), 2, "two records, each read back");
     let originals: usize = listed.iter().map(|r| r.record.originals.len()).sum();
     assert_eq!(originals, fillers + 1);
-    assert!(listed.iter().all(|r| r.record.state == runs::State::Done));
+    let states: Vec<_> = listed.iter().map(|r| (&r.path, r.record.state)).collect();
+    assert!(
+        states.iter().all(|(_, state)| *state == runs::State::Done),
+        "{states:?}: {}",
+        said(&a)
+    );
     assert_eq!(
         said(&a),
         format!("{} files rewritten. Undo is in AI runs.", fillers + 1)
@@ -3661,7 +3668,11 @@ fn a_rewrite_run_that_ends_remembers_its_task() {
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
     a.task_review_apply();
-    assert!(a.task.is_none(), "the run is over and the window closed");
+    assert!(
+        a.task.is_none(),
+        "the run is over and the window closed: {:?}",
+        a.ai.review().and_then(|rv| rv.blocked.as_deref())
+    );
     assert_eq!(a.docs.prefs.ai_task, mdedit_core::prefs::AiTask::Rewrite);
 }
 
