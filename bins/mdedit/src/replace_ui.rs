@@ -496,7 +496,14 @@ impl Outcome {
     /// The report of an undo of a plan's run.
     pub fn parts_undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let mut outcome = Self::undone(done, library);
-        if done.refusal.is_none() && done.failures.is_empty() {
+        // A file the bin would not take is kept, and the run stays to be undone again: not a
+        // success (review of #51, 3).
+        if done.refusal.is_none() && done.failures.is_empty() && !done.bin_failures.is_empty() {
+            outcome.title = format!(
+                "The filing is not wholly undone \u{00B7} {} kept, not put in the Recycle Bin. Undo again once the reason is gone.",
+                plural(done.bin_failures.len(), "file", "files")
+            );
+        } else if done.refusal.is_none() && done.failures.is_empty() {
             outcome.title = if let Some(why) = &done.mark_error {
                 format!("The record could not be marked undone: {why}")
             } else {
@@ -528,6 +535,12 @@ impl Outcome {
     pub fn undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let root = library;
         let mut rows = Vec::new();
+        if let Some(why) = &done.mark_error {
+            rows.push(OutRow::Failed {
+                name: "the run record".into(),
+                why: format!("The record could not be updated: {why}"),
+            });
+        }
         let mut removed = done.removed_notes.clone();
         removed.extend(done.removed_pictures.iter().cloned());
         if !removed.is_empty() {
@@ -570,6 +583,7 @@ impl Outcome {
                 || done.restore_kept.contains(p)
                 || done.led_to.contains(p)
                 || done.shown.contains(p)
+                || done.later.contains(p)
         };
         if !copies_kept.is_empty() {
             rows.push(OutRow::Heading(format!(
@@ -662,13 +676,22 @@ impl Outcome {
         // What a later run wrote or lists under this run's names: its own, kept (review of the
         // audit 4 fixes, S2).
         if !done.later.is_empty() {
-            rows.push(OutRow::Heading(format!(
-                "A later run's, kept ({})",
-                done.later.len()
-            )));
+            let uncertain = done
+                .plan
+                .as_ref()
+                .is_some_and(|plan| !plan.later_unread.is_empty());
+            let (heading, why) = if uncertain {
+                (
+                    "Kept for possible later runs",
+                    "an unreadable record may belong to a later run that claims it",
+                )
+            } else {
+                ("A later run's, kept", "a later run wrote it or lists it")
+            };
+            rows.push(OutRow::Heading(format!("{heading} ({})", done.later.len())));
             rows.extend(done.later.iter().map(|p| OutRow::Skipped {
                 name: rel(root, p),
-                why: "a later run wrote it or lists it".to_string(),
+                why: why.to_string(),
             }));
         }
         if done.group_kept {
@@ -1674,17 +1697,57 @@ pub fn is_confirm(kind: DialogKind) -> bool {
 mod tests {
     use super::*;
 
+    /// Review of #51, 3: a parts undo whose bin kept a file is not a success: the headline
+    /// says the filing is not wholly undone and to undo again, and the kept file is listed.
+    #[test]
+    fn a_parts_undo_with_a_file_the_bin_kept_does_not_read_as_done() {
+        let lib = Path::new("library");
+        let note = lib.join("bread-baking.md");
+        let done = mdedit_core::runs::UndoReport {
+            restored: vec![lib.join("uncategorized.md")],
+            kept: vec![note.clone()],
+            bin_failures: vec![mdedit_core::runs::Failure {
+                path: note,
+                why: "the item is too large for the Recycle Bin".into(),
+            }],
+            ..Default::default()
+        };
+        let out = Outcome::parts_undone(&done, lib);
+        assert!(!out.title.starts_with("Undid"), "{}", out.title);
+        assert!(out.title.contains("not wholly undone"), "{}", out.title);
+        assert!(out.title.contains("Undo again"), "{}", out.title);
+        assert!(
+            out.rows.contains(&OutRow::Heading(
+                "Not put in the Recycle Bin, kept (1)".into()
+            )),
+            "{:?}",
+            out.rows
+        );
+        // With nothing kept it reads as done, as before.
+        let done = mdedit_core::runs::UndoReport {
+            restored: vec![lib.join("uncategorized.md")],
+            ..Default::default()
+        };
+        assert!(
+            Outcome::parts_undone(&done, lib)
+                .title
+                .starts_with("Undid the filing")
+        );
+    }
+
     /// Review of the audit 4 fixes, S2: the notes a later run wrote under this run's names are
     /// shown as kept, each with why, and are not counted as removed.
     #[test]
-    fn an_undo_shows_what_a_later_run_wrote_as_kept() {
+    fn review63_second_an_undo_shows_what_a_later_run_wrote_as_kept() {
         let lib = Path::new("library");
+        let later = vec![
+            lib.join("Trip").join("Nara.md"),
+            lib.join("Trip").join("Osaka.md"),
+        ];
         let done = mdedit_core::runs::UndoReport {
             removed_notes: vec![lib.join("Trip").join("Kyoto.md")],
-            later: vec![
-                lib.join("Trip").join("Nara.md"),
-                lib.join("Trip").join("Osaka.md"),
-            ],
+            kept: later.clone(),
+            later,
             ..Default::default()
         };
         let out = Outcome::undone(&done, lib);
@@ -1706,6 +1769,13 @@ mod tests {
         let osaka = Path::new("Trip").join("Osaka.md").display().to_string();
         assert_eq!(names, vec![nara.as_str(), osaka.as_str()]);
         assert!(out.title.contains("1 file"), "{}", out.title);
+        assert!(
+            !out.rows
+                .iter()
+                .any(|r| matches!(r, OutRow::Heading(h) if h.starts_with("Changed since"))),
+            "{:?}",
+            out.rows
+        );
     }
 
     /// Fable's second review of C1, nit: a copy kept because its original is gone is said to be

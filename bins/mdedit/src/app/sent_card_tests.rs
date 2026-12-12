@@ -297,3 +297,59 @@ fn the_arrange_tab_shows_the_arrange_again_instruction() {
         );
     }
 }
+
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
+/// A held track on the card's bar pages once at the press, again 200 ms later and then every
+/// 50 ms, and the release stops it. Time is the `now` the timers are given, as `bars_tests.rs`
+/// does.
+#[test]
+fn the_sent_card_track_pages_again_while_held_and_stops_at_release() {
+    let (mut a, _dir) = window("sent-page", true);
+    // A long instruction, so the text runs well past the body and a held track has pages to
+    // turn.
+    if let Some(s) = a.task.as_mut() {
+        s.instruction
+            .set_text(&"Write one short note per room, with its pictures. ".repeat(400));
+    }
+    a.task_show_sent();
+    a.compose();
+    let (track, thumb) = {
+        let c = card(&a);
+        mdshared_ui::scroll::scrollbar(c.body, c.content, c.body.h, c.scroll)
+            .expect("a scrollbar: the text is long")
+    };
+    let page = f64::from(card(&a).body.h) * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    // Press near the bottom of the track, far below the thumb.
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.task_press();
+    let scroll = |a: &App| f64::from(card(a).scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = card(&a).bar.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        card(&a).bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    // Let go: the repeat ends and no wake is asked for.
+    a.task_release();
+    assert!(
+        card(&a).bar.deadline().is_none() && card(&a).bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
+}

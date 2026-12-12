@@ -3,6 +3,7 @@
 
 use super::ai_tests::{engine, wait};
 use super::files_tests::{app, open_now, scratch};
+use super::task::{added_wait, changed_since_sent, stopped_ahead};
 use super::*;
 use crate::ai::Panel;
 use crate::keys::KeyName;
@@ -84,6 +85,115 @@ fn both_ai_off_file_demos_use_the_connections_own_label() {
         assert_eq!(s.task, kind, "{name}");
         assert_eq!(s.via, a.ai_via(), "{name}");
     }
+}
+
+#[test]
+fn the_edit_each_demos_mark_and_name_only_text_files() {
+    // The shots' folder sorts a picture and a PDF among the text files: the demos behind
+    // `task-edit-added-wait` and `task-edit-changed-since-sent` must mark done, and name, only
+    // files Edit each would send.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    for (name, named) in [
+        ("edit-added-wait", "pasta.md"),
+        ("edit-changed-since-sent", "notes.md"),
+    ] {
+        let mut a = app();
+        assert!(a.task_demo_files(name, &dir), "{name}");
+        let s = a.task.as_ref().expect("demo window");
+        for f in &s.files {
+            assert!(
+                !f.done || f.text.is_some(),
+                "{name}: {} marked done",
+                f.name
+            );
+        }
+        let notice = s.notice.clone().unwrap_or_default();
+        assert!(notice.starts_with(named), "{name}: {notice}");
+        let f = s.files.iter().find(|f| f.name == named).expect("named");
+        assert!(!f.done, "{name}");
+    }
+}
+
+#[test]
+fn the_stopped_ahead_demo_names_the_file_after_the_one_in_front() {
+    // The file asked for ahead is the one after the file in front: in the shots' folder, the
+    // second that holds text, never the first.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    let mut a = app();
+    assert!(a.task_demo_files("edit-stopped-ahead", &dir));
+    let s = a.task.as_ref().expect("demo window");
+    assert_eq!(
+        s.notice.as_deref(),
+        Some(stopped_ahead("notes.md").as_str())
+    );
+}
+
+/// Draws the open task window in a `w` by `h` window, as the app does.
+fn draw_task(a: &mut App, w: u32, h: u32) {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::{Gfx, Painter};
+    let mut bm = Bitmap::new(w, h);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bm, &mut gfx, 1.0);
+    let s = a.task.as_mut().expect("the window");
+    crate::task_draw::draw(
+        &mut p,
+        &mdshared_ui::theme::LIGHT,
+        s,
+        w as f32,
+        h as f32,
+        false,
+        false,
+    );
+}
+
+#[test]
+fn every_edit_each_notice_is_drawn_whole_and_the_list_ends_above_it() {
+    // At the narrowest window the shots use, a notice of Edit each is wrapped to the lines its
+    // words need, inside the card, and the list's rows end above it (the list scrolls): no
+    // row's second line is drawn under it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/task-demo");
+    let long = "a recipe with a long name from my grandmother's kitchen.md";
+    let extra = [
+        added_wait(12, long, "Edit 3 files"),
+        changed_since_sent(long, "Edit 3 files"),
+        stopped_ahead(long),
+    ];
+    let mut wrapped = false;
+    for (w, h) in [(520, 600), (640, 600), (800, 700), (1280, 800)] {
+        for demo in [
+            "edit-stopped-ahead",
+            "edit-added-wait",
+            "edit-changed-since-sent",
+        ] {
+            for k in 0..=extra.len() {
+                let mut a = app();
+                assert!(a.task_demo_files(demo, &dir));
+                if let Some(text) = k.checked_sub(1).and_then(|k| extra.get(k)) {
+                    a.task.as_mut().expect("the window").notice = Some(text.clone());
+                }
+                draw_task(&mut a, w, h);
+                let s = a.task.as_ref().expect("the window");
+                let (bar, lines) = s.foot.expect("a notice is drawn");
+                let card = crate::task_ui::card(w as f32, h as f32);
+                let at = format!("{demo} {k} at {w}x{h}");
+                assert!(bar.x >= card.x && bar.right() <= card.right(), "{at}");
+                assert!(bar.y >= card.y && bar.bottom() <= card.bottom(), "{at}");
+                assert!(lines >= 1, "{at}");
+                assert!(
+                    bar.h >= 32.0 + (lines - 1) as f32 * 16.0,
+                    "{at}: {lines} lines in {} px",
+                    bar.h
+                );
+                assert!(
+                    s.list.area.bottom() <= bar.y + 0.01,
+                    "{at}: the list under it"
+                );
+                wrapped |= w == 520 && lines > 1;
+            }
+        }
+    }
+    assert!(wrapped, "at 520 px a long notice takes more than one line");
 }
 
 #[test]
@@ -1553,7 +1663,7 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
         Some(text.clone()),
         "the rewritten file is open"
     );
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     assert_eq!(
         std::fs::read_to_string(text).expect("restored from the listed record"),
         "# Pasta\n\nBoil it.\n"
@@ -2315,7 +2425,7 @@ fn file_them_leaves_a_record_that_undoes_its_links() {
     assert_eq!(record.record.kind, mdedit_core::runs::Kind::Links);
     assert_eq!(record.record.notes.len(), 2);
     assert!(record.record.notes.iter().all(|n| !n.created));
-    a.run_undo(record.path.clone());
+    a.run_undo_for_test(record.path.clone());
     assert_eq!(
         std::fs::read_to_string(&group).expect("the group's file"),
         before,
@@ -2833,7 +2943,7 @@ fn move_them_in_moves_the_files_and_undo_puts_them_back() {
     );
     let (list, _) = runs::list_all(&library);
     assert_eq!(list.len(), 1, "one record");
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert_eq!(
         std::fs::read_to_string(&md).expect("put back"),
         "# Trip\n\n![Beach](img/beach.png)\n"
@@ -3012,7 +3122,7 @@ fn undo_of_a_move_leaves_a_note_open_with_changes_not_saved() {
     a.docs.activate(i);
     a.docs.edit(crate::docs::EditOp::Insert("x"), None);
     let (list, _) = runs::list_all(&library);
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert!(md.exists(), "the original is back");
     assert_eq!(std::fs::read_to_string(&note).expect("note"), relinked);
     assert!(
@@ -3093,7 +3203,7 @@ fn a_move_beside_a_file_listed_already_can_be_undone() {
         .iter()
         .find(|r| runs::load(&r.path, &library).is_some_and(|x| !x.removed.is_empty()))
         .expect("the move's record");
-    a.run_undo(moved.path.clone());
+    a.run_undo_for_test(moved.path.clone());
     assert!(other.exists(), "put back: {}", said(&a));
     assert!(md.exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -4840,6 +4950,120 @@ fn a_question_with_nothing_left_behind_goes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
+/// A held track on the files list pages once at the press, again 200 ms later and then every
+/// 50 ms, and the release stops it. Time is the `now` the timers are given, as `bars_tests.rs`
+/// does.
+#[test]
+fn the_task_list_track_pages_again_while_held_and_stops_at_release() {
+    let dir = scratch("task-page");
+    let files: Vec<PathBuf> = (0..60)
+        .map(|i| {
+            let p = dir.join(format!("note{i}.md"));
+            std::fs::write(&p, "# A file\n").expect("a file");
+            p
+        })
+        .collect();
+    let (mut a, dir) = open("task-page-list", TaskKind::File, files);
+    a.compose();
+    let (track, thumb) = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar()
+        .expect("a scrollbar: the list is long");
+    let view = f64::from(a.task.as_ref().unwrap().list.view);
+    let page = view * 0.9;
+    assert!(
+        track.bottom() - 4.0 > thumb.bottom() + 20.0,
+        "the press is far below the thumb"
+    );
+    // Press near the bottom of the track, far below the thumb.
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.task_press();
+    let scroll = |a: &App| f64::from(a.task.as_ref().unwrap().list.scroll);
+    near(scroll(&a), page, "one page at the press");
+    let due = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar
+        .deadline()
+        .expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(scroll(&a), page, "nothing at 199 ms");
+    a.timers(due);
+    near(scroll(&a), 2.0 * page, "a page at 200 ms");
+    assert_eq!(
+        a.task.as_ref().unwrap().list.bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(scroll(&a), 3.0 * page, "then one every 50 ms");
+    // Let go: the repeat ends and no wake is asked for.
+    a.task_release();
+    assert!(
+        a.task.as_ref().unwrap().list.bar.deadline().is_none()
+            && a.task.as_ref().unwrap().list.bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(scroll(&a), 3.0 * page, "nothing after the release");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A press on the thumb takes it where it is and the drag follows the pointer; a later release
+/// lets it go. The thumb used to take no press at all: its hit won the hit test, so the track
+/// branch was never reached.
+#[test]
+fn a_press_on_the_task_thumb_takes_it_and_the_drag_follows() {
+    let dir = scratch("task-thumb");
+    let files: Vec<PathBuf> = (0..60)
+        .map(|i| {
+            let p = dir.join(format!("note{i}.md"));
+            std::fs::write(&p, "# A file\n").expect("a file");
+            p
+        })
+        .collect();
+    let (mut a, dir) = open("task-thumb-list", TaskKind::File, files);
+    a.compose();
+    let (track, thumb) = a
+        .task
+        .as_ref()
+        .unwrap()
+        .list
+        .bar()
+        .expect("a scrollbar: the list is long");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    a.ui.mouse = (x, y);
+    a.task_press();
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.list.scroll, 0.0, "the press moves nothing");
+    assert!(s.list.bar.held().is_some(), "the thumb is taken");
+    // Past the bar's own width and down: the offset still follows the pointer along the bar.
+    a.task_pointer(x - 200.0, y + 40.0);
+    let moved = a.task.as_ref().unwrap().list.scroll;
+    assert!(moved > 0.0, "{moved}");
+    a.task_pointer(x, track.bottom() + 500.0);
+    let s = a.task.as_ref().unwrap();
+    assert!(
+        s.list.scroll >= s.list.max_scroll() - 1.0,
+        "{} at the end",
+        s.list.scroll
+    );
+    a.task_release();
+    let s = a.task.as_ref().unwrap();
+    assert!(s.list.bar.held().is_none() && s.list.bar.deadline().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- files of the same bytes (phase 5, item 4; D-332) ------------------------------------
 
 /// A copy of `pasta.md` under another name, so a window can hold two of the same bytes.
@@ -5054,4 +5278,22 @@ fn the_row_of_the_same_bytes_draws_the_same_as_the_earlier_one() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+/// Review of #51, 18: File its parts with only its source in the window still shows the text
+/// heading that says every part goes to a new note.
+#[test]
+fn parts_with_only_the_source_shows_that_every_part_goes_to_a_new_note() {
+    let (mut a, dir) = ai_open("parts-source-alone", TaskKind::Parts, Vec::new());
+    let source = dir.join("uncategorized.md");
+    std::fs::write(&source, "# Unfiled\n\nFirst sauce.\n").unwrap();
+    a.task_add_paths(vec![source]);
+    choose_parts_source(&mut a);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.count(), 0);
+    let rows = crate::task_ui::rows(s);
+    assert!(
+        rows.contains(&crate::task_ui::ListRow::Heading(FileKind::Text)),
+        "{rows:?}"
+    );
 }

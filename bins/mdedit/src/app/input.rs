@@ -5,10 +5,8 @@ use super::*;
 use crate::docs::EditOp;
 use crate::keys::{self, KeyName};
 use crate::ui::{BarField, BarItem, Popup, SelectUnit};
-use crate::view::offset_for_hthumb;
 use mdedit_core::selection::{self, Motion, Unit};
 use mdshared_ui::gfx::Face;
-use mdshared_ui::scroll::{offset_for_thumb, scrollbar};
 use mdshared_ui::textfield::{EditKey, FieldHit};
 use winit::event::{KeyEvent, MouseScrollDelta};
 
@@ -29,6 +27,9 @@ impl App {
     pub(super) fn pointer_moved(&mut self, x: f32, y: f32) {
         let was = self.ui.mouse;
         self.ui.mouse = (x, y);
+        if self.picture_open() {
+            return;
+        }
         // A saved prompt's Modify button in the AI menu lights up under the pointer: a frame
         // when the pointer crosses its edge, though the menu's row stays the same.
         let ai_menu = self.ui.popup.as_ref().and_then(|p| {
@@ -258,13 +259,9 @@ impl App {
                 let room = self.areas.text.h + self.areas.results.map_or(0.0, |r| r.h);
                 self.ui.results.height = crate::results::dragged_height(h + (start - y), room);
             }
-            Drag::Thumb { target, grab } => {
-                // A bar the main window holds is `BarPointer`'s; the panes that set this drag
-                // themselves still drag by the grab.
-                if !self.bar_drag(x, y) {
-                    self.thumb_to(target, x - grab, y - grab);
-                }
-            }
+            // Every bar of the main window is `BarPointer`'s (`app/bars.rs`), the press it took
+            // its own until the release, also when the bar has gone away under it.
+            Drag::Thumb { .. } => self.bar_drag(x, y),
             Drag::Minimap { grab, doc, slot } => self.minimap_drag(doc, slot, y, grab),
             Drag::Column { line, col } => {
                 let Some((to_line, to_col)) = self.column_at(x, y) else {
@@ -429,41 +426,6 @@ impl App {
         self.docs
             .with_pane(pane, |doc| doc.ready_mut().map(f))
             .flatten()
-    }
-
-    /// A thumb dragged so its start is at `thumb_x` (horizontal) or `thumb_y`.
-    pub(super) fn thumb_to(&mut self, target: Scroller, thumb_x: f32, thumb_y: f32) {
-        match target {
-            Scroller::Text | Scroller::OtherText => {
-                let pane = usize::from(target == Scroller::OtherText);
-                let Some((Some((track, thumb)), _, g)) = self.text_bars(pane) else {
-                    return;
-                };
-                let (content, page) = g.vscroll();
-                let top = offset_for_thumb(track, thumb.h, thumb_y, content, page);
-                self.with_pane_ready(pane, |r| view::scroll_to(r, &g, top as f64));
-            }
-            Scroller::TextH | Scroller::OtherTextH => {
-                let pane = usize::from(target == Scroller::OtherTextH);
-                let Some((_, Some((track, thumb)), g)) = self.text_bars(pane) else {
-                    return;
-                };
-                let left = offset_for_hthumb(track, thumb.w, thumb_x, g.extent, g.view_w);
-                self.with_pane_ready(pane, |r| {
-                    r.view.left = metrics::clamp_left(left as f64, g.extent, g.view_w);
-                });
-            }
-            _ => {
-                let Some((area, content, view, offset)) = self.scroll_geom(target) else {
-                    return;
-                };
-                let Some((track, thumb)) = scrollbar(area, content, view, offset) else {
-                    return;
-                };
-                let next = offset_for_thumb(track, thumb.h, thumb_y, content, view);
-                self.set_scroll(target, next);
-            }
-        }
     }
 
     /// The pane that shows view `slot` of document `doc`: 0 for the one with the keyboard.
@@ -635,7 +597,24 @@ impl App {
 
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
+        self.picture_eats_left_release = false;
+        if self.picture_dismiss_press(MouseButton::Left) {
+            return;
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo && !d.presented)
+        {
+            return;
+        }
         let (x, y) = self.ui.mouse;
+        // A bar still held: its release was lost (winit sends none when the window loses the
+        // mouse), so it lets go before this press acts, as the toolkit's press elsewhere does.
+        if self.ui.bar_hold.is_some() {
+            self.bar_cancel();
+        }
         // A press hides the tip, and the control under the pointer shows none until the
         // pointer has left it (`Tooltip::press`).
         let pressed = self.ui.hover;
@@ -700,8 +679,11 @@ impl App {
             return;
         }
         if !self.visual_on() && self.on_page(x, y) {
+            let previous = self.ui.last_press;
             let clicks = self.click_count(x, y);
-            self.preview_press(x, y, clicks);
+            if !self.preview_press(x, y, clicks) {
+                self.ui.last_press = previous;
+            }
             return;
         }
         let hit = self.hit_at(x, y);
@@ -756,6 +738,7 @@ impl App {
         // the typing after it, goes to the text (Fable's review of C1).
         self.ui.library.menu_row = if matches!(hit, Hit::Bar(BarItem::AiEdit | BarItem::More)) {
             self.library_keyboard_row()
+                .and_then(|i| self.ui.library.id_at(i))
         } else {
             None
         };
@@ -927,6 +910,15 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        if std::mem::take(&mut self.picture_eats_left_release) || self.picture_open() {
+            return;
+        }
+        // A note pressed in the notes pane before a screen came over it (the palette, Settings,
+        // a plan, the task window) is let go of: the release is that screen's (review of #53,
+        // F9).
+        if self.library_press_lost() {
+            self.library_drag_cancel();
+        }
         if self.ui.settings.is_some() {
             self.settings_release();
             return;
@@ -1023,6 +1015,8 @@ impl App {
         self.ui.pressed = None;
         self.bar_cancel();
         self.field_pointer.cancel();
+        self.preview_cancel_picture();
+        self.ui.last_press = None;
         // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
         // fields ends with the selection kept.
         if let Some(p) = self.palette.open.as_mut()
@@ -1053,10 +1047,10 @@ impl App {
         }
         // The scrollbar thumbs, and the sent card's text selection, of the cards over the window.
         if let Some(rv) = self.ai.review() {
-            rv.grab = None;
+            rv.list.bar.cancel();
         }
         if let Some(s) = self.task.as_mut() {
-            s.list.grab = None;
+            s.list.bar.cancel();
             s.pressed = None;
             s.cancel_fields();
             // The prompt history closes, as a menu does when the window loses the focus.
@@ -1065,14 +1059,15 @@ impl App {
                 s.tick += 1;
             }
             if let Some(c) = s.sent.as_mut() {
-                c.grab = None;
+                c.bar.cancel();
                 c.selecting = false;
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
-            c.grab = None;
+            c.tree_bar.cancel();
+            c.page_bar.cancel();
         }
-        if let Some(c) = self.parts_review.as_mut() {
+        if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
             c.let_go();
         }
         if let Some(c) = self.importer.as_mut() {
@@ -1088,6 +1083,9 @@ impl App {
 
     pub(super) fn right_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_dismiss_press(MouseButton::Right) {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         self.ui.hide_tip();
         if self.plan_is_open() {
@@ -1144,9 +1142,15 @@ impl App {
                 ));
             }
             // A row of the notes library: the pane's row moves to it, and its menu opens.
+            // The name being typed is used first, and that can make the rows again (a sort by
+            // name puts a renamed note elsewhere): the menu opens on the row clicked, found by
+            // what it is, or not at all when it is gone (review of #53, F22).
             Some(Hit::LibraryRow(i)) => {
+                let clicked = self.ui.library.id_at(i);
                 self.library_edit_commit();
-                self.library_row_menu(i, x, y, cues);
+                if let Some(at) = clicked.and_then(|id| self.ui.library.find(&id)) {
+                    self.library_row_menu(at, x, y, cues);
+                }
             }
             // The pane's empty space, below the rows.
             None if self.library_pane_at(x, y) => {
@@ -1201,6 +1205,9 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_dismiss_press(MouseButton::Middle) {
+            return;
+        }
         if self.ui.dialog.is_some() || self.plan_is_open() || self.ai_panel_open() {
             return;
         }
@@ -1227,6 +1234,11 @@ impl App {
     pub(super) fn wheel(&mut self, delta: MouseScrollDelta) {
         // A scroll takes the tip away, wherever it happens (as a key does).
         self.hide_tip();
+        // Nothing scrolls under an open picture.
+        if self.picture_open() {
+            return;
+        }
+        self.preview_cancel_picture();
         let (x, y) = self.ui.mouse;
         // Notches (positive = scroll up / left).
         let (nx, ny, pixels) = match delta {
@@ -1495,7 +1507,14 @@ impl App {
         else {
             return;
         };
-        self.key_pressed(key, event.text.as_deref());
+        self.key_event(key, event.text.as_deref(), event.repeat);
+    }
+
+    /// A key's press, or with `repeat` the system's auto-repeat of a key held down.
+    pub(super) fn key_event(&mut self, key: keys::Key, typed: Option<&str>, repeat: bool) {
+        self.key_repeat = repeat;
+        self.key_pressed(key, typed);
+        self.key_repeat = false;
     }
 
     /// Text an input method committed, typed as a key without modifiers would type it. winit
@@ -1571,6 +1590,13 @@ impl App {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
         };
+        // An open picture takes every key: Escape closes it, and no other reaches the window.
+        if self.picture_open() {
+            if name == Some(KeyName::Escape) {
+                self.picture_close();
+            }
+            return;
+        }
         // A note held in the pane: Escape puts it back where it was, and no other key reaches
         // anything until the button is up.
         if self.library_drag_key(name.as_ref()) {
@@ -1671,17 +1697,12 @@ impl App {
                     }
                 }
                 Some(KeyName::Enter) if kind == DialogKind::RunUndo => {
-                    match self.ui.runs.undo.clone() {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        _ => self.close_dialog(),
+                    if !self.key_repeat {
+                        self.confirm_run_undo();
                     }
                 }
                 Some(KeyName::Up | KeyName::Down | KeyName::PageUp | KeyName::PageDown)
-                    if kind == DialogKind::RunUndo && self.ui.runs.undo_parts =>
+                    if kind == DialogKind::RunUndo =>
                 {
                     let delta = match name {
                         Some(KeyName::Up) => -32.0,

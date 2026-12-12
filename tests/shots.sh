@@ -71,6 +71,10 @@ parts_review_shots() {
                 shot "$name$suffix-$th" "--$th" --size "$size" --dialog "$name"
             done
         done
+        for name in parts-report-link-record-failed-new parts-undone-record-failed-new parts-undo-permanent-new parts-undo-unread-later-new \
+            parts-undo-dirty-held-new parts-undo-lost-record-new; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
     done
 }
 
@@ -518,6 +522,13 @@ for t in "" "-dark"; do
     # Stop on Edit each with the next file asked for ahead says it was not written (D-326).
     shot "task-edit-stopped-ahead$t" $th --size 1280x800 --task-demo edit-stopped-ahead
     shot "task-edit-stopped-ahead-520$t" $th --size 520x600 --task-demo edit-stopped-ahead
+    # Its run done, a file dropped in during it waits for the next press (review of #54, 1).
+    shot "task-edit-added-wait$t" $th --size 1280x800 --task-demo edit-added-wait
+    shot "task-edit-added-wait-520$t" $th --size 520x600 --task-demo edit-added-wait
+    # The AI changed nothing in a file changed on disk since it was sent: the run stops at it
+    # (review of #54, 3).
+    shot "task-edit-changed-since-sent$t" $th --size 1280x800 --task-demo edit-changed-since-sent
+    shot "task-edit-changed-since-sent-520$t" $th --size 520x600 --task-demo edit-changed-since-sent
     for state in parts parts-pick parts-asking parts-off parts-too-big parts-unreadable parts-none parts-ready \
         parts-one parts-keys parts-stopped parts-switch parts-field-menu files-asking edit-asking \
         parts-keep parts-stale parts-unblocked parts-sent-retry parts-new; do
@@ -663,6 +674,45 @@ Path(sys.argv[1]).write_text("# Preview scroll\n\n" + "".join(
 EOF
 shot preview-scrollbar-light --light --preview-pane --goto 45:1 "$data/preview-scroll.md"
 shot preview-scrollbar-dark --dark --preview-pane --goto 45:1 "$data/preview-scroll.md"
+# Pictures in lists (D-344): a 1600 x 900 screenshot under a bullet drawn at most 400 px wide in
+# the preview, and the same picture opened whole by a click on it.
+"$py" - "$data/list-picture.png" <<'EOF'
+import struct
+import sys
+import zlib
+
+W, H = 1600, 900
+
+
+def row(y):
+    out = bytearray(b"\x00")
+    if y < 64:
+        return out + bytes((38, 70, 140)) * W
+    if y >= H - 40:
+        return out + bytes((225, 230, 238)) * W
+    body = (255, 255, 255) if (y - 64) // 48 % 2 == 0 else (244, 247, 251)
+    if 110 <= y < 150:
+        body = (60, 120, 200)
+    return out + bytes((232, 238, 246)) * 360 + bytes(body) * (W - 400) + bytes((210, 216, 226)) * 40
+
+
+def chunk(kind, data):
+    crc = struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return struct.pack(">I", len(data)) + kind + data + crc
+
+
+raw = b"".join(bytes(row(y)) for y in range(H))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+EOF
+printf '%s\n' "# Release checklist" "" "- Build the installer and check its size." "" \
+    "  ![The installer's first screen](list-picture.png)" "" "- Sign the files." "- Upload them." \
+    > "$data/list-picture.md"
+shot preview-list-picture-light --light --preview-pane "$data/list-picture.md"
+shot preview-list-picture-dark --dark --preview-pane "$data/list-picture.md"
+shot preview-picture-open-light --light --preview-pane --preview-click 900,370 "$data/list-picture.md"
+shot preview-picture-open-dark --dark --preview-pane --preview-click 900,370 "$data/list-picture.md"
 shot previewing --light --demo-link --goto 12:3 "$fx/sample.md"
 shot previewing-dark --dark --demo-link --goto 12:3 "$fx/sample.md"
 # A document that has no file is previewed too: the commands are listed for it, and it carries
@@ -928,14 +978,26 @@ done
 # The library's sorts (phase 3, items 2 to 4), over a small library the demonstration writes in
 # the temporary folder: the sort menu open; the pane in each sort, each note's age at its right
 # (D-307); a note and a group held between two rows in the manual sort; and the notes list
-# searched for "t", each hint naming its group.
+# searched for "t", each hint naming its group; the notes head at the narrowest pane, its two
+# buttons beside the icon switches (review of #53, F26).
 for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     for kind in sort-menu sort-name sort-changed sort-opened sort-created sort-manual \
-        manual-drag group-drag search; do
+        manual-drag group-drag search head-160; do
         shot "library-$kind$t" $th --library-demo "$kind"
     done
 done
+
+shot library-open-log-refused-light --light --library-demo open-log-refused
+shot library-open-log-refused-dark --dark --library-demo open-log-refused
+shot library-open-log-refused-picture-light --light --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
+shot library-open-log-refused-picture-dark --dark --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
+shot library-move-target-refused-light --light --library-demo move-target-refused
+shot library-move-target-refused-dark --dark --library-demo move-target-refused
+shot parts-undo-bin-changed-new-light --light --task-demo parts-undo-bin-changed-new
+shot parts-undo-bin-changed-new-dark --dark --task-demo parts-undo-bin-changed-new
+shot runs-undo-many-permanent-light --light --dialog runs-undo-many-permanent
+shot runs-undo-many-permanent-dark --dark --dialog runs-undo-many-permanent
 
 ls "$out" | wc -l

@@ -88,9 +88,16 @@ impl App {
             // A read of the notes the pane no longer shows is not wanted.
             self.library_read_abandon();
         }
+        let shown = self.ui.panes.files && self.ui.library.on;
         self.ui.set_pane_face(face);
         if face == PaneFace::Notes {
+            let loaded = !self.docs.library_stamp.dir.as_os_str().is_empty();
             self.library_rows();
+            // Shown again: the notes' times read anew, the notes edited elsewhere meanwhile
+            // (review of #53, F13). A first read starts its own.
+            if loaded && !shown {
+                self.library_times_refresh();
+            }
         }
     }
 
@@ -275,18 +282,7 @@ impl App {
                 Some(DialogKind::ReplaceFiles) => self.replace_dialog_button(n),
                 Some(DialogKind::Runs) if n == 0 => self.close_dialog(),
                 // Button 0 is the answer, as the drawing puts it first; anything else closes.
-                Some(DialogKind::RunUndo) if n == 0 => {
-                    let ask = self.ui.runs.undo.clone();
-                    match ask {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        // Refused: the only button closes the question.
-                        _ => self.close_dialog(),
-                    }
-                }
+                Some(DialogKind::RunUndo) if n == 0 => self.confirm_run_undo(),
                 Some(DialogKind::Recent) if n == 1 => self.docs.recents.clear(),
                 Some(DialogKind::Macros) if n == 1 => self.macros.delete_all_saved(),
                 Some(DialogKind::About) if n == 1 => {
@@ -758,6 +754,7 @@ impl App {
     pub(super) fn set_zoom(&mut self, zoom: u32) {
         let zoom = zoom.clamp(metrics::ZOOM_MIN, metrics::ZOOM_MAX);
         if zoom != self.docs.zoom {
+            self.preview_cancel_picture();
             self.docs.zoom = zoom;
             self.view.zoom = zoom;
             self.redraw();
@@ -1240,6 +1237,17 @@ impl App {
     }
 
     fn perform(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart)
+            && let Some(why) = self.library_opens_closing()
+        {
+            self.cancel_pending();
+            self.preview_cancel_picture();
+            self.picture_close();
+            self.docs
+                .fail_toast(&format!("The last note opens could not be kept: {why}"));
+            self.redraw();
+            return;
+        }
         let service = self.service.as_ref();
         let index = |docs: &Docs, id: DocId| docs.index_of_id(id);
         match after {
@@ -1657,7 +1665,13 @@ impl App {
         }
         // "AI task…" chosen from the menu a press on the bar opened works on the row the Notes
         // pane's keyboard was on before that press; any other choice forgets the row.
-        let row = self.ui.popup.as_ref().and_then(|p| p.library_row);
+        // The row is found by what it is: the rows may have been made again since (F25).
+        let row = self
+            .ui
+            .popup
+            .as_ref()
+            .and_then(|p| p.library_row.as_ref())
+            .and_then(|id| self.ui.library.find(id));
         self.ui.library.menu_row = None;
         self.ui.popup = None;
         if matches!(act, Act::Cmd(C::AiTaskFiles))
@@ -1670,6 +1684,11 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.end_held();
+        self.picture_close();
+        if kind != DialogKind::RunUndo {
+            self.ui.runs.asked = None;
+        }
         self.ui.popup = None;
         self.ui.hide_tip();
         self.ui.find_focused = false;
@@ -1691,6 +1710,7 @@ impl App {
         {
             self.ui.results.replace.confirm = None;
         }
+        self.ui.runs.asked = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;
@@ -2766,6 +2786,27 @@ impl App {
                 at(d);
             }
         }
+        // The same for the cards' bars: the AI review, the task window's list.
+        if self.ai_panel_open()
+            && let Some(due) = self.ai_bar_tick(now)
+        {
+            at(due);
+        }
+        if self.task_is_open()
+            && let Some(due) = self.task_bar_tick(now)
+        {
+            at(due);
+        }
+        if self.notes_plan_open()
+            && let Some(due) = self.notes_plan_bar_tick(now)
+        {
+            at(due);
+        }
+        if self.parts_review_open()
+            && let Some(due) = self.parts_bar_tick(now)
+        {
+            at(due);
+        }
         if let Some(until) = self.toast_until {
             if now >= until {
                 self.toast_until = None;
@@ -2849,6 +2890,13 @@ impl App {
                 self.ai.url_due = None;
                 self.ai_settings_needs();
                 self.ai_settings_refresh();
+            } else {
+                at(due);
+            }
+        }
+        if let Some(due) = self.preview.as_ref().and_then(|p| p.picture_deadline()) {
+            if now >= due {
+                self.preview_picture(now);
             } else {
                 at(due);
             }

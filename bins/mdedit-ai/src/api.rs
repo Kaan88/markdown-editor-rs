@@ -804,6 +804,10 @@ pub fn run_openai(
     if let Some(key) = &key {
         req = req.header("authorization", &format!("Bearer {key}"));
     }
+    // Nothing is sent for a run cancelled while its key was looked up (review of #54, 12).
+    if job.is_cancelled() {
+        return Err(Fail::new("cancelled", "Cancelled."));
+    }
     job.sending();
     let resp = checked(
         &p,

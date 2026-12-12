@@ -753,7 +753,7 @@ fn an_import_leaves_a_record_that_undoes_it() {
     assert_eq!(list.len(), 1, "one record");
     assert_eq!(list[0].record.kind, mdedit_core::runs::Kind::Links);
     assert!(list[0].record.group.created);
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert!(!group.exists(), "the group the import made goes");
     assert_eq!(std::fs::read(&l.lasagne).unwrap(), lasagne);
     let _ = std::fs::remove_dir_all(&l.dir);
@@ -778,7 +778,7 @@ fn an_import_into_a_file_with_a_byte_order_mark_is_undone_to_the_byte() {
     let (list, _) = mdedit_core::runs::list_all(&l.library);
     assert_eq!(list.len(), 1, "one record");
     assert_eq!(list[0].record.added.len(), 1, "the text before is kept");
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert_eq!(std::fs::read(&group).unwrap(), bytes, "back to the byte");
     let _ = std::fs::remove_dir_all(&l.dir);
 }

@@ -169,7 +169,7 @@ fn the_last_change_is_reached_by_dragging_the_scrollbar() {
     let (x, y) = (thumb.cx(), thumb.cy());
     a.ui.mouse = (x, y);
     a.ai_press();
-    assert!(rv(&mut a).grab.is_some(), "the thumb is taken");
+    assert!(rv(&mut a).list.bar.held().is_some(), "the thumb is taken");
     a.ui.mouse = (x, track.bottom());
     a.ai_pointer(x, track.bottom());
     a.ai_release();
@@ -177,25 +177,107 @@ fn the_last_change_is_reached_by_dragging_the_scrollbar() {
     let r = rv(&mut a);
     assert_eq!(r.list.scroll, r.list.max_scroll(), "at the end");
     assert!(r.list.visible(r.hunks.len() - 1));
-    assert!(r.grab.is_none());
+    assert!(r.list.bar.held().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How far a check may be from its number.
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} is not {want}");
+}
+
 #[test]
-fn a_press_on_the_track_brings_the_thumb_there() {
+fn a_press_on_the_track_pages_towards_it_and_holds() {
     let (old, new) = long();
     let (mut a, dir) = reviewing("rv-track", &old, &new, "review-long");
-    let track = {
+    let (track, thumb) = {
         let r = rv(&mut a);
-        crate::hunks_ui::bar(r.list.area, &r.list).unwrap().0
+        crate::hunks_ui::bar(r.list.area, &r.list).unwrap()
     };
-    // The demo starts far down the list; a press near the top of the track brings it back up.
-    let before = rv(&mut a).list.scroll;
-    assert!(before > 0.0);
+    // The demo starts far down the list; a press near the top of the track pages up.
+    let before = f64::from(rv(&mut a).list.scroll);
+    let view = f64::from(rv(&mut a).list.area.h);
+    assert!(before > view, "{before} is past one page down");
+    assert!(thumb.y >= track.y + 8.0, "the thumb is not at the very top");
     a.ui.mouse = (track.cx(), track.y + 4.0);
     a.ai_press();
+    let after = f64::from(rv(&mut a).list.scroll);
+    near(
+        after,
+        before - view * 0.9,
+        "one page up, a tenth of the view kept",
+    );
+    assert!(
+        rv(&mut a).list.bar.held().is_some() && rv(&mut a).list.bar.deadline().is_some(),
+        "the track is held and its repeat is waiting"
+    );
     a.ai_release();
-    assert!(rv(&mut a).list.scroll < before);
+    assert!(rv(&mut a).list.bar.held().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A held track pages once at the press, again 200 ms later and then every 50 ms, and the
+/// release stops it. Time is the `now` the timers are given, as `bars_tests.rs` does.
+#[test]
+fn the_review_track_pages_again_while_held_and_stops_at_release() {
+    let (old, new) = long();
+    let (mut a, dir) = reviewing("rv-hold", &old, &new, "review-long");
+    // From the first change, so the list starts near the top and a page is a page.
+    a.ai_review_action(AiHit::Mark(0));
+    a.compose();
+    let start = f64::from(rv(&mut a).list.scroll);
+    let (track, thumb) = {
+        let r = rv(&mut a);
+        crate::hunks_ui::bar(r.list.area, &r.list).expect("a scrollbar: the list is long")
+    };
+    let view = f64::from(rv(&mut a).list.area.h);
+    let page = view * 0.9;
+    assert!(start < page, "{start} is within a page of the top");
+    assert!(thumb.y >= track.y + 8.0, "the thumb is not at the very top");
+    // Press near the bottom of the track, far below the thumb.
+    a.ui.mouse = (track.cx(), track.bottom() - 4.0);
+    a.ai_press();
+    near(
+        f64::from(rv(&mut a).list.scroll),
+        start + page,
+        "one page at the press",
+    );
+    let due = rv(&mut a).list.bar.deadline().expect("a repeat is waiting");
+    let pressed_at = due - std::time::Duration::from_millis(200);
+    a.timers(pressed_at + std::time::Duration::from_millis(199));
+    near(
+        f64::from(rv(&mut a).list.scroll),
+        start + page,
+        "nothing at 199 ms",
+    );
+    a.timers(due);
+    near(
+        f64::from(rv(&mut a).list.scroll),
+        start + 2.0 * page,
+        "a page at 200 ms",
+    );
+    assert_eq!(
+        rv(&mut a).list.bar.deadline(),
+        Some(due + std::time::Duration::from_millis(50))
+    );
+    a.timers(due + std::time::Duration::from_millis(50));
+    near(
+        f64::from(rv(&mut a).list.scroll),
+        start + 3.0 * page,
+        "then one every 50 ms",
+    );
+    // Let go: the repeat ends and no wake is asked for.
+    a.ai_release();
+    assert!(
+        rv(&mut a).list.bar.deadline().is_none() && rv(&mut a).list.bar.held().is_none(),
+        "nothing held after the release"
+    );
+    a.timers(due + std::time::Duration::from_millis(500));
+    near(
+        f64::from(rv(&mut a).list.scroll),
+        start + 3.0 * page,
+        "nothing after the release",
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

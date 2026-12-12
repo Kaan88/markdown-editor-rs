@@ -374,7 +374,7 @@ fn draw_report(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32) {
             pal,
             track,
             thumb,
-            c.hover == Some(Hit::ListBar) || c.grab.is_some(),
+            c.hover == Some(Hit::ListBar) || c.list.held().is_some(),
         );
         hits.push((Hit::ListBar, track));
     }
@@ -756,8 +756,7 @@ fn draw_list(
     }
     p.restore(old);
     if let Some((track, thumb)) = c.list_bar() {
-        let active = c.hover == Some(Hit::ListBar)
-            || matches!(c.grab, Some((crate::parts_ui::Bar::List, _)));
+        let active = c.hover == Some(Hit::ListBar) || c.list.held().is_some();
         draw_scrollbar(p, pal, track, thumb, active);
         hits.push((Hit::ListBar, track));
     }
@@ -911,8 +910,6 @@ fn draw_footer(
     }
     let (all, ticked, headings) = c.totals();
     let (proposed, made) = c.new_note_counts();
-    // A title named here is the owner's words: only the AI's are marked NEW.
-    let marked = c.ai_titles_made();
     let x = footer.x + PAD;
     let words = if ticked == 0 {
         "Nothing is ticked".into()
@@ -936,38 +933,9 @@ fn draw_footer(
             plural(headings, "heading", "headings")
         )
     };
-    let (detail, ink) = if let Some(notice) = c.notice {
-        (notice, pal.accent)
-    } else if c.proof_failed() {
-        (
-            "The proposed text did not pass its check. Nothing was written.",
-            pal.accent,
-        )
-    } else if ticked > 0 && primary.is_none() {
-        (
-            "The ticked lines are already filed and the source stays whole.",
-            pal.muted,
-        )
-    } else if marked > 0 && headings > 0 {
-        (
-            "The added text is yours, except the headings and titles marked NEW.",
-            pal.muted,
-        )
-    } else if marked > 0 {
-        (
-            "The added text is yours, except the titles marked NEW.",
-            pal.muted,
-        )
-    } else if headings > 0 {
-        (
-            "The added text is yours, except the headings marked NEW.",
-            pal.muted,
-        )
-    } else if ticked > 0 {
-        ("The added text comes from the source.", pal.muted)
-    } else {
-        ("Tick a part to see what will change.", pal.muted)
-    };
+    // One sentence for the card and its tests (review of #51, 18).
+    let (detail, warn) = c.footer_note();
+    let ink = if warn { pal.accent } else { pal.muted };
     p.text(
         Face::Semibold,
         12.5,
