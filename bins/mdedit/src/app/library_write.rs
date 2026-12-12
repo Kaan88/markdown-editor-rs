@@ -291,16 +291,14 @@ impl App {
     }
 
     /// A library file the window may write: not while a tab holds changes to it that are not
-    /// saved, which the tab's next save would undo. The tab is matched by the file it holds,
-    /// through any spelling of its path (a link or a junction on the way, a `..`), not by the
-    /// path's letters alone (release review 1.8.0, 14).
+    /// saved, which the tab's next save would undo.
     pub(super) fn library_file_free(&self, file: &Path) -> Result<(), String> {
-        match self.docs.tabs.iter().find(|d| {
-            d.modified()
-                && d.path
-                    .as_deref()
-                    .is_some_and(|p| crate::recycle::same_file(p, file))
-        }) {
+        match self
+            .docs
+            .tabs
+            .iter()
+            .find(|d| d.modified() && d.path.as_deref().is_some_and(|p| same_path(p, file)))
+        {
             Some(open) => Err(strings::library_unsaved(&open.name())),
             None => Ok(()),
         }

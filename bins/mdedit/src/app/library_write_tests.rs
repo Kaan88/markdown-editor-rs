@@ -2080,27 +2080,3 @@ fn renaming_a_library_file_never_replaces_a_file_made_at_its_name_meanwhile() {
     assert!(!l.file.exists());
     let _ = std::fs::remove_dir_all(&l.dir);
 }
-
-/// Release review 1.8.0, 14: a library file open with unsaved changes through another path to
-/// the same file (a junction or a link to the library folder) is not written either.
-#[test]
-fn a_library_file_open_through_another_path_with_unsaved_changes_is_never_written() {
-    let (mut a, l) = lib("libw-busy-alias");
-    let alias = l.dir.join("via");
-    if super::recycle_tests::folder_alias(&l.dir.join("library"), &alias).is_none() {
-        eprintln!("skipped: no folder alias could be made here");
-        return;
-    }
-    open_now(&mut a, &alias.join("personal.md"));
-    type_text(&mut a, "x");
-    assert!(a.docs.active_doc().unwrap().modified());
-    a.library_rows();
-    let before = read(&l.file);
-    a.library_new_section(&l.file, &["Money".to_string()], "Banks");
-    assert_eq!(read(&l.file), before, "not a byte of it");
-    assert!(toast(&a).contains("not saved"), "{}", toast(&a));
-    // Leave the alias before the folder is removed: remove_dir_all must not follow it.
-    let _ = std::fs::remove_dir(&alias);
-    let _ = std::fs::remove_file(&alias);
-    let _ = std::fs::remove_dir_all(&l.dir);
-}

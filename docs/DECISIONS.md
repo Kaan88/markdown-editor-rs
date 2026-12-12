@@ -4389,7 +4389,7 @@ folder to the Recycle Bin, as 1.7.1 did, instead of keeping it "because the appl
 does not say that what it takes can be taken back". D-310 stands: what undo creates or replaces
 is still held inside the library folder, and a move with no signature is never undone.
 `run_standing::writes` now asks the library file of a run of File its parts that listed a new
-note in it, as the toolkit's `check_made` does, and `library_file_free` matches a tab by the file it holds, not by its path's letters.
+note in it, as the toolkit's `check_made` does.
 **Why.** The toolkit asks an application whose bin is the system's Recycle Bin to say so
 (`Bin::recoverable`); mdedit's never deletes (`ForUndo::recycle` recycles or refuses).
 **Overturned by.** The owner wanting such notes kept: remove `ForUndo::recoverable`.
