@@ -498,12 +498,6 @@ pub fn hscrollbar(area: Rect, content: f32, view: f32, offset: f32) -> Option<(R
     Some((track, thumb))
 }
 
-/// The scroll offset that puts the horizontal thumb's left edge at `thumb_x`.
-pub fn offset_for_hthumb(track: Rect, thumb_w: f32, thumb_x: f32, content: f32, view: f32) -> f32 {
-    let span = (track.w - thumb_w).max(1.0);
-    ((thumb_x - track.x) / span).clamp(0.0, 1.0) * (content - view).max(0.0)
-}
-
 fn draw_hscrollbar(c: &mut Ctx, track: Rect, thumb: Rect, active: bool) {
     let h = if active { 8.0 } else { 3.0 };
     if active {
@@ -1819,8 +1813,6 @@ mod tests {
         assert_eq!(thumb.x, track.x);
         let (_, end) = hscrollbar(area, 800.0, 400.0, 400.0).unwrap();
         assert_eq!(end.right(), track.right());
-        let back = offset_for_hthumb(track, end.w, end.x, 800.0, 400.0);
-        assert!((back - 400.0).abs() < 0.01);
         let (_, tiny) = hscrollbar(area, 1e7, 400.0, 0.0).unwrap();
         assert_eq!(tiny.w, 28.0);
     }

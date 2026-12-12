@@ -7,8 +7,13 @@
 //!
 //! The text keeps its own offsets (`view::scroll_to`, `view.left`), so each call builds a
 //! `Viewport` from the geometry (rows, in rows; sideways, in px) and writes back what moved.
+//!
+//! A press keeps what the window showed (`ui::Shown`): once the window shows another document
+//! there (Ctrl+Tab, a tab clicked or closed, a file opened, the other pane given the keyboard),
+//! the next move, repeat or release lets go and scrolls nothing.
 
 use super::*;
+use crate::ui::{BarHold, Shown};
 use mdshared_ui::scroll::{Bars, bar_at, scrollbar};
 use mdshared_ui::viewport::Viewport;
 
@@ -22,6 +27,32 @@ struct BarView {
 }
 
 impl App {
+    /// What the window shows where its bars scroll, now.
+    fn bar_shown(&self) -> Shown {
+        let id = |i: Option<usize>| i.and_then(|i| self.docs.tabs.get(i)).map(|d| d.id);
+        Shown {
+            active: id(self.docs.active()),
+            other: id(self.docs.pane1()),
+            other_left: self.docs.other_left,
+            same_file: self.docs.same_file,
+            outline: self.ui.outline.on,
+            library: self.ui.library.on,
+        }
+    }
+
+    /// The held bar's scroller and its view, while the window shows what it showed at the
+    /// press; otherwise the hold is dropped and the answer is `None`.
+    fn held_view(&mut self) -> Option<BarView> {
+        let hold = self.ui.bar_hold?;
+        let v = (hold.shown == self.bar_shown())
+            .then(|| self.bar_view(hold.target))
+            .flatten();
+        if v.is_none() {
+            self.bar_cancel();
+        }
+        v
+    }
+
     /// The bars and a viewport at the offsets of `target`.
     fn bar_view(&mut self, target: Scroller) -> Option<BarView> {
         match target {
@@ -102,56 +133,58 @@ impl App {
         }
         if self.ui.bars.held().is_some() {
             // The marker the drawing and the other holders know a held bar by.
-            self.ui.drag = Some(Drag::Thumb { target, grab: 0.0 });
-            self.ui.bar_target = Some(target);
+            self.ui.drag = Some(Drag::Thumb { target });
+            self.ui.bar_hold = Some(BarHold {
+                target,
+                shown: self.bar_shown(),
+            });
         }
         if out.redraw() {
             self.redraw();
         }
     }
 
-    /// The pointer moved with a bar held: the thumb follows it, or the track's repeat learns where
-    /// it is. False when no bar is held (the other holders of `Drag::Thumb` drag their own).
-    pub(super) fn bar_drag(&mut self, x: f32, y: f32) -> bool {
-        if self.ui.bars.held().is_none() {
-            return false;
-        }
-        let Some(mut v) = self.ui.bar_target.and_then(|t| self.bar_view(t)) else {
-            self.bar_cancel();
-            return true;
+    /// The pointer moved with a bar's press still down: the thumb follows it, or the track's
+    /// repeat learns where it is. The press is the bar's until its release even when the bar
+    /// went away under it (a resize that made the content fit): the toolkit then holds nothing
+    /// and moves nothing, and a bar that comes back does not jump to the pointer.
+    pub(super) fn bar_drag(&mut self, x: f32, y: f32) {
+        let Some(mut v) = self.held_view() else {
+            return;
         };
         let before = v.vp.at();
         let out = self.ui.bars.pointer_move(&mut v.vp, v.bars, x, y);
         if out.scrolled {
             self.bar_apply(&v, before);
         }
-        true
+        if out.redraw() {
+            self.redraw();
+        }
     }
 
-    /// The left button went up: the bar lets go.
+    /// The left button went up: the bar lets go. The release goes to the toolkit for every press
+    /// a bar took, also one whose bar went away under it, which it is still waiting for.
     pub(super) fn bar_release(&mut self, x: f32, y: f32) {
-        if self.ui.bars.held().is_none() {
+        if self.ui.bar_hold.is_none() {
             return;
         }
-        match self.ui.bar_target.and_then(|t| self.bar_view(t)) {
-            Some(v) => {
-                let _ = self.ui.bars.release(v.bars, x, y);
-            }
-            None => {
-                self.ui.bars.cancel();
-            }
+        if let Some(v) = self.held_view() {
+            let _ = self.ui.bars.release(v.bars, x, y);
         }
-        self.ui.bar_target = None;
+        self.ui.bar_hold = None;
         self.redraw();
     }
 
-    /// A press that was lost (focus left the window): the hold and its repeat are dropped, the
-    /// offset stays.
+    /// A press that was lost (focus left the window, or the window shows something else where
+    /// the bar scrolled): the hold, its repeat and the drag are dropped, the offset stays.
     pub(super) fn bar_cancel(&mut self) {
         if self.ui.bars.cancel() {
             self.redraw();
         }
-        self.ui.bar_target = None;
+        if self.ui.bar_hold.take().is_some() && matches!(self.ui.drag, Some(Drag::Thumb { .. })) {
+            self.ui.drag = None;
+            self.redraw();
+        }
     }
 
     /// The repeat of a held track, when it is due.
@@ -159,8 +192,7 @@ impl App {
         if self.ui.bars.deadline().is_none_or(|due| now < due) {
             return;
         }
-        let Some(mut v) = self.ui.bar_target.and_then(|t| self.bar_view(t)) else {
-            self.bar_cancel();
+        let Some(mut v) = self.held_view() else {
             return;
         };
         let before = v.vp.at();

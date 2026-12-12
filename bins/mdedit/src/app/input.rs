@@ -5,10 +5,8 @@ use super::*;
 use crate::docs::EditOp;
 use crate::keys::{self, KeyName};
 use crate::ui::{BarField, BarItem, Popup, SelectUnit};
-use crate::view::offset_for_hthumb;
 use mdedit_core::selection::{self, Motion, Unit};
 use mdshared_ui::gfx::Face;
-use mdshared_ui::scroll::{offset_for_thumb, scrollbar};
 use mdshared_ui::textfield::{EditKey, FieldHit};
 use winit::event::{KeyEvent, MouseScrollDelta};
 
@@ -258,13 +256,9 @@ impl App {
                 let room = self.areas.text.h + self.areas.results.map_or(0.0, |r| r.h);
                 self.ui.results.height = crate::results::dragged_height(h + (start - y), room);
             }
-            Drag::Thumb { target, grab } => {
-                // A bar the main window holds is `BarPointer`'s; the panes that set this drag
-                // themselves still drag by the grab.
-                if !self.bar_drag(x, y) {
-                    self.thumb_to(target, x - grab, y - grab);
-                }
-            }
+            // Every bar of the main window is `BarPointer`'s (`app/bars.rs`), the press it took
+            // its own until the release, also when the bar has gone away under it.
+            Drag::Thumb { .. } => self.bar_drag(x, y),
             Drag::Minimap { grab, doc, slot } => self.minimap_drag(doc, slot, y, grab),
             Drag::Column { line, col } => {
                 let Some((to_line, to_col)) = self.column_at(x, y) else {
@@ -429,41 +423,6 @@ impl App {
         self.docs
             .with_pane(pane, |doc| doc.ready_mut().map(f))
             .flatten()
-    }
-
-    /// A thumb dragged so its start is at `thumb_x` (horizontal) or `thumb_y`.
-    pub(super) fn thumb_to(&mut self, target: Scroller, thumb_x: f32, thumb_y: f32) {
-        match target {
-            Scroller::Text | Scroller::OtherText => {
-                let pane = usize::from(target == Scroller::OtherText);
-                let Some((Some((track, thumb)), _, g)) = self.text_bars(pane) else {
-                    return;
-                };
-                let (content, page) = g.vscroll();
-                let top = offset_for_thumb(track, thumb.h, thumb_y, content, page);
-                self.with_pane_ready(pane, |r| view::scroll_to(r, &g, top as f64));
-            }
-            Scroller::TextH | Scroller::OtherTextH => {
-                let pane = usize::from(target == Scroller::OtherTextH);
-                let Some((_, Some((track, thumb)), g)) = self.text_bars(pane) else {
-                    return;
-                };
-                let left = offset_for_hthumb(track, thumb.w, thumb_x, g.extent, g.view_w);
-                self.with_pane_ready(pane, |r| {
-                    r.view.left = metrics::clamp_left(left as f64, g.extent, g.view_w);
-                });
-            }
-            _ => {
-                let Some((area, content, view, offset)) = self.scroll_geom(target) else {
-                    return;
-                };
-                let Some((track, thumb)) = scrollbar(area, content, view, offset) else {
-                    return;
-                };
-                let next = offset_for_thumb(track, thumb.h, thumb_y, content, view);
-                self.set_scroll(target, next);
-            }
-        }
     }
 
     /// The pane that shows view `slot` of document `doc`: 0 for the one with the keyboard.
@@ -636,6 +595,11 @@ impl App {
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
         let (x, y) = self.ui.mouse;
+        // A bar still held: its release was lost (winit sends none when the window loses the
+        // mouse), so it lets go before this press acts, as the toolkit's press elsewhere does.
+        if self.ui.bar_hold.is_some() {
+            self.bar_cancel();
+        }
         // A press hides the tip, and the control under the pointer shows none until the
         // pointer has left it (`Tooltip::press`).
         let pressed = self.ui.hover;

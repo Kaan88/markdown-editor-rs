@@ -4059,3 +4059,21 @@ each at the narrowest pane, 160 px. Neither lies over a switch at any width.
 switch.
 **Overturned by.** The owner's look at `library-head-160`.
 **From.** Review of #53, F26.
+
+## D-339 — 2026-12-12 — A held bar of the main window keeps what the window showed, and lets go when that changes
+
+**Decision.** A press on one of the main window's scroll bars keeps, with the scroller it was
+on, what the window showed when it was pressed (`ui::Shown`: the active tab, the second pane's
+tab and its side, whether both panes show one document, and which list the left pane shows).
+Every later use of the hold (a move, a due repeat, the release) first compares it with what the
+window shows now; when they differ, the hold, its repeat and the drag are let go and nothing
+scrolls. A left press while a bar is still held (its release was lost) lets the bar go first, as
+the toolkit's own press elsewhere does.
+**Why.** The review of #46 (1): the hold kept only the pane (`Scroller::Text` is "the pane with
+the keyboard"), so after Ctrl+Tab the next move scrolled the document shown then. Cancelling on
+each route that changes the document (Ctrl+Tab, a tab clicked or closed, a file opened, the
+other pane given the keyboard) would need a call on every such route, now and in future; one
+comparison where the hold is used covers them all, and costs a few compares per move.
+**Overturned by.** A hold that should follow its document to wherever it is shown, which no one
+has asked for.
+**From.** Review of #46, item 1.
