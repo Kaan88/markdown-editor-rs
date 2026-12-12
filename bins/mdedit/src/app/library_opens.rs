@@ -8,6 +8,9 @@
 //! line) cannot be looked up yet: it waits here, and is written when the library is first read,
 //! or, when that never happens, by the thread at the close, which reads the library to look it
 //! up (F12). Nothing is read on the launch path for it.
+//!
+//! A log the writer refuses (an `opened.ini` that is not the library's own, unreadable or too
+//! large) is left as it is, and why is said once in the window (review of #53, F16).
 
 use mdshared_app::library;
 use std::path::{Path, PathBuf};
@@ -21,8 +24,9 @@ const UNLISTED_MAX: usize = 64;
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 enum Job {
-    /// The note at this path, as the library lists it, opened at this time.
-    Record(PathBuf, PathBuf, SystemTime),
+    /// The note at this path, as the library lists it, opened at this time; the window is woken
+    /// when it cannot be written.
+    Record(PathBuf, PathBuf, SystemTime, Option<crate::docs::Waker>),
     /// Files opened before the library was read: the thread reads it and writes the opens of
     /// those it lists.
     Resolve(PathBuf, Vec<(PathBuf, SystemTime)>),
@@ -33,6 +37,10 @@ enum Job {
 pub(super) struct OpenLog {
     jobs: Option<mpsc::Sender<Job>>,
     done: Option<mpsc::Receiver<()>>,
+    /// Why the log could not be written, as the writer found it, until the window has said so.
+    failed: Option<mpsc::Receiver<String>>,
+    /// What the window has said already: each reason once.
+    said: Vec<String>,
     /// Files opened before the library was read, with when.
     pub(super) unlisted: Vec<(PathBuf, SystemTime)>,
 }
@@ -41,8 +49,27 @@ impl OpenLog {
     /// Hands the open of `note` (as the library lists it) in the library folder `dir` to the
     /// writer, started now if it is not running. No thread to be had: the open is lost, as it
     /// always was, rather than stall the window.
-    pub(super) fn record(&mut self, dir: PathBuf, note: PathBuf, when: SystemTime) {
-        self.send(Job::Record(dir, note, when));
+    pub(super) fn record(
+        &mut self,
+        dir: PathBuf,
+        note: PathBuf,
+        when: SystemTime,
+        wake: Option<crate::docs::Waker>,
+    ) {
+        self.send(Job::Record(dir, note, when, wake));
+    }
+
+    /// Why the log could not be written, once for each reason: an `opened.ini` that is not the
+    /// library's own is left as it is, and the window says why.
+    pub(super) fn take_failure(&mut self) -> Option<String> {
+        let failed = self.failed.as_ref()?;
+        while let Ok(why) = failed.try_recv() {
+            if !self.said.contains(&why) {
+                self.said.push(why.clone());
+                return Some(why);
+            }
+        }
+        None
     }
 
     /// Keeps the open of `file` until the library is read.
@@ -57,11 +84,12 @@ impl OpenLog {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::channel::<Job>();
             let (done_tx, done_rx) = mpsc::channel::<()>();
+            let (failed_tx, failed_rx) = mpsc::channel::<String>();
             let started = std::thread::Builder::new()
                 .name("library-opens".into())
                 .spawn(move || {
                     for job in rx {
-                        write(job);
+                        write(job, &failed_tx);
                     }
                     let _ = done_tx.send(());
                 });
@@ -70,6 +98,7 @@ impl OpenLog {
             }
             self.jobs = Some(tx);
             self.done = Some(done_rx);
+            self.failed = Some(failed_rx);
         }
         if let Some(tx) = &self.jobs {
             let _ = tx.send(job);
@@ -93,17 +122,25 @@ impl OpenLog {
     }
 }
 
-/// One job of the writer. A log that cannot be written loses its opens and nothing else.
-fn write(job: Job) {
+/// One job of the writer. A log that cannot be written loses its opens and nothing else; why is
+/// handed to the window when it can be woken to say so.
+fn write(job: Job, failed: &mpsc::Sender<String>) {
     match job {
-        Job::Record(dir, note, when) => {
-            let _ = library::times::record_open(&dir, &note, when);
+        Job::Record(dir, note, when, wake) => {
+            if let Err(e) = library::times::record_open(&dir, &note, when)
+                && failed.send(e.to_string()).is_ok()
+                && let Some(wake) = wake
+            {
+                wake(super::Wake::Library);
+            }
         }
         Job::Resolve(dir, files) => {
             let read = library::read(&dir);
             for (file, when) in files {
-                if let Some((_, entry)) = library::tree::listing(&read, &file) {
-                    let _ = library::times::record_open(&dir, &entry.path, when);
+                if let Some((_, entry)) = library::tree::listing(&read, &file)
+                    && let Err(why) = library::times::record_open(&dir, &entry.path, when)
+                {
+                    let _ = failed.send(why.to_string());
                 }
             }
         }

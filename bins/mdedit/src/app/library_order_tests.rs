@@ -494,6 +494,66 @@ fn a_note_dropped_above_a_note_of_another_group_is_moved_there() {
 }
 
 #[test]
+fn review63_moving_a_note_uses_the_library_parser_before_rewriting_an_absolute_link() {
+    let (mut a, l) = Two::new("review63-library-target");
+    let folder = l.lib.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let note = folder.join("Budget](today).md");
+    std::fs::write(&note, "# Budget\n").unwrap();
+    let absolute = slash(&note);
+    std::fs::write(
+        &l.personal,
+        format!("# Personal\n\n- [Budget](<{absolute}>)\n"),
+    )
+    .unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Budget", "Plan");
+    let work = read(&l.work);
+    assert!(
+        !work.contains(&absolute),
+        "the absolute target leaked: {work}"
+    );
+    let parsed = mdshared_app::library::parse(&work, &l.lib);
+    assert_eq!(parsed.entries[0].path, note);
+    assert!(!read(&l.personal).contains("[Budget]"));
+}
+
+#[test]
+fn review63_second_cross_group_move_refuses_a_rewrite_that_changes_the_target() {
+    let (mut a, l) = Two::new("review63-second-library-spaced-target");
+    let note = l.lib.join(" draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    let personal = format!("# Personal\n\n- [Draft](<{}>)\n", slash(&note));
+    std::fs::write(&l.personal, &personal).unwrap();
+    let work = read(&l.work);
+    a.library_rows();
+
+    drop_above(&mut a, "Draft", "Plan");
+
+    assert_eq!(read(&l.work), work, "the destination was left alone");
+    assert_eq!(read(&l.personal), personal, "the source was left alone");
+    assert!(super::library_write_tests::toast(&a).contains("would not read back"));
+}
+
+#[test]
+fn review63_second_cross_group_move_keeps_a_hash_path_as_a_list_item() {
+    let (mut a, l) = Two::new("review63-second-library-hash-target");
+    let note = l.lib.join("#draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    std::fs::write(&l.personal, "# Personal\n\n- #draft.md\n").unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Draft", "Plan");
+
+    let work = read(&l.work);
+    assert!(work.contains("- #draft.md"), "{work}");
+    assert_eq!(
+        mdshared_app::library::parse(&work, &l.lib).entries[0].path,
+        note
+    );
+    assert!(!read(&l.personal).contains("#draft.md"));
+}
+
+#[test]
 fn a_group_dropped_above_another_is_kept_in_library_ini() {
     let (mut a, l) = Two::new("lord-group");
     drop_above(&mut a, "Personal", "Work");
@@ -620,4 +680,29 @@ fn a_drag_is_offered_on_a_group_row_only_in_the_manual_sort() {
     let work = row_of(&a, "Work");
     assert!(!a.library_drag_row(work));
     assert!(matches!(a.ui.library.rows[work].kind, Kind::Group));
+}
+
+/// Review of #53, F16, and #368's opt-in: an `opened.ini` that is not the library's own is left
+/// as it is, and the window says why, once.
+#[test]
+fn a_log_of_opens_that_is_not_the_librarys_is_left_alone_and_said_once() {
+    let (mut a, l) = Two::new("lord-open-foreign");
+    let foreign = "These are someone else's notes, not a log of opens.\n";
+    std::fs::write(l.lib.join(OPENED_FILE), foreign).unwrap();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    assert_eq!(read(&l.lib.join(OPENED_FILE)), foreign, "left as it is");
+    a.library_read_take();
+    let said = a
+        .docs
+        .toast(Instant::now())
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(said.contains("could not be kept"), "{said}");
+    // The same reason is not said again on the next open.
+    a.docs.clear_toast();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    a.library_read_take();
+    assert!(a.docs.toast(Instant::now()).is_none());
 }

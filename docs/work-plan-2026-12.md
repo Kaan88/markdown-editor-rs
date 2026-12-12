@@ -188,6 +188,9 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 4 | File its parts with no note ticked: the button and the list's heading say every part goes to a new note | `task-parts-new`, `task-parts-new-520` (each also `-dark`) |
 | 4 | The card with new notes: a new note selected (its whole text, the title marked), a name the folder has refused on its row, a new note unticked (its lines stay), F2 renaming one, a rename to a taken name refused, and the 520 px form | `parts-review-new`, `parts-review-new-clash`, `parts-review-new-off`, `parts-review-new-rename`, `parts-review-new-taken`, `parts-review-new-520` (each `-light` and `-dark`) |
 | 4 | The report with the new notes made, the undo question naming them, and the undo's result, wide and at 520 px | `parts-report-new`, `parts-undo-new`, `parts-undone-new` (each also `-520`, each `-light` and `-dark`) |
+| 4 | Undo warns about permanent removal and possible later ownership, refuses a held note with unsaved changes, and reports a record lost during confirmation | `parts-undo-permanent-new`, `parts-undo-unread-later-new`, `parts-undo-dirty-held-new`, `parts-undo-lost-record-new` (each `-light` and `-dark`) |
+| 4 | Links written before their record could be updated | `parts-report-link-record-failed-new-light`, `parts-report-link-record-failed-new-dark` |
+| 4 | The undo report with a Recycle Bin refusal and a record-update failure | `parts-undone-record-failed-new-light`, `parts-undone-record-failed-new-dark` |
 | 3 | The library's sort menu open (the button left of the Notes head's +, Manual ticked) | `library-sort-menu` (also `-dark`) |
 | 3 | The pane in each sort, each note's age at its right where its folder was (D-327) | `library-sort-name`, `library-sort-changed`, `library-sort-opened`, `library-sort-created`, `library-sort-manual` (each also `-dark`) |
 | 3 | The manual sort: a note held between two rows (the accent line), a group held above another | `library-manual-drag`, `library-group-drag` (each also `-dark`) |
@@ -197,3 +200,8 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 5 | Edit each's run done with its files while one added during it waits for the next press (review of #54, 1), wide and at 520 px | `task-edit-added-wait`, `task-edit-added-wait-520` (each also `-dark`) |
 | 5 | The AI changed nothing in a file changed on disk since it was sent: the run stops at it (review of #54, 3), wide and at 520 px | `task-edit-changed-since-sent`, `task-edit-changed-since-sent-520` (each also `-dark`) |
 | 5 | File them's rows say "the same as …" for files of the same bytes, wide and at 520 px | `task-files-same`, `task-files-same-520` (each also `-dark`) |
+| 3 | The preview with a 1600 x 900 screenshot under a bullet drawn 400 px wide, and the same picture opened whole by a click (D-345) | `preview-list-picture-light`, `preview-list-picture-dark`, `preview-picture-open-light`, `preview-picture-open-dark` |
+| 3 | A refusal to save a note's last-opened time, visible after dismissing a preview picture on close | `library-open-log-refused`, `library-open-log-refused-picture` (each `-light` and `-dark`) |
+| 4 | Cross-group drop refused because the rewritten link would change the target | `library-move-target-refused` (each `-light` and `-dark`) |
+| 4 | Undo asks again and names the permanent removal after the Recycle Bin disappears | `parts-undo-bin-changed-new` (each `-light` and `-dark`) |
+| 4 | A long permanent-removal question scrolls and shows the folders of identically named notes | `runs-undo-many-permanent` (each `-light` and `-dark`) |

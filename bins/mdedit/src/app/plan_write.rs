@@ -21,8 +21,21 @@ use mdshared_app::paths::same_path;
 
 /// The window's half of [`runs::Gate`]: the same library writer every other command uses.
 pub(super) struct PlanGate<'a> {
-    pub(super) app: &'a mut App,
-    pub(super) library: PathBuf,
+    app: &'a mut App,
+    library: PathBuf,
+    pub(super) links_written: usize,
+    pub(super) after_links: Option<&'a mut dyn FnMut() -> Result<(), String>>,
+}
+
+impl<'a> PlanGate<'a> {
+    pub(super) fn new(app: &'a mut App, library: PathBuf) -> Self {
+        Self {
+            app,
+            library,
+            links_written: 0,
+            after_links: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -31,16 +44,30 @@ thread_local! {
     /// disk can refuse the links into a group file the run made a moment before without refusing
     /// the making of it too (review of the audit 4 fixes, T4).
     pub(super) static REFUSE_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test may interrupt the record write after a real library write succeeded.
+    pub(super) static AFTER_LINKS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Gate for PlanGate<'_> {
     fn add_links(&mut self, file: &Path, links: &[mdedit_core::runs::Link]) -> Result<(), String> {
+        self.add_links_read(file, links).map(|_| ())
+    }
+
+    /// The add, and the text it read and the text it wrote: the record keeps that text, so
+    /// undo gives the library file back byte for byte, a last line with no line break included
+    /// (toolkit #371, the review of #369, finding 8).
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[mdedit_core::runs::Link],
+    ) -> Result<Option<runs::LinksAdded>, String> {
         #[cfg(test)]
         if REFUSE_LINKS.with(|r| r.get()) {
             return Err("a test refused the write".to_string());
         }
         let base = self.library.clone();
-        // Refused when the group would pass the library's own limit (4.1).
+        // Refused when the group would pass the library's own limit (4.1). The bytes its reader
+        // takes are held by the writer itself (`library_attempt_at`, review of #53, F18).
         if let Ok((text, _)) = super::library_write::library_text(file) {
             let before = library::parse(&text, &base);
             if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
@@ -50,13 +77,31 @@ impl Gate for PlanGate<'_> {
                 ));
             }
         }
+        let mut seen = None;
         match self.app.library_attempt_at(
             file,
             &base,
-            |text| Some(runs::with_links_added(text, links)),
+            |text| {
+                let after = runs::with_links_added(text, links);
+                seen = Some(runs::LinksAdded {
+                    before: text.to_string(),
+                    after: after.clone(),
+                });
+                Some(after)
+            },
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
-            Wrote::Done => Ok(()),
+            Wrote::Done => {
+                self.links_written = links.len();
+                if let Some(after) = self.after_links.as_mut() {
+                    after()?;
+                }
+                #[cfg(test)]
+                if let Some(after) = AFTER_LINKS.with(|slot| slot.take()) {
+                    after();
+                }
+                Ok(seen)
+            }
             Wrote::Nothing => Err("the file was not changed".to_string()),
             Wrote::Refused(why) => Err(why),
         }
@@ -182,10 +227,7 @@ impl App {
         }
         let library = request.library.clone();
         let mut report = {
-            let mut gate = PlanGate {
-                app: self,
-                library: library.clone(),
-            };
+            let mut gate = PlanGate::new(self, library.clone());
             runs::write(&request, &mut gate)
         };
         // The gate's borrow ends here: the window is the window's again.
@@ -685,7 +727,6 @@ impl App {
         (self.ui.runs.list, self.ui.runs.unread) = (list, unread);
         self.ui.runs.sel = 0;
         self.ui.runs.undo = None;
-        self.ui.runs.undo_parts = false;
         self.open_dialog(DialogKind::Runs);
         self.redraw();
     }
@@ -700,10 +741,7 @@ impl App {
                 .fail_toast("The record of that run cannot be read.");
             return;
         };
-        let mut gate = PlanGate {
-            app: self,
-            library: library.clone(),
-        };
+        let mut gate = PlanGate::new(self, library.clone());
         let report = runs::finish(&path, &record, &library, &mut gate);
         if let Some(why) = report.error {
             self.docs.set_toast(&why);
@@ -852,7 +890,6 @@ impl App {
         self.ui.runs.list.insert(1, links);
         self.ui.runs.sel = 0;
         self.ui.runs.unread = Vec::new();
-        self.ui.runs.undo_parts = false;
         match which {
             Some(
                 ShotDialog::RunsParts | ShotDialog::RunUndoParts | ShotDialog::RunUndoPartsKept,
@@ -912,7 +949,6 @@ impl App {
                         parts_undo_sentence(&run.record, &plan),
                         plan.acts(),
                     ));
-                    self.ui.runs.undo_parts = true;
                     self.open_dialog(DialogKind::RunUndo);
                 }
             }
@@ -1019,6 +1055,18 @@ impl App {
                 self.ui.runs.undo = Some((run.path.clone(), sentence, can));
                 self.open_dialog(DialogKind::RunUndo);
             }
+            Some(ShotDialog::RunUndoManyPermanent) => {
+                let path = self.ui.runs.list[0].path.clone();
+                let notes = (1..=16)
+                    .flat_map(|n| {
+                        ["D:/Notes/Recipes", "D:/Notes/Travel"]
+                            .into_iter()
+                            .map(move |folder| PathBuf::from(folder).join(format!("Note {n}.md")))
+                    })
+                    .collect::<Vec<_>>();
+                self.ui.runs.undo = Some((path, permanent_warning(&notes), true));
+                self.open_dialog(DialogKind::RunUndo);
+            }
             Some(ShotDialog::RunUndoMoved) => {
                 // A "Move them in" run (D-210): its copy and its picture go, and each original
                 // and the note it rewrote are put back, named (Fable's review of C2, 4).
@@ -1090,17 +1138,19 @@ impl App {
 
     /// "Undo this run" on the report: the question first, then the undo.
     pub(super) fn run_undo_ask(&mut self, path: PathBuf) {
+        self.ui.runs.asked = None;
         let Some(library) = self.library_dir() else {
-            self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
+            self.refuse_undo_question(path, strings::LIBRARY_NO_FOLDER);
             return;
         };
         let Some(record) = runs::load(&path, &library) else {
-            self.docs
-                .fail_toast("The record of that run cannot be read.");
+            self.refuse_undo_question(
+                path,
+                "Undo stopped because the record of that run cannot be read.",
+            );
             return;
         };
         self.ui.runs.bin = false;
-        self.ui.runs.undo_parts = record.kind == runs::Kind::Parts;
         // A move is undone by its own machine (`moves::undo`), under the same gate.
         if record.kind == runs::Kind::Move {
             return self.move_undo_ask(path, &record, &library);
@@ -1114,26 +1164,50 @@ impl App {
         if !parts && let Some(why) = &plan.refusal {
             self.docs.set_toast(why);
         }
-        let sentence = if parts {
-            let mut sentence = parts_undo_sentence(&record, &plan);
-            // The new notes it made go where every undo's notes go (4.5, rule 3).
-            if plan.refusal.is_none()
-                && plan
-                    .notes
-                    .first()
-                    .is_some_and(|p| self.recycle.refusal(p).is_none())
-            {
-                sentence.push_str("\nThe new notes go to the Recycle Bin.");
-            }
-            sentence
+        let mut sentence = if parts {
+            parts_undo_sentence(&record, &plan)
         } else {
-            self.undo_sentence(&plan, &record.group_name())
+            plan.sentence(&record.group_name())
         };
+        let removals = removals(&plan);
+        let mut permanent = Vec::new();
+        if plan.refusal.is_none() {
+            let mut recycled = 0;
+            for file in &removals {
+                match self.recycle.bin_refusal(file) {
+                    None => recycled += 1,
+                    Some(crate::platform::BinRefusal::NoBin) => permanent.push(file.clone()),
+                    _ => {}
+                }
+            }
+            if recycled > 0 {
+                sentence.push_str(if parts && recycled == removals.len() {
+                    "\nThe new notes go to the Recycle Bin."
+                } else if parts {
+                    "\nNew notes on drives with a Recycle Bin go there."
+                } else if recycled != removals.len() {
+                    " Files on drives with a Recycle Bin go there."
+                } else if plan.pictures.is_empty() {
+                    " The notes go to the Recycle Bin."
+                } else {
+                    " The notes and pictures go to the Recycle Bin."
+                });
+            }
+            if !permanent.is_empty() {
+                sentence.insert_str(0, &permanent_warning(&permanent));
+            }
+        }
         let can = if parts {
             plan.acts()
         } else {
             plan.refusal.is_none()
         };
+        self.ui.runs.asked = Some(crate::ui::UndoApproval {
+            run: path.clone(),
+            kind: record.kind,
+            removals,
+            permanent,
+        });
         self.ui.runs.undo = Some((path, sentence, can));
         // A run that put its original in the Recycle Bin waits for it to be back: the question
         // offers to open the bin, where the system can (5.4).
@@ -1166,22 +1240,123 @@ impl App {
         }
     }
 
+    pub(super) fn confirm_run_undo(&mut self) {
+        if !self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo && d.presented)
+        {
+            return;
+        }
+        if let Some((path, _, true)) = &self.ui.runs.undo {
+            if self.run_undo(path.clone()) {
+                self.open_runs();
+            }
+        } else {
+            self.close_dialog();
+        }
+    }
+
+    fn refuse_undo_question(&mut self, path: PathBuf, why: &str) {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo)
+        {
+            self.refuse_run_undo(path, why);
+        } else {
+            // No question was on screen, so keep the Runs list open and show the error there.
+            self.ui.runs.undo = None;
+            self.ui.runs.bin = false;
+            self.docs.fail_toast(why);
+            self.redraw();
+        }
+    }
+
+    fn refuse_run_undo(&mut self, path: PathBuf, why: &str) {
+        self.ui.runs.asked = None;
+        self.ui.runs.bin = false;
+        self.ui.runs.undo = Some((path, why.into(), false));
+        self.docs.fail_toast(why);
+        self.open_dialog(DialogKind::RunUndo);
+        self.redraw();
+    }
+
     /// The question's answer: undo the run whose record it holds.
     /// Returns whether the caller should reopen the runs list. Parts have their own visible
     /// undo result instead of putting a modal list on top of it.
     pub(super) fn run_undo(&mut self, path: PathBuf) -> bool {
         let Some(library) = self.library_dir() else {
-            return true;
+            self.refuse_run_undo(path, strings::LIBRARY_NO_FOLDER);
+            return false;
         };
         let Some(record) = runs::load(&path, &library) else {
-            return true;
+            self.refuse_run_undo(
+                path,
+                "Undo stopped because the record of that run cannot be read.",
+            );
+            return false;
+        };
+        let Some(approval) = self
+            .ui
+            .runs
+            .asked
+            .take()
+            .filter(|asked| same_path(&asked.run, &path) && asked.kind == record.kind)
+        else {
+            // Keep the read error visible if the stale question was already disabled.
+            if !self
+                .ui
+                .runs
+                .undo
+                .as_ref()
+                .is_some_and(|(run, _, can)| !can && same_path(run, &path))
+            {
+                self.refuse_run_undo(
+                    path,
+                    "Undo stopped. Open the run's question again to confirm.",
+                );
+            }
+            return false;
         };
         if record.kind == runs::Kind::Move {
             self.move_undo(path, &record, &library);
             return true;
         }
+        // The question named what undo removes. A plan made now that would remove a file it did
+        // not name (a library line that kept a note was taken out meanwhile) is asked again,
+        // with nothing changed (review of #51, 12).
+        let fresh = if record.kind == runs::Kind::Parts {
+            self.parts_undo_plan(&record, &library)
+        } else {
+            runs::prepare(&record, &library)
+        };
+        if fresh.refusal.is_none() {
+            let files = removals(&fresh);
+            let new_file = files
+                .iter()
+                .any(|p| !approval.removals.iter().any(|a| same_path(a, p)));
+            let new_permanent = files.iter().any(|p| {
+                self.recycle.bin_refusal(p) == Some(crate::platform::BinRefusal::NoBin)
+                    && !approval.permanent.iter().any(|a| same_path(a, p))
+            });
+            if new_file || new_permanent {
+                self.run_undo_ask(path);
+                if self.ui.runs.undo.as_ref().is_some_and(|(_, _, can)| *can) {
+                    self.docs.set_toast(if new_permanent {
+                        "The Recycle Bin changed while the question was open. Check what undo now removes permanently."
+                    } else {
+                        "The run's files changed while the question was open. Undo now removes what it says."
+                    });
+                }
+                return false;
+            }
+        }
+        let permanent = approval.permanent.as_slice();
         if record.kind == runs::Kind::Parts {
-            let plan = self.parts_undo_plan(&record, &library);
+            let plan = fresh;
             let undone = if let Some(why) = plan.refusal {
                 runs::UndoReport {
                     refusal: Some(why),
@@ -1199,10 +1374,7 @@ impl App {
                     .filter_map(|d| d.path.clone())
                     .collect();
                 let report = {
-                    let mut gate = PlanGate {
-                        app: self,
-                        library: library.clone(),
-                    };
+                    let mut gate = PlanGate::new(self, library.clone());
                     runs::undo_with(
                         &path,
                         &record,
@@ -1210,7 +1382,7 @@ impl App {
                         &mut gate,
                         &mut crate::recycle::SparingUnsaved {
                             unsaved: &unsaved,
-                            bin: &mut crate::recycle::ForUndo(&mut *bin),
+                            bin: &mut crate::recycle::ForUndo::with_approval(&mut *bin, permanent),
                         },
                     )
                 };
@@ -1219,7 +1391,6 @@ impl App {
             };
             self.ui.dialog = None;
             self.ui.runs.undo = None;
-            self.ui.runs.undo_parts = false;
             self.ui.runs.bin = false;
             if let Some(card) = self.parts_review.as_mut()
                 && let Some(report) = card.report.as_mut()
@@ -1254,10 +1425,7 @@ impl App {
             .filter_map(|d| d.path.clone())
             .collect();
         let report = {
-            let mut gate = PlanGate {
-                app: self,
-                library: library.clone(),
-            };
+            let mut gate = PlanGate::new(self, library.clone());
             runs::undo_with(
                 &path,
                 &record,
@@ -1265,7 +1433,7 @@ impl App {
                 &mut gate,
                 &mut crate::recycle::SparingUnsaved {
                     unsaved: &unsaved,
-                    bin: &mut crate::recycle::ForUndo(&mut *bin),
+                    bin: &mut crate::recycle::ForUndo::with_approval(&mut *bin, permanent),
                 },
             )
         };
@@ -1284,8 +1452,34 @@ impl App {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn run_undo_for_test(&mut self, path: PathBuf) -> bool {
+        if !self
+            .ui
+            .runs
+            .asked
+            .as_ref()
+            .is_some_and(|asked| same_path(&asked.run, &path))
+        {
+            self.run_undo_ask(path.clone());
+        }
+        self.run_undo(path)
+    }
+
     fn parts_undo_plan(&self, record: &runs::Record, library: &Path) -> runs::UndoPlan {
         let mut plan = runs::prepare(record, library);
+        // A new note this run made that a tab holds with changes not saved: undo would take its
+        // link line out and then keep the note, listed nowhere. Refused before anything changes
+        // (review of #51, 11).
+        if plan.refusal.is_none()
+            && let Some(why) = record
+                .notes
+                .iter()
+                .filter(|note| note.created)
+                .find_map(|note| self.parts_file_free(&note.path).err())
+        {
+            plan.refusal = Some(format!("{why} Nothing was put back."));
+        }
         // At this pin the toolkit's parts undo does not call the gate for replacements.
         // Refuse before asking and again before executing; do not let a later tab save undo.
         if plan.refusal.is_none()
@@ -1483,5 +1677,74 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
             paths(&plan.held)
         ));
     }
+    if !plan.later.is_empty() {
+        let reason = if plan.later_unread.is_empty() {
+            "New notes a later run made again, kept with their lines"
+        } else {
+            "New notes a later run may own, kept with their lines"
+        };
+        words.push(format!("{reason}: {}.", paths(&plan.later)));
+    }
+    if !plan.restore_later.is_empty() {
+        let reason = if plan.later_unread.is_empty() {
+            "Notes a later run wrote again, not put back"
+        } else {
+            "Notes a later run may have written again, not put back"
+        };
+        words.push(format!("{reason}: {}.", paths(&plan.restore_later)));
+    }
+    if !plan.later_unread.is_empty() {
+        // Its own words, after the toolkit's (`unread_sentence`): a record that cannot be read
+        // may be a later run's, which may own what this one made (toolkit #371, finding 3).
+        let names: Vec<String> = plan
+            .later_unread
+            .iter()
+            .map(|p| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        words.insert(0, format!(
+            "These records cannot be read and may belong to later runs ({}). Files they may claim are kept.",
+            names.join(", ")
+        ));
+    }
     words.join("\n")
+}
+
+fn permanent_warning(files: &[PathBuf]) -> String {
+    format!(
+        "Permanently removes {}. No Recycle Bin is available for these files.\n",
+        permanent_names(files).join(", ")
+    )
+}
+
+/// Give matching base names their full paths so every proposed removal can be identified.
+fn permanent_names(files: &[PathBuf]) -> Vec<std::borrow::Cow<'_, str>> {
+    let basename = |path: &PathBuf| path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+    let mut seen = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<_> = files
+        .iter()
+        .map(basename)
+        .filter(|name| !seen.insert(name.clone()))
+        .collect();
+    files
+        .iter()
+        .map(|path| {
+            if duplicates.contains(&basename(path)) {
+                path.to_string_lossy()
+            } else {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            }
+        })
+        .collect()
+}
+
+/// The files an undo plan removes: its notes and its pictures.
+fn removals(plan: &runs::UndoPlan) -> Vec<PathBuf> {
+    plan.notes.iter().chain(&plan.pictures).cloned().collect()
 }

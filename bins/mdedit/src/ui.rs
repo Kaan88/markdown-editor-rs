@@ -1093,6 +1093,8 @@ pub struct Pending {
 pub struct Dialog {
     pub kind: DialogKind,
     pub serial: u64,
+    pub drawn: bool,
+    pub presented: bool,
     /// Scroll of a long list, logical px.
     pub scroll: f32,
     /// The scrollable list's height and its content's, set when drawn.
@@ -1108,6 +1110,8 @@ impl Dialog {
         Dialog {
             kind,
             serial: overlay_serial(),
+            drawn: false,
+            presented: false,
             scroll: 0.0,
             view: 0.0,
             content: 0.0,
@@ -1229,11 +1233,18 @@ pub struct RunsDialog {
     /// The run whose undo is being asked about: its record, the question's sentence, and whether
     /// the undo can run at all (a refusal says what to put back first).
     pub undo: Option<(PathBuf, String, bool)>,
-    /// A parts run can name up to 201 full paths in its question.
-    pub undo_parts: bool,
+    /// The removals displayed in the current question, checked again at confirmation.
+    pub asked: Option<UndoApproval>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
+}
+
+pub struct UndoApproval {
+    pub run: PathBuf,
+    pub kind: mdedit_core::runs::Kind,
+    pub removals: Vec<PathBuf>,
+    pub permanent: Vec<PathBuf>,
 }
 
 pub struct Ui {

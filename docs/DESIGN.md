@@ -4567,6 +4567,29 @@ fallback. The shared renderer refuses network image paths before probing the fil
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
 
+**Pictures in lists** (D-345; work plan phase 3, item 1; the toolkit's #366 and
+`feat/preview-pictures`). When the pane opens it sends `Request::Pictures { cap: true, open:
+true }`: a picture inside a list item is drawn at the smaller of its item's text width and 400
+logical px, and a press and release that did not move, on any picture of the page, comes back as
+`Update::picture`, the picture whole (straight RGBA, full size); the pointer over a picture is
+the hand. A drag from a picture selects as before; a double click opens nothing. An mdview too
+old to know the request (the comparison build) reads past it. The window shows the picture in
+`picture_view.rs`, the smallest honest view: the toolkit's scrim over the whole window
+(`overlay::draw_scrim`) and the picture at its own size, one of its pixels on one of the
+screen's, shrunk to fit 24 px inside the window when larger, never enlarged
+(`Painter::image`). It is drawn last, over everything, with a full frame when it opens and closes.
+The pane tracks the text and geometry of its painted and presented bitmap. It accepts a press
+after the renderer has answered the pending geometry requests and the resulting page has been
+shown. A placeholder presents no page. A checkbox reply belongs to its press's document and
+revision and is discarded when the batch could refer to more than one press. A picture reply
+must still match the active revision at the single-click deadline, which can wake an idle window.
+Losing the press, changing the text, scrolling, zooming, starting another click or opening a
+dialog drops the pending picture. Escape or a press dismisses the view. The view holds a
+default cursor and consumes its dismissing release, wheel and trackpad zoom. The theme fade
+also drops a snapshot of a dismissed picture. The first pane request enables these options,
+including in the AI comparisons. Shots `preview-list-picture-*` and `preview-picture-open-*`
+show both states. `--preview-click X,Y` fails the capture if the picture does not open.
+
 ## 100. File its parts: review, write, report and undo
 
 `app/parts_review.rs` opens a boxed card over the task window, or on its own in
@@ -4686,6 +4709,9 @@ the words give, and ticks a taken note renamed to a free name. "Untick the new n
 the list beside "Untick the new headings"; the line over the list says when most parts bring a
 new note, and how many titles were past the 50. Each new note's text is composed and proved by
 the toolkit on every tick, as a sent note's is; the source's preview takes both kinds of receipt.
+Parts that were items of one tight list in the source are joined in the new note with a
+single line break, so the list stays tight (D-341; the toolkit's `compose_new_note` from #367
+decides it: two list items of one kind and column at the seam, no blank line on either side).
 The footer counts the new notes that will be made, and Apply counts the parts that move
 (`Plan::part_moves`), not the ticks.
 
@@ -4703,6 +4729,55 @@ like every other undo (`runs::undo_with`, sparing notes open with changes not sa
 toolkit removes a made note only after the source is back, only with the run's own bytes in it
 and only when no library line lists it; the question names the notes it removes, the link lines
 it takes out, and the notes it keeps because they changed or are listed.
+
+**The review of #51** (D-342; toolkit `3e8f27b`, its `docs/features/parts-new-notes.md`,
+"The review of mdedit #51"). The made notes' link lines go in through `Record::link_made_notes`
+and the window's gate, so the record keeps what the add really did: undo gives the library file
+back byte for byte, and a refused add leaves the record without those lines, so undo takes out
+no owner's line that reads the same. Just before the source write `Record::parts_receipts_changed`
+is asked again; a made or written note that changed since leaves the source whole, and its row
+says which. A library file that is also the source or a sent note is not written by the link
+step (the notes are made, not listed, and the report says so). A source listed in more than one
+place lists its notes in the group of the library row the window was opened from
+(`PartsState::group`, carried to the card), and in none when it was opened elsewhere. The new
+notes' folder is the source's own, resolved (`..` and links). A group file the lines would push
+past the 1 MiB the library's reader takes is not written (the library writer's own check, from
+the review of #53). Undo: `recycle::ForUndo` keeps the
+typed `BinRefusal`; on a drive with no bin it answers `removes_for_good_at` and undo removes the
+file itself through the handle it checked, and any other refusal keeps the file and the run
+pending, never a delete by path; `SparingUnsaved` passes that answer through and matches tabs
+by the file they hold (`recycle::same_file`). A made note a tab holds unsaved refuses the parts
+undo before anything changes. The question remembers the files it said undo removes and which
+ones it said it removes permanently (`RunsDialog::asked`). Undo asks again if either list gains
+a file by the time the user confirms. A renewed question takes a fresh key or press after
+presentation. A failed reread disables Undo and leaves its error in the question. Undo requires
+the matching approval and the bin adapter permanently removes only files named for that mode.
+The question scrolls and uses full paths for matching base names. The filing report counts links
+actually written and says when their ownership could not be saved.
+A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
+the report will (`Review::filing`: under "Leave it whole" a note that already holds its lines is
+not counted), the footer's sentence is `Review::footer_note` (ticked lines kept for unticked or
+taken new notes say so), and with only the source in the window the list still says every part
+goes to a new note.
+
+**The review of toolkit #369** (D-344; toolkit `3e8f27b`, #371). The window's gate says what its
+add read and wrote (`Gate::add_links_read`, `LinksAdded`), for every run kind's add: the record
+keeps that text, so undo gives a library file back byte for byte, a last line with no line break
+included. An error from `link_made_notes` (the gate refused, or the record could not keep what
+was added) stops the run there: the notes made stay, no other note is written, each passed to
+`save_parts_outcome` as failed, and the source is left whole, the report's warning saying so.
+`files::create_new`'s `Unsupported` (a drive with neither a rename that refuses a taken name nor
+hard links) is said in the row ("this drive cannot make … without the risk of writing over a
+file made there at the same moment") and the note's lines stay in the source. The parts undo
+question names the later runs' notes it keeps, the destinations a later run wrote again, and a
+record named as started in the same second or later that cannot be read (`later_unread`), whose
+run may own what this one made, kept.
+
+**The review of #63.** When a group write succeeds and the record write fails, the report
+says the notes were listed and the run stopped. Undo checks for unsaved tabs holding any note
+the run made, including notes kept by another library link. Its confirmation names notes that
+will be removed permanently. A record that becomes unreadable during confirmation stops undo
+with a notice. The undo report shows a record-update error alongside any Recycle Bin failure.
 
 Nothing of it is on the launch path: all of it is reached from the task window, and the folder
 is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
@@ -5173,6 +5248,25 @@ for the age.
 
 Not changed: a times thread that cannot be started still reads the times on the event loop
 (F20's second half): no test can make a thread fail to start.
+
+**On the toolkit's `3e8f27b`** (D-343, its #368). A note moved into another group's file is
+written there as it was written in the first (`library::written_note`, then
+`add_written_before` or `add_written_in_group`): its link as the owner wrote it, not rebuilt
+from its title and path; a line that is no note line, or one that links by a whole path (from a
+root, a drive letter or `file:`, which is not carried into another file), is rebuilt as before. The two
+library reads (`library_job`, `library_times_job`) are taken with `Job::finished`, one look that
+cannot miss a result arriving between `take` and `running`. The writer of `opened.ini` hands the
+toolkit's refusal (a file that is not the library's own, unreadable, or too large: left as it
+is) to the window, woken by `Wake::Library`, which says it once for each reason
+(`OpenLog::take_failure`); `Order::write`'s error was already said where the sort and the group
+order are written.
+
+**The review of #63.** A move between groups uses `library::parse` with no base folder to
+classify the link as written. Whole paths are rewritten by the library's usual rule. A bare path
+that starts with `#` is passed to the writer as a list item. The destination text must parse
+back with one more entry resolving to the source note before either file can be written. A close
+drains the opens waiting for the library's first read. If the log refuses, the window stays open,
+clears the attempted close's discard flags, and dismisses any preview picture so the warning is visible.
 
 **Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
 `library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,

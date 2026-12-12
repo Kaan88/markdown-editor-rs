@@ -282,18 +282,7 @@ impl App {
                 Some(DialogKind::ReplaceFiles) => self.replace_dialog_button(n),
                 Some(DialogKind::Runs) if n == 0 => self.close_dialog(),
                 // Button 0 is the answer, as the drawing puts it first; anything else closes.
-                Some(DialogKind::RunUndo) if n == 0 => {
-                    let ask = self.ui.runs.undo.clone();
-                    match ask {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        // Refused: the only button closes the question.
-                        _ => self.close_dialog(),
-                    }
-                }
+                Some(DialogKind::RunUndo) if n == 0 => self.confirm_run_undo(),
                 Some(DialogKind::Recent) if n == 1 => self.docs.recents.clear(),
                 Some(DialogKind::Macros) if n == 1 => self.macros.delete_all_saved(),
                 Some(DialogKind::About) if n == 1 => {
@@ -765,6 +754,7 @@ impl App {
     pub(super) fn set_zoom(&mut self, zoom: u32) {
         let zoom = zoom.clamp(metrics::ZOOM_MIN, metrics::ZOOM_MAX);
         if zoom != self.docs.zoom {
+            self.preview_cancel_picture();
             self.docs.zoom = zoom;
             self.view.zoom = zoom;
             self.redraw();
@@ -1247,6 +1237,17 @@ impl App {
     }
 
     fn perform(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart)
+            && let Some(why) = self.library_opens_closing()
+        {
+            self.cancel_pending();
+            self.preview_cancel_picture();
+            self.picture_close();
+            self.docs
+                .fail_toast(&format!("The last note opens could not be kept: {why}"));
+            self.redraw();
+            return;
+        }
         let service = self.service.as_ref();
         let index = |docs: &Docs, id: DocId| docs.index_of_id(id);
         match after {
@@ -1683,6 +1684,11 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.end_held();
+        self.picture_close();
+        if kind != DialogKind::RunUndo {
+            self.ui.runs.asked = None;
+        }
         self.ui.popup = None;
         self.ui.hide_tip();
         self.ui.find_focused = false;
@@ -1704,6 +1710,7 @@ impl App {
         {
             self.ui.results.replace.confirm = None;
         }
+        self.ui.runs.asked = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;
@@ -2883,6 +2890,13 @@ impl App {
                 self.ai.url_due = None;
                 self.ai_settings_needs();
                 self.ai_settings_refresh();
+            } else {
+                at(due);
+            }
+        }
+        if let Some(due) = self.preview.as_ref().and_then(|p| p.picture_deadline()) {
+            if now >= due {
+                self.preview_picture(now);
             } else {
                 at(due);
             }

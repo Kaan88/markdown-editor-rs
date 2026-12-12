@@ -629,10 +629,7 @@ impl App {
             pictures: Vec::new(),
         };
         let report = {
-            let mut gate = super::plan_write::PlanGate {
-                app: self,
-                library: root.clone(),
-            };
+            let mut gate = super::plan_write::PlanGate::new(self, root.clone());
             runs::write_note(&request, &mut gate)
         };
         if let Some(why) = report.start_error.clone() {

@@ -4077,3 +4077,168 @@ comparison where the hold is used covers them all, and costs a few compares per 
 **Overturned by.** A hold that should follow its document to wherever it is shown, which no one
 has asked for.
 **From.** Review of #46, item 1.
+
+## D-340 — 2026-12-12 — Toolkit `5f1b1d2`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in, copy names
+
+**Decision.** Replaces D-323's toolkit pin: every live `markdown-shared-rs` crate in the root
+`Cargo.toml` moves from `2fe67cb` to the toolkit's `main` after #372,
+`5f1b1d2871d3035f823020d43200c26653d819de` (60 commits: #365, roadmap rows; #366, pictures in list items capped and a
+click that gives one whole, opt-in; #367, a new note of File its parts keeps a tight source list
+tight; #368, the library writers' fixes from the review of mdedit #53; #369, the parts fixes from
+the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken by its own branch;
+#371, the fixes from the review of toolkit #369; #372, copy names for "Copy them in", opt-in,
+taken by its own branch). The branch moved first to `05d7f45` (#370), then to `3e8f27b` (#371),
+then to `5f1b1d2`, on the coordinator's word. The pin itself is the head of the toolkit branch
+`feat/preview-pictures`, which is `5f1b1d2` and the preview's picture request (D-345), until that
+branch is merged. The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
+entries: no item was deprecated, and the build and clippy (`-D warnings`) gave no warning. The
+behaviour changes reach mdedit without a line of its own: new notes join tight lists (#367,
+taken as the next decisions say); `files::create_new` never replaces a file made at the last
+instant; new notes' file names are at most 255 bytes; a rename merges every matching row;
+`save_parts_outcome` refuses on a changed receipt; parts undo leaves a later run's note and needs
+the whole library read; every undo keeps a file saved over just before the bin; the library
+writers keep line endings, match a section exactly first, keep `opened.ini` under 256 KiB, and
+refuse a foreign `library.ini` or `opened.ini`; and from #371, `create_new` writes nothing
+(`Unsupported`) where no way refuses a taken name, undo orders runs of one second and keeps
+what an unreadable later record may own, `link_made_notes` claims no line the gate did not add,
+a planned line the library holds already is not the run's, and a destination put back to its
+original counts as changed. The test `undo_gives_the_owners_group_file_back_byte_for_byte`
+failed on `3e8f27b` until the window's gate said what its add read (D-344). The opt-ins are taken in the commits after this
+one, #368's last (it waits for `fix/review-53`). `Cargo.lock` changes only the nine `mdshared-*`
+entries (the two `mdshared-app` entries trade places again): no third-party package is new or
+moved. At `05d7f45`, of the 863 shots, 847 were byte-identical to `2fe67cb`'s; the 16 that differ show the
+clock (`runs*`: the fixtures' times), the scratch folder's random name (`parts-undo-new*`) or
+the system clipboard (`parts-review-rename-menu*`: Paste enabled or not; the two builds, run
+one after the other, drew it byte for byte alike).
+The exe grows from 11,559,424 to 11,578,880 bytes (+19 KiB).
+**Why.** The work plan's phase 3, item 1 (pictures in lists), and the owner's word of
+2026-12-11 on tight lists, are in the toolkit from #366 and #367; the reviews' toolkit fixes
+from #368 and #369.
+**Overturned by.** A regression found on the new pin that the toolkit cannot fix additively.
+**From.** The toolkit's `docs/CHANGES.md` and commits from `2fe67cb` to `5f1b1d2`. Four tests
+of `crates/mdedit-core/tests/undo_rules.rs` built a record with no runs folder in its library;
+since #371 a runs folder that cannot be listed counts as a later run that may own every note,
+so their fixture now makes the folder, as every run's record has it.
+
+## D-341 — 2026-12-12 — A new note keeps a tight source list tight
+
+**Decision.** Amends D-324 in one point: in a note File its parts makes, two parts that were
+items of one tight list in the source (one mark, one column, no blank line inside either part or
+directly before the later one) are written with a single line break between them, not a blank
+line, whether they were next to each other in the source or other lines lay between. Anything
+else at the seam keeps its blank line, and parts added to a note that was sent still get one.
+mdedit takes it from the toolkit's `Plan::compose_new_note` (#367) with no code of its own; the
+test `a_tight_source_list_stays_tight_in_the_new_note` holds it through the window's write.
+**Why.** The owner's word of 2026-12-11: moved list items stay tight as they were in the source.
+A blank line between every part turned each tight list into a loose one, which draws with more
+room between items and is not what was written.
+**Overturned by.** The owner.
+**From.** D-324; the toolkit's #367 and its `docs/features/parts-new-notes.md` (check 7).
+
+## D-342 — 2026-12-12 — File its parts after the review of #51: mdedit's items
+
+**Decision.** Amends D-324. The items of the review of #51 that are mdedit's (2, 3, 10 to 16, 18),
+each shown by a test that failed first: undo deletes nothing by path in its bin, only a drive with
+no bin has its files removed by undo itself, and any other refusal keeps the file and the run
+pending (2); a parts undo with a file kept by the bin says it is not wholly undone (3); a tab is
+matched to a note through any path to it (10); a made note held unsaved refuses the parts undo
+before anything changes (11); undo removes no file its question did not say it removes, and asks
+again instead (12); new notes go in the source's resolved folder (13). Three choices: a source
+listed in more than one place lists its new notes in the group of the library row the window was
+opened from, and, opened from no row of the library, in none, with a warning, rather than in the
+first found (14); a library file that is also the source or a sent note is not written by the link
+step, the notes are made and not listed, with a warning, rather than refusing the run (15); a group
+file the lines would push past the library reader's 1 MiB is not written, as the library's writer
+now refuses for every write (the review of #53, F18; a test holds it for the link step) (16). On
+the card, Apply, the footer and the report count from one rule (18). And the
+toolkit's opt-ins for the same review: `Record::link_made_notes` in place of the window's own add,
+`Record::parts_receipts_changed` just before the source write (a changed note leaves the source
+whole), and `Bin::removes_for_good_at`.
+**Why.** The review of #51 (its sorted comment). Listing the notes nowhere, or not at all, is
+undone by hand in a line; listing them in the wrong group, or writing a file under "Leave it
+whole", is what the review found.
+**Overturned by.** The owner wanting the run refused for 14 or 15 instead.
+**From.** The review of #51; the toolkit's #369.
+
+## D-343 — 2026-12-12 — The library takes the toolkit's #368 opt-ins
+
+**Decision.** Amends D-327 to D-331 and D-335 to D-338 in three points. A note moved between
+groups is written into the other file as it was written (`library::written_note`,
+`add_written_before`, `add_written_in_group`), except a note written with a whole path (from a
+root, a drive letter or `file:`), which is linked by the library's rule as before, so a path of
+the owner's disk is not carried into another file (`a_note_moved_to_another_library_file_is_linked_by_the_same_rule`
+holds it); the library's two reads are taken with
+`Job::finished`; and the refusal of `record_open` to write an `opened.ini` that is not the
+library's own is said in the window, once for each reason, the file left as it is (the error of
+`Order::write` was said already). No test can show the `Job::finished` race from the window (the
+toolkit's own test holds it); the other two each have a test that failed first.
+**Why.** The toolkit's #368, from the review of #53 (F5, F14, F16): its writers keep what the
+owner wrote, and refuse rather than replace a file that is not theirs; the window has to take
+the first and say the second.
+**Overturned by.** The toolkit changing how a moved note is written.
+**From.** The toolkit's `docs/CHANGES.md`, 2026-12-11 (`fix/review-53-library`).
+
+## D-344 — 2026-12-12 — File its parts on the toolkit's #371
+
+**Decision.** Amends D-342. On the toolkit's `3e8f27b` (#371, the review of toolkit #369), the
+window's gate implements `Gate::add_links_read`, for every run kind's add; an error from
+`Record::link_made_notes` stops the run (the notes made stay, nothing else is written, every
+destination not written is passed as failed, the source is left whole); `create_new`'s
+`Unsupported` is said in the report's words and the note's lines stay in the source; and the
+parts undo question names `UndoPlan::later`, `restore_later` and `later_unread` in its own words
+(the toolkit's `unread_sentence` is not part of mdedit's own parts sentence). Stopping rather than
+going on unlisted: the toolkit's record may then claim nothing for the lines, and a source cut
+for notes listed nowhere is what the review's finding 4 guards against.
+**Why.** The toolkit's #371 asks it of mdedit (its CHANGES entry, "action"); the coordinator's
+item 6. `undo_gives_the_owners_group_file_back_byte_for_byte` failed on `3e8f27b` without the
+first.
+**Overturned by.** The owner wanting the run to go on with its notes unlisted, as it did.
+**From.** The toolkit's `docs/features/parts-new-notes.md`, "The review of toolkit #369".
+
+## D-345 — 2026-12-12 — Pictures in the preview's lists are capped, and a click opens one whole
+
+**Decision.** The work plan's phase 3, item 1, the owner's. The preview turns on the toolkit's
+list-picture cap (#366): a picture inside a list item is drawn at the smaller of its item's text
+width and 400 logical px. A click on any picture of the page (not only a capped one) opens it
+whole over the window: the toolkit's scrim, the picture at its own size or shrunk to fit, Escape
+or any press to close. No zoom, no pan, no caption: the smallest honest view, since mdedit had
+none. The preview's server owns the renderer, so the opt-in could not be reached from the window:
+the toolkit's `mdshared-md-preview` gains `Request::Pictures` and `Update::picture` on the
+branch `feat/preview-pictures` (additive; nothing changes for a caller that does not send the
+request, and the pipe's bytes are unchanged without one), and mdedit pins that branch's head
+until it is merged, when the pin moves to the merge.
+**Why.** A screenshot pasted under a bullet filled its item in the preview (674 px at the
+default width); the owner asked for it capped and whole on a click.
+**Overturned by.** The owner wanting a zoomable view, or the cap as a setting.
+**From.** The work plan, phase 3, item 1; the toolkit's `docs/features/list-pictures.md`.
+
+## D-346 — 2026-12-12 — The preview checks the answer against the click that asked for it
+
+**Decision.** Amends D-345. The toolkit pin moves to `9cbd5c5799546abc7006e27dcdcfb73c26c27b43`
+after toolkit #373, #374 and #375. mdedit binds a picture answer to the most recent eligible
+release and to the document and text revision at its press. Changing text, ending the press or
+starting another click, including a checkbox click, invalidates the old answer on both sides.
+All preview panes use the 400 px list cap, including AI comparison panes.
+**Why.** A server batch can answer while the editor is already showing another revision or taking
+a new gesture. A checkbox press does not itself replace a pending server picture.
+**Overturned by.** A protocol that names the document, revision and gesture in every reply.
+**From.** The review of #63, items 9, 10 and 14, and the owner's word on the cap.
+
+## D-347 — 2026-12-12 — A single click waits for the presented preview
+
+**Decision.** Amends D-346. A picture activation uses the document and revision of the
+presented preview and waits through the platform double-click interval. A newer press, scroll
+or zoom cancels it. An exit refusal dismisses the picture so the message can be seen.
+**Why.** The renderer can answer before the second press and can have newer pixels than the
+window. A picture click belongs to the frame on screen.
+**From.** The second review of #63.
+
+## D-348 — 2026-12-12 — Confirm the visible undo question and click the visible preview
+
+**Decision.** Amends D-347. Undo consumes the matching approval once, and a replacement
+question waits for a fresh key or click after presentation. An unreadable record disables the
+question. The preview refuses input while its geometry is ahead of the displayed page, and
+drops a checkbox reply when multiple presses could have supplied it.
+**Why.** The replacement question can authorize permanent removal. The preview server's
+batches identify how many requests they took, so a task reply needs a single eligible press.
+**From.** The third review of #63.

@@ -123,7 +123,7 @@ fn undo_from_the_report_takes_the_run_back_and_marks_the_record() {
     assert!(question.contains("Trip"), "{question}");
     assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
     // The answer.
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(!library.join("Trip/Tokyo/nara.md").exists());
     assert!(!library.join("Trip.md").exists());
@@ -294,7 +294,7 @@ fn links_pending_with_a_group_file_this_run_made_is_the_runs_to_take_away() {
         "{said}"
     );
     assert!(crate::overlays::offers_finish(&runs[0].record));
-    a.run_undo(runs[0].path.clone());
+    a.run_undo_for_test(runs[0].path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(!library.join("Trip/Tokyo/nara.md").exists());
     assert!(
@@ -335,7 +335,7 @@ fn undo_gives_the_owners_group_file_back_byte_for_byte() {
     let runs = mdedit_core::runs::list(&library);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].record.state, mdedit_core::runs::State::Done);
-    a.run_undo(runs[0].path.clone());
+    a.run_undo_for_test(runs[0].path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert_eq!(
         String::from_utf8_lossy(&std::fs::read(&group).expect("the group")),
@@ -493,7 +493,7 @@ fn an_undo_whose_library_file_has_unsaved_changes_keeps_the_notes_and_can_be_pre
     a.mods = crate::keys::Mods::default();
     type_text(&mut a, "mine\n");
     let on_disk = read(&file);
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     // Nothing went: the lines are still there, so the notes stay with them.
     assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
     assert!(library.join("Trip/Tokyo/nara.md").is_file());
@@ -520,7 +520,7 @@ fn an_undo_whose_library_file_has_unsaved_changes_keeps_the_notes_and_can_be_pre
     // Saved, the same press finishes the job.
     a.command(C::Save);
     assert!(!a.docs.active_doc().is_some_and(|d| d.modified()));
-    a.run_undo(record_path.clone());
+    a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(!library.join("Trip/Tokyo/nara.md").exists());
     assert!(!read(&file).contains("[Asakusa]"), "{}", read(&file));

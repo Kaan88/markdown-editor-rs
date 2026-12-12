@@ -26,6 +26,9 @@ pub struct PartsState {
     pub peers: Option<PeerOffer>,
     pub key_focus: bool,
     pub stacked: bool,
+    /// The source the window was opened on from a row of the library, and that row's library
+    /// file: new notes from that source are listed there (review of #51, 14).
+    pub group: Option<(PathBuf, PathBuf)>,
 }
 
 pub struct PeerOffer {
@@ -45,6 +48,7 @@ impl Default for PartsState {
             peers: None,
             key_focus: false,
             stacked: false,
+            group: None,
         }
     }
 }

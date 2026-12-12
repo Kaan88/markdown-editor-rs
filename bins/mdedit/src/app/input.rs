@@ -27,6 +27,9 @@ impl App {
     pub(super) fn pointer_moved(&mut self, x: f32, y: f32) {
         let was = self.ui.mouse;
         self.ui.mouse = (x, y);
+        if self.picture_open() {
+            return;
+        }
         // A saved prompt's Modify button in the AI menu lights up under the pointer: a frame
         // when the pointer crosses its edge, though the menu's row stays the same.
         let ai_menu = self.ui.popup.as_ref().and_then(|p| {
@@ -594,6 +597,18 @@ impl App {
 
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
+        self.picture_eats_left_release = false;
+        if self.picture_dismiss_press(MouseButton::Left) {
+            return;
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo && !d.presented)
+        {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         // A bar still held: its release was lost (winit sends none when the window loses the
         // mouse), so it lets go before this press acts, as the toolkit's press elsewhere does.
@@ -664,8 +679,11 @@ impl App {
             return;
         }
         if !self.visual_on() && self.on_page(x, y) {
+            let previous = self.ui.last_press;
             let clicks = self.click_count(x, y);
-            self.preview_press(x, y, clicks);
+            if !self.preview_press(x, y, clicks) {
+                self.ui.last_press = previous;
+            }
             return;
         }
         let hit = self.hit_at(x, y);
@@ -892,6 +910,9 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        if std::mem::take(&mut self.picture_eats_left_release) || self.picture_open() {
+            return;
+        }
         // A note pressed in the notes pane before a screen came over it (the palette, Settings,
         // a plan, the task window) is let go of: the release is that screen's (review of #53,
         // F9).
@@ -994,6 +1015,8 @@ impl App {
         self.ui.pressed = None;
         self.bar_cancel();
         self.field_pointer.cancel();
+        self.preview_cancel_picture();
+        self.ui.last_press = None;
         // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
         // fields ends with the selection kept.
         if let Some(p) = self.palette.open.as_mut()
@@ -1044,7 +1067,7 @@ impl App {
             c.tree_bar.cancel();
             c.page_bar.cancel();
         }
-        if let Some(c) = self.parts_review.as_mut() {
+        if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
             c.let_go();
         }
         if let Some(c) = self.importer.as_mut() {
@@ -1060,6 +1083,9 @@ impl App {
 
     pub(super) fn right_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_dismiss_press(MouseButton::Right) {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         self.ui.hide_tip();
         if self.plan_is_open() {
@@ -1179,6 +1205,9 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
+        if self.picture_dismiss_press(MouseButton::Middle) {
+            return;
+        }
         if self.ui.dialog.is_some() || self.plan_is_open() || self.ai_panel_open() {
             return;
         }
@@ -1205,6 +1234,11 @@ impl App {
     pub(super) fn wheel(&mut self, delta: MouseScrollDelta) {
         // A scroll takes the tip away, wherever it happens (as a key does).
         self.hide_tip();
+        // Nothing scrolls under an open picture.
+        if self.picture_open() {
+            return;
+        }
+        self.preview_cancel_picture();
         let (x, y) = self.ui.mouse;
         // Notches (positive = scroll up / left).
         let (nx, ny, pixels) = match delta {
@@ -1556,6 +1590,13 @@ impl App {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
         };
+        // An open picture takes every key: Escape closes it, and no other reaches the window.
+        if self.picture_open() {
+            if name == Some(KeyName::Escape) {
+                self.picture_close();
+            }
+            return;
+        }
         // A note held in the pane: Escape puts it back where it was, and no other key reaches
         // anything until the button is up.
         if self.library_drag_key(name.as_ref()) {
@@ -1656,17 +1697,12 @@ impl App {
                     }
                 }
                 Some(KeyName::Enter) if kind == DialogKind::RunUndo => {
-                    match self.ui.runs.undo.clone() {
-                        Some((path, _, true)) => {
-                            if self.run_undo(path) {
-                                self.open_runs();
-                            }
-                        }
-                        _ => self.close_dialog(),
+                    if !self.key_repeat {
+                        self.confirm_run_undo();
                     }
                 }
                 Some(KeyName::Up | KeyName::Down | KeyName::PageUp | KeyName::PageDown)
-                    if kind == DialogKind::RunUndo && self.ui.runs.undo_parts =>
+                    if kind == DialogKind::RunUndo =>
                 {
                     let delta = match name {
                         Some(KeyName::Up) => -32.0,

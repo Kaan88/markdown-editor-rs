@@ -1663,7 +1663,7 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
         Some(text.clone()),
         "the rewritten file is open"
     );
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     assert_eq!(
         std::fs::read_to_string(text).expect("restored from the listed record"),
         "# Pasta\n\nBoil it.\n"
@@ -2425,7 +2425,7 @@ fn file_them_leaves_a_record_that_undoes_its_links() {
     assert_eq!(record.record.kind, mdedit_core::runs::Kind::Links);
     assert_eq!(record.record.notes.len(), 2);
     assert!(record.record.notes.iter().all(|n| !n.created));
-    a.run_undo(record.path.clone());
+    a.run_undo_for_test(record.path.clone());
     assert_eq!(
         std::fs::read_to_string(&group).expect("the group's file"),
         before,
@@ -2943,7 +2943,7 @@ fn move_them_in_moves_the_files_and_undo_puts_them_back() {
     );
     let (list, _) = runs::list_all(&library);
     assert_eq!(list.len(), 1, "one record");
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert_eq!(
         std::fs::read_to_string(&md).expect("put back"),
         "# Trip\n\n![Beach](img/beach.png)\n"
@@ -3122,7 +3122,7 @@ fn undo_of_a_move_leaves_a_note_open_with_changes_not_saved() {
     a.docs.activate(i);
     a.docs.edit(crate::docs::EditOp::Insert("x"), None);
     let (list, _) = runs::list_all(&library);
-    a.run_undo(list[0].path.clone());
+    a.run_undo_for_test(list[0].path.clone());
     assert!(md.exists(), "the original is back");
     assert_eq!(std::fs::read_to_string(&note).expect("note"), relinked);
     assert!(
@@ -3203,7 +3203,7 @@ fn a_move_beside_a_file_listed_already_can_be_undone() {
         .iter()
         .find(|r| runs::load(&r.path, &library).is_some_and(|x| !x.removed.is_empty()))
         .expect("the move's record");
-    a.run_undo(moved.path.clone());
+    a.run_undo_for_test(moved.path.clone());
     assert!(other.exists(), "put back: {}", said(&a));
     assert!(md.exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -5278,4 +5278,22 @@ fn the_row_of_the_same_bytes_draws_the_same_as_the_earlier_one() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+/// Review of #51, 18: File its parts with only its source in the window still shows the text
+/// heading that says every part goes to a new note.
+#[test]
+fn parts_with_only_the_source_shows_that_every_part_goes_to_a_new_note() {
+    let (mut a, dir) = ai_open("parts-source-alone", TaskKind::Parts, Vec::new());
+    let source = dir.join("uncategorized.md");
+    std::fs::write(&source, "# Unfiled\n\nFirst sauce.\n").unwrap();
+    a.task_add_paths(vec![source]);
+    choose_parts_source(&mut a);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.count(), 0);
+    let rows = crate::task_ui::rows(s);
+    assert!(
+        rows.contains(&crate::task_ui::ListRow::Heading(FileKind::Text)),
+        "{rows:?}"
+    );
 }

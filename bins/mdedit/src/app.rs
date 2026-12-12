@@ -417,7 +417,7 @@ struct App {
     parts_frame: Option<PartsFrame>,
     overlay_bounds: Vec<Rect>,
     /// Overlays in the last composition; a closing overlay must never survive in a theme copy.
-    painted_overlays: (u16, [Option<u64>; 7]),
+    painted_overlays: (u16, [Option<u64>; 8]),
     /// Redraw everything next frame (size, scale or theme changed).
     full: bool,
     wants_frame: bool,
@@ -523,6 +523,12 @@ struct App {
     /// The Recycle Bin (5.4): the system's, or in a test a bin of the test's own, so no test can
     /// reach the system's.
     recycle: Box<dyn crate::recycle::RecycleBin>,
+    /// A picture of the preview opened whole, over everything (D-345).
+    picture: Option<crate::picture_view::PictureView>,
+    /// The number the next opened picture takes.
+    picture_serial: u64,
+    /// The left release paired with a press that dismissed the picture belongs to it too.
+    picture_eats_left_release: bool,
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
     /// "A Markdown note from a file…": the card while it is open (5.8).
@@ -731,6 +737,9 @@ impl App {
             recycle: Box::new(crate::recycle::SystemBin),
             #[cfg(test)]
             recycle: Box::new(crate::recycle::NoBin),
+            picture: None,
+            picture_serial: 0,
+            picture_eats_left_release: false,
             mover: None,
             note: None,
             importer: None,
@@ -762,7 +771,7 @@ impl App {
         self.wants_frame = true;
     }
 
-    fn overlay_mask(&self) -> (u16, [Option<u64>; 7]) {
+    fn overlay_mask(&self) -> (u16, [Option<u64>; 8]) {
         let present = [
             self.ui.popup.is_some(),
             self.ui.popup.as_ref().is_some_and(|p| p.sub().is_some()),
@@ -782,6 +791,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|f| f.menu_bounds().is_some()),
             self.parts_review_open(),
+            self.picture_open(),
         ]
         .into_iter()
         .enumerate()
@@ -798,6 +808,7 @@ impl App {
             // A visible neighbour can replace a tip without a hidden frame in between.
             self.ui.tip.shown().map(|o| sig((o.key, &o.text))),
             self.ui.settings.as_ref().map(|f| f.page() as u64),
+            self.picture.as_ref().map(|v| v.serial),
         ];
         (present, instances)
     }
@@ -1643,6 +1654,10 @@ impl App {
             times.paint += clean.paint;
             times.compose += clean.compose;
         }
+        if self.window.is_none() {
+            // Tests and headless shots use the composed bitmap as their display.
+            self.frame_presented();
+        }
         (damage, times)
     }
 
@@ -1921,6 +1936,7 @@ impl App {
         }
         let parts_shown = self.parts_review_open();
         if self.ui.dialog.is_some()
+            || self.picture.is_some()
             || self.ui.settings.is_some()
             || self.ai_panel_open()
             || self.plan_is_open()
@@ -2015,7 +2031,10 @@ impl App {
                     }),
                 )
             }),
-            settings_t.map(|t| (self.ui.overlay_tick, self.ui.caret_on, t.to_bits())),
+            (
+                settings_t.map(|t| (self.ui.overlay_tick, self.ui.caret_on, t.to_bits())),
+                self.picture.as_ref().map(|v| v.serial),
+            ),
             self.ui.dialog.as_ref().map(|d| {
                 (
                     d.kind,
@@ -2195,6 +2214,7 @@ impl App {
         let overlay_changed = overlay_changed || under_glass;
         // A menu on its way in: drawn alone over what was under it, or with everything else.
         let others = !bubbles.is_empty()
+            || self.picture.is_some()
             || !toasts.is_empty()
             || key_tip.is_some()
             || self.ui.dialog.is_some()
@@ -2501,13 +2521,16 @@ impl App {
                         }
                     }
                     Region::Preview => {
-                        crate::preview_pane::draw(
+                        let painted = crate::preview_pane::draw(
                             &mut c,
                             self.preview.as_ref(),
                             &self.docs,
                             rect,
                             page_bar_active,
                         );
+                        if let Some(pane) = self.preview.as_mut() {
+                            pane.frame_painted(painted.then_some(rect));
+                        }
                         if let Some(b) = visual_box {
                             c.p.frame(b, 6.0, visual::box_fill(&pal), pal.accent);
                         }
@@ -2669,6 +2692,7 @@ impl App {
                             self.ui.dlg_hover_row,
                         ),
                     }
+                    d.drawn = true;
                 }
                 if let (Some(f), Some(t)) = (self.ui.settings.as_mut(), settings_t) {
                     let window = Rect::new(0.0, 0.0, w, h);
@@ -2812,6 +2836,10 @@ impl App {
                         let at = self.overlay_bounds.len().saturating_sub(1);
                         self.overlay_bounds.insert(at, menu);
                     }
+                }
+                // A picture of the preview opened whole: over everything (D-345).
+                if let Some(view) = &self.picture {
+                    crate::picture_view::draw(c.p, &pal, view, w, h, self.scale);
                 }
             } else if menu_frame == crate::motion::MenuFrame::Alone
                 && let Some(popup) = self.ui.popup.as_mut()
@@ -3136,8 +3164,19 @@ impl App {
             );
         }
         let copied = t.elapsed();
-        let _ = buffer.present_with_damage(&rects);
+        if buffer.present_with_damage(&rects).is_ok() {
+            self.frame_presented();
+        }
         copied
+    }
+
+    fn frame_presented(&mut self) {
+        if let Some(pane) = self.preview.as_mut() {
+            pane.frame_presented();
+        }
+        if let Some(dialog) = self.ui.dialog.as_mut() {
+            dialog.presented = dialog.drawn;
+        }
     }
 
     // ---- hit testing -------------------------------------------------------------------------
@@ -3226,6 +3265,11 @@ impl App {
     }
 
     fn set_cursor(&mut self, c: CursorIcon) {
+        let c = if self.picture_open() {
+            CursorIcon::Default
+        } else {
+            c
+        };
         if c != self.cursor {
             self.cursor = c;
             if let Some(w) = &self.window {
@@ -3743,6 +3787,10 @@ impl App {
             WindowEvent::MouseInput { state, button, .. } => {
                 // A viewer closed by hand is found out at the next click if the focus did not.
                 if state == ElementState::Pressed {
+                    if self.picture_dismiss_press(button) {
+                        return;
+                    }
+                    self.preview_cancel_picture();
                     self.docs.links.check_on_input(Instant::now());
                 }
                 // A press on the page leaves the lead where it is: a selection there does not
@@ -3774,12 +3822,18 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // The wheel over the page makes the page lead again (`preview_wheel`).
-                self.editor_leads();
-                self.wheel(delta)
+                if !self.picture_open() {
+                    self.editor_leads();
+                    self.wheel(delta);
+                }
             }
             // A trackpad: a pinch zooms in steps; the smart-zoom tap (two fingers, twice) is the
             // actual size. winit reports both on macOS only.
             WindowEvent::PinchGesture { delta, phase, .. } => {
+                if self.picture_open() {
+                    return;
+                }
+                self.preview_cancel_picture();
                 let steps = self.pinch.add(delta);
                 for _ in 0..steps.unsigned_abs() {
                     self.command(if steps > 0 { C::ZoomIn } else { C::ZoomOut });
@@ -3788,7 +3842,12 @@ impl App {
                     self.pinch.end();
                 }
             }
-            WindowEvent::DoubleTapGesture { .. } => self.command(C::ZoomReset),
+            WindowEvent::DoubleTapGesture { .. } => {
+                if !self.picture_open() {
+                    self.preview_cancel_picture();
+                    self.command(C::ZoomReset);
+                }
+            }
 
             WindowEvent::KeyboardInput {
                 event,
@@ -4007,9 +4066,9 @@ impl ApplicationHandler<Wake> for App {
                 self.save_size();
             }
             self.finish_session();
-            if first {
-                // The opens of the library's notes not written yet are written before the end.
-                self.library_opens_drain();
+            if first && let Some(why) = self.library_opens_closing() {
+                // A timed run can exit without going through the interactive close command.
+                eprintln!("mdedit: the last note opens could not be kept: {why}");
             }
             self.trace.cpu("exit");
             event_loop.exit();
@@ -4476,6 +4535,38 @@ fn shot(mut app: App, path: &Path) -> i32 {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    if let Some((x, y)) = app.args.preview_click {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.compose();
+            if app
+                .page_area()
+                .zip(app.preview.as_ref())
+                .is_none_or(|(area, pane)| pane.can_press(area))
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            app.preview_sync();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.ui.mouse = (x, y);
+        if app.preview_press(x, y, 1) {
+            app.left_release();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.preview.as_ref().is_some_and(|p| p.picture_pending())
+                && Instant::now() < deadline
+            {
+                app.compose_layout_only();
+                app.preview_sync();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if !app.picture_open() {
+            eprintln!("mdedit: --preview-click {x},{y} did not open a picture");
+            return 1;
+        }
+    }
     app.compose();
     if app.args.pane_focus {
         app.focus_pane(app.ui.pane_face());
@@ -4707,6 +4798,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             | ShotDialog::RunsParts
             | ShotDialog::RunUndoParts
             | ShotDialog::RunUndoPartsKept
+            | ShotDialog::RunUndoManyPermanent
             | ShotDialog::RunUndo
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer

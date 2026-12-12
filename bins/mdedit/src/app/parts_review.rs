@@ -518,8 +518,15 @@ impl App {
                 | "parts-undone"
                 | "parts-undo-refused"
                 | "parts-report-new"
+                | "parts-report-link-record-failed-new"
                 | "parts-undo-new"
+                | "parts-undo-permanent-new"
+                | "parts-undo-bin-changed-new"
+                | "parts-undo-unread-later-new"
+                | "parts-undo-dirty-held-new"
+                | "parts-undo-lost-record-new"
                 | "parts-undone-new"
+                | "parts-undone-record-failed-new"
         ) {
             return self.parts_report_demo(name);
         }

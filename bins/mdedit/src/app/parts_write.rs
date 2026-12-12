@@ -21,6 +21,8 @@ enum Step {
     NewNote(usize),
     /// The new notes' link lines, just before they go into the library file.
     Links,
+    /// The link lines are written, just before the record is updated.
+    LinksWritten,
     Note(usize),
     SaveOutcome,
     Source,
@@ -43,6 +45,10 @@ struct Making {
 }
 
 struct Refusal(String);
+
+/// The new notes to make, the library file their lines go into, and why they are listed in none
+/// when the source is listed in more than one place.
+type NewNotes = (Vec<Making>, Option<PathBuf>, Option<String>);
 
 impl From<String> for Refusal {
     fn from(why: String) -> Self {
@@ -133,7 +139,25 @@ impl App {
             }
         }
         // The new notes: beside the source, listed where the library lists the source (3.4).
-        let (making, listed_in) = self.parts_new_notes(plan, source, &library)?;
+        let (mut making, mut listed_in, mut unlisted) =
+            self.parts_new_notes(plan, source, &library, card.group.as_deref())?;
+        // A library file that is also the source or a sent note is not written by the link
+        // step: it would be written under "Leave it whole", or under a note's own write
+        // (review of #51, 15). The notes are made, not listed, and the report says so.
+        if let Some(file) = listed_in.as_deref()
+            && std::iter::once(source)
+                .chain(&input.notes)
+                .any(|f| crate::recycle::same_file(&f.path, file))
+        {
+            unlisted = Some(format!(
+                "The new notes are made but not listed: {} is also a file this run files from or into.",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            listed_in = None;
+            for m in &mut making {
+                m.link = None;
+            }
+        }
         let new_records: Vec<PartsNewNote> = making
             .iter()
             .map(|m| PartsNewNote {
@@ -180,22 +204,22 @@ impl App {
         let mut rows = Vec::new();
         let mut written = Vec::new();
         let mut warnings = Vec::new();
+        if !making.is_empty()
+            && let Some(why) = unlisted
+        {
+            warnings.push(why);
+        }
         let mut counts = (0, 0, 0, 0); // parts, notes, headings, new notes
         // Step 2: each new note whole, never over a file, then marked made in the record.
-        let mut links = Vec::new();
+        let mut linked_any = false;
         let mut not_made = 0;
         for m in making {
             let name = m.edit.file_name.clone();
             let attempt = before(Step::NewNote(m.row)).and_then(|()| {
                 plan.prove_new_note(m.row, &m.edit.file_name, &m.edit.text)
                     .map_err(|_| format!("{name} did not pass the check of its proposed text"))?;
-                files::create_new(&m.path, m.edit.text.as_bytes()).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        format!("there is now a {name} in the folder")
-                    } else {
-                        format!("{name} could not be made: {e}")
-                    }
-                })
+                files::create_new(&m.path, m.edit.text.as_bytes())
+                    .map_err(|e| why_not_made(&name, &e))
             });
             let lines = line_count(&m.edit.text);
             let (status, detail) = match attempt {
@@ -205,7 +229,7 @@ impl App {
                         counts.0 += m.parts;
                         counts.1 += 1;
                         counts.3 += 1;
-                        links.extend(m.link);
+                        linked_any |= m.link.is_some();
                         (
                             Status::Written,
                             format!(
@@ -251,24 +275,34 @@ impl App {
             });
         }
         let made_rows = rows.len();
-        // Step 3: the made notes' link lines, through the window's library writer.
+        // The links could not be added, or the record could not keep what was added: the run
+        // stops there, as the toolkit asks (#371). The notes made stay made, their lines stay in
+        // the source too, no other note is written and the source is left whole.
+        let mut stopped = None;
+        // Step 3: the made notes' link lines, through the window's library writer, and what the
+        // add really did, in the record (review of #51, 7): undo gives the file back as it was,
+        // and takes out no line a refused add did not write.
         if let Some(file) = listed_in.as_deref()
-            && !links.is_empty()
+            && linked_any
         {
+            let group = file.file_stem().unwrap_or_default().to_string_lossy();
+            let mut links_written = 0;
             let added = before(Step::Links).and_then(|()| {
-                let mut gate = crate::app::plan_write::PlanGate {
-                    app: self,
-                    library: library.clone(),
-                };
-                runs::Gate::add_links(&mut gate, file, &links)
+                let mut after_links = || before(Step::LinksWritten);
+                let mut gate = crate::app::plan_write::PlanGate::new(self, library.clone());
+                gate.after_links = Some(&mut after_links);
+                let result = record
+                    .link_made_notes(&run, &library, &mut gate)
+                    .map_err(|e| e.to_string());
+                links_written = gate.links_written;
+                result
             });
             match added {
-                Ok(()) => {
+                Ok(linked) => {
                     self.library_rows();
-                    let group = file.file_stem().unwrap_or_default().to_string_lossy();
-                    let listed: Vec<&str> = links
+                    let listed: Vec<&str> = linked
                         .iter()
-                        .filter_map(|l| l.path.file_name()?.to_str())
+                        .filter_map(|l| l.file_name()?.to_str())
                         .collect();
                     for row in rows[..made_rows]
                         .iter_mut()
@@ -277,11 +311,22 @@ impl App {
                         row.detail.push_str(&format!(" · listed in {group}"));
                     }
                 }
-                Err(why) => warnings.push(format!(
-                    "The new notes are made but not listed in {}: {}.",
-                    file.file_stem().unwrap_or_default().to_string_lossy(),
-                    why.trim_end_matches('.')
-                )),
+                Err(why) => {
+                    let listing = if links_written > 0 {
+                        self.library_rows();
+                        let added = crate::import_ui::count(links_written, "link", "links");
+                        format!(
+                            "Added {added} to {group}, but the run record could not track those links"
+                        )
+                    } else {
+                        format!("The run could not add its links to {group}")
+                    };
+                    warnings.push(format!(
+                        "{listing}. {}. The run stopped before filing into existing notes. The source was left whole.",
+                        why.trim_end_matches('.')
+                    ));
+                    stopped = Some(());
+                }
             }
         }
         for d in destinations {
@@ -289,7 +334,15 @@ impl App {
             let unchanged = note.text == d.edit.text;
             let count = d.parts;
             let headings = d.edit.heading_lines.len();
-            let attempt = before(Step::Note(d.index)).and_then(|()| {
+            // Every destination not written is passed as failed, so the record keeps no
+            // original of it (#371).
+            let attempt = if stopped.is_some() {
+                Err("the run stopped before it".to_string())
+            } else {
+                Ok(())
+            }
+            .and_then(|()| before(Step::Note(d.index)))
+            .and_then(|()| {
                 plan.prove_note(d.index, &d.edit.text)
                     .map_err(|_| failed_proof(note))?;
                 checked_write(note, &d.edit.text)
@@ -349,7 +402,9 @@ impl App {
 
         // The record needs the exact after-digest before the source can go on disk. If the
         // second proof fails, persist the note outcome with the source left whole.
-        let after = source_edit(plan, source, input.take, &receipts);
+        // A run that stopped cuts nothing from the source.
+        let cut: &[PlacedParts] = if stopped.is_some() { &[] } else { &receipts };
+        let after = source_edit(plan, source, input.take, cut);
         let source_text = after
             .as_ref()
             .ok()
@@ -396,6 +451,17 @@ impl App {
             (Ok(()), Ok(None)) => (Status::Kept, "Left whole · no lines removed".into()),
             (Ok(()), Ok(Some(text))) => {
                 let attempt = before(Step::Source).and_then(|()| {
+                    // A note this run made or wrote that changed since (a sync client put
+                    // another copy there): its lines would be in no file once the source is
+                    // cut, so the source stays whole (review of #51, 6).
+                    let changed = record.parts_receipts_changed();
+                    if !changed.is_empty() {
+                        return Err(format!(
+                            "{} changed since this run wrote {}, so no lines were taken out.",
+                            names_of(&changed),
+                            if changed.len() == 1 { "it" } else { "them" }
+                        ));
+                    }
                     plan.prove_source(&receipts, &text)
                         .map_err(|_| failed_proof(source))?;
                     checked_write(source, &text)
@@ -450,20 +516,41 @@ impl App {
 
     /// The plan's new notes that will be made, each proved, with its path beside the source,
     /// and the library file that lists the source, where their link lines go (3.4). A source
-    /// the library does not list gets notes beside it and no line.
+    /// the library does not list gets notes beside it and no line; so does one listed in more
+    /// than one place when the window was not opened from one of them (`group`, the library
+    /// file of the row it was opened from), and then the third value says so (review of #51,
+    /// 14). The folder is the source's own, resolved: a source reached through `..` or a link
+    /// gets its notes in the folder it is in (review of #51, 13).
     fn parts_new_notes(
         &self,
         plan: &Plan,
         source: &File,
         library: &Path,
-    ) -> Result<(Vec<Making>, Option<PathBuf>), Refusal> {
-        let folder = source.path.parent().map(Path::to_path_buf);
-        let listing = self
-            .docs
-            .library
-            .entries()
-            .find(|(_, e)| crate::library_pane::same_note(&e.path, &source.path))
-            .map(|(g, e)| (g.file.clone(), e.sections.clone()));
+        group: Option<&Path>,
+    ) -> Result<NewNotes, Refusal> {
+        let folder = source.path.parent().map(canonical_or_absolute);
+        let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for (g, e) in self.docs.library.entries() {
+            let place = (g.file.clone(), e.sections.clone());
+            if crate::library_pane::same_note(&e.path, &source.path)
+                && group.is_none_or(|f| same_path(f, &g.file))
+                && !places
+                    .iter()
+                    .any(|(f, s)| same_path(f, &place.0) && *s == place.1)
+            {
+                places.push(place);
+            }
+        }
+        let (listing, unlisted) = match places.len() {
+            0 | 1 => (places.pop(), None),
+            _ => (
+                None,
+                Some(format!(
+                    "The new notes are made but not listed: {} is listed in more than one place in the library. Add them where you want them.",
+                    source.name
+                )),
+            ),
+        };
         let mut making = Vec::new();
         for (row, note) in plan.new_notes() {
             let failed = || failed_proof_named(&note.file_name);
@@ -494,7 +581,7 @@ impl App {
                 link,
             });
         }
-        Ok((making, listing.map(|(file, _)| file)))
+        Ok((making, listing.map(|(file, _)| file), unlisted))
     }
 
     pub(in crate::app) fn parts_file_free(&self, path: &Path) -> Result<(), String> {
@@ -588,6 +675,37 @@ fn checked_write(file: &File, after: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a new note was not made, in the report's words. A drive with neither a rename that
+/// refuses a taken name nor hard links cannot make a file without the risk of writing over one
+/// made there at the same moment, so the toolkit makes none (`Unsupported`, #371).
+fn why_not_made(name: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("there is now a {name} in the folder"),
+        std::io::ErrorKind::Unsupported => format!(
+            "this drive cannot make {name} without the risk of writing over a file made there at the same moment"
+        ),
+        _ => format!("{name} could not be made: {e}"),
+    }
+}
+
+/// File names, for a sentence: "a.md", "a.md and b.md", "a.md, b.md and c.md".
+fn names_of(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 fn failed_proof(file: &File) -> String {
     failed_proof_named(&file.name)
 }
@@ -659,6 +777,29 @@ fn report_title((parts, notes, heads, new): (usize, usize, usize, usize)) -> Str
     title
 }
 
+/// A fixture bin that refuses the note and puts a directory in the run record's place.
+struct BinThatLosesTheRecord(PathBuf);
+
+impl crate::recycle::RecycleBin for BinThatLosesTheRecord {
+    fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+        None
+    }
+
+    fn recycle(&mut self, _: &Path) -> Result<(), String> {
+        std::fs::rename(&self.0, self.0.with_extension("parked")).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&self.0).map_err(|e| e.to_string())?;
+        Err("the bin is busy".into())
+    }
+
+    fn open(&self) -> bool {
+        false
+    }
+
+    fn can_open(&self) -> bool {
+        false
+    }
+}
+
 impl App {
     /// Shot-only fixture. Use a fresh subfolder of the explicit scratch settings, never
     /// the configured library or a real document. Exercise the writer and undo themselves.
@@ -726,6 +867,10 @@ impl App {
                     // fixture record separate until the writer has hit the real I/O failure.
                     std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
                 }
+                Step::LinksWritten if name == "parts-report-link-record-failed-new" => {
+                    std::fs::rename(&records, &parked).map_err(|e| e.to_string())?;
+                    std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
+                }
                 _ => {}
             }
             Ok(())
@@ -734,18 +879,74 @@ impl App {
             let _ = std::fs::remove_file(&records);
             let _ = std::fs::rename(&parked, &records);
         }
-        if name == "parts-undo-new"
+        if name.starts_with("parts-undo-")
+            && name.ends_with("-new")
             && let Some(path) = self
                 .parts_review
                 .as_ref()
                 .and_then(|c| c.report.as_ref())
                 .map(|r| r.run.clone())
         {
-            self.run_undo_ask(path);
+            let library = dir.join("library");
+            if name == "parts-undo-unread-later-new" {
+                let _ = std::fs::write(
+                    records.join("9999-01-01T00-00-00Z-parts.json"),
+                    "unreadable",
+                );
+            }
+            if name == "parts-undo-dirty-held-new"
+                && let Some(note) = runs::load(&path, &library)
+                    .and_then(|r| r.notes.into_iter().find(|n| n.created))
+            {
+                let link = mdshared_app::library::link_line("A second listing", &note.path);
+                let _ = std::fs::write(library.join("Other.md"), format!("# Other\n\n{link}\n"));
+                let tab = self.docs.open(&note.path);
+                self.docs.load_now(tab, None, false);
+                self.docs
+                    .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None);
+            }
+            let bin = if name == "parts-undo-permanent-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(crate::recycle::NoBin),
+                ))
+            } else {
+                None
+            };
+            let bin = if name == "parts-undo-bin-changed-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(BinThatLosesTheRecord(path.clone())),
+                ))
+            } else {
+                bin
+            };
+            self.run_undo_ask(path.clone());
+            if name == "parts-undo-bin-changed-new" {
+                self.recycle = Box::new(crate::recycle::NoBin);
+                self.run_undo(path.clone());
+                if let Some(line) = self
+                    .docs
+                    .toast_line()
+                    .filter(|line| line.text.starts_with("The Recycle Bin changed"))
+                {
+                    self.args.toasts.push(line.text.to_owned());
+                }
+            }
+            if let Some(bin) = bin {
+                self.recycle = bin;
+            }
+            if name == "parts-undo-lost-record-new" {
+                let _ = std::fs::write(&path, "unreadable");
+                self.run_undo(path);
+            }
         }
         if matches!(
             name,
-            "parts-undone" | "parts-undo-refused" | "parts-undone-new"
+            "parts-undone"
+                | "parts-undo-refused"
+                | "parts-undone-new"
+                | "parts-undone-record-failed-new"
         ) && let Some(path) = self
             .parts_review
             .as_ref()
@@ -756,7 +957,18 @@ impl App {
             if name == "parts-undo-refused" {
                 let _ = std::fs::write(source, "# Edited after the undo question\n");
             }
+            let bin = if name == "parts-undone-record-failed-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(BinThatLosesTheRecord(path.clone())),
+                ))
+            } else {
+                None
+            };
             self.run_undo(path);
+            if let Some(bin) = bin {
+                self.recycle = bin;
+            }
         }
         self.settings_override = settings;
         self.docs.prefs.library_dir = library_pref;

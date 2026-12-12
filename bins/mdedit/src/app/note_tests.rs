@@ -165,7 +165,7 @@ fn undo_from_ai_runs_takes_the_note_and_its_line_out_again() {
             .map(|u| u.1.clone())
             .unwrap_or_default();
     assert!(sentence.contains("1 note"), "{sentence}");
-    a.run_undo(record);
+    a.run_undo_for_test(record);
     assert!(!note.exists(), "the note goes");
     let group = read(&p.group);
     assert!(!group.contains("pasta-notes"), "{group}");
@@ -199,7 +199,7 @@ fn undo_is_refused_while_the_original_is_not_the_file_the_note_was_made_from() {
         sentence.contains("not where it was") || sentence.contains("may be the only copy"),
         "{sentence}"
     );
-    a.run_undo(record);
+    a.run_undo_for_test(record);
     assert!(
         note.is_file(),
         "nothing is removed while the original differs"

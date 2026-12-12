@@ -2217,7 +2217,10 @@ pub fn rows(s: &TaskScreen) -> Vec<ListRow> {
         let of: Vec<usize> = (0..s.files.len())
             .filter(|&i| Some(i) != source && s.files[i].kind == kind)
             .collect();
-        if of.is_empty() {
+        // File its parts with only its source still says, under the text heading, that every
+        // part goes to a new note (review of #51, 18).
+        let source_alone = kind == FileKind::Text && source.is_some() && s.ai_on;
+        if of.is_empty() && !source_alone {
             continue;
         }
         out.push(ListRow::Heading(kind));

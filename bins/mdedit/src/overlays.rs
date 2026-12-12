@@ -1764,19 +1764,7 @@ pub fn draw_dialog(
                 .as_ref()
                 .map(|(_, sentence, can)| (sentence.clone(), *can))
                 .unwrap_or_default();
-            if runs.undo_parts {
-                draw_parts_undo_body(c, d, r, footer, &body);
-            } else {
-                c.p.paragraph(
-                    BODY_FACE,
-                    BODY_SIZE,
-                    r.x + PAD,
-                    r.y + BODY_TOP,
-                    r.w - 2.0 * PAD,
-                    &body,
-                    pal.text,
-                );
-            }
+            draw_undo_body(c, d, r, footer, &body);
             let mut x = r.right() - PAD;
             let labels = run_undo_buttons(can);
             let count = if can { 2 } else { 1 };
@@ -1808,7 +1796,7 @@ pub fn draw_dialog(
     }
 }
 
-fn draw_parts_undo_body(c: &mut Ctx, d: &mut Dialog, card: Rect, footer: Rect, text: &str) {
+fn draw_undo_body(c: &mut Ctx, d: &mut Dialog, card: Rect, footer: Rect, text: &str) {
     use mdshared_ui::gfx::Wrap;
     let y = card.y + BODY_TOP;
     let area = Rect::new(

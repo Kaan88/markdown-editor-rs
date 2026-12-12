@@ -538,6 +538,62 @@ fn a_listed_note_opened_before_the_library_is_read_is_written_when_it_is() {
     assert!(text.contains("taxes.md"), "{text}");
 }
 
+#[test]
+fn review63_a_refused_open_log_write_is_said_before_the_window_closes() {
+    let (a, l) = Two::new("review63-open-log-on-close");
+    let log = l.lib.join(mdshared_app::library::times::OPENED_FILE);
+    std::fs::write(&log, "not the library's log\n").unwrap();
+    let mut b = super::files_tests::app();
+    b.session_path = a.session_path.clone();
+    b.open(&l.note["taxes"]);
+    assert!(b.docs.library.groups.is_empty());
+    assert!(!b.library_opens.unlisted.is_empty());
+    b.on_window_event(winit::event::WindowEvent::CloseRequested);
+    let said = super::library_write_tests::toast(&b);
+    assert!(
+        said.contains("The last note opens could not be kept"),
+        "{said}"
+    );
+    assert!(!b.exit, "the user can see the error");
+    assert_eq!(
+        super::library_write_tests::read(&log),
+        "not the library's log\n"
+    );
+    b.on_window_event(winit::event::WindowEvent::CloseRequested);
+    assert!(b.exit, "the problem has already been reported");
+}
+
+#[test]
+fn review63_second_exit_veto_restores_the_discarded_tabs_unsaved_prompt() {
+    let (a, l) = Two::new("review63-second-discard-after-veto");
+    let log = l.lib.join(mdshared_app::library::times::OPENED_FILE);
+    std::fs::write(&log, "not the library's log\n").unwrap();
+    let mut b = super::files_tests::app();
+    b.session_path = a.session_path.clone();
+    b.save = false; // Window cannot keep a session, so it asks before discarding.
+    let note = &l.note["taxes"];
+    super::files_tests::open_now(&mut b, note);
+    b.library_opened(note);
+    assert!(b.edit(EditOp::Insert("Unsaved text")));
+    let tab = b.docs.active_doc().unwrap().id;
+
+    b.on_window_event(winit::event::WindowEvent::CloseRequested);
+    assert_eq!(b.ui.dialog.as_ref().unwrap().kind, DialogKind::Unsaved);
+    b.answer(1);
+    assert!(!b.exit);
+    assert!(
+        super::library_write_tests::toast(&b).contains("The last note opens could not be kept")
+    );
+
+    b.command(crate::commands::CommandId::CloseTab);
+    assert_eq!(
+        b.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::Unsaved)
+    );
+    assert_eq!(b.docs.active_doc().unwrap().id, tab);
+    assert!(b.docs.active_doc().unwrap().modified());
+}
+
 // ---- F13: the log written by another window, a note changed elsewhere -------------------------
 
 #[test]
