@@ -4426,3 +4426,18 @@ link and removal it was. A name that differs only in case is still renamed in pl
 **Why.** The re-review of `faac1d4`: `rename_new` was a second copy of that function with a
 weaker fallback on Windows.
 **From.** D-356; the release review of 1.8.0, High 5.
+
+## D-360 — 2026-12-12 — The AI task requires a fresh Enter after its picker and overlays
+
+**Decision.** The Windows Add files picker has the editor as its owner. Its answer is posted
+to the event loop, and the task ignores keys until that answer arrives. The files go to
+the task window that opened the picker. The task's keyboard route ignores repeated Enter
+throughout, including after a history or destination choice. Enter dismisses Options and
+ends there.
+
+**Why.** Windows runs a nested message loop for the picker. The old picker had no owner,
+and winit can dispatch editor input buffered during that loop once the picker returns.
+The task used to accept both a queued press and auto-repeat after an overlay closed.
+Options also let the initial Enter through to the task.
+
+**From.** The live File its parts run before 1.8.0 and #61's fresh-press handling.

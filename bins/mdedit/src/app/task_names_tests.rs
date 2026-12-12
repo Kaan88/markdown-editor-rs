@@ -210,6 +210,26 @@ fn a_move_names_the_copy_and_undo_puts_the_original_back_as_it_was() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn task_enter_keeps_a_title_edit_without_sending_again() {
+    let (mut a, _) = planned("enter-title", FilesGo::Copy, "COPYNAMES");
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    key(&mut a, KeyName::F(2));
+    type_text(&mut a, "Lasagne");
+    let sent = a.task_sent.requests;
+    let enter = Key::Name(KeyName::Enter);
+    a.key_event(enter.clone(), None, false);
+    let s = a.task.as_ref().expect("the window");
+    assert!(s.title_edit.is_none());
+    assert_eq!(s.files[pasta].title.as_deref(), Some("Lasagne"));
+    assert_eq!(a.task_sent.requests, sent);
+    a.key_event(enter.clone(), None, true);
+    assert_eq!(a.task_sent.requests, sent);
+    a.key_event(enter, None, false);
+    assert_eq!(a.task_sent.requests, sent + 1);
+}
+
 /// F2 on a row types its title anew: Escape leaves it as it was, Enter keeps what was typed and
 /// the copy's name follows; an empty title gives the file its own title and its own name back.
 #[test]

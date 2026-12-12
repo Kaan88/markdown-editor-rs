@@ -3455,6 +3455,13 @@ drag is worked out in `f64`, and a lost focus calls `cancel`. A review of a file
 review first (`app/input.rs`). The window's own state raises one tick, in the overlay signature
 and in the full-window bounds, so every change paints.
 
+The native Add files picker owns the task's keyboard until its answer is dispatched. On Windows
+the picker belongs to the editor window and posts its answer after the blocking dialog returns.
+This leaves the task's keys covered while winit dispatches input buffered by the dialog's nested
+message loop. The answer belongs to the task window that opened it. The task ignores repeated
+Enter throughout its keyboard route, and a fresh Enter with Options open dismisses it before any
+task action (D-360).
+
 **File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
 dropdown, and the source gets its own marked row instead of a tick. The other ticked,
 eligible notes are numbered in list order, at most 200. THE SOURCE is remembered as

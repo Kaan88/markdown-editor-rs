@@ -30,9 +30,22 @@ pub fn task_filter(pictures: bool) -> (&'static str, Vec<&'static str>) {
 }
 
 #[cfg(windows)]
-pub fn pick_task_files(start_dir: Option<&Path>, pictures: bool) -> Vec<PathBuf> {
+pub fn pick_task_files(
+    start_dir: Option<&Path>,
+    pictures: bool,
+    owner: Option<&winit::window::Window>,
+) -> Vec<PathBuf> {
     let (label, list) = task_filter(pictures);
-    mdshared_ui::platform::pick_files(start_dir, label, &list)
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter(label, &list)
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = start_dir {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(window) = owner {
+        dialog = dialog.set_parent(window);
+    }
+    dialog.pick_files().unwrap_or_default()
 }
 
 #[cfg(not(windows))]

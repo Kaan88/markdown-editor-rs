@@ -738,6 +738,170 @@ fn choose_parts_source(a: &mut App) {
     s.recount_limit();
 }
 
+fn parts_ready_for_enter(tag: &str) -> (App, PathBuf) {
+    let (mut a, dir) = ai_open(tag, TaskKind::Parts, Vec::new());
+    parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    (a, dir)
+}
+
+fn task_enter(a: &mut App, repeat: bool) {
+    a.key_event(crate::keys::Key::Name(KeyName::Enter), None, repeat);
+}
+
+fn task_enter_requires_a_fresh_press(a: &mut App) {
+    assert_eq!(a.task_sent.requests, 0, "the overlay took the first press");
+    task_enter(a, true);
+    assert_eq!(a.task_sent.requests, 0, "holding Enter left the task ready");
+    task_enter(a, false);
+    assert_eq!(a.task_sent.requests, 1, "a fresh press sent the request");
+}
+
+#[test]
+fn task_enter_from_the_native_picker_is_ignored_until_its_answer() {
+    for picked in [false, true] {
+        let (mut a, dir) = parts_ready_for_enter("enter-native-picker");
+        let task = a.task.as_ref().unwrap().id;
+        let extra = dir.join("bread.md");
+        std::fs::write(&extra, "# Bread\n\nBake it.\n").unwrap();
+        // The picker returned. winit can still deliver keys from its nested loop
+        // before the posted reply, even a key down with repeat=false.
+        a.dialog_busy = true;
+        task_enter(&mut a, false);
+        assert_eq!(a.task_sent.requests, 0, "the picker still owns the key");
+        a.woken(Wake::TaskFiles(
+            task,
+            if picked { vec![extra] } else { Vec::new() },
+        ));
+        assert_eq!(
+            a.task.as_ref().unwrap().files.len(),
+            if picked { 3 } else { 2 }
+        );
+        task_enter(&mut a, false);
+        assert_eq!(a.task_sent.requests, 1, "the reply restores the keyboard");
+    }
+}
+
+#[test]
+fn task_enter_repeated_after_the_native_picker_closes_does_not_send() {
+    let (mut a, _) = parts_ready_for_enter("enter-native-repeat");
+    let task = a.task.as_ref().unwrap().id;
+    a.dialog_busy = true;
+    a.woken(Wake::TaskFiles(task, Vec::new()));
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_picker_answer_stays_with_its_task_window() {
+    let (mut a, dir) = parts_ready_for_enter("enter-picker-task");
+    let task = a.task.as_ref().unwrap().id;
+    a.dialog_busy = true;
+    a.task_close();
+    a.task_open(TaskKind::Parts, Vec::new());
+    a.woken(Wake::TaskFiles(task, vec![pasta(&dir)]));
+    assert!(!a.dialog_busy);
+    assert!(a.task.as_ref().unwrap().files.is_empty());
+}
+
+#[test]
+fn task_enter_closes_add_without_sending() {
+    let (mut a, _) = parts_ready_for_enter("enter-add");
+    a.task_act(Hit::AddFiles);
+    assert!(a.task.as_ref().unwrap().add_open);
+    task_enter(&mut a, false);
+    assert!(!a.task.as_ref().unwrap().add_open);
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_closes_options_without_sending() {
+    let (mut a, dir) = ai_open("enter-options", TaskKind::Notes, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_act(Hit::Options);
+    assert!(a.task.as_ref().unwrap().options_open);
+    task_enter(&mut a, false);
+    assert_eq!(a.task_sent.requests, 0, "closing Options sends nothing");
+    assert!(!a.task.as_ref().unwrap().options_open);
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_picks_history_without_sending() {
+    let (mut a, _) = parts_ready_for_enter("enter-history");
+    a.task_history_record(TaskKind::Parts, "File it by subject");
+    a.task_act(Hit::HistoryButton);
+    assert!(a.task.as_ref().unwrap().history_open);
+    a.key_event(crate::keys::Key::Name(KeyName::Down), None, false);
+    task_enter(&mut a, false);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.history_open);
+    assert_eq!(s.instruction.text(), "File it by subject");
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_picks_a_destination_without_sending() {
+    let (mut a, dir) = ai_open("enter-destination", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    a.task_act(Hit::Dest);
+    assert!(a.task.as_ref().unwrap().dest_open);
+    // With no groups, Down reaches the last row, "Decide on the plan".
+    a.key_event(crate::keys::Key::Name(KeyName::Down), None, true);
+    task_enter(&mut a, false);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.dest_open);
+    assert!(matches!(s.dest, DestChoice::Decide));
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_names_a_new_destination_without_sending() {
+    let (mut a, dir) = ai_open("enter-new-group", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    a.task_act(Hit::Dest);
+    task_enter(&mut a, false);
+    let s = a.task.as_mut().unwrap();
+    assert_eq!(s.focus, Focus::NewGroup);
+    s.new_group.as_mut().unwrap().set_text("Recipes");
+    task_enter(&mut a, false);
+    assert!(dir.join("library/Recipes.md").is_file());
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_picks_a_source_without_sending() {
+    let (mut a, _) = parts_ready_for_enter("enter-source");
+    a.compose();
+    a.task_act(Hit::PartsSource);
+    assert!(a.task.as_ref().unwrap().parts.picker.is_open());
+    task_enter(&mut a, false);
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.parts.picker.is_open());
+    assert_eq!(s.parts.source(), Some(0));
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn task_enter_confirms_the_field_menu_without_sending() {
+    let (mut a, _) = parts_ready_for_enter("enter-edit-menu");
+    instruct(&mut a, "File by subject");
+    a.compose();
+    let (x, y) = centre_of(&a, Hit::Field).unwrap();
+    a.pointer_moved(x, y);
+    a.task_right_press();
+    assert!(a.task_edit_menu_open());
+    a.key_event(crate::keys::Key::Name(KeyName::End), None, false);
+    task_enter(&mut a, false);
+    assert!(!a.task_edit_menu_open());
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(
+        s.instruction.selection_for_export(),
+        Some("File by subject")
+    );
+    task_enter_requires_a_fresh_press(&mut a);
+}
+
 fn review_parts_click(a: &mut App, at: (f32, f32)) {
     a.pointer_moved(at.0, at.1);
     a.task_press();

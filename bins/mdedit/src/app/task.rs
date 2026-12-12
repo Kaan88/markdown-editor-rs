@@ -1139,31 +1139,36 @@ impl App {
 
     /// "Files…": the file dialog, then the same path as a drop.
     pub(super) fn task_pick_files(&mut self) {
+        let Some(task) = self.task.as_ref().filter(|_| !self.dialog_busy) else {
+            return;
+        };
+        let id = task.id;
+        let pictures = task.task == TaskKind::Notes;
         let start = self.docs.active_doc().and_then(|d| d.path.clone());
         let start = start.as_deref().and_then(Path::parent);
-        // Windows opens the dialog here; the other systems open it on a thread, so its answer
-        // comes back as `Picked::TaskFiles` (`App::dialog_done`).
-        // Write them up takes pictures: its dialog lists them with the text (finding 5).
-        let pictures = self
-            .task
-            .as_ref()
-            .is_some_and(|s| s.task == TaskKind::Notes);
+        // Windows runs a nested message loop while the picker is open. winit dispatches input
+        // buffered in that loop after this call returns, so leave the picker in charge until
+        // its posted answer arrives, including on cancel.
+        self.dialog_busy = true;
+        let wake = self.docs.waker();
         #[cfg(windows)]
-        self.task_add_paths(platform::pick_task_files(start, pictures));
+        wake(Wake::TaskFiles(
+            id,
+            platform::pick_task_files(start, pictures, self.window.as_deref()),
+        ));
         #[cfg(not(windows))]
-        if !self.dialog_busy {
-            self.dialog_busy = true;
-            let wake = self.docs.waker();
-            let start = start.map(Path::to_path_buf);
-            platform::pick_task_files_async(start.as_deref(), pictures, move |files| {
-                wake(Wake::Dialog(Picked::TaskFiles(files)));
-            });
-        }
+        platform::pick_task_files_async(start, pictures, move |files| {
+            wake(Wake::TaskFiles(id, files));
+        });
     }
 
     /// The window's keys. It takes every key while it is open, as the plan screen does.
     pub(super) fn task_key(&mut self, name: Option<KeyName>, typed: Option<&str>) {
         let Some(name) = name else { return };
+        // An overlay can close on Enter. Its repeats must not act on what took its place.
+        if self.dialog_busy || self.key_repeat && name == KeyName::Enter {
+            return;
+        }
         if self.sent_card_open() {
             return self.sent_card_key(name);
         }
@@ -1289,11 +1294,12 @@ impl App {
             s.take_back_notice();
         }
         if let Some(s) = self.task.as_mut()
-            && s.add_open
+            && (s.add_open || s.options_open && name == KeyName::Enter)
         {
             s.add_open = false;
             s.tick += 1;
             if name == KeyName::Enter {
+                s.options_open = false;
                 self.redraw();
                 return;
             }
