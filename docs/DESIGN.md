@@ -2793,9 +2793,8 @@ what they need.
   refused where the plan opens, as Save As refuses it.
 - **Never over a file.** "New note here…" makes its file with `files::create_new` and takes the
   next free name when the one it looked up was taken meanwhile (`create_free`); "Rename the
-  file" links the new name to the file and removes the old one (`rename_new`), which the system
-  refuses when the name is taken, falling back to a look and a rename only where the disk has
-  no hard links (D-356).
+  file" moves it with `docs::move_no_replace`, the move the tab's rename uses: on Windows one
+  `MoveFileExW` without replace, elsewhere a hard link and the old name removed (D-359).
 - **A group's folder may not be the library folder.** Refused where the folder is picked, where a
   `home:` line is read ("New note here…"), by File its parts for a source that lies in the
   library folder itself (D-358), and by the plan's check: its notes would be `.md` files

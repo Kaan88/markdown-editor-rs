@@ -4415,3 +4415,14 @@ library writes (`docs/STATE.md`).
 **Why.** Each is a finding of the release review, shown by a test that failed first, except
 (1)'s reads that only bound memory and change no answer.
 **From.** The release review of 1.8.0 (PR #69), High 4 and items 6 to 15.
+
+## D-359 — 2026-12-12 — A library file is renamed by `docs::move_no_replace`
+
+**Decision.** Replaces the rename half of D-356: "Rename the file" in the Notes pane calls
+`docs::move_no_replace`, which the tab's rename already uses, and `library_write::rename_new`
+is gone. On Windows it is one `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`: no look and
+rename on a disk without hard links, and never two names left behind. Elsewhere it is the hard
+link and removal it was. A name that differs only in case is still renamed in place.
+**Why.** The re-review of `faac1d4`: `rename_new` was a second copy of that function with a
+weaker fallback on Windows.
+**From.** D-356; the release review of 1.8.0, High 5.

@@ -194,42 +194,6 @@ fn remove_own_note(path: &Path, text: &str) {
     }
 }
 
-/// Renames the file `from` to the free name `to` without ever replacing a file: a second name
-/// is linked to it, which the system refuses when the name is taken, and then the first name
-/// is removed. A plain rename replaces a file made at `to` since it was looked for (release
-/// review 1.8.0, High 5). Only where the file system has no hard links (FAT, some shares) is it
-/// a look and a rename, as before.
-fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    between::run();
-    match std::fs::hard_link(from, to) {
-        Ok(()) => match std::fs::remove_file(from) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                // Back to one name, the old one.
-                let _ = std::fs::remove_file(to);
-                Err(e)
-            }
-        },
-        // "Not supported", and the answers FAT gives a link: ERROR_INVALID_FUNCTION on
-        // Windows and EPERM on Linux are both 1, ERROR_NOT_SUPPORTED is 50.
-        Err(e)
-            if e.kind() == std::io::ErrorKind::Unsupported
-                || e.raw_os_error() == Some(1)
-                || (cfg!(windows) && e.raw_os_error() == Some(50)) =>
-        {
-            if to.symlink_metadata().is_ok() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "a file of that name is there",
-                ));
-            }
-            std::fs::rename(from, to)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// Removes the folders made for a note that could not be linked, deepest first, while they are
 /// empty. A folder holding anything is left as it is.
 fn remove_empty_folders(made: &[PathBuf]) {
@@ -763,10 +727,15 @@ impl App {
         }
         // The same file under a name that differs only in case is renamed in place: there is
         // nothing at the new name but the file itself.
+        #[cfg(test)]
+        between::run();
+        // Any other name is taken by a move that never replaces: a file made there since the
+        // look above is not lost (`docs::move_no_replace`, the tab rename's own; release
+        // review 1.8.0, High 5).
         let renamed = if same_path(&to, file) {
             std::fs::rename(file, &to)
         } else {
-            rename_new(file, &to)
+            crate::docs::move_no_replace(file, &to)
         };
         if let Err(e) = renamed {
             if e.kind() == std::io::ErrorKind::AlreadyExists {

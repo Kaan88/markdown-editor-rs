@@ -66,7 +66,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 - Nothing of 1.8.0 has been run by hand in a real window. Linux and macOS are checked by CI only.
 - The release-review fixes have run on Windows only, in the tests; `ci` has not seen the branch.
-  `rename_new`'s fallback for a disk with no hard links (FAT) has not run on such a disk.
+  Off Windows, `docs::move_no_replace` still looks and renames on a disk with no hard links.
 - Budgets: the phase 0 and 1 figures were taken on a busy machine (first frame about 120 to 130
   ms, the same on `main` and the branches; about 80 ms on a quieter one). A measurement on a
   quiet machine is owed before 1.8.0.
