@@ -161,7 +161,11 @@ impl App {
         {
             return Err(format!("Already saved as \u{201c}{}\u{201d}.", p.name));
         }
-        let file = std::fs::read_to_string(&path)
+        let file = mdshared_app::files::read_bounded(&path, PROMPTS_BYTES as usize)
+            .and_then(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })
             .map_err(|e| format!("Could not save the prompt: {e}"))?;
         let mut every = self.docs.ai_prompts.clone();
         every.extend(self.docs.ai_split_prompts.iter().cloned());

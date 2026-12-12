@@ -570,8 +570,13 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
     // No library file involved has unsaved changes, at the destination the plan names now (C2).
     app.library_file_free(&req.group.file)?;
     // The source is still the file the plan was made from (A8).
-    let bytes = std::fs::read(&req.source)
-        .map_err(|e| format!("{} could not be read: {e}", shown(&req.source)))?;
+    // Read no further than the length the plan was made from: a longer file has changed.
+    let most = usize::try_from(screen.source.len).unwrap_or(usize::MAX);
+    let bytes = match mdshared_app::files::read_bounded(&req.source, most) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Vec::new(),
+        Err(e) => return Err(format!("{} could not be read: {e}", shown(&req.source))),
+    };
     if bytes.len() as u64 != screen.source.len
         || !mdshared_app::update::sha256_hex(&bytes).eq_ignore_ascii_case(&screen.source.sha256)
     {
@@ -701,7 +706,7 @@ impl App {
 
 /// `stem.md` in `folder` when that name is free, or the one there with exactly these bytes
 /// ("already there", 3.9); `stem 2.md` and on when the name is taken by other bytes.
-fn free_or_same(
+pub(super) fn free_or_same(
     folder: &Path,
     stem: &str,
     text: &str,
@@ -717,10 +722,14 @@ fn free_or_same(
         if taken.iter().any(|p| same_path(p, &path)) {
             continue;
         }
-        match std::fs::read(&path) {
+        // Read no further than the text it is compared with. Only a name with nothing at it
+        // is free: one that cannot be read (a folder, a file with no access, one too large to
+        // be this text) is taken, not written over (release review 1.8.0, a Low).
+        match mdshared_app::files::read_bounded(&path, text.len()) {
             Ok(bytes) if bytes == text.as_bytes() => return Ok((path, true)),
             Ok(_) => continue,
-            Err(_) => return Ok((path, false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((path, false)),
+            Err(_) => continue,
         }
     }
     Err("every name for the note of the rest is taken.".to_string())
@@ -1392,6 +1401,18 @@ impl App {
                 self.show_undo_recovery(path, recovery);
                 return false;
             }
+            // The answer was given to what the question said: the record as it was then, and
+            // what undo would put back and leave. With either changed since, the question is
+            // asked again with what undo does now, and nothing is undone on the old answer
+            // (release review 1.8.0, 12). The shared `moves::undo` plans again by itself just
+            // after this; it has no way to be handed the approved plan.
+            if !self.move_undo_approved(&path, &approval, &record, &library) {
+                self.move_undo_ask(path, &record, &library);
+                self.docs.set_toast(
+                    "The move or its files changed while the question was open. Check what undo does now.",
+                );
+                return false;
+            }
             self.move_undo(path, &record, &library);
             return true;
         }
@@ -1520,6 +1541,16 @@ impl App {
             .filter(|note| note.created)
             .map(|note| &note.path)
             .chain(record.originals.iter().map(|original| &original.path))
+            // The library file a new note's line is taken out of: its tab's next save would
+            // put the line back (release review 1.8.0, a Low).
+            .chain(
+                record
+                    .notes
+                    .iter()
+                    .any(|note| !note.line.is_empty())
+                    .then_some(&record.group.file)
+                    .filter(|file| !file.as_os_str().is_empty()),
+            )
             .find_map(|path| self.parts_file_free(path).err())
             .map(|why| format!("{why} Nothing was put back."))
     }

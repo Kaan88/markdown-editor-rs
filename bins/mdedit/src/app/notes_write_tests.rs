@@ -913,3 +913,93 @@ fn the_report_link_takes_a_listed_note_outside_the_library_folder() {
     assert!(mdshared_app::paths::same_path(&s.files[i].path, &outside));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn at_step(step: &'static str, f: impl FnOnce() + 'static) {
+    super::notes_write::AT_STEP.with(|s| *s.borrow_mut() = Some((step, Box::new(f))));
+}
+
+/// Release review 1.8.0, High 3: a record that cannot be written again (here another program
+/// holds its lock) stops the run before it makes a folder, a copy or a note the record would
+/// not hold. The window stays, and says so.
+#[test]
+fn a_record_that_cannot_be_updated_stops_the_run_before_anything_is_made() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut a, dir, shots) = planned("nw-record-held");
+    let held: Rc<RefCell<Option<std::fs::File>>> = Rc::default();
+    let (h, library) = (held.clone(), a.library_dir().expect("library"));
+    at_step("after the record", move || {
+        let lock = std::fs::read_dir(library.join(".run-locks"))
+            .expect("the locks")
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "lock"))
+            .expect("the record's lock");
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock)
+            .expect("opened");
+        file.try_lock()
+            .expect("the lock is free between two writes");
+        *h.borrow_mut() = Some(file);
+    });
+    a.notes_write();
+    drop(held.borrow_mut().take());
+    assert!(a.task.is_some(), "the window stays");
+    assert!(
+        !home(&dir).join("pictures").exists() && !home(&dir).join("shot-0.md").exists(),
+        "{:?}",
+        files_under(&dir.join("library"))
+    );
+    assert!(toast(&a).contains("record"), "{}", toast(&a));
+    assert!(shots.iter().all(|s| s.is_file()));
+    let list = records(&a);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].record.state, runs::State::Writing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Release review 1.8.0, High 3: the text the record keeps for undo is the one the add itself
+/// read, not one read a moment before it: what another program wrote to the group's file in
+/// between stays after the undo, byte for byte.
+#[test]
+fn the_record_keeps_the_group_text_the_add_itself_read() {
+    let (mut a, dir, _shots) = planned("nw-add-read");
+    let file = group_file(&dir);
+    let theirs = format!(
+        "{}\n## Theirs\n",
+        std::fs::read_to_string(&file).expect("group")
+    );
+    let (f, t) = (file.clone(), theirs.clone());
+    at_step("before the gate", move || {
+        std::fs::write(&f, &t).expect("another program's write")
+    });
+    a.notes_write();
+    let list = records(&a);
+    let r = &list[0].record;
+    assert_eq!(r.state, runs::State::Done);
+    assert_eq!(r.added.len(), 1, "the text before the add is kept");
+    assert_eq!(r.added[0].before, theirs);
+    a.run_undo_for_test(list[0].path.clone());
+    assert_eq!(std::fs::read_to_string(&file).expect("group"), theirs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Release review 1.8.0, High 3: the text kept for undo must leave the record room for its
+/// signature and for what undo's checkpoints add, or the record would lose its signature.
+#[test]
+fn a_record_is_sized_with_room_for_its_signature_and_its_undo() {
+    use super::notes_write::{RECORD_MAX, SIGNATURE_ROOM, record_fits};
+    let (mut a, dir, _shots) = planned("nw-record-room");
+    a.notes_write();
+    let r = records(&a)[0].record.clone();
+    let claims = r.notes.iter().filter(|n| n.created).count()
+        + r.pictures.iter().filter(|p| p.created).count();
+    assert_eq!(claims, 6);
+    assert!(record_fits(1000, &r));
+    assert!(!record_fits(RECORD_MAX, &r), "no room for a signature");
+    assert!(record_fits(RECORD_MAX - SIGNATURE_ROOM - claims, &r));
+    assert!(!record_fits(RECORD_MAX - SIGNATURE_ROOM - claims + 1, &r));
+    let _ = std::fs::remove_dir_all(&dir);
+}

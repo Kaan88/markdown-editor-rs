@@ -2240,3 +2240,61 @@ fn keeping_a_part_in_a_new_note_preserves_its_source_and_undo_removes_the_new_no
     assert_eq!(text(&group), listed);
     c.all_source_and_pasta();
 }
+
+/// Release review 1.8.0, 11: the library is read again before the new notes are placed: a
+/// source another program listed since the pane last read the library gets its new note listed
+/// beside it.
+#[test]
+fn a_new_note_is_listed_by_the_library_as_it_reads_at_the_write() {
+    let mut c = Case::new("parts-new-fresh-library");
+    // The window has read the library, which lists nothing yet.
+    c.a.library_rows();
+    c.review_new();
+    // Another program lists the source now; the window is not told.
+    let group = c.library.join("Recipes.md");
+    let line = mdshared_app::library::link_line("Loose", &c.src);
+    fs::write(&group, format!("# Recipes\n\n{line}\n")).unwrap();
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    let listed = text(&group);
+    assert!(listed.contains("bread-baking.md)"), "{listed}");
+    assert!(c.report().warning.is_empty(), "{}", c.report().warning);
+}
+
+/// Release review 1.8.0, 11: a source in the library folder itself gets no new note beside
+/// it, where a Markdown file is read as a group: the run is refused and nothing is written.
+#[test]
+fn a_new_note_is_never_made_in_the_library_folder_itself() {
+    let mut c = Case::new("parts-new-in-root");
+    c.src = c.library.join("uncategorized.md");
+    c.review_new();
+    c.a.parts_apply();
+    let card = c.a.parts_review.as_ref().unwrap();
+    assert!(card.report.is_none(), "nothing was written");
+    let why = card.write_error.clone().unwrap_or_default();
+    assert!(why.contains("library folder itself"), "{why}");
+    assert!(!c.library.join("bread-baking.md").exists());
+    assert_eq!(text(&c.src), SOURCE);
+    assert_eq!(text(&c.pasta), PASTA);
+}
+
+/// Release review 1.8.0 (a Low): the library file a new note was listed in, open in a tab with
+/// changes not saved, stops the undo before anything is put back.
+#[test]
+fn undo_is_refused_while_the_library_file_of_a_new_note_has_unsaved_changes() {
+    let mut c = Case::new("parts-new-undo-group-busy");
+    let group = c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    let after = (text(&c.src), text(&c.pasta), text(&group));
+    let tab = open_now(&mut c.a, &group);
+    assert!(
+        c.a.docs
+            .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
+    );
+    c.a.run_undo_for_test(run);
+    assert!(c.new_note().exists(), "the new note stays");
+    assert_eq!((text(&c.src), text(&c.pasta), text(&group)), after);
+    assert_ne!(record(&c.library).record.state, runs::State::Undone);
+}

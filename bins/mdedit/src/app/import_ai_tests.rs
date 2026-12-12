@@ -613,3 +613,28 @@ fn escape_stops_the_requests_and_gives_back_the_edited_scheme() {
     assert!(!l.library.join("Recipes.md").exists());
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+/// Release review 1.8.0, High 1: the AI turned off between the scheme and "Sort the files": no
+/// filing request goes out.
+#[test]
+fn sorting_the_files_with_the_ai_turned_off_after_the_scheme_sends_nothing() {
+    let (mut a, l) = lib(
+        "import-ai-off-late",
+        &["one.md", "Bread/two.md", "Sauces/three.md"],
+    );
+    open_card(&mut a, &l);
+    ask(&mut a);
+    assert!(matches!(
+        a.importer.as_ref().expect("card").sort,
+        SortStage::Scheme(_)
+    ));
+    assert_eq!(a.ai.waiting(), 0);
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.import_sort_start();
+    assert_eq!(a.ai.waiting(), 0, "no request is out");
+    assert!(
+        a.ai.sort.as_ref().is_none_or(|r| r.in_flight.is_empty()),
+        "nothing in flight"
+    );
+    let _ = std::fs::remove_dir_all(&l.dir);
+}

@@ -413,3 +413,37 @@ fn a_moved_note_takes_its_picture_rewrites_its_other_link_and_undo_puts_both_bac
     assert!(!projects.join("img").exists());
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+/// Release review 1.8.0, 12: the answer to a move's undo question is good only for what the
+/// question said. A file changed on disk since, so that undo would now leave it, asks again
+/// and undoes nothing on the old answer.
+#[test]
+fn a_move_undo_answered_after_its_files_changed_asks_again() {
+    let (mut a, l) = lib("move-undo-stale");
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let to = l.dir.join("Work").join("Projects").join("plan.md");
+    assert!(to.is_file());
+    a.open_runs();
+    let path = a.ui.runs.list[0].path.clone();
+    a.run_undo_ask(path.clone());
+    let (_, asked, can) = a.ui.runs.undo.clone().expect("the question");
+    assert!(can, "{asked}");
+    // The owner goes on writing in the moved note while the question is open.
+    std::fs::write(&to, "# Plan\n\nMore, written since.\n").unwrap();
+    assert!(
+        !a.run_undo(path.clone()),
+        "nothing is undone on the old answer"
+    );
+    assert_eq!(read(&to), "# Plan\n\nMore, written since.\n");
+    assert!(!l.plan.exists(), "the note was not put back");
+    let (_, now, _) = a.ui.runs.undo.clone().expect("asked again");
+    assert_ne!(now, asked, "the question says what undo does now");
+    assert_eq!(
+        a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::RunUndo)
+    );
+    let record = mdedit_core::runs::load(&path, &l.library).expect("the record");
+    assert_ne!(record.state, mdedit_core::runs::State::Undone);
+    let _ = std::fs::remove_dir_all(&l.dir);
+}

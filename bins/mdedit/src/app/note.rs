@@ -585,7 +585,13 @@ impl App {
         if let Some(why) = self.note_blocked(&root, &card.target) {
             return self.note_write_failed(card, &why);
         }
-        match std::fs::read(&card.source.path) {
+        // Read no further than the length the note was made from: a longer file has changed.
+        let most = usize::try_from(card.source.len).unwrap_or(usize::MAX);
+        let read = match mdshared_app::files::read_bounded(&card.source.path, most) {
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Ok(Vec::new()),
+            other => other,
+        };
+        match read {
             Ok(bytes)
                 if bytes.len() as u64 == card.source.len
                     && mdshared_app::update::sha256_hex(&bytes)

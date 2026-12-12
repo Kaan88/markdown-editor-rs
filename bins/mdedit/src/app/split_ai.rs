@@ -13,7 +13,6 @@ use crate::ai::{Ask, Instruction, Panel, Spec, SplitAsk, SplitRun};
 use crate::plan_ui::{AiAct, AiCut, Notice, PlanScreen};
 use mdedit_core::ai::Connection;
 use mdedit_core::split::answer::{self, Fault, OUTLINE_MAX, Outline, TooLong};
-use mdshared_ui::textfield::TextField;
 use serde_json::json;
 
 /// What the line above the list says while the request is out.
@@ -148,7 +147,8 @@ impl App {
         self.plan_behind = self.plan.take();
         let via = self.ai_via();
         self.ai.panel = Some(Panel::Instruction(Instruction {
-            field: TextField::new(),
+            // Ctrl+Z undoes what was typed in the box, as in the rewrite's panel.
+            field: crate::ui::undoable_field(),
             spec: None,
             source: (DocId::default(), 0, 0, String::new()),
             changed: false,

@@ -358,3 +358,36 @@ fn a_junction_inside_the_library_that_leads_outside_is_outside() {
             .contains("outside the library folder")
     );
 }
+
+/// Release review 1.8.0, 14: a run of File its parts with no signature that listed a new note
+/// in a library file outside the library is marked as blocked, as undo refuses it. One that
+/// listed none names no library file undo would write, and is marked as before.
+#[test]
+fn an_unsigned_run_of_parts_is_blocked_when_the_file_it_listed_a_note_in_leads_outside() {
+    let m = made("standing-parts-links", true);
+    let mut record = unsigned(&m);
+    record.kind = runs::Kind::Parts;
+    record.group.file = m.dir.join("elsewhere").join("Trips.md");
+    assert_eq!(
+        of(&record, &m.library),
+        Some(Mark::Unsigned),
+        "no note listed: no library file is written"
+    );
+    record.version = runs::RECORD_VERSION_NEW_NOTES;
+    record.notes.push(runs::NoteRec {
+        path: m.file.with_file_name("made.md"),
+        created: true,
+        sha256: String::new(),
+        ranges: Vec::new(),
+        heading_shift: 0,
+        title_added: false,
+        sections: Vec::new(),
+        line: "- [Made](Notes/made.md)".into(),
+    });
+    let mark = of(&record, &m.library).expect("a mark");
+    assert!(matches!(mark, Mark::UnsignedOutside(_)), "{mark:?}");
+    assert!(
+        runs::prepare(&record, &m.library).refusal.is_some(),
+        "undo refuses it too"
+    );
+}

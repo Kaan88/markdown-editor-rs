@@ -2028,3 +2028,79 @@ fn bounds_add_open_explains_when_the_added_link_would_make_the_group_too_large()
         "the file would be larger",
     );
 }
+
+/// Release review 1.8.0, High 5: a file that takes a new note's name between the look for a
+/// free name and the write is not written over: the note gets the next name.
+#[test]
+fn a_new_note_never_replaces_a_file_made_at_its_name_meanwhile() {
+    let (mut a, l) = lib("libw-new-note-race");
+    let money = l.dir.join("library").join("Personal").join("Money");
+    let theirs = money.join("budget.md");
+    let (dir, at) = (money.clone(), theirs.clone());
+    super::library_write::between::set(move || {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&at, "theirs\n").unwrap();
+    });
+    a.library_new_note(&l.file, &["Money".to_string()], "Budget");
+    assert_eq!(
+        read(&theirs),
+        "theirs\n",
+        "the other program's file is whole"
+    );
+    assert_eq!(read(&money.join("budget 2.md")), "# Budget\n");
+    let text = read(&l.file);
+    assert!(
+        text.contains("budget%202.md") || text.contains("budget 2.md"),
+        "the link names the note that was made: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+/// Release review 1.8.0, High 5: renaming a library file never replaces a file made at the new
+/// name between the look and the rename: it is refused, and both files are as they were.
+#[test]
+fn renaming_a_library_file_never_replaces_a_file_made_at_its_name_meanwhile() {
+    let (mut a, l) = lib("libw-rename-race");
+    let before = read(&l.file);
+    let other = l.dir.join("library").join("other.md");
+    let at = other.clone();
+    super::library_write::between::set(move || std::fs::write(&at, "# Theirs\n").unwrap());
+    a.library_rename_file(&l.file, "other");
+    assert_eq!(
+        read(&other),
+        "# Theirs\n",
+        "the other program's file is whole"
+    );
+    assert_eq!(read(&l.file), before, "and the file keeps its name");
+    assert!(toast(&a).contains("already there"), "{}", toast(&a));
+    // With the name free the rename goes through, to one file under the new name.
+    std::fs::remove_file(&other).unwrap();
+    a.library_rename_file(&l.file, "other");
+    assert_eq!(read(&other), before);
+    assert!(!l.file.exists());
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+/// Release review 1.8.0, 14: a library file open with unsaved changes through another path to
+/// the same file (a junction or a link to the library folder) is not written either.
+#[test]
+fn a_library_file_open_through_another_path_with_unsaved_changes_is_never_written() {
+    let (mut a, l) = lib("libw-busy-alias");
+    let alias = l.dir.join("via");
+    if super::recycle_tests::folder_alias(&l.dir.join("library"), &alias).is_none() {
+        eprintln!("skipped: no folder alias could be made here");
+        return;
+    }
+    open_now(&mut a, &alias.join("personal.md"));
+    type_text(&mut a, "x");
+    assert!(a.docs.active_doc().unwrap().modified());
+    a.library_rows();
+    let before = read(&l.file);
+    a.library_new_section(&l.file, &["Money".to_string()], "Banks");
+    assert_eq!(read(&l.file), before, "not a byte of it");
+    assert!(toast(&a).contains("not saved"), "{}", toast(&a));
+    // Leave the alias before the folder is removed: remove_dir_all must not follow it.
+    let _ = std::fs::remove_dir(&alias);
+    let _ = std::fs::remove_file(&alias);
+    let _ = std::fs::remove_dir_all(&l.dir);
+}

@@ -1376,3 +1376,21 @@ fn pin_final_finish_shows_recovery_and_clear_does_not_finish_the_run() {
     assert_eq!(std::fs::read(&run.path).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Release review 1.8.0 (a Low): a name that holds something that cannot be read as the note's
+/// text (here a folder) is taken, not free: the note of the rest gets the next name.
+#[test]
+fn a_name_that_cannot_be_read_is_taken_not_free() {
+    let dir = scratch("plan-free-or-same");
+    std::fs::create_dir_all(dir.join("rest.md")).unwrap();
+    let (path, already) =
+        super::plan_write::free_or_same(&dir, "rest", "# Rest\n", &[]).expect("a name");
+    assert_eq!(path, dir.join("rest 2.md"));
+    assert!(!already);
+    // The same text there already is "already there"; nothing there is free.
+    std::fs::write(dir.join("rest 2.md"), "# Rest\n").unwrap();
+    let (path, already) =
+        super::plan_write::free_or_same(&dir, "rest", "# Rest\n", &[]).expect("a name");
+    assert_eq!((path, already), (dir.join("rest 2.md"), true));
+    let _ = std::fs::remove_dir_all(&dir);
+}

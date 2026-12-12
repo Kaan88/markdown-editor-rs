@@ -6,6 +6,17 @@ use crate::task_ui::{Focus, TaskKind};
 use mdshared_ui::gfx::{Face, Gfx};
 use mdshared_ui::textfield::{FieldArea, FieldHit, FieldInput, FieldOutcome, Preedit, TextField};
 
+/// Whether the window's text fields take events and ticks now: not during a run, and not under
+/// one of the window's open lists.
+fn fields_live(s: &crate::task_ui::TaskScreen) -> bool {
+    !s.busy()
+        && !s.add_open
+        && !s.dest_open
+        && !s.options_open
+        && !s.history_open
+        && !s.parts.picker.is_open()
+}
+
 impl App {
     fn task_field_event(
         &mut self,
@@ -60,14 +71,7 @@ impl App {
         &mut self,
         mut event: impl FnMut(&mut FieldInput, &mut TextField, &mut Gfx, FieldArea) -> FieldOutcome,
     ) -> bool {
-        let Some(s) = self.task.as_ref().filter(|s| {
-            !s.busy()
-                && !s.add_open
-                && !s.dest_open
-                && !s.options_open
-                && !s.history_open
-                && !s.parts.picker.is_open()
-        }) else {
+        let Some(s) = self.task.as_ref().filter(|s| fields_live(s)) else {
             return false;
         };
         // The focused field's edit menu takes the event before any field behind it.
@@ -158,8 +162,15 @@ impl App {
         self.task_field_event(s.focus, false, |i, f, _, _| i.preedit(f, pre))
     }
 
+    /// The fields' next deadline, only while [`App::task_field_tick`] can reach them: a
+    /// deadline armed in a field that a run or an open list has since covered would never be
+    /// ticked, and would wake the window again and again until the field came back (release
+    /// review 1.8.0, 10).
     pub(super) fn task_field_deadline(&self) -> Option<Instant> {
-        let s = self.task.as_ref().filter(|_| self.task_is_open())?;
+        let s = self
+            .task
+            .as_ref()
+            .filter(|s| self.task_is_open() && fields_live(s))?;
         s.field_inputs.iter().filter_map(FieldInput::deadline).min()
     }
 

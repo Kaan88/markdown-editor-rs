@@ -2630,13 +2630,20 @@ impl App {
 
     /// At launch: clears what an earlier update left behind, puts in place a program missing
     /// beside the executable (the AI engine, after an update from 1.0.6) whether or not a look
-    /// is due, and, when a look for a newer version is due, takes it. Nothing here runs for a
-    /// launch without a session or for a copy that cannot update itself, and all of it is on
-    /// its own thread.
+    /// is due, and, when a look for a newer version is due, takes it. The clearing, the repair
+    /// and the look are on their own thread, and none of them runs for a launch without a
+    /// session or for a copy that cannot update itself.
+    ///
+    /// One thing is done here, on the main thread, before the first frame, for every launch:
+    /// the updater's session is opened ([`updater::start_session`]), which names the
+    /// installation's files and takes the identity of the running executable. No lock is held
+    /// and nothing is hashed or fetched. `--trace` prints its end as the stage "updater
+    /// session", after "event loop" (release review 1.8.0, 7).
     pub(super) fn updates_at_launch(&mut self) {
         // The session is made here, once, whether or not this launch looks: the identity of the
         // executable it checks must be the one this process started from.
         updater::start_session();
+        self.trace.stage("updater session");
         if self.session_path.is_none() || !self.save {
             return;
         }

@@ -21,18 +21,21 @@ impl App {
         self.docs.prefs.ai_history && self.prompt_history_path().is_some()
     }
 
-    /// The file as it is now: empty when there is none, it is too large, or it does not read.
-    fn prompt_history_read(&self) -> History {
+    /// The file as it is now: empty when there is none. One that is there and cannot be read,
+    /// or is larger than a history is ever written, is the error, in words for the window: it
+    /// is not taken for an empty history, which the next change would then write over it
+    /// (release review 1.8.0, 13). Never read past the limit.
+    fn prompt_history_read(&self) -> Result<History, String> {
         let Some(path) = self.prompt_history_path() else {
-            return History::default();
+            return Ok(History::default());
         };
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() && m.len() <= history::MAX_BYTES => {}
-            _ => return History::default(),
-        }
-        match std::fs::read(&path) {
-            Ok(bytes) => History::parse(&String::from_utf8_lossy(&bytes)),
-            Err(_) => History::default(),
+        match mdshared_app::files::read_bounded(&path, history::MAX_BYTES as usize) {
+            Ok(bytes) => Ok(History::parse(&String::from_utf8_lossy(&bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
+            Err(e) => Err(format!(
+                "The instruction history ({}) could not be read, so it is left as it is: {e}",
+                history::FILE
+            )),
         }
     }
 
@@ -59,7 +62,10 @@ impl App {
         if text.trim().is_empty() || !self.task_history_kept() {
             return;
         }
-        let mut h = self.prompt_history_read();
+        // A history that cannot be read is not added to: the file stays as it is.
+        let Ok(mut h) = self.prompt_history_read() else {
+            return;
+        };
         let now = unix_now();
         if h.record(kind.prompt_kind(), text, now) {
             self.prompt_history_write(&h);
@@ -91,7 +97,11 @@ impl App {
         {
             return;
         }
-        let h = self.prompt_history_read();
+        // A file that cannot be read lists nothing, and the window says why.
+        let (h, unread) = match self.prompt_history_read() {
+            Ok(h) => (h, None),
+            Err(why) => (History::default(), Some(why)),
+        };
         let now = unix_now();
         let offset = crate::platform::utc_offset_minutes(now);
         if let Some(s) = self.task.as_mut() {
@@ -108,6 +118,9 @@ impl App {
             s.hover = None;
             s.focus = Focus::Instruction;
             s.cancel_fields();
+            if unread.is_some() {
+                s.notice = unread;
+            }
             s.tick += 1;
         }
         self.hide_tip();
@@ -150,7 +163,13 @@ impl App {
         else {
             return;
         };
-        let mut h = self.prompt_history_read();
+        let mut h = match self.prompt_history_read() {
+            Ok(h) => h,
+            Err(why) => {
+                self.task_say(&why);
+                return;
+            }
+        };
         if let Some(i) = h.list(kind).iter().position(|e| e.text == text) {
             h.remove(kind, i);
             self.prompt_history_write(&h);
@@ -173,7 +192,13 @@ impl App {
         let Some(kind) = self.task.as_ref().map(|s| s.task.prompt_kind()) else {
             return;
         };
-        let mut h = self.prompt_history_read();
+        let mut h = match self.prompt_history_read() {
+            Ok(h) => h,
+            Err(why) => {
+                self.task_say(&why);
+                return;
+            }
+        };
         h.clear(kind);
         self.prompt_history_write(&h);
         if let Some(s) = self.task.as_mut() {

@@ -750,3 +750,32 @@ fn a_picture_added_from_the_clipboard_stacks_its_toast() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Release review 1.8.0, High 1: "Try it again" after a failed look, with the AI turned off
+/// meanwhile, sends nothing: no request is waited for and the look is said to have failed.
+#[test]
+fn trying_a_look_again_with_the_ai_turned_off_sends_nothing() {
+    let (mut a, dir) = window("notes-again-off", true, 0, "p");
+    let only = dir.join("LOOKFAIL.png");
+    std::fs::write(&only, b"x").expect("picture");
+    a.task_add_paths(vec![only]);
+    wait(&mut a, measured);
+    a.task_run();
+    wait(&mut a, looks_ended);
+    let sent = a.task_sent.requests;
+    let waiting = a.ai.waiting();
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.task_act(Hit::TryAgain);
+    assert_eq!(
+        a.task_sent.requests, sent,
+        "nothing is sent with the AI off"
+    );
+    assert_eq!(a.ai.waiting(), waiting, "and nothing is waited for");
+    let run = run_of(&a);
+    assert!(run.in_flight.is_empty());
+    assert!(
+        run.failed.iter().any(|(_, why)| why == crate::ai::AI_OFF),
+        "{:?}",
+        run.failed
+    );
+}
