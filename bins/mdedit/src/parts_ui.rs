@@ -6,9 +6,11 @@ pub use crate::task_ui::parts_state::{PartsInput as Files, Snapshot as File};
 use mdedit_core::hunks::Hunks;
 use mdshared_app::parts::{
     self, Check, HeadingFault, NewCheck, NewNoteEdit, NoteEdit, PlacedParts, Plan, ProofError,
-    Renamed, TitleFault,
+    PutFault, Renamed, Target, TitleFault,
 };
 use mdshared_ui::gfx::Rect;
+use mdshared_ui::menu::{Item, MarkedItem, Menu};
+use mdshared_ui::press::Armed;
 use mdshared_ui::scrollarea::ScrollArea;
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldInput, TextField};
 use std::ops::Range;
@@ -87,14 +89,51 @@ pub struct Report {
     pub undo_refusal: Option<String>,
 }
 
+/// What a field on a row of the list names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renaming {
+    /// A new heading's words (F2 on its row); `Rename::id` is its row in `Plan::headings`.
+    Heading,
+    /// A new note's title (F2 on its row); `Rename::id` is its row in `Plan::new_notes`.
+    NewNote,
+    /// "Put in…", "New note…": the title of a new note for the part `Rename::id`, on its row.
+    PutNamed,
+}
+
 pub struct Rename {
     pub id: usize,
-    /// The row renamed is a new note's (its title), not a new heading's.
-    pub new_note: bool,
+    pub kind: Renaming,
     pub hashes: String,
     pub field: TextField,
     pub input: FieldInput,
     pub area: Option<FieldArea>,
+}
+
+/// A line of a part's row menu, or of its list of places (DESIGN 94's shape: "Put in…" opens the
+/// list in the menu's place).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartAct {
+    /// "Put in…": the list of places follows.
+    PutIn,
+    /// Tick the part, or untick it.
+    Tick,
+    /// A sent note of the list.
+    Note(usize),
+    /// A new note of the list, by its row in `Plan::new_notes`.
+    New(usize),
+    /// "New note…": a title field opens on the part's row.
+    Named,
+}
+
+/// A part's row menu, or its list of places.
+pub struct PartMenu {
+    pub menu: Menu<PartAct>,
+    pub pressed: Armed<PartAct>,
+    pub part: usize,
+    /// Where the row menu was opened: the list of places opens there too, whether or not the
+    /// menu has been drawn (placed) since.
+    pub at: (f32, f32),
+    places: Vec<PartAct>,
 }
 
 #[derive(Clone, Default)]
@@ -143,6 +182,8 @@ pub struct Review {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub rename: Option<Rename>,
+    /// A part's row menu or list of places, drawn last over the card.
+    pub menu: Option<PartMenu>,
     pub notice: Option<&'static str>,
     pub write_error: Option<String>,
     pub report: Option<Report>,
@@ -200,6 +241,7 @@ impl Review {
             hover: None,
             pressed: None,
             rename: None,
+            menu: None,
             notice: None,
             write_error: None,
             report: None,
@@ -226,11 +268,34 @@ impl Review {
         }
     }
 
+    /// Who wrote the title of the new note at `row`, as its row says beside it.
+    pub fn title_by(&self, row: usize) -> &'static str {
+        if self.new_note(row).is_some_and(|n| n.by_hand()) {
+            "your title"
+        } else {
+            "the AI's title"
+        }
+    }
+
     /// The new note at `row`, while the plan has it.
     pub fn new_note(&self, row: usize) -> Option<&parts::NewNote> {
         self.plan
             .new_notes()
             .find_map(|(k, n)| (k == row).then_some(n))
+    }
+
+    /// How many of the new notes that will be made were proposed by the AI, whose titles are
+    /// marked NEW, not named here ("Put in…", "New note…").
+    pub fn ai_titles_made(&self) -> usize {
+        self.new_notes
+            .iter()
+            .enumerate()
+            .filter(|(k, r)| {
+                r.as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|s| s.placed.is_some()))
+                    && self.new_note(*k).is_some_and(|n| !n.by_hand())
+            })
+            .count()
     }
 
     /// How many new notes the plan proposes, and how many of them will be made with these ticks.
@@ -267,13 +332,16 @@ impl Review {
                     })
                 });
                 if self.file == FileId::New(i) {
+                    // A title the owner typed ("Put in…", "New note…") is not the AI's words.
+                    let ai_title = self.new_note(i).is_some_and(|n| !n.by_hand());
                     let preview = edit.ok().flatten();
                     let text = preview.as_ref().map(|e| e.text.as_str());
-                    let marks: &[usize] = if preview.as_ref().is_some_and(|e| e.title_added) {
-                        &[1]
-                    } else {
-                        &[]
-                    };
+                    let marks: &[usize] =
+                        if ai_title && preview.as_ref().is_some_and(|e| e.title_added) {
+                            &[1]
+                        } else {
+                            &[]
+                        };
                     update_comparison(&mut self.comparison, "", text, marks);
                     self.clamp_change();
                 }
@@ -510,7 +578,7 @@ impl Review {
     /// The footer's sentence under the counts, and whether it is a warning (the accent).
     pub fn footer_note(&self) -> (&'static str, bool) {
         let (_, ticked, headings) = self.totals();
-        let (_, made) = self.new_note_counts();
+        let marked = self.ai_titles_made();
         if let Some(notice) = self.notice {
             (notice, true)
         } else if self.proof_failed() {
@@ -528,12 +596,12 @@ impl Review {
                 "The ticked lines are already filed and the source stays whole.",
                 false,
             )
-        } else if made > 0 && headings > 0 {
+        } else if marked > 0 && headings > 0 {
             (
                 "The added text is yours, except the headings and titles marked NEW.",
                 false,
             )
-        } else if made > 0 {
+        } else if marked > 0 {
             (
                 "The added text is yours, except the titles marked NEW.",
                 false,
@@ -580,9 +648,14 @@ impl Review {
                 parts.len()
             ));
         }
-        let (new_notes, _) = self.new_note_counts();
+        // What the AI proposed: a note named here, and a part put by hand, are not.
+        let new_notes = self.plan.new_notes().filter(|(_, n)| !n.by_hand()).count();
         if new_notes > 0
-            && parts.iter().filter(|p| p.new_note().is_some()).count() > parts.len() / 2
+            && parts
+                .iter()
+                .filter(|p| p.new_note().is_some() && !p.by_hand())
+                .count()
+                > parts.len() / 2
         {
             text.push(format!(
                 "The AI proposed {new_notes} new {} for {} parts.",
@@ -590,13 +663,15 @@ impl Review {
                 parts.len()
             ));
         }
-        if self.plan.over_new_notes() > 0 {
+        let over = parts
+            .iter()
+            .filter(|p| p.new_checks().contains(&NewCheck::Limit))
+            .count();
+        if over > 0 {
             text.push(format!(
-                "{} more new {} past the limit of {}: {} stay in the source.",
-                self.plan.over_new_notes(),
-                plural(self.plan.over_new_notes(), "note", "notes"),
+                "The answer went past the limit of {} new notes: {over} {} in the source.",
                 parts::MAX_NEW_NOTES,
-                plural(self.plan.over_new_notes(), "its lines", "their lines"),
+                plural(over, "part stays", "parts stay"),
             ));
         }
         if dropped > 0 {
@@ -666,16 +741,24 @@ impl Review {
             (Some(n), _) => self.place(n, part.under, heading.is_some()),
             _ => "stays in the source".into(),
         };
-        let mut details: Vec<String> = part.checks.iter().filter_map(check_text).collect();
+        let mut details: Vec<String> = part
+            .checks
+            .iter()
+            .filter(|check| !(part.by_hand() && **check == Check::NotSure))
+            .filter_map(check_text)
+            .collect();
         details.extend(part.new_checks().iter().map(new_check_text));
-        if let Some(c) = part.confidence {
+        if part.by_hand() {
+            // The answer's confidence and reason were about the place it chose.
+            details.push("put here by you".into());
+        } else if let Some(c) = part.confidence {
             details.push(format!("{:.0}% confidence", c * 100.0));
         } else if !part.checks.contains(&Check::NotSure)
             && (part.note.is_some() || new_note.is_some())
         {
             details.push("no confidence given".into());
         }
-        if !part.why.is_empty() {
+        if !part.why.is_empty() && !part.by_hand() {
             details.push(format!("“{}”", part.why));
         }
         Row {
@@ -840,6 +923,10 @@ impl Review {
         );
         self.rows = rows;
         self.rows_epoch = self.rows_epoch.wrapping_add(1);
+        self.hits.clear();
+        self.row_edges.clear();
+        self.pressed = None;
+        self.hover = None;
     }
 
     pub fn pick(&mut self, id: RowId) {
@@ -1009,15 +1096,15 @@ impl Review {
         let mut field = TextField::new();
         field.set_text(&n.words);
         field.select_all();
+        self.cancel_rename();
         self.rename = Some(Rename {
             id: row,
-            new_note: true,
+            kind: Renaming::NewNote,
             field,
             hashes: "#".into(),
             area: None,
             input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
         });
-        self.notice = None;
         self.changes = false;
         self.pick(RowId::NewNote(row));
     }
@@ -1056,25 +1143,36 @@ impl Review {
         let mut field = TextField::new();
         field.set_text(&h.words);
         field.select_all();
+        let hashes = "#".repeat(h.level.into());
+        self.cancel_rename();
         self.rename = Some(Rename {
             id,
-            new_note: false,
+            kind: Renaming::Heading,
             field,
-            hashes: "#".repeat(h.level.into()),
+            hashes,
             area: None,
             input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
         });
-        self.notice = None;
         self.changes = false;
         self.pick(RowId::Heading(id));
     }
 
     pub fn commit_rename(&mut self) {
         let Some(edit) = &self.rename else { return };
-        if edit.new_note {
-            let (row, words) = (edit.id, edit.field.text().to_string());
-            self.commit_rename_new(row, &words);
-            return;
+        match edit.kind {
+            Renaming::NewNote => {
+                let (row, words) = (edit.id, edit.field.text().to_string());
+                self.commit_rename_new(row, &words);
+                return;
+            }
+            Renaming::PutNamed => {
+                let (part, words) = (edit.id, edit.field.text().to_string());
+                if let Err(fault) = self.put(part, Target::Named(&words)) {
+                    self.notice = Some(put_fault(fault));
+                }
+                return;
+            }
+            Renaming::Heading => {}
         }
         match self.plan.rename_heading(edit.id, edit.field.text()) {
             Ok(still) => {
@@ -1095,8 +1193,212 @@ impl Review {
     }
 
     pub fn cancel_rename(&mut self) {
+        // The title field of "New note…" made its part's row taller: lay the list out again.
+        if self
+            .rename
+            .take()
+            .is_some_and(|e| e.kind == Renaming::PutNamed)
+        {
+            self.rows_epoch = self.rows_epoch.wrapping_add(1);
+        }
+        self.notice = None;
+    }
+
+    /// A part's row menu at `(x, y)`: "Put in…", which is there when the part has somewhere to
+    /// go, and Tick or Untick (Space). From the keyboard its first line is lit.
+    pub fn open_part_menu(&mut self, part: usize, x: f32, y: f32, keyboard: bool) {
+        let Some(p) = self.plan.parts().get(part) else {
+            return;
+        };
+        let tick = if p.ticked {
+            Item::new(PartAct::Tick, "Untick")
+        } else {
+            Item::new(PartAct::Tick, "Tick").enabled(p.can_tick())
+        }
+        .hint("Space");
+        let places = self.places(part);
+        let put = Item::new(PartAct::PutIn, "Put in\u{2026}").enabled(!places.is_empty());
+        let mut menu = Menu::new(vec![put, tick], x, y, false);
+        if keyboard {
+            menu.step(true);
+        }
+        self.let_go();
+        self.cancel_rename();
+        self.menu = Some(PartMenu {
+            menu,
+            pressed: Armed::new(),
+            part,
+            at: (x, y),
+            places,
+        });
+    }
+
+    /// Where the part `part` can be put, in the list's order: the sent notes but its own, the
+    /// new notes but its own, then "New note…". A place the plan would refuse is left out.
+    fn places(&self, part: usize) -> Vec<PartAct> {
+        let Some(p) = self.plan.parts().get(part) else {
+            return Vec::new();
+        };
+        let mut places: Vec<PartAct> = (0..self.files.notes.len())
+            .filter(|&id| p.note != Some(id) && self.plan.can_put(part, Target::Note(id)).is_ok())
+            .map(PartAct::Note)
+            .collect();
+        places.extend(
+            self.plan
+                .new_notes()
+                .filter(|&(k, _)| {
+                    p.new_note() != Some(k) && self.plan.can_put(part, Target::NewNote(k)).is_ok()
+                })
+                .map(|(k, _)| PartAct::New(k)),
+        );
+        if self.plan.can_name(part).is_ok() {
+            places.push(PartAct::Named);
+        }
+        places
+    }
+
+    /// The row menu's "Put in…": the list of places opens where the menu was, headed NOTES and
+    /// NEW NOTES, "New note…" last.
+    fn open_places(&mut self, keyboard: bool) {
+        let Some(m) = self.menu.take() else {
+            return;
+        };
+        let places = m.places;
+        if places.is_empty() {
+            return;
+        }
+        let mut items: Vec<MarkedItem<PartAct>> = Vec::new();
+        let heading = |items: &mut Vec<MarkedItem<PartAct>>, label: &str| {
+            let mut row = Item::new(PartAct::PutIn, label);
+            if !items.is_empty() {
+                row = row.sep();
+            }
+            items.push(row.heading());
+        };
+        if places.iter().any(|a| matches!(a, PartAct::Note(_))) {
+            heading(&mut items, "NOTES");
+        }
+        let paths: Vec<_> = self.files.notes.iter().map(|n| n.path.clone()).collect();
+        let labels = mdshared_app::paths::tab_labels(&paths);
+        for act in places.iter().filter(|a| matches!(a, PartAct::Note(_))) {
+            if let PartAct::Note(id) = *act {
+                items.push(Item::new(*act, &labels[id]).into());
+            }
+        }
+        if places.iter().any(|a| matches!(a, PartAct::New(_))) {
+            heading(&mut items, "NEW NOTES");
+        }
+        for act in places.iter().filter(|a| matches!(a, PartAct::New(_))) {
+            if let PartAct::New(k) = *act {
+                items.push(Item::new(*act, self.name(FileId::New(k))).into());
+            }
+        }
+        if places.contains(&PartAct::Named) {
+            let mut row = Item::new(PartAct::Named, "New note\u{2026}");
+            if !items.is_empty() {
+                row = row.sep();
+            }
+            items.push(row.into());
+        }
+        let mut menu = Menu::new_marked(items, m.at.0, m.at.1, false);
+        if keyboard {
+            menu.step(true);
+        }
+        self.menu = Some(PartMenu {
+            menu,
+            pressed: Armed::new(),
+            part: m.part,
+            at: m.at,
+            places: Vec::new(),
+        });
+    }
+
+    /// A line of the menu chosen: the list of places, the tick, a place, or the title field of
+    /// "New note…". Returns whether that field opened.
+    pub fn choose(&mut self, act: PartAct, keyboard: bool) -> bool {
+        let Some(part) = self.menu.as_ref().map(|m| m.part) else {
+            return false;
+        };
+        if act == PartAct::PutIn {
+            self.open_places(keyboard);
+            return false;
+        }
+        self.menu = None;
+        let to = match act {
+            PartAct::Tick => {
+                self.toggle(RowId::Part(part));
+                return false;
+            }
+            PartAct::Named => {
+                self.start_put_named(part);
+                return true;
+            }
+            PartAct::Note(id) => Target::Note(id),
+            PartAct::New(k) => Target::NewNote(k),
+            PartAct::PutIn => return false,
+        };
+        if let Err(fault) = self.put(part, to) {
+            self.notice = Some(put_fault(fault));
+        }
+        false
+    }
+
+    /// "New note…": an empty title field on the part's row, wired as F2's.
+    pub fn start_put_named(&mut self, part: usize) {
+        if self.plan.parts().get(part).is_none() {
+            return;
+        }
+        self.menu = None;
+        self.rename = Some(Rename {
+            id: part,
+            kind: Renaming::PutNamed,
+            field: TextField::new(),
+            hashes: "#".into(),
+            area: None,
+            input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
+        });
+        self.notice = None;
+        self.changes = false;
+        self.pick(RowId::Part(part));
+        self.rows_epoch = self.rows_epoch.wrapping_add(1);
+    }
+
+    /// "Put in…": the part goes to `to`, ticked, as an edit of the plan the write reads; the
+    /// right side then shows the note it went to, with it. A refusal changes nothing.
+    pub fn put(&mut self, part: usize, to: Target<'_>) -> Result<(), PutFault> {
+        let from = self.plan.parts().get(part).and_then(|p| p.note);
+        let to = self.plan.put_part(part, to)?;
+        self.menu = None;
         self.rename = None;
         self.notice = None;
+        self.write_error = None;
+        // A note named here is a row the card has not seen.
+        let rows = self.plan.new_notes().map(|(k, _)| k + 1).max().unwrap_or(0);
+        if rows > self.new_notes.len() {
+            self.new_notes.resize(rows, None);
+        }
+        // A row its last part left is retired: every new note is proved again.
+        let dirty = self.refresh_new(self.all_new_rows());
+        let into = match to {
+            Renamed::Note(i) => Some(i),
+            Renamed::Row(_) => None,
+        };
+        let mut notes: Vec<usize> = from.into_iter().chain(into).collect();
+        notes.dedup();
+        self.refresh_previews(notes, dirty || from.is_some() || into.is_some());
+        self.build_rows();
+        // Selecting the part shows the note it went to.
+        self.pick(RowId::Part(part));
+        Ok(())
+    }
+
+    /// Where a row's menu opens from the keyboard: under the row, at its text, inside the list.
+    pub fn row_menu_at(&self, id: RowId) -> Option<(f32, f32)> {
+        let i = self.rows.iter().position(|r| r.id == id)?;
+        let bottom = *self.row_edges.get(i + 1)?;
+        let a = self.list_area;
+        let y = a.y + bottom - self.list.offset().1 as f32;
+        Some((a.x + 60.0, y.clamp(a.y, a.bottom())))
     }
 
     pub fn let_go(&mut self) {
@@ -1105,6 +1407,7 @@ impl Review {
         let _ = self.diff.bar.cancel();
         self.pressed = None;
         self.hover = None;
+        self.menu = None;
         if let Some(edit) = &mut self.rename {
             edit.input.cancel();
             edit.field.set_preedit(None);
@@ -1230,6 +1533,31 @@ fn heading_fault(fault: HeadingFault) -> &'static str {
         HeadingFault::InvalidParent => "The parent is not a heading.",
         HeadingFault::Limit => "The plan has reached the heading limit.",
         HeadingFault::UnknownHeading => "That heading is no longer in the plan.",
+    }
+}
+
+/// Why "Put in…" refused a place, for the footer. The list leaves out the places the plan would
+/// refuse, so only a name typed in "New note…" meets most of these.
+fn put_fault(fault: PutFault) -> &'static str {
+    match fault {
+        PutFault::Title(fault) => title_fault(fault),
+        PutFault::UnknownPart => "That part is no longer in the plan.",
+        PutFault::UnknownNote => "That note is no longer in the plan.",
+        PutFault::NotMade => "That new note is unticked or its name is taken, so it is not made.",
+        PutFault::NoNewNotes => "This plan cannot make new notes.",
+        PutFault::Limit => "The plan has reached the limit of new notes.",
+        PutFault::Blocked(Check::OpenFence) => {
+            "It cannot go there: that note ends inside an unclosed code block."
+        }
+        PutFault::Blocked(Check::OpenHtml) => {
+            "It cannot go there: that note ends inside an unclosed HTML block."
+        }
+        PutFault::Blocked(Check::OpenSourceHtml) => {
+            "These lines contain an unclosed HTML block: they can go into no note."
+        }
+        PutFault::Blocked(_) => {
+            "These lines contain an unclosed code block: they can go into no note."
+        }
     }
 }
 
@@ -1360,6 +1688,31 @@ pub fn demo(name: &str) -> Option<(Plan, Files)> {
         instruction: String::new(),
     };
     let mut answer = DEMO_ANSWER.to_vec();
+    if name == "parts-review-new-put-list-duplicates" {
+        files.notes[1].path = PathBuf::from("Baking").join("bread.md");
+        files.notes[2].path = PathBuf::from("Recipes").join("bread.md");
+        files.notes[2].name = "bread.md".into();
+    }
+    if name == "parts-review-new-put-limit" {
+        let count = parts::MAX_NEW_NOTES + 2;
+        let text = (1..=count)
+            .map(|i| format!("Recipe {i}.\n\n"))
+            .collect::<String>();
+        files.source = file("uncategorized.md", &text);
+        let entries: Vec<_> = (0..count)
+            .map(|i| {
+                let line = 2 * i + 1;
+                format!(
+                    r#"{{"from":{line},"to":{line},"new":"Recipe {}","confidence":1}}"#,
+                    i + 1
+                )
+            })
+            .collect();
+        let plan = files
+            .parse_in(&format!(r#"{{"parts":[{}]}}"#, entries.join(",")), &[])
+            .ok()?;
+        return Some((plan, files));
+    }
     if name == "parts-review-headings" {
         answer = br#"{"parts":[
             {"from":3,"to":4,"note":0,"heading":"Tomato bases","confidence":0.94},

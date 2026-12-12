@@ -2,7 +2,7 @@
 //! review's changes list, but never its ticks.
 
 use crate::hunks_ui;
-use crate::parts_ui::{FileId, Hit, Review, Row, RowId, Status, plural};
+use crate::parts_ui::{FileId, Hit, Renaming, Review, Row, RowId, Status, plural};
 use mdshared_ui::check::{TICK, Tick, draw_tick};
 use mdshared_ui::gfx::{Face, Painter, Rect, Wrap, mix};
 use mdshared_ui::link::{self, Look};
@@ -19,6 +19,8 @@ const HEAD: f32 = 64.0;
 const BAR: f32 = 40.0;
 const TITLE_SIZE: f32 = 13.0;
 const DETAIL_SIZE: f32 = 12.0;
+/// The room "New note…"'s title field takes under its part's row.
+const PUT_FIELD_H: f32 = 36.0;
 
 struct Geo {
     card: Rect,
@@ -99,6 +101,11 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut Review, w: f32, h: f32, care
     p.text(Face::Ui, 12.5, x, r.y + 46.0, &intro, pal.muted, line_w);
     draw_inside(p, pal, c, &g, footer, caret);
     draw_rename_menu(p, pal, c, w, h);
+    // A part's row menu or its list of places, over everything. The app draws whole frames
+    // while one is open or has just closed (`App::compose_frame`), never only the card's body.
+    if let Some(m) = c.menu.as_mut() {
+        m.menu.draw_in(p, pal, Rect::new(0.0, 0.0, w, h));
+    }
 }
 
 /// The card's body as [`redraw_inside`] repaints it. A rename menu wholly inside it can be
@@ -419,7 +426,8 @@ fn row_text_x(row: &Row) -> f32 {
     }
 }
 
-fn list_height(p: &mut Painter, row: &Row, width: f32) -> f32 {
+/// A row's height in the list; `field` is "New note…"'s title field open under a part's row.
+fn list_height(p: &mut Painter, row: &Row, width: f32, field: bool) -> f32 {
     let w = width - row_text_x(row) - PAD;
     match row.id {
         RowId::File(_) => 31.0,
@@ -437,6 +445,7 @@ fn list_height(p: &mut Painter, row: &Row, width: f32) -> f32 {
         _ => {
             14.0 + p.paragraph_height_wrapped(Face::Ui, TITLE_SIZE, w, &row.title, Wrap::Anywhere)
                 + p.paragraph_height_wrapped(Face::Ui, DETAIL_SIZE, w, &row.detail, Wrap::Anywhere)
+                + if field { PUT_FIELD_H } else { 0.0 }
         }
     }
 }
@@ -509,8 +518,9 @@ fn draw_list(
         c.row_edges.clear();
         let mut edge = 0.0;
         c.row_edges.push(edge);
+        let field = put_field_row(c);
         for row in &c.rows {
-            edge += list_height(p, row, area.w);
+            edge += list_height(p, row, area.w, field == Some(row.id));
             c.row_edges.push(edge);
         }
         c.layout_key = Some(key);
@@ -623,7 +633,12 @@ fn draw_list(
                     &row.side,
                     if made { pal.accent } else { pal.muted },
                 );
-                if let Some(edit) = c.rename.as_mut().filter(|e| e.new_note && e.id == k) {
+                let by = c.title_by(k);
+                if let Some(edit) = c
+                    .rename
+                    .as_mut()
+                    .filter(|e| e.kind == Renaming::NewNote && e.id == k)
+                {
                     let frame = Rect::new(text_x, y + 30.0, w, 28.0);
                     draw_rename_field(p, pal, edit, frame, area, caret, "Title words");
                 } else {
@@ -641,7 +656,7 @@ fn draw_list(
                         11.5,
                         text_x + title_w + 10.0,
                         y + 44.0,
-                        "the AI's title",
+                        by,
                         pal.muted,
                         (w - 80.0 - title_w - 10.0).max(0.0),
                     );
@@ -672,7 +687,11 @@ fn draw_list(
             }
             RowId::Heading(id) => {
                 let on = row.check.is_some_and(|(on, _)| on);
-                if let Some(edit) = c.rename.as_mut().filter(|e| !e.new_note && e.id == id) {
+                if let Some(edit) = c
+                    .rename
+                    .as_mut()
+                    .filter(|e| e.kind == Renaming::Heading && e.id == id)
+                {
                     let frame = Rect::new(text_x, y + 4.0, w, 30.0);
                     draw_rename_field(p, pal, edit, frame, area, caret, "Heading words");
                 } else {
@@ -714,7 +733,7 @@ fn draw_list(
                     if row.dim { pal.muted } else { pal.text },
                     Wrap::Anywhere,
                 );
-                p.paragraph_wrapped(
+                let detail = p.paragraph_wrapped(
                     Face::Ui,
                     DETAIL_SIZE,
                     text_x,
@@ -724,6 +743,13 @@ fn draw_list(
                     pal.muted,
                     Wrap::Anywhere,
                 );
+                if let (RowId::Part(i), Some(edit)) = (row.id, c.rename.as_mut())
+                    && edit.kind == Renaming::PutNamed
+                    && edit.id == i
+                {
+                    let frame = Rect::new(text_x, y + 6.0 + height + detail + 4.0, w, 28.0);
+                    draw_rename_field(p, pal, edit, frame, area, caret, "New note's title");
+                }
             }
         }
         line(p, pal, r.x + PAD, r.bottom() - p.px(), r.w - PAD);
@@ -786,6 +812,14 @@ fn draw_rename_field(
             },
         ));
     }
+}
+
+/// The part row "New note…"'s title field is open under, if it is.
+fn put_field_row(c: &Review) -> Option<RowId> {
+    c.rename
+        .as_ref()
+        .filter(|e| e.kind == Renaming::PutNamed)
+        .map(|e| RowId::Part(e.id))
 }
 
 fn draw_changes(

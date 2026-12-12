@@ -39,6 +39,8 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
 
 ## In hand
 
+- Phase 2's "Put in…" is on `feat/p2-put-in` (D-350, DESIGN 107).
+
 Phase 1 of `docs/work-plan-2026-12.md`; the process is D-313 (one builder per change, Fable's
 review, Windows checks here, merged to `main`, CI looked at on `main` afterwards).
 - mdview (its half of phase 1): the pin to `ce0a1955`; frosted context menus, `BarPointer`, the
@@ -82,7 +84,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - **Audit 4's questions**: C4 (D-183), A F8 (D-162), W11 needs `jiff` (rule 7), D-180's causes.
 - From `docs/ai-tasks-next-plan.md` (the owner, 2026-12-01, "ok to most"): File its parts makes
   new notes (built, D-324, but for its one real run on a copy of the owner's wiki), example
-  prompts, "Put in…", a report's link
+  prompts, a report's link
   to the next task, "keep it in the source too", Edit each asking ahead, File them
   marking copies. Phase 2 of the work plan takes the small ones.
 - **Dependabot**: mdview #3 (`windows-sys`) and toolkit #320 to #323 are not handled; mdedit's
@@ -109,6 +111,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   that document again writes nothing.
 - **The move**: a crash between the library rewrites and the digest update gives a half-undo;
   folders emptied in a home outside the library stay.
+- **File its parts duplicate check**: the pinned toolkit's `parts/compose.rs` ignores trailing
+  spaces, so a line with a Markdown hard break can match a line without one.
 - A debug-profile `cargo test` failed `closed_stderr` (ICU4X warns on stderr); release is fine.
 - `the_preview_page_is_made_again_150_ms_after_a_tick` (`preview-test.yml`, by hand) fails on
   this PC, whose CPU logs WHEA errors on one core; timing tests here are suspect.

@@ -330,9 +330,9 @@ fn bits(r: Option<Rect>) -> Option<(u32, u32, u32, u32)> {
     r.map(|r| (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()))
 }
 
-/// A review card's frame: its tick, and while renaming the caret and where the rename's edit
-/// menu was placed.
-type PartsFrame = (u64, Option<(bool, Option<Rect>)>);
+/// What the parts card last drew: its tick, a rename's caret and edit menu, and whether a part's
+/// row menu was open.
+type PartsFrame = (u64, Option<(bool, Option<Rect>)>, bool);
 
 struct App {
     started: Instant,
@@ -2113,6 +2113,7 @@ impl App {
                 c.rename
                     .as_ref()
                     .map(|e| (self.ui.caret_on, e.input.edit_menu_bounds())),
+                c.menu.is_some(),
             )
         });
         let parts_changed = parts_frame != self.parts_frame;
@@ -2128,9 +2129,12 @@ impl App {
                 m.x >= b.x && m.y >= b.y && m.right() <= b.right() && m.bottom() <= b.bottom()
             })
         };
+        // A part's row menu reaches past the body and is drawn over the whole frame: while one
+        // is open, and in the frame it closes, the card is drawn whole.
         let same_shape = match (self.parts_frame, parts_frame) {
-            (Some((_, None)), Some((_, None))) => true,
-            (Some((_, Some((_, was)))), Some((_, Some(_)))) => was.is_none_or(within),
+            (Some((_, _, true)), _) | (_, Some((_, _, true))) => false,
+            (Some((_, None, _)), Some((_, None, _))) => true,
+            (Some((_, Some((_, was)), _)), Some((_, Some(_), _))) => was.is_none_or(within),
             _ => false,
         };
         let parts_only = parts_changed
@@ -2880,13 +2884,13 @@ impl App {
         // No inventory is needed for a partially initialized frame.
         self.painted_overlays = self.overlay_mask();
         // Where the draw placed a rename's menu, for the next frame to compare against.
-        self.parts_frame = parts_frame.map(|(tick, rename)| {
+        self.parts_frame = parts_frame.map(|(tick, rename, row_menu)| {
             let menu = self
                 .parts_review
                 .as_ref()
                 .and_then(|c| c.rename.as_ref())
                 .and_then(|e| e.input.edit_menu_bounds());
-            (tick, rename.map(|(caret, _)| (caret, menu)))
+            (tick, rename.map(|(caret, _)| (caret, menu)), row_menu)
         });
         self.drawn_theme_choice = paint_theme;
         self.frames = self.frames.saturating_add(1);
@@ -3707,6 +3711,9 @@ impl App {
                 // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
                 if self.size != was {
                     self.close_popup();
+                    if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
+                        c.let_go();
+                    }
                     // The rows moved under a note pressed in the notes pane: it is let go of.
                     self.library_drag_cancel();
                 }
