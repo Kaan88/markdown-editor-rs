@@ -167,8 +167,11 @@ impl App {
         let i = self.docs.active()?;
         let doc = &mut self.docs.tabs[i];
         let area = view::text_area(doc, region);
+        if area.w < 1.0 || area.h < 1.0 {
+            return None;
+        }
         let x = x.clamp(area.x, area.right() - 1.0);
-        let y = y.clamp(area.y, (area.bottom() - 1.0).max(area.y));
+        let y = y.clamp(area.y, area.bottom() - 1.0);
         self.view.hit(doc, region, self.scale, x, y)
     }
 
@@ -1013,6 +1016,8 @@ impl App {
         self.hide_tip();
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
+        self.control_click = false;
+        self.ai.pressed = None;
         self.bar_cancel();
         self.field_pointer.cancel();
         self.preview_cancel_picture();
@@ -1066,12 +1071,17 @@ impl App {
         if let Some(c) = self.notes_plan.as_mut() {
             c.tree_bar.cancel();
             c.page_bar.cancel();
+            c.pressed = None;
+            c.menu = None;
+            c.tick += 1;
         }
         if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
             c.let_go();
         }
         if let Some(c) = self.importer.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
         if let Some(c) = self.note.as_mut() {
             c.drag = None;

@@ -26,29 +26,17 @@ use std::collections::HashSet;
 use std::io;
 use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
 
-/// A child starting on Unix can inherit the toolkit's run lock until exec, even after the
-/// parent closes its descriptor. Give that contention a short chance to clear. Each attempt
-/// still takes the toolkit lock and checks the record before writing.
-fn retry_record_lock<T, E>(
-    mut write: impl FnMut() -> Result<T, E>,
-    busy: impl Fn(&E) -> bool,
-) -> Result<T, E> {
-    match write() {
-        Err(e) if busy(&e) => {}
-        result => return result,
-    }
-    let deadline = Instant::now() + Duration::from_millis(100);
-    loop {
-        match write() {
-            Err(e) if busy(&e) && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            result => return result,
-        }
-    }
+/// A short retry for a run lock that a new Unix child may still hold until exec.
+pub(super) struct RewriteRetry {
+    pub(super) due: Instant,
+    until: Instant,
+    review: FileReview,
+    tick: u64,
 }
 
-/// Saves the run's state and totals. A retry can only continue from the checkpoint we wrote.
+/// Saves the run's state and totals only if the previous checkpoint still matches. The pinned
+/// toolkit's close also compares its own snapshot under the lock, but cannot take our expected
+/// record as an argument.
 fn save_rewrite_checkpoint(
     path: &Path,
     record: &mut runs::Record,
@@ -56,34 +44,22 @@ fn save_rewrite_checkpoint(
     state: runs::State,
     sent: Option<Sent>,
 ) -> io::Result<()> {
-    let old_state = std::mem::replace(&mut record.state, state);
-    let old_sent = std::mem::replace(&mut record.sent, sent);
-    let mut retried = false;
-    let result = retry_record_lock(
-        || {
-            if retried {
-                let mut previous = record.clone();
-                previous.state = old_state;
-                previous.sent = old_sent.clone();
-                let unchanged = runs::load(path, library).is_some_and(|saved| {
-                    saved == previous || saved.to_json(library) == previous.to_json(library)
-                });
-                if !unchanged {
-                    return Err(io::Error::other(
-                        "The run record changed while waiting for its lock.",
-                    ));
-                }
-            }
-            retried = true;
-            record.close(path, library)
-        },
-        |e| e.kind() == io::ErrorKind::WouldBlock,
-    );
-    if result.is_err() {
-        record.state = old_state;
-        record.sent = old_sent;
+    let unchanged = runs::load(path, library)
+        .is_some_and(|saved| saved == *record || saved.to_json(library) == record.to_json(library));
+    if !unchanged {
+        return Err(io::Error::other(
+            "The run record changed before it could be updated.",
+        ));
     }
-    result
+    if record.state == state && record.sent == sent {
+        return Ok(());
+    }
+    let mut next = record.clone();
+    next.state = state;
+    next.sent = sent;
+    next.close(path, library)?;
+    *record = next;
+    Ok(())
 }
 
 pub(super) fn write_rewrite_record(
@@ -92,16 +68,21 @@ pub(super) fn write_rewrite_record(
     library: &Path,
     file: &runs::RewriteFile,
 ) -> Result<(), String> {
-    retry_record_lock(
-        || runs::rewrite_into(path, record, library, file),
-        |why| rewrite_record_busy(why),
-    )
+    runs::rewrite_into(path, record, library, file)
 }
 
 fn rewrite_record_busy(why: &str) -> bool {
     // At this toolkit pin rewrite_into exposes the acquisition error as text.
     let busy = io::Error::from(io::ErrorKind::WouldBlock);
     why == format!("The record could not be written, so nothing was: {busy}")
+}
+
+fn rewrite_checkpoint_error(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::WouldBlock {
+        format!("The record could not be written, so nothing was: {e}")
+    } else {
+        format!("The record could not be updated: {e}")
+    }
 }
 
 #[cfg(test)]
@@ -131,23 +112,33 @@ mod record_tests {
             .open(lock_path)
             .unwrap();
         lock.lock().unwrap();
-        let mut held = Some(lock);
-        retry_record_lock(
-            || {
-                let result = runs::rewrite_into(&path, &mut record, &library, &file);
-                if let Some(lock) = held.take() {
-                    let why = result.as_ref().expect_err("the record lock is held");
-                    assert!(rewrite_record_busy(why), "{why}");
-                    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.before);
-                    lock.unlock().unwrap();
-                }
-                result
-            },
-            |why| rewrite_record_busy(why),
-        )
-        .unwrap();
+        let why = write_rewrite_record(&path, &mut record, &library, &file).unwrap_err();
+        assert!(rewrite_record_busy(&why), "{why}");
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.before);
+        lock.unlock().unwrap();
+        write_rewrite_record(&path, &mut record, &library, &file).unwrap();
         assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.after);
         assert_eq!(runs::load(&path, &library).unwrap().originals.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_checkpoint_is_refused_on_its_first_attempt() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-changed");
+        let library = dir.join("library");
+        let (path, mut record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let mut other = record.clone();
+        other.sent = Some(Sent {
+            requests: 2,
+            ..Sent::default()
+        });
+        other.close(&path, &library).unwrap();
+        let changed = std::fs::read(&path).unwrap();
+
+        let result = save_rewrite_checkpoint(&path, &mut record, &library, runs::State::Done, None);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        assert_eq!(record.sent, None);
     }
 }
 
@@ -3837,6 +3828,26 @@ impl App {
     /// The review's Apply on a file: the ticked changes are written in place, and the file's
     /// original goes into the run's record first (D-074, D-076).
     pub(super) fn task_review_apply(&mut self) {
+        self.task_rewrite_retry = None;
+        self.task_review_apply_until(Instant::now() + Duration::from_millis(100));
+    }
+
+    pub(super) fn task_rewrite_retry(&mut self, now: Instant) -> Option<Instant> {
+        let retry = self.task_rewrite_retry.as_ref()?;
+        if now >= retry.due {
+            let retry = self.task_rewrite_retry.take()?;
+            if self.ai_panel_open()
+                && self.ui.settings.is_none()
+                && self.ai.tick == retry.tick
+                && self.ai.review().and_then(|r| r.file.as_ref()) == Some(&retry.review)
+            {
+                self.task_review_apply_until(retry.until);
+            }
+        }
+        self.task_rewrite_retry.as_ref().map(|r| r.due)
+    }
+
+    fn task_review_apply_until(&mut self, until: Instant) {
         let Some(Panel::Review(rv)) = self.ai.panel.as_ref() else {
             return;
         };
@@ -3871,10 +3882,6 @@ impl App {
         };
         match written {
             Ok(closed) => {
-                if let Err(e) = closed {
-                    self.docs
-                        .fail_toast(&format!("The record could not be updated: {e}"));
-                }
                 let name = fr
                     .path
                     .file_name()
@@ -3883,9 +3890,11 @@ impl App {
                 // A tab that holds the file shows the new text at once, and a preview following
                 // it with it (pictures plan 4.4); one with unsaved changes is told instead.
                 self.docs.check_changed();
-                self.docs.set_toast(&format!(
-                    "{name} rewritten. Its original is in AI runs, where Undo brings it back."
-                ));
+                if closed.is_ok() {
+                    self.docs.set_toast(&format!(
+                        "{name} rewritten. Its original is in AI runs, where Undo brings it back."
+                    ));
+                }
                 if let Some(s) = self.task_window_of(&fr)
                     && let Some(f) = s.files.get_mut(fr.index)
                 {
@@ -3896,6 +3905,27 @@ impl App {
                 self.ai.panel = None;
                 self.ai.tick += 1;
                 self.task_review_goes_on(&fr);
+                if let Err(e) = closed {
+                    self.docs.fail_toast(&format!(
+                        "{name} rewritten, but the run record could not be updated: {e}"
+                    ));
+                    self.redraw();
+                }
+            }
+            Err(why) if rewrite_record_busy(&why) => {
+                let now = Instant::now();
+                if now < until {
+                    self.task_rewrite_retry = Some(RewriteRetry {
+                        due: (now + Duration::from_millis(2)).min(until),
+                        until,
+                        review: fr,
+                        tick: self.ai.tick,
+                    });
+                } else {
+                    self.docs
+                        .fail_toast("The run record is busy. Apply again to retry.");
+                    self.redraw();
+                }
             }
             Err(why) => {
                 if let Some(rv) = self.ai.review() {
@@ -3961,7 +3991,7 @@ impl App {
         if full && let Some((path, record)) = self.task_record.as_mut() {
             let sent = record.sent.clone();
             save_rewrite_checkpoint(path, record, library, runs::State::Done, sent)
-                .map_err(|e| format!("The record could not be updated: {e}"))?;
+                .map_err(rewrite_checkpoint_error)?;
             self.task_rewritten += record.originals.len();
             self.task_record = None;
         }

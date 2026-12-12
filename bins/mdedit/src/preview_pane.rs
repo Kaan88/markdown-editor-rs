@@ -406,6 +406,7 @@ impl Pane {
             self.sent.follow = None;
             self.sent.align = None;
             self.lead = Lead::Editor;
+            self.selection.clear();
             // A block answer still to come is about the old text.
             self.block = None;
             self.block_stale = true;
@@ -711,7 +712,9 @@ impl Pane {
                     self.gap_due = self.gap_due.saturating_sub(u.answers);
                     self.text_due = self.text_due.saturating_sub(u.answers);
                     self.geometry_due = self.geometry_due.saturating_sub(u.answers);
-                    if let Some(rects) = u.selection.take() {
+                    if self.text_due == 0
+                        && let Some(rects) = u.selection.take()
+                    {
                         self.selection = rects;
                         // The pane is painted again by its generation.
                         self.generation += 1;
@@ -989,7 +992,7 @@ pub fn draw(
     let Some(pane) = pane else {
         return false;
     };
-    let shows = docs.active_doc().is_some_and(crate::app::previewable);
+    let active = docs.active_doc().filter(|doc| crate::app::previewable(doc));
     let note = |c: &mut crate::chrome::Ctx, text: &str| {
         let r = Rect::new(rect.x + 16.0, rect.y + 16.0, rect.w - 32.0, 24.0);
         c.p.text(Face::Ui, 13.0, r.x, r.cy(), text, pal.muted, r.w);
@@ -998,11 +1001,11 @@ pub fn draw(
         note(c, why);
         return false;
     }
-    if !shows {
+    let Some(doc) = active else {
         note(c, "No preview: this is not a Markdown document.");
         return false;
-    }
-    if pane.frame.width <= 1 {
+    };
+    if pane.frame.width <= 1 || !pane.frame_source.is_some_and(|(id, _)| id == doc.id) {
         return false;
     }
     let (x0, y0, x1, y1) = c.p.dev_rect(rect);

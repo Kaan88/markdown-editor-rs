@@ -510,6 +510,7 @@ struct App {
     task_plan: Option<usize>,
     /// A rewrite run's record, made when its first file is written.
     task_record: Option<(PathBuf, mdedit_core::runs::Record)>,
+    task_rewrite_retry: Option<task::RewriteRetry>,
     /// The last task window's id ([`crate::task_ui::TaskScreen::id`]).
     task_seq: u64,
     /// Files the task window's run rewrote, over every record it took (a run whose originals
@@ -727,6 +728,7 @@ impl App {
             task_batch: Vec::new(),
             task_plan: None,
             task_record: None,
+            task_rewrite_retry: None,
             task_seq: 0,
             task_rewritten: 0,
             task_sent: Default::default(),
@@ -1574,7 +1576,14 @@ impl App {
                             ..
                         })
                     );
-                    sig((common, p.generation, p.ended.as_deref(), self.dark(), drag))
+                    sig((
+                        common,
+                        p.generation,
+                        p.ended.as_deref(),
+                        self.docs.active_doc().map(|doc| (doc.id, previewable(doc))),
+                        self.dark(),
+                        drag,
+                    ))
                 }
                 None => sig((common, "closed")),
             },
@@ -5685,6 +5694,27 @@ mod tests {
         app.pointer_moved(x + 40.0, y + 40.0);
         assert_eq!(app.docs.active_ready().unwrap().view.sel.range(), held);
         assert!(app.ui.autoscroll_due.is_none());
+    }
+
+    #[test]
+    fn focus_loss_forgets_a_control_click_without_its_release() {
+        let mut a = app();
+        a.mods.control = true;
+        a.on_window_event(WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        });
+        assert!(a.control_click);
+        a.on_window_event(WindowEvent::Focused(false));
+        assert!(!a.control_click);
+    }
+
+    #[test]
+    fn a_collapsed_text_area_has_no_pointer_offset() {
+        let mut a = app();
+        a.areas.text.w = 0.0;
+        assert_eq!(a.text_offset(0.0, 0.0), None);
     }
 
     /// A press and release at `(x, y)`.

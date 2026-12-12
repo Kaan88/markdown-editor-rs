@@ -509,3 +509,28 @@ fn home_holds(home: &Path, folder: &Path) -> bool {
         .ancestors()
         .any(|above| mdshared_app::paths::same_path(above, &home))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import_ui::IHit;
+
+    #[test]
+    fn focus_loss_cancels_an_import_button() {
+        let mut a = super::super::files_tests::app();
+        assert!(a.import_demo("folder"));
+        a.compose();
+        let card = a.importer.as_ref().unwrap();
+        let (_, rect) = card
+            .spots
+            .iter()
+            .find(|(hit, _)| *hit == IHit::Add)
+            .unwrap();
+        a.ui.mouse = (rect.cx(), rect.cy());
+        a.import_press();
+        assert_eq!(a.importer.as_ref().unwrap().pressed, Some(IHit::Add));
+
+        a.on_window_event(WindowEvent::Focused(false));
+        assert!(a.importer.as_ref().unwrap().pressed.is_none());
+    }
+}

@@ -555,6 +555,41 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
     assert_eq!(runs[0].record.originals[0].text, "# Pasta\n\nBoil it.\n");
 }
 
+#[test]
+fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
+    let (mut a, dir) = ai_open("task-retry-apply", TaskKind::Rewrite, Vec::new());
+    let file = pasta(&dir);
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    let library = dir.join("library");
+    let (path, record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+    let lock = library
+        .join(".run-locks")
+        .join(path.file_name().unwrap())
+        .with_extension("lock");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    lock.lock().unwrap();
+    a.task_record = Some((path, record));
+    let before = std::fs::read(&file).unwrap();
+
+    a.task_review_apply();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let due = a
+        .task_rewrite_retry
+        .as_ref()
+        .expect("an event loop retry")
+        .due;
+    lock.unlock().unwrap();
+    assert!(a.task_rewrite_retry(due).is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Done\n");
+}
+
 struct NoGate;
 impl runs::Gate for NoGate {
     fn add_links(&mut self, _file: &Path, _links: &[runs::Link]) -> Result<(), String> {

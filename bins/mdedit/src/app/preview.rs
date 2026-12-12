@@ -903,6 +903,54 @@ mod tests {
         assert!(!a.picture_open(), "the old tab's answer was dropped");
     }
 
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn switching_markdown_tabs_hides_the_old_preview_until_the_new_frame() {
+        let (mut a, dir, mut server) = batch_picture();
+        assert!(red_box(&a).is_some());
+        assert!(
+            a.hits[Region::Preview.index()]
+                .iter()
+                .any(|(hit, _)| *hit == Hit::ScrollBar(Scroller::Page))
+        );
+
+        let other = dir.join("other.md");
+        std::fs::write(&other, "# Different tab\n").unwrap();
+        open_now(&mut a, &other);
+        a.preview_sync();
+        a.compose();
+        let waiting = pane_pixels(&a);
+        assert!(red_box(&a).is_none());
+        assert!(a.hits[Region::Preview.index()].is_empty());
+
+        settle_batches(&mut a, &mut server);
+        assert_ne!(pane_pixels(&a), waiting);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn escape_from_a_visual_block_cancels_its_selection_drag() {
+        let (mut a, _, mut server) = batch_picture();
+        a.command(C::VisualEdit);
+        settle_batches(&mut a, &mut server);
+        let page = a.areas.preview.unwrap();
+        a.visual_press(page.cx(), page.y + 50.0);
+        settle_batches(&mut a, &mut server);
+        assert!(a.visual_block().is_some());
+        let text = crate::view::text_area(a.docs.active_doc().unwrap(), a.areas.text);
+        a.pointer_moved(text.x + 2.0, text.y + 3.0);
+        left(&mut a, ElementState::Pressed);
+        assert!(matches!(a.ui.drag, Some(Drag::Select { .. })));
+        a.pointer_moved(text.right() + 5.0, text.bottom() + 5.0);
+        assert!(a.ui.autoscroll_due.is_some());
+
+        a.key_pressed(crate::keys::Key::Name(KeyName::Escape), None);
+        assert!(a.visual_block().is_none());
+        assert!(a.ui.drag.is_none());
+        assert!(a.ui.autoscroll_due.is_none());
+        a.pointer_moved(text.cx(), text.cy());
+    }
+
     #[test]
     fn review63_a_picture_from_an_older_text_revision_cannot_open() {
         let (mut a, _, at) = review_picture();
