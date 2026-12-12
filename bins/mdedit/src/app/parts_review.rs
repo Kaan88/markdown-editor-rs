@@ -3,10 +3,11 @@
 use super::*;
 use crate::hunks_ui;
 use crate::keys::{Key, KeyName};
-use crate::parts_ui::{self, FileId, Files, Hit, Review, RowId};
+use crate::parts_ui::{self, FileId, Files, Hit, PartAct, Review, RowId};
 use mdshared_app::parts::{Plan, Target};
+use mdshared_ui::gfx::Face;
 use mdshared_ui::scroll::Bars;
-use mdshared_ui::textfield::{FieldOutcome, Preedit};
+use mdshared_ui::textfield::{FieldArea, FieldHit, FieldOutcome, Preedit};
 use mdshared_ui::viewport::Viewport;
 
 #[path = "parts_write.rs"]
@@ -179,6 +180,8 @@ impl App {
             Key::Name(KeyName::Enter | KeyName::Space) => {
                 if let Some(act) = m.menu.chosen() {
                     field = c.choose(act, true);
+                    // A destination can change the card header before any menu is painted.
+                    self.full |= matches!(act, PartAct::Note(_) | PartAct::New(_));
                 }
             }
             _ => c.menu = None,
@@ -205,13 +208,24 @@ impl App {
     }
 
     pub(super) fn parts_key(&mut self, key: Key, typed: Option<&str>) {
-        if self.parts_review.as_ref().is_some_and(|c| c.menu.is_some()) {
-            self.parts_menu_key(&key);
-            return;
-        }
         let Some(c) = self.parts_review.as_mut() else {
             return;
         };
+        if self.key_repeat {
+            let navigation = matches!(key, Key::Name(KeyName::Up | KeyName::Down));
+            let editing = c.rename.as_ref().is_some_and(|e| !e.input.menu_open());
+            let field_action = matches!(
+                key,
+                Key::Menu | Key::Name(KeyName::Enter | KeyName::Escape | KeyName::F(10))
+            );
+            if !(navigation || editing && !field_action) {
+                return;
+            }
+        }
+        if c.menu.is_some() {
+            self.parts_menu_key(&key);
+            return;
+        }
         let name = match key {
             Key::Name(name) => name,
             Key::Menu if c.rename.is_some() => {
@@ -241,17 +255,31 @@ impl App {
             _ => return,
         };
         if let Some(e) = c.rename.as_mut() {
-            if let Some(area) = e.area {
-                let out = e
-                    .input
-                    .key(&mut e.field, &mut self.gfx, area, &name, self.mods, typed);
-                if out.taken() {
-                    self.parts_field_changed(out);
-                    return;
-                }
+            if e.area.is_none() && name == KeyName::F(10) {
+                return;
+            }
+            // Text and editing keys also work before paint or when the row is clipped.
+            // Only opening the edit menu requires the caret's on-screen geometry.
+            let area = e.area.unwrap_or_else(|| {
+                FieldArea::text_only(FieldHit {
+                    area: Rect::default(),
+                    face: Face::Ui,
+                    size: 0.0,
+                    scale: self.scale,
+                })
+            });
+            let out = e
+                .input
+                .key(&mut e.field, &mut self.gfx, area, &name, self.mods, typed);
+            if out.taken() {
+                self.parts_field_changed(out);
+                return;
             }
             match name {
-                KeyName::Enter => c.commit_rename(),
+                KeyName::Enter => {
+                    c.commit_rename();
+                    self.full |= c.rename.is_none();
+                }
                 KeyName::Escape => c.cancel_rename(),
                 _ => return,
             }
@@ -378,8 +406,16 @@ impl App {
         let at = self.ui.mouse;
         // An open menu: a press on it is chosen at the release; one elsewhere closes it, and
         // only a right press goes on, to open a part's menu where it is.
-        if let Some(m) = c.menu.as_ref() {
+        if let Some(m) = c.menu.as_mut() {
             if m.menu.contains(at.0, at.1) {
+                if button == MouseButton::Left {
+                    m.pressed.cancel();
+                    m.menu.pointer(at.0, at.1);
+                    if let Some(act) = m.menu.chosen() {
+                        m.pressed.press(act);
+                    }
+                    self.parts_bump();
+                }
                 return;
             }
             c.menu = None;
@@ -411,7 +447,6 @@ impl App {
             if let Some(Hit::Row(RowId::Part(i)) | Hit::Tick(RowId::Part(i))) = c.hit(at)
                 && c.report.is_none()
             {
-                c.cancel_rename();
                 c.pick(RowId::Part(i));
                 c.open_part_menu(i, at.0, at.1, false);
             }
@@ -456,9 +491,9 @@ impl App {
             return;
         };
         let at = self.ui.mouse;
-        if let Some(m) = c.menu.as_ref() {
-            if m.menu.contains(at.0, at.1)
-                && let Some(act) = m.menu.chosen()
+        if let Some(m) = c.menu.as_mut() {
+            m.menu.pointer(at.0, at.1);
+            if let Some(act) = m.pressed.release(m.menu.chosen().as_ref())
                 && c.choose(act, false)
             {
                 self.caret_reset();
@@ -653,10 +688,13 @@ impl App {
                 | "parts-review-new-put-menu"
                 | "parts-review-new-put-list"
                 | "parts-review-new-put-list-520"
+                | "parts-review-new-put-list-duplicates"
+                | "parts-review-new-put-limit"
                 | "parts-review-new-put-field"
                 | "parts-review-new-put-taken"
                 | "parts-review-new-put-moved"
                 | "parts-review-new-put-moved-520"
+                | "parts-review-put-named"
         ) {
             return false;
         }
@@ -710,7 +748,11 @@ impl App {
                 // keys below, once the list is laid out.
                 "parts-review-new-put-menu"
                 | "parts-review-new-put-list"
-                | "parts-review-new-put-list-520" => c.pick(RowId::Part(0)),
+                | "parts-review-new-put-list-520"
+                | "parts-review-new-put-list-duplicates" => c.pick(RowId::Part(0)),
+                "parts-review-new-put-limit" => {
+                    let _ = c.put(mdshared_app::parts::MAX_NEW_NOTES, Target::Note(0));
+                }
                 "parts-review-new-put-field" | "parts-review-new-put-taken" => {
                     c.start_put_named(0);
                     if let Some(e) = c.rename.as_mut() {
@@ -726,6 +768,10 @@ impl App {
                 }
                 "parts-review-new-put-moved" | "parts-review-new-put-moved-520" => {
                     let _ = c.put(0, Target::Note(1));
+                }
+                "parts-review-put-named" => {
+                    // The AI's uncertain cucumber part is now filed under the owner's title.
+                    let _ = c.put(4, Target::Named("Cucumber and yogurt"));
                 }
                 "parts-review-heading-off" => c.toggle(heading),
                 "parts-review-rename" | "parts-review-rename-menu" => {
@@ -820,7 +866,6 @@ fn diff_vp(c: &Review) -> Viewport {
 #[cfg(test)]
 #[path = "parts_review_tests.rs"]
 pub(crate) mod tests;
-
 
 #[cfg(test)]
 #[path = "parts_put_tests.rs"]

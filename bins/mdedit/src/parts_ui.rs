@@ -10,6 +10,7 @@ use mdshared_app::parts::{
 };
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::menu::{Item, MarkedItem, Menu};
+use mdshared_ui::press::Armed;
 use mdshared_ui::scrollarea::ScrollArea;
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldInput, TextField};
 use std::ops::Range;
@@ -127,10 +128,12 @@ pub enum PartAct {
 /// A part's row menu, or its list of places.
 pub struct PartMenu {
     pub menu: Menu<PartAct>,
+    pub pressed: Armed<PartAct>,
     pub part: usize,
     /// Where the row menu was opened: the list of places opens there too, whether or not the
     /// menu has been drawn (placed) since.
     pub at: (f32, f32),
+    places: Vec<PartAct>,
 }
 
 #[derive(Clone, Default)]
@@ -660,13 +663,15 @@ impl Review {
                 parts.len()
             ));
         }
-        if self.plan.over_new_notes() > 0 {
+        let over = parts
+            .iter()
+            .filter(|p| p.new_checks().contains(&NewCheck::Limit))
+            .count();
+        if over > 0 {
             text.push(format!(
-                "{} more new {} past the limit of {}: {} stay in the source.",
-                self.plan.over_new_notes(),
-                plural(self.plan.over_new_notes(), "note", "notes"),
+                "The answer went past the limit of {} new notes: {over} {} in the source.",
                 parts::MAX_NEW_NOTES,
-                plural(self.plan.over_new_notes(), "its lines", "their lines"),
+                plural(over, "part stays", "parts stay"),
             ));
         }
         if dropped > 0 {
@@ -736,7 +741,12 @@ impl Review {
             (Some(n), _) => self.place(n, part.under, heading.is_some()),
             _ => "stays in the source".into(),
         };
-        let mut details: Vec<String> = part.checks.iter().filter_map(check_text).collect();
+        let mut details: Vec<String> = part
+            .checks
+            .iter()
+            .filter(|check| !(part.by_hand() && **check == Check::NotSure))
+            .filter_map(check_text)
+            .collect();
         details.extend(part.new_checks().iter().map(new_check_text));
         if part.by_hand() {
             // The answer's confidence and reason were about the place it chose.
@@ -913,6 +923,10 @@ impl Review {
         );
         self.rows = rows;
         self.rows_epoch = self.rows_epoch.wrapping_add(1);
+        self.hits.clear();
+        self.row_edges.clear();
+        self.pressed = None;
+        self.hover = None;
     }
 
     pub fn pick(&mut self, id: RowId) {
@@ -1082,6 +1096,7 @@ impl Review {
         let mut field = TextField::new();
         field.set_text(&n.words);
         field.select_all();
+        self.cancel_rename();
         self.rename = Some(Rename {
             id: row,
             kind: Renaming::NewNote,
@@ -1090,7 +1105,6 @@ impl Review {
             area: None,
             input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
         });
-        self.notice = None;
         self.changes = false;
         self.pick(RowId::NewNote(row));
     }
@@ -1129,15 +1143,16 @@ impl Review {
         let mut field = TextField::new();
         field.set_text(&h.words);
         field.select_all();
+        let hashes = "#".repeat(h.level.into());
+        self.cancel_rename();
         self.rename = Some(Rename {
             id,
             kind: Renaming::Heading,
             field,
-            hashes: "#".repeat(h.level.into()),
+            hashes,
             area: None,
             input: FieldInput::new().labels(EditLabels::new("Cut", "Copy", "Paste", "Select all")),
         });
-        self.notice = None;
         self.changes = false;
         self.pick(RowId::Heading(id));
     }
@@ -1201,23 +1216,26 @@ impl Review {
             Item::new(PartAct::Tick, "Tick").enabled(p.can_tick())
         }
         .hint("Space");
-        let put =
-            Item::new(PartAct::PutIn, "Put in\u{2026}").enabled(!self.places(part).is_empty());
+        let places = self.places(part);
+        let put = Item::new(PartAct::PutIn, "Put in\u{2026}").enabled(!places.is_empty());
         let mut menu = Menu::new(vec![put, tick], x, y, false);
         if keyboard {
             menu.step(true);
         }
+        self.let_go();
         self.cancel_rename();
         self.menu = Some(PartMenu {
             menu,
+            pressed: Armed::new(),
             part,
             at: (x, y),
+            places,
         });
     }
 
     /// Where the part `part` can be put, in the list's order: the sent notes but its own, the
     /// new notes but its own, then "New note…". A place the plan would refuse is left out.
-    pub fn places(&self, part: usize) -> Vec<PartAct> {
+    fn places(&self, part: usize) -> Vec<PartAct> {
         let Some(p) = self.plan.parts().get(part) else {
             return Vec::new();
         };
@@ -1245,7 +1263,7 @@ impl Review {
         let Some(m) = self.menu.take() else {
             return;
         };
-        let places = self.places(m.part);
+        let places = m.places;
         if places.is_empty() {
             return;
         }
@@ -1260,9 +1278,11 @@ impl Review {
         if places.iter().any(|a| matches!(a, PartAct::Note(_))) {
             heading(&mut items, "NOTES");
         }
+        let paths: Vec<_> = self.files.notes.iter().map(|n| n.path.clone()).collect();
+        let labels = mdshared_app::paths::tab_labels(&paths);
         for act in places.iter().filter(|a| matches!(a, PartAct::Note(_))) {
             if let PartAct::Note(id) = *act {
-                items.push(Item::new(*act, self.name(FileId::Note(id))).into());
+                items.push(Item::new(*act, &labels[id]).into());
             }
         }
         if places.iter().any(|a| matches!(a, PartAct::New(_))) {
@@ -1286,8 +1306,10 @@ impl Review {
         }
         self.menu = Some(PartMenu {
             menu,
+            pressed: Armed::new(),
             part: m.part,
             at: m.at,
+            places: Vec::new(),
         });
     }
 
@@ -1385,6 +1407,7 @@ impl Review {
         let _ = self.diff.bar.cancel();
         self.pressed = None;
         self.hover = None;
+        self.menu = None;
         if let Some(edit) = &mut self.rename {
             edit.input.cancel();
             edit.field.set_preedit(None);
@@ -1665,6 +1688,31 @@ pub fn demo(name: &str) -> Option<(Plan, Files)> {
         instruction: String::new(),
     };
     let mut answer = DEMO_ANSWER.to_vec();
+    if name == "parts-review-new-put-list-duplicates" {
+        files.notes[1].path = PathBuf::from("Baking").join("bread.md");
+        files.notes[2].path = PathBuf::from("Recipes").join("bread.md");
+        files.notes[2].name = "bread.md".into();
+    }
+    if name == "parts-review-new-put-limit" {
+        let count = parts::MAX_NEW_NOTES + 2;
+        let text = (1..=count)
+            .map(|i| format!("Recipe {i}.\n\n"))
+            .collect::<String>();
+        files.source = file("uncategorized.md", &text);
+        let entries: Vec<_> = (0..count)
+            .map(|i| {
+                let line = 2 * i + 1;
+                format!(
+                    r#"{{"from":{line},"to":{line},"new":"Recipe {}","confidence":1}}"#,
+                    i + 1
+                )
+            })
+            .collect();
+        let plan = files
+            .parse_in(&format!(r#"{{"parts":[{}]}}"#, entries.join(",")), &[])
+            .ok()?;
+        return Some((plan, files));
+    }
     if name == "parts-review-headings" {
         answer = br#"{"parts":[
             {"from":3,"to":4,"note":0,"heading":"Tomato bases","confidence":0.94},

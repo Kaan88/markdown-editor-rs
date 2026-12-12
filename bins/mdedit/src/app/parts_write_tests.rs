@@ -1097,6 +1097,39 @@ fn parts_put_in_by_hand_are_written_and_undone_with_the_run_as_the_ais() {
     assert_eq!(record(&c.library).record.state, runs::State::Undone);
 }
 
+#[test]
+fn held_enter_cannot_write_the_put_in_plan() {
+    use crate::parts_ui::RowId;
+
+    let mut c = Case::new("parts-put-held-enter");
+    c.review(true, BREAD);
+    c.a.parts_review.as_mut().unwrap().pick(RowId::Part(0));
+    c.a.compose();
+    c.a.key_event(Key::Menu, None, false);
+    let enter = Key::Name(KeyName::Enter);
+    c.a.key_event(enter.clone(), None, false);
+    c.a.compose();
+    for _ in 0..4 {
+        c.a.key_event(enter.clone(), None, true);
+        c.a.compose();
+    }
+    c.all_original();
+    assert!(runs::list(&c.library).is_empty());
+
+    c.a.key_event(enter.clone(), None, false);
+    c.a.compose();
+    c.all_original();
+    c.a.key_event(enter.clone(), None, false);
+    assert!(text(&c.bread).contains("A tomato sauce."));
+    assert_eq!(
+        c.report().title,
+        "2 parts filed into 1 note, with 1 new heading"
+    );
+    c.a.key_event(enter, None, true);
+    assert!(c.a.parts_review_open());
+    assert!(c.a.parts_review.as_ref().unwrap().report.is_some());
+}
+
 /// D-341, the owner's word of 2026-12-11 (toolkit #367): items that were one tight list in the
 /// source stay one tight list in the new note they are filed into, with no blank line put
 /// between them, whether they were next to each other in the source or not.

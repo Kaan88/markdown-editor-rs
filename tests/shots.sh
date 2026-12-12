@@ -53,7 +53,8 @@ parts_review_shots() {
         # "Put in…" on a part: its row menu, the list of places, the title field of "New note…", a
         # name refused there, and the card after a move; the list and the move at 520 px.
         for name in parts-review-new-put-menu parts-review-new-put-list parts-review-new-put-field \
-            parts-review-new-put-taken parts-review-new-put-moved; do
+            parts-review-new-put-taken parts-review-new-put-moved parts-review-new-put-list-duplicates \
+            parts-review-new-put-limit parts-review-put-named; do
             shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
         done
         for name in parts-review-new-put-list-520 parts-review-new-put-moved-520; do

@@ -328,8 +328,6 @@ fn bits(r: Option<Rect>) -> Option<(u32, u32, u32, u32)> {
     r.map(|r| (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()))
 }
 
-/// A review card's frame: its tick, and while renaming the caret and where the rename's edit
-/// menu was placed.
 /// What the parts card last drew: its tick, a rename's caret and edit menu, and whether a part's
 /// row menu was open.
 type PartsFrame = (u64, Option<(bool, Option<Rect>)>, bool);
@@ -3711,6 +3709,9 @@ impl App {
                 // caret, which a new size moves. It closes, as a system menu does (F9, D-325).
                 if self.size != was {
                     self.close_popup();
+                    if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
+                        c.let_go();
+                    }
                     // The rows moved under a note pressed in the notes pane: it is let go of.
                     self.library_drag_cancel();
                 }

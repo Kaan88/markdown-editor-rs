@@ -5,7 +5,8 @@
 use super::*;
 use crate::app::files_tests::{app, type_text};
 use crate::parts_ui::Renaming;
-use winit::event::MouseScrollDelta;
+use winit::dpi::PhysicalSize;
+use winit::event::{MouseScrollDelta, WindowEvent};
 
 fn review(a: &App) -> &Review {
     a.parts_review.as_deref().expect("the filing review")
@@ -65,14 +66,18 @@ fn lit(a: &App) -> Option<String> {
     Some(m.items.get(m.hover?)?.label.clone())
 }
 
-fn click_line(a: &mut App, label: &str) {
+fn menu_line(a: &App, label: &str) -> Rect {
     let m = &review(a).menu.as_ref().expect("a menu is open").menu;
     let i = m
         .items
         .iter()
         .position(|it| it.label == label)
         .unwrap_or_else(|| panic!("no line {label}"));
-    let r = m.row_rect(i);
+    m.row_rect(i)
+}
+
+fn click_line(a: &mut App, label: &str) {
+    let r = menu_line(a, label);
     a.pointer_moved(r.cx(), r.cy());
     a.left_press();
     a.left_release();
@@ -566,4 +571,305 @@ fn the_list_opens_where_the_menu_was_even_before_a_frame_placed_the_menu() {
         (list.x - x).abs() <= 1.0 && (list.y - y).abs() <= 1.0,
         "{list:?} at {x}, {y}"
     );
+}
+
+#[test]
+fn put_review_ignores_repeated_action_keys_at_each_step() {
+    for (demo, expected_menu, field) in [
+        ("parts-review-new-put-menu", Some("Put in\u{2026}"), false),
+        ("parts-review-new-put-list", Some("bread.md"), false),
+        ("parts-review-new-put-field", None, true),
+        ("parts-review-new-put-moved", None, false),
+    ] {
+        let mut a = card(demo);
+        for _ in 0..5 {
+            a.key_event(Key::Name(KeyName::Enter), None, true);
+        }
+        assert!(a.parts_review_open(), "{demo}: the card stays open");
+        assert_eq!(lit(&a).as_deref(), expected_menu, "{demo}");
+        assert_eq!(review(&a).rename.is_some(), field, "{demo}");
+        assert!(review(&a).report.is_none(), "{demo}");
+    }
+}
+
+#[test]
+fn put_click_uses_the_pointer_row_even_after_keyboard_highlight_moves() {
+    let mut a = card("parts-review-new-put-list");
+    let r = menu_line(&a, "bread.md");
+    a.pointer_moved(r.cx(), r.cy());
+    key(&mut a, KeyName::Down);
+    assert_eq!(lit(&a).as_deref(), Some("soups.md"));
+    a.left_press();
+    a.left_release();
+    assert_eq!(review(&a).plan.parts()[0].note, Some(1));
+}
+
+#[test]
+fn put_click_requires_press_and_release_on_the_same_row() {
+    let mut a = card("parts-review-new-put-list");
+    let bread = menu_line(&a, "bread.md");
+    let soups = menu_line(&a, "soups.md");
+    a.pointer_moved(bread.cx(), bread.cy());
+    a.left_press();
+    a.pointer_moved(soups.cx(), soups.cy());
+    a.left_release();
+    assert_eq!(review(&a).plan.parts()[0].note, Some(0));
+    assert!(review(&a).menu.is_some());
+    a.left_release();
+    assert_eq!(review(&a).plan.parts()[0].note, Some(0));
+}
+
+#[test]
+fn put_menu_opening_cancels_a_held_card_button() {
+    let mut a = card("parts-review-new");
+    select_part(&mut a, 0);
+    let apply = hit_rect(&a, Hit::Apply);
+    a.pointer_moved(apply.cx(), apply.cy());
+    a.left_press();
+    assert_eq!(review(&a).pressed, Some(Hit::Apply));
+    a.key_pressed(Key::Menu, None);
+    assert!(review(&a).menu.is_some());
+    assert!(review(&a).pressed.is_none());
+    key(&mut a, KeyName::Escape);
+    a.left_release();
+    assert!(review(&a).report.is_none());
+    assert!(review(&a).pressed.is_none());
+}
+
+#[test]
+fn put_menu_opening_cancels_a_held_card_bar() {
+    let mut a = card("parts-review-new-520");
+    a.window_event_here(WindowEvent::Resized(PhysicalSize::new(520, 600)));
+    a.compose();
+    select_part(&mut a, 0);
+    let (_, thumb) = review(&a).list_bar().unwrap();
+    a.pointer_moved(thumb.cx(), thumb.cy());
+    a.left_press();
+    assert!(review(&a).list.held().is_some());
+    a.key_pressed(Key::Menu, None);
+    assert!(review(&a).menu.is_some());
+    assert!(review(&a).list.held().is_none());
+    assert!(review(&a).list.deadline().is_none());
+}
+
+#[test]
+fn put_row_menu_and_places_close_on_focus_loss() {
+    for demo in ["parts-review-new-put-menu", "parts-review-new-put-list"] {
+        let mut a = card(demo);
+        a.window_event_here(WindowEvent::Focused(false));
+        assert!(review(&a).menu.is_none(), "{demo} on focus loss");
+    }
+}
+
+#[test]
+fn put_row_menu_and_places_close_on_resize() {
+    for demo in ["parts-review-new-put-menu", "parts-review-new-put-list"] {
+        let mut a = card(demo);
+        a.window_event_here(WindowEvent::Resized(PhysicalSize::new(800, 600)));
+        assert!(review(&a).menu.is_none(), "{demo} on resize");
+    }
+}
+
+#[test]
+fn put_title_accepts_typing_before_its_first_paint() {
+    let mut a = card("parts-review-new-put-list");
+    let named = menu_line(&a, "New note\u{2026}");
+    a.pointer_moved(named.cx(), named.cy());
+    a.left_press();
+    a.left_release();
+    assert!(review(&a).rename.as_ref().unwrap().area.is_none());
+    type_text(&mut a, "First");
+    assert_eq!(review(&a).rename.as_ref().unwrap().field.text(), "First");
+}
+
+#[test]
+fn put_title_accepts_editing_when_scrolled_out() {
+    let mut a = card("parts-review-new-put-field");
+    a.window_event_here(WindowEvent::Resized(PhysicalSize::new(520, 450)));
+    a.compose();
+    a.parts_review
+        .as_mut()
+        .unwrap()
+        .list
+        .scroll_by((0., 10_000.));
+    a.full = true;
+    a.compose();
+    assert!(review(&a).rename.as_ref().unwrap().area.is_none());
+    type_text(&mut a, " and herbs");
+    let title = |a: &App| review(a).rename.as_ref().unwrap().field.text().to_owned();
+    assert_eq!(title(&a), "Tomato sauces and herbs");
+    a.key_pressed(Key::Name(KeyName::Backspace), None);
+    assert_eq!(title(&a), "Tomato sauces and herb");
+}
+
+#[test]
+fn put_rebuild_drops_old_row_hits_before_the_next_paint() {
+    let mut a = card("parts-review-new-put-list");
+    let old = hit_rect(&a, Hit::Tick(RowId::Part(0)));
+    let bread = menu_line(&a, "bread.md");
+    a.pointer_moved(bread.cx(), bread.cy());
+    a.left_press();
+    a.left_release();
+    assert_eq!(review(&a).plan.parts()[0].note, Some(1));
+    a.pointer_moved(old.cx(), old.cy());
+    a.left_press();
+    a.left_release();
+    assert!(review(&a).plan.parts()[0].ticked);
+}
+
+#[test]
+fn put_places_disambiguate_sent_notes_with_the_same_filename() {
+    let (_, mut files) = parts_ui::demo("parts-review").unwrap();
+    for (i, folder) in [(1, "Baking"), (2, "Recipes")] {
+        files.notes[i].path = PathBuf::from(folder).join("bread.md");
+        files.notes[i].name = "bread.md".into();
+    }
+    let mut a = app();
+    a.size = (1280, 800);
+    let plan = files
+        .parse(r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#)
+        .unwrap();
+    a.parts_open_review(plan, files);
+    a.compose();
+    right_click_part(&mut a, 0);
+    click_line(&mut a, "Put in\u{2026}");
+    assert_eq!(
+        labels(&a),
+        [
+            "NOTES",
+            "bread.md — Baking",
+            "bread.md — Recipes",
+            "New note\u{2026}"
+        ]
+    );
+    click_line(&mut a, "bread.md — Recipes");
+    assert_eq!(review(&a).plan.parts()[0].note, Some(2));
+}
+
+#[test]
+fn put_recounts_over_limit_parts_that_still_stay_in_the_source() {
+    let (_, mut files) = parts_ui::demo("parts-review").unwrap();
+    let max = mdshared_app::parts::MAX_NEW_NOTES;
+    files.source.text = (0..max + 2)
+        .map(|i| format!("Paragraph {i}.\n\n"))
+        .collect();
+    let entries: Vec<_> = (0..max + 2)
+        .map(|i| {
+            let line = 2 * i + 1;
+            format!(r#"{{"from":{line},"to":{line},"new":"Note {i}","confidence":1}}"#)
+        })
+        .collect();
+    let plan = files
+        .parse_in(&format!(r#"{{"parts":[{}]}}"#, entries.join(",")), &[])
+        .unwrap();
+    let mut c = Review::new(plan, files, None);
+    assert!(c.list_notice().unwrap().contains("stay in the source"));
+    c.put(max, Target::Note(0)).unwrap();
+    assert!(
+        c.list_notice()
+            .unwrap()
+            .contains("1 part stays in the source")
+    );
+    c.put(max + 1, Target::Note(0)).unwrap();
+    assert!(
+        !c.list_notice()
+            .unwrap_or_default()
+            .contains("past the limit")
+    );
+}
+
+#[test]
+fn put_batched_menu_keys_paint_the_changed_header() {
+    let mut a = app();
+    let (_, files) = parts_ui::demo("parts-review").unwrap();
+    let plan = files
+        .parse(
+            r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1},
+        {"from":6,"to":6,"note":1,"confidence":1}]}"#,
+        )
+        .unwrap();
+    a.parts_open_review(plan, files);
+    a.compose();
+    select_part(&mut a, 0);
+    assert_eq!(review(&a).note_count(), 2);
+    a.key_pressed(Key::Menu, None);
+    a.key_pressed(Key::Name(KeyName::Enter), None);
+    a.key_pressed(Key::Name(KeyName::Enter), None);
+    assert_eq!(review(&a).plan.parts()[0].note, Some(1));
+    assert_eq!(review(&a).note_count(), 1);
+    a.compose();
+    let batched = a.screen.pixels.clone();
+    a.full = true;
+    a.compose();
+    assert!(
+        batched == a.screen.pixels,
+        "the partial frame left the old header"
+    );
+}
+
+#[test]
+fn put_replacing_the_title_field_with_rename_releases_the_extra_row_height() {
+    let mut a = card("parts-review-new-put-field");
+    let row = |a: &App| hit_rect(a, Hit::Row(RowId::Part(0))).h;
+    let expanded = row(&a);
+    let k = new_row(&a, "quick-dinners.md").unwrap();
+    let r = hit_rect(&a, Hit::RenameNote(k));
+    a.pointer_moved(r.cx(), r.cy());
+    a.left_press();
+    a.left_release();
+    a.compose();
+    assert_eq!(review(&a).rename.as_ref().unwrap().kind, Renaming::NewNote);
+    assert!(row(&a) < expanded);
+}
+
+#[test]
+fn put_hand_placement_drops_the_ais_uncertainty() {
+    let (_, files) = parts_ui::demo("parts-review").unwrap();
+    let plan = files
+        .parse(r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":0.44}]}"#)
+        .unwrap();
+    let mut c = Review::new(plan, files, None);
+    let detail = |c: &Review| {
+        c.rows
+            .iter()
+            .find(|r| r.id == RowId::Part(0))
+            .unwrap()
+            .detail
+            .clone()
+    };
+    assert!(detail(&c).contains("not sure"));
+    c.put(0, Target::Note(1)).unwrap();
+    assert_eq!(detail(&c), "put here by you");
+}
+
+#[test]
+fn put_footer_credits_a_hand_named_title_to_the_user() {
+    let (_, files) = parts_ui::demo("parts-review").unwrap();
+    let plan = files
+        .parse(r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#)
+        .unwrap();
+    let mut c = Review::new(plan, files, None);
+    c.put(0, Target::Named("My title")).unwrap();
+    assert_eq!(c.footer_note().0, "The added text comes from the source.");
+    let note = c.plan.new_notes().next().unwrap().0;
+    assert_eq!(c.title_by(note), "your title");
+}
+
+#[test]
+fn put_places_use_one_scan_and_revalidate_the_chosen_destination() {
+    let mut a = card("parts-review-new-put-menu");
+    let c = a.parts_review.as_mut().unwrap();
+    let k = c
+        .plan
+        .new_notes()
+        .find(|(_, n)| n.file_name == "quick-dinners.md")
+        .unwrap()
+        .0;
+    // Change the plan behind the open menu to tell whether opening the list rescans it.
+    // The final move must still validate the current plan before committing anything.
+    assert!(c.plan.set_new_note_ticked(k, false));
+    key(&mut a, KeyName::Enter);
+    click_line(&mut a, "quick-dinners.md");
+    assert_eq!(review(&a).plan.parts()[0].note, Some(0));
+    assert!(review(&a).notice.is_some());
 }
