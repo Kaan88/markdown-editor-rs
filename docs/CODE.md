@@ -89,7 +89,7 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `5b73172` (toolkit branch `feat/preview-pictures`: `main` `5f1b1d2` and the preview's picture request, D-345), the
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `98340def` (toolkit branch `feat/preview-pictures`, D-345 and #373), based on the
   toolkit's `main` of 2026-12-12 after pictures in lists (#366), tight lists in new notes (#367),
   the fixes from the reviews of mdedit #53 and #51 (#368, #369), Put in (#370), the review of toolkit #369 (#371) and copy names (#372) (D-340, which follows D-323's
   `2fe67cb`, D-314's `ce0a195` and D-310's `0251158`), past 1.7.1's pin `7613c96` (D-304: DirectWrite glyphs

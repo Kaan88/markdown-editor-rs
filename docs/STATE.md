@@ -125,7 +125,7 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 ## Pins, branches, worktrees
 
 - Shared crates and embedded preview: on `feat/pin-f8b920b`, the toolkit branch
-  `feat/preview-pictures` at `5b73172` (main `5f1b1d2` and the preview's picture request, D-345;
+  `feat/preview-pictures` at `98340def` (main `5f1b1d2` plus the preview's picture request and #373 review fixes, D-345;
   to move to its merge once merged; D-340), `2fe67cb`
   (D-323) on main; 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces
   only the long-line colours (D-315), File its parts' new notes (D-324) and their review fixes
