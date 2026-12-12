@@ -1231,12 +1231,18 @@ pub struct RunsDialog {
     pub undo: Option<(PathBuf, String, bool)>,
     /// The files the question said undo removes: undo removes no other, and asks again when
     /// the run's files changed while the question was open (review of #51, 12).
-    pub asked: Option<(PathBuf, Vec<PathBuf>)>,
+    pub asked: Option<UndoApproval>,
     /// A parts run can name up to 201 full paths in its question.
     pub undo_parts: bool,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
+}
+
+pub struct UndoApproval {
+    pub run: PathBuf,
+    pub removals: Vec<PathBuf>,
+    pub permanent: Vec<PathBuf>,
 }
 
 pub struct Ui {

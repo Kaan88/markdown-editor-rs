@@ -158,8 +158,14 @@ impl App {
             "sort-changed" => Sort::Changed,
             "sort-opened" => Sort::Opened,
             "sort-created" => Sort::Created,
-            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" | "head-160"
-            | "open-log-refused" => Sort::Manual,
+            "sort-menu"
+            | "sort-manual"
+            | "manual-drag"
+            | "group-drag"
+            | "search"
+            | "head-160"
+            | "open-log-refused"
+            | "move-target-refused" => Sort::Manual,
             _ => return false,
         };
         let now = SystemTime::now();
@@ -191,9 +197,21 @@ impl App {
                 dir.to_string_lossy().into_owned(),
             );
             self.docs.forget_library();
-            let note = dir.join("work/plan.md");
-            let tab = self.docs.open(&note);
-            self.docs.load_now(tab, None, false);
+            let note = if self.picture_open()
+                && let Some(path) = self.docs.active_doc().and_then(|d| d.path.clone())
+            {
+                let link = mdshared_app::library::link_line("Picture", &path);
+                if std::fs::write(dir.join("work.md"), format!("# Work\n\n{link}\n")).is_err() {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                path
+            } else {
+                let note = dir.join("work/plan.md");
+                let tab = self.docs.open(&note);
+                self.docs.load_now(tab, None, false);
+                note
+            };
             self.library_opened(&note);
             self.on_window_event(WindowEvent::CloseRequested);
             self.settings_override = settings;
@@ -209,6 +227,18 @@ impl App {
                 DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             return true;
+        }
+        if name == "move-target-refused" {
+            let path = mdshared_app::library::link_line("Draft", &dir.join(" draft.md"));
+            if std::fs::write(dir.join(" draft.md"), "# Draft\n")
+                .and_then(|()| {
+                    std::fs::write(dir.join("japan.md"), format!("# Japan 2025\n\n{path}\n"))
+                })
+                .is_err()
+            {
+                DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
         }
         self.docs.hold_library_read(read_library(&dir));
         self.docs.library_order.sort = sort;
@@ -231,6 +261,19 @@ impl App {
             }
             "manual-drag" => self.demo_hold_between("Inbox", "Packing list"),
             "group-drag" => self.demo_hold_between("Work", "Japan 2025"),
+            "move-target-refused" => {
+                self.demo_hold_between("Draft", "Plan for Q1");
+                self.left_release();
+                if let Some(line) = self
+                    .docs
+                    .toast_line()
+                    .filter(|line| line.text.contains("would not read back"))
+                {
+                    self.args.toasts.push(format!("!{}", line.text));
+                } else {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             "search" => {
                 self.palette
                     .open_library(&self.docs, &self.ui, &mut self.macros);

@@ -4223,3 +4223,12 @@ All preview panes use the 400 px list cap, including AI comparison panes.
 a new gesture. A checkbox press does not itself replace a pending server picture.
 **Overturned by.** A protocol that names the document, revision and gesture in every reply.
 **From.** The review of #63, items 9, 10 and 14, and the owner's word on the cap.
+
+## D-347 — 2026-12-12 — A single click waits for the presented preview
+
+**Decision.** Amends D-346. A picture activation uses the document and revision of the
+presented preview and waits through the platform double-click interval. A newer press, scroll
+or zoom cancels it. An exit refusal dismisses the picture so the message can be seen.
+**Why.** The renderer can answer before the second press and can have newer pixels than the
+window. A picture click belongs to the frame on screen.
+**From.** The second review of #63.

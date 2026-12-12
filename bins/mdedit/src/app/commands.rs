@@ -765,6 +765,7 @@ impl App {
     pub(super) fn set_zoom(&mut self, zoom: u32) {
         let zoom = zoom.clamp(metrics::ZOOM_MIN, metrics::ZOOM_MAX);
         if zoom != self.docs.zoom {
+            self.preview_cancel_picture();
             self.docs.zoom = zoom;
             self.view.zoom = zoom;
             self.redraw();
@@ -1250,6 +1251,9 @@ impl App {
         if matches!(after, After::Exit | After::Restart)
             && let Some(why) = self.library_opens_closing()
         {
+            self.cancel_pending();
+            self.preview_cancel_picture();
+            self.picture_close();
             self.docs
                 .fail_toast(&format!("The last note opens could not be kept: {why}"));
             self.redraw();
@@ -2891,6 +2895,13 @@ impl App {
                 self.ai.url_due = None;
                 self.ai_settings_needs();
                 self.ai_settings_refresh();
+            } else {
+                at(due);
+            }
+        }
+        if let Some(due) = self.preview.as_ref().and_then(|p| p.picture_deadline()) {
+            if now >= due {
+                self.preview_picture(now);
             } else {
                 at(due);
             }

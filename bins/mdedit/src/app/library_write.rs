@@ -1194,7 +1194,15 @@ impl App {
         let mut written = None;
         let stale = match library_text(from) {
             Ok((text, _)) => {
-                written = library::written_note(&text, line).filter(|w| !whole_path(w));
+                written = library::written_note(&text, line)
+                    .filter(|w| !whole_path(w))
+                    .map(|w| {
+                        if w.starts_with('#') {
+                            format!("- {w}")
+                        } else {
+                            w
+                        }
+                    });
                 (!note_at(&text, &dir, line, note)).then(|| {
                     format!(
                         "the note's line in {} has changed since the pane read it",
@@ -1209,6 +1217,15 @@ impl App {
             return false;
         }
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
+        // A rendered target can be trimmed by the reader (e.g. a leading space of a relative
+        // path). Verify the added entry before committing either half of the move.
+        let matches_note = |parsed: &Parsed| {
+            parsed
+                .entries
+                .iter()
+                .filter(|e| same_path(&e.path, note))
+                .count()
+        };
         let added = self.library_write(
             to,
             |t| match (before, written.as_deref()) {
@@ -1220,7 +1237,7 @@ impl App {
                 (None, Some(w)) => library::add_written_in_group(t, section, w),
                 (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
             },
-            |b, a| a.entries.len() == b.entries.len() + 1,
+            |b, a| a.entries.len() == b.entries.len() + 1 && matches_note(a) == matches_note(b) + 1,
         );
         if !added {
             return false;

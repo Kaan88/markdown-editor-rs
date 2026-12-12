@@ -4578,11 +4578,13 @@ old to know the request (the comparison build) reads past it. The window shows t
 (`overlay::draw_scrim`) and the picture at its own size, one of its pixels on one of the
 screen's, shrunk to fit 24 px inside the window when larger, never enlarged
 (`Painter::image`). It is drawn last, over everything, with a full frame when it opens and closes.
-The pane associates the server batch that answers the release with the document and version at
-the press. The editor checks both again on receipt. Losing the press, changing the text or starting
-another gesture drops the pending click and clears its picture on the server. Escape or a press
-dismisses the view. Its dismissing release, wheel and trackpad zoom stay with the view. The theme
-fade also drops a snapshot of a dismissed picture. The first pane request enables these options,
+The pane tracks which text request supplied the pixels painted and presented. A press can ask
+for a picture when that frame and the renderer's text agree. The release's answer batch still
+has to match the active document and revision when its single-click deadline is reached. Losing
+the press, changing the text, scrolling, zooming or starting another click (including on a
+checkbox) drops the pending picture. Escape or a press dismisses the view. The view holds a
+default cursor and consumes its dismissing release, wheel and trackpad zoom. The theme fade
+also drops a snapshot of a dismissed picture. The first pane request enables these options,
 including in the AI comparisons. Shots `preview-list-picture-*` and `preview-picture-open-*`
 show both states. `--preview-click X,Y` fails the capture if the picture does not open.
 
@@ -4743,8 +4745,11 @@ typed `BinRefusal`; on a drive with no bin it answers `removes_for_good_at` and 
 file itself through the handle it checked, and any other refusal keeps the file and the run
 pending, never a delete by path; `SparingUnsaved` passes that answer through and matches tabs
 by the file they hold (`recycle::same_file`). A made note a tab holds unsaved refuses the parts
-undo before anything changes. The question remembers what it said undo removes
-(`RunsDialog::asked`); a plan made at the answer that would remove another file asks again.
+undo before anything changes. The question remembers the files it said undo removes and which
+ones it said it removes permanently (`RunsDialog::asked`). Undo asks again if either list gains
+a file by the time the user confirms. The bin adapter allows permanent removal during execution
+only for files in that question's permanent list. The filing report counts links actually written
+when saving their run record fails.
 A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
 the report will (`Review::filing`: under "Leave it whole" a note that already holds its lines is
 not counted), the footer's sentence is `Review::footer_note` (ticked lines kept for unticked or
@@ -5253,8 +5258,11 @@ is) to the window, woken by `Wake::Library`, which says it once for each reason
 order are written.
 
 **The review of #63.** A move between groups uses `library::parse` with no base folder to
-classify the link as written. Whole paths are rewritten by the library's usual rule. A close
-drains the opens waiting for the library's first read and shows any new refusal before exiting.
+classify the link as written. Whole paths are rewritten by the library's usual rule. A bare path
+that starts with `#` is passed to the writer as a list item. The destination text must parse
+back with one more entry resolving to the source note before either file can be written. A close
+drains the opens waiting for the library's first read. If the log refuses, the window stays open,
+clears the attempted close's discard flags, and dismisses any preview picture so the warning is visible.
 
 **Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
 `library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,

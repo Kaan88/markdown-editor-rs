@@ -23,7 +23,7 @@ use mdshared_app::paths::same_path;
 pub(super) struct PlanGate<'a> {
     app: &'a mut App,
     library: PathBuf,
-    pub(super) links_written: bool,
+    pub(super) links_written: usize,
     pub(super) after_links: Option<&'a mut dyn FnMut() -> Result<(), String>>,
 }
 
@@ -32,7 +32,7 @@ impl<'a> PlanGate<'a> {
         Self {
             app,
             library,
-            links_written: false,
+            links_written: 0,
             after_links: None,
         }
     }
@@ -92,7 +92,7 @@ impl Gate for PlanGate<'_> {
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
             Wrote::Done => {
-                self.links_written = true;
+                self.links_written = links.len();
                 if let Some(after) = self.after_links.as_mut() {
                     after()?;
                 }
@@ -1153,48 +1153,59 @@ impl App {
         if !parts && let Some(why) = &plan.refusal {
             self.docs.set_toast(why);
         }
-        let sentence = if parts {
-            let mut sentence = parts_undo_sentence(&record, &plan);
-            if plan.refusal.is_none() {
-                let mut recycled = 0;
-                let permanent: Vec<_> = plan
-                    .notes
-                    .iter()
-                    .filter_map(|p| match self.recycle.bin_refusal(p) {
-                        None => {
-                            recycled += 1;
-                            None
-                        }
-                        Some(crate::platform::BinRefusal::NoBin) => {
-                            Some(p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if recycled > 0 {
-                    sentence.push_str(if recycled == plan.notes.len() {
-                        "\nThe new notes go to the Recycle Bin."
-                    } else {
-                        "\nNew notes on drives with a Recycle Bin go there."
-                    });
-                }
-                if !permanent.is_empty() {
-                    sentence.insert_str(0, &format!(
-                        "Permanently removes {}. No Recycle Bin is available for these files.\n",
-                        permanent.join(", ")
-                    ));
+        let mut sentence = if parts {
+            parts_undo_sentence(&record, &plan)
+        } else {
+            plan.sentence(&record.group_name())
+        };
+        let removals = removals(&plan);
+        let mut permanent = Vec::new();
+        if plan.refusal.is_none() {
+            let mut recycled = 0;
+            for file in &removals {
+                match self.recycle.bin_refusal(file) {
+                    None => recycled += 1,
+                    Some(crate::platform::BinRefusal::NoBin) => permanent.push(file.clone()),
+                    _ => {}
                 }
             }
-            sentence
-        } else {
-            self.undo_sentence(&plan, &record.group_name())
-        };
+            if recycled > 0 {
+                sentence.push_str(if parts && recycled == removals.len() {
+                    "\nThe new notes go to the Recycle Bin."
+                } else if parts {
+                    "\nNew notes on drives with a Recycle Bin go there."
+                } else if recycled != removals.len() {
+                    " Files on drives with a Recycle Bin go there."
+                } else if plan.pictures.is_empty() {
+                    " The notes go to the Recycle Bin."
+                } else {
+                    " The notes and pictures go to the Recycle Bin."
+                });
+            }
+            if !permanent.is_empty() {
+                let names: Vec<_> = permanent
+                    .iter()
+                    .map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
+                    .collect();
+                sentence.insert_str(
+                    0,
+                    &format!(
+                        "Permanently removes {}. No Recycle Bin is available for these files.\n",
+                        names.join(", ")
+                    ),
+                );
+            }
+        }
         let can = if parts {
             plan.acts()
         } else {
             plan.refusal.is_none()
         };
-        self.ui.runs.asked = Some((path.clone(), removals(&plan)));
+        self.ui.runs.asked = Some(crate::ui::UndoApproval {
+            run: path.clone(),
+            removals,
+            permanent,
+        });
         self.ui.runs.undo = Some((path, sentence, can));
         // A run that put its original in the Recycle Bin waits for it to be back: the question
         // offers to open the bin, where the system can (5.4).
@@ -1263,19 +1274,29 @@ impl App {
             .runs
             .asked
             .take()
-            .filter(|(run, _)| same_path(run, &path));
-        if let Some((_, asked)) = asked
+            .filter(|approval| same_path(&approval.run, &path));
+        if let Some(approval) = &asked
             && fresh.refusal.is_none()
-            && removals(&fresh)
-                .iter()
-                .any(|p| !asked.iter().any(|a| same_path(a, p)))
         {
-            self.run_undo_ask(path);
-            self.docs.set_toast(
-                "The run's files changed while the question was open. Undo now removes what it says.",
-            );
-            return false;
+            let files = removals(&fresh);
+            let new_file = files
+                .iter()
+                .any(|p| !approval.removals.iter().any(|a| same_path(a, p)));
+            let new_permanent = files.iter().any(|p| {
+                self.recycle.bin_refusal(p) == Some(crate::platform::BinRefusal::NoBin)
+                    && !approval.permanent.iter().any(|a| same_path(a, p))
+            });
+            if new_file || new_permanent {
+                self.run_undo_ask(path);
+                self.docs.set_toast(if new_permanent {
+                    "The Recycle Bin changed while the question was open. Check what undo now removes permanently."
+                } else {
+                    "The run's files changed while the question was open. Undo now removes what it says."
+                });
+                return false;
+            }
         }
+        let permanent = asked.as_ref().map(|a| a.permanent.as_slice());
         if record.kind == runs::Kind::Parts {
             let plan = fresh;
             let undone = if let Some(why) = plan.refusal {
@@ -1303,7 +1324,7 @@ impl App {
                         &mut gate,
                         &mut crate::recycle::SparingUnsaved {
                             unsaved: &unsaved,
-                            bin: &mut crate::recycle::ForUndo(&mut *bin),
+                            bin: &mut crate::recycle::ForUndo::with_approval(&mut *bin, permanent),
                         },
                     )
                 };
@@ -1355,7 +1376,7 @@ impl App {
                 &mut gate,
                 &mut crate::recycle::SparingUnsaved {
                     unsaved: &unsaved,
-                    bin: &mut crate::recycle::ForUndo(&mut *bin),
+                    bin: &mut crate::recycle::ForUndo::with_approval(&mut *bin, permanent),
                 },
             )
         };

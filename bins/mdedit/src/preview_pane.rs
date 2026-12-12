@@ -64,6 +64,7 @@ type PictureSource = (DocId, (u64, u64));
 /// The source of a click and the number of answers through its release request.
 struct PictureClick {
     source: PictureSource,
+    activate_at: Instant,
     due: u32,
 }
 
@@ -127,9 +128,15 @@ pub struct Pane {
     gap_due: u32,
     block: Option<Option<mdview_preview::wire::BlockLines>>,
     /// A press eligible to open a picture and the click awaiting its server batch.
-    picture_press: Option<PictureSource>,
+    picture_press: Option<(PictureSource, Instant)>,
     picture_click: Option<PictureClick>,
-    picture: Option<(PictureSource, mdview_preview::Picture)>,
+    picture: Option<(PictureSource, Instant, mdview_preview::Picture)>,
+    /// Answers through the most recent Text request, and the document that supplied each
+    /// stage of the frame's pixels. Only a presented frame can supply picture input.
+    text_due: u32,
+    frame_source: Option<PictureSource>,
+    painted_source: Option<PictureSource>,
+    presented_source: Option<PictureSource>,
     /// Another document has taken the page: a block answer still to come is about the old text,
     /// and is dropped until the page is asked about the new one.
     block_stale: bool,
@@ -303,6 +310,10 @@ impl Pane {
             picture_press: None,
             picture_click: None,
             picture: None,
+            text_due: 0,
+            frame_source: None,
+            painted_source: None,
+            presented_source: None,
             block_stale: false,
         };
         // A picture in a list item is drawn at most 400 px wide, and a click on a picture gives
@@ -369,6 +380,15 @@ impl Pane {
             text: text(),
             base_dir,
         });
+        self.text_due = self.waiting;
+    }
+
+    pub fn frame_painted(&mut self) {
+        self.painted_source = self.frame_source;
+    }
+
+    pub fn frame_presented(&mut self) {
+        self.presented_source = self.painted_source;
     }
 
     /// The document whose text the page has, as last sent.
@@ -387,6 +407,7 @@ impl Pane {
     /// Scrolls the page `by` device pixels; the page leads synced scrolling from here.
     pub fn scroll(&mut self, by: f32) {
         if by != 0.0 {
+            self.cancel_picture();
             self.lead = Lead::Page;
             self.send(Request::Scroll { by });
         }
@@ -396,6 +417,7 @@ impl Pane {
     /// once the answers are in, so a thumb dragged fast does not queue requests that each
     /// measure from a row the page has not reached yet.
     pub fn scroll_to(&mut self, top: f32) {
+        self.cancel_picture();
         if self.waiting == 0 {
             self.scroll_due = None;
             self.scroll(top - self.top);
@@ -442,13 +464,25 @@ impl Pane {
 
     /// The main button went down on the page at `x, y` (device pixels from the page's top
     /// left): the page takes the keyboard and a selection starts there.
-    pub fn press(&mut self, x: f32, y: f32, clicks: u32) {
+    pub fn press(&mut self, x: f32, y: f32, clicks: u32) -> bool {
         self.cancel_picture();
+        let Some(source) = self
+            .presented_source
+            .filter(|source| Some(*source) == self.sent.doc.zip(self.sent.version))
+        else {
+            // A press read against invisible text could queue a picture in the same batch as a
+            // later valid release. Only send the press when the renderer has the presented text.
+            return false;
+        };
         if clicks == 1 {
-            self.picture_press = self.sent.doc.zip(self.sent.version);
+            self.picture_press = Some((
+                source,
+                Instant::now() + crate::platform::double_click_time(),
+            ));
         }
         self.focused = true;
         self.send(Request::Press { x, y, clicks });
+        true
     }
 
     /// The pointer moved with the button down.
@@ -463,9 +497,10 @@ impl Pane {
 
     pub fn release(&mut self) {
         self.send(Request::Release);
-        if let Some(source) = self.picture_press.take() {
+        if let Some((source, activate_at)) = self.picture_press.take() {
             self.picture_click = Some(PictureClick {
                 source,
+                activate_at,
                 due: self.waiting,
             });
         }
@@ -579,14 +614,26 @@ impl Pane {
         self.task.take()
     }
 
-    /// The picture a click on the page opened, once.
-    pub fn take_picture(&mut self) -> Option<(PictureSource, mdview_preview::Picture)> {
-        self.picture.take()
+    /// The picture a single click on the page opened, once the second press would be separate.
+    pub fn take_picture(
+        &mut self,
+        now: Instant,
+    ) -> Option<(PictureSource, mdview_preview::Picture)> {
+        if self.picture_deadline().is_none_or(|at| now < at) {
+            return None;
+        }
+        self.picture
+            .take()
+            .map(|(source, _, picture)| (source, picture))
     }
 
-    /// Whether a release is still waiting for the batch that could open a picture.
+    pub fn picture_deadline(&self) -> Option<Instant> {
+        self.picture.as_ref().map(|(_, at, _)| *at)
+    }
+
+    /// Whether a release still awaits either a server answer or the single-click deadline.
     pub fn picture_pending(&self) -> bool {
-        self.picture_click.is_some()
+        self.picture_click.is_some() || self.picture.is_some()
     }
 
     #[cfg(test)]
@@ -609,6 +656,7 @@ impl Pane {
                 Event::Update(mut u) => {
                     self.waiting = self.waiting.saturating_sub(u.answers);
                     self.gap_due = self.gap_due.saturating_sub(u.answers);
+                    self.text_due = self.text_due.saturating_sub(u.answers);
                     if let Some(rects) = u.selection.take() {
                         self.selection = rects;
                         // The pane is painted again by its generation.
@@ -641,10 +689,10 @@ impl Pane {
                     if let Some(click) = self.picture_click.as_mut() {
                         click.due = click.due.saturating_sub(u.answers);
                         if click.due == 0 {
-                            let source = click.source;
+                            let (source, activate_at) = (click.source, click.activate_at);
                             self.picture_click = None;
                             if let Some(picture) = u.picture.take().filter(|p| p.is_whole()) {
-                                self.picture = Some((source, picture));
+                                self.picture = Some((source, activate_at, picture));
                                 changed = true;
                             }
                         }
@@ -669,6 +717,9 @@ impl Pane {
                     let mut size = (self.frame.width, self.frame.height);
                     if u.apply(&mut self.frame.pixels, &mut size) {
                         (self.frame.width, self.frame.height) = size;
+                        self.frame_source = (self.text_due == 0)
+                            .then(|| self.sent.doc.zip(self.sent.version))
+                            .flatten();
                         self.top = u.top;
                         self.total = u.total;
                         self.page_line = Some(u.line);

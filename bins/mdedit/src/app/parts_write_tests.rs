@@ -1444,9 +1444,47 @@ fn review63_the_report_keeps_credit_for_links_written_before_the_record_failed()
     assert_eq!(text(&c.pasta), PASTA);
     let warning = &c.report().warning;
     assert!(
-        warning.contains("were listed") && warning.contains("could not save their links"),
+        warning.contains("Added 1 link to Recipes")
+            && warning.contains("could not save the new links"),
         "{warning}"
     );
+}
+
+#[test]
+fn review63_second_mixed_filing_report_counts_only_the_links_actually_written() {
+    let mut c = Case::new("review63-second-mixed-filing");
+    let group = c.list_source();
+    c.open(
+        Files {
+            source: snapshot(&c.src, SOURCE),
+            notes: vec![],
+            take: true,
+            instruction: "File the recipes.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":3,"new":"Tomatoes","confidence":1},{"from":7,"to":7,"new":"Bread baking","confidence":1}]}"#,
+    );
+    let mut made = 0;
+    c.a.parts_apply_with(|step| {
+        if matches!(step, Step::NewNote(_)) {
+            made += 1;
+            if made == 2 {
+                return Err("the second note could not be written".into());
+            }
+        }
+        if step == Step::LinksWritten {
+            return Err("the record could not be written".into());
+        }
+        Ok(())
+    });
+    assert_eq!(
+        mdshared_app::library::parse(&text(&group), &c.library)
+            .entries
+            .len(),
+        2
+    );
+    let warning = &c.report().warning;
+    assert!(warning.contains("Added 1 link to Recipes"), "{warning}");
+    assert!(warning.contains("1 new note not made"), "{warning}");
 }
 
 #[test]
@@ -1464,6 +1502,96 @@ fn review63_parts_undo_names_a_note_it_will_remove_permanently() {
     );
     c.undo_enter();
     assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_second_undo_asks_again_when_the_bin_becomes_permanent() {
+    let mut c = Case::new("review63-second-undo-no-bin");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::FolderBin::new(&c.dir.join("bin")));
+    c.click_report(Hit::Undo);
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+    let filed = text(&c.src);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+
+    c.undo_enter();
+
+    assert_eq!(text(&c.src), filed);
+    assert!(c.new_note().exists());
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().expect("a new question");
+    assert!(
+        *can && words.starts_with("Permanently removes bread-baking.md"),
+        "{words}"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_second_undo_cannot_delete_permanently_if_the_bin_changes_during_execution() {
+    use crate::platform::BinRefusal;
+    use crate::recycle::RecycleBin;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct VanishingBin(Rc<Cell<bool>>);
+    impl RecycleBin for VanishingBin {
+        fn bin_refusal(&self, _: &Path) -> Option<BinRefusal> {
+            self.0.get().then_some(BinRefusal::NoBin)
+        }
+        fn recycle(&mut self, _: &Path) -> Result<(), String> {
+            Err("the bin went away".into())
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+
+    let mut c = Case::new("review63-second-bin-race");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let no_bin = Rc::new(Cell::new(false));
+    c.a.recycle = Box::new(VanishingBin(no_bin.clone()));
+    c.click_report(Hit::Undo);
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+
+    // The library write is inside toolkit undo, after preflight and before disposal.
+    let vanishes = no_bin.clone();
+    crate::app::library_write::between::set(move || vanishes.set(true));
+    c.undo_enter();
+
+    assert!(no_bin.get(), "the bin disappeared during toolkit undo");
+    assert!(
+        c.new_note().exists(),
+        "the question approved recycling only"
+    );
+    let rows = &c.a.ui.results.replace.outcome.as_ref().unwrap().rows;
+    assert!(
+        rows.iter().any(|r| matches!(r, OutRow::Failed { .. })),
+        "{rows:?}"
+    );
 }
 
 #[test]

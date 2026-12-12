@@ -1227,6 +1227,7 @@ impl App {
         if self.picture_open() {
             return;
         }
+        self.preview_cancel_picture();
         let (x, y) = self.ui.mouse;
         // Notches (positive = scroll up / left).
         let (nx, ny, pixels) = match delta {

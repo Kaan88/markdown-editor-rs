@@ -521,6 +521,7 @@ impl App {
                 | "parts-report-link-record-failed-new"
                 | "parts-undo-new"
                 | "parts-undo-permanent-new"
+                | "parts-undo-bin-changed-new"
                 | "parts-undo-unread-later-new"
                 | "parts-undo-dirty-held-new"
                 | "parts-undo-lost-record-new"

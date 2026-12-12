@@ -519,6 +519,41 @@ fn review63_moving_a_note_uses_the_library_parser_before_rewriting_an_absolute_l
 }
 
 #[test]
+fn review63_second_cross_group_move_refuses_a_rewrite_that_changes_the_target() {
+    let (mut a, l) = Two::new("review63-second-library-spaced-target");
+    let note = l.lib.join(" draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    let personal = format!("# Personal\n\n- [Draft](<{}>)\n", slash(&note));
+    std::fs::write(&l.personal, &personal).unwrap();
+    let work = read(&l.work);
+    a.library_rows();
+
+    drop_above(&mut a, "Draft", "Plan");
+
+    assert_eq!(read(&l.work), work, "the destination was left alone");
+    assert_eq!(read(&l.personal), personal, "the source was left alone");
+    assert!(super::library_write_tests::toast(&a).contains("would not read back"));
+}
+
+#[test]
+fn review63_second_cross_group_move_keeps_a_hash_path_as_a_list_item() {
+    let (mut a, l) = Two::new("review63-second-library-hash-target");
+    let note = l.lib.join("#draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    std::fs::write(&l.personal, "# Personal\n\n- #draft.md\n").unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Draft", "Plan");
+
+    let work = read(&l.work);
+    assert!(work.contains("- #draft.md"), "{work}");
+    assert_eq!(
+        mdshared_app::library::parse(&work, &l.lib).entries[0].path,
+        note
+    );
+    assert!(!read(&l.personal).contains("#draft.md"));
+}
+
+#[test]
 fn a_group_dropped_above_another_is_kept_in_library_ini() {
     let (mut a, l) = Two::new("lord-group");
     drop_above(&mut a, "Personal", "Work");

@@ -312,7 +312,12 @@ fn undo_on_a_drive_without_a_bin_removes_the_notes_as_before() {
     a.recycle = Box::new(bin);
     a.run_undo_ask(record_path.clone());
     let (_, question, _) = a.ui.runs.undo.clone().expect("the question");
-    assert!(!question.contains("Recycle Bin"), "{question}");
+    assert!(
+        question.starts_with("Permanently removes asakusa.md")
+            && question.contains("No Recycle Bin is available")
+            && !question.contains("go to the Recycle Bin"),
+        "{question}"
+    );
     a.run_undo(record_path);
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(calls.borrow().is_empty(), "the bin was not asked");
@@ -493,7 +498,7 @@ fn only_a_drive_with_no_bin_is_said_to_remove_for_good_through_both_bins() {
     ] {
         let mut bin = FolderBin::new(&dir.join("bin"));
         bin.refusal = refusal.clone();
-        let mut undo = crate::recycle::ForUndo(&mut bin);
+        let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, None);
         assert_eq!(undo.removes_for_good_at(&file), for_good, "{refusal:?}");
         let spare = crate::recycle::SparingUnsaved {
             unsaved: &[],
@@ -504,7 +509,11 @@ fn only_a_drive_with_no_bin_is_said_to_remove_for_good_through_both_bins() {
     // A refused file is never deleted by undo's bin, whatever the refusal.
     let mut bin = FolderBin::new(&dir.join("bin"));
     bin.refusal = Some(crate::platform::BinRefusal::NoBin);
-    assert!(crate::recycle::ForUndo(&mut bin).recycle(&file).is_err());
+    assert!(
+        crate::recycle::ForUndo::with_approval(&mut bin, None)
+            .recycle(&file)
+            .is_err()
+    );
     assert!(file.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -542,7 +551,7 @@ fn a_tab_holding_a_note_through_another_path_is_spared() {
     let unsaved = vec![alias.join("note.md")];
     let mut bin = FolderBin::new(&dir.join("bin"));
     let calls = bin.calls.clone();
-    let mut undo = crate::recycle::ForUndo(&mut bin);
+    let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, None);
     let mut spare = crate::recycle::SparingUnsaved {
         unsaved: &unsaved,
         bin: &mut undo,

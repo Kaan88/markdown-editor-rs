@@ -1654,6 +1654,12 @@ impl App {
             times.paint += clean.paint;
             times.compose += clean.compose;
         }
+        if self.window.is_none()
+            && let Some(pane) = self.preview.as_mut()
+        {
+            // Tests and headless shots use the composed bitmap as their display.
+            pane.frame_presented();
+        }
         (damage, times)
     }
 
@@ -2524,6 +2530,9 @@ impl App {
                             rect,
                             page_bar_active,
                         );
+                        if let Some(pane) = self.preview.as_mut() {
+                            pane.frame_painted();
+                        }
                         if let Some(b) = visual_box {
                             c.p.frame(b, 6.0, visual::box_fill(&pal), pal.accent);
                         }
@@ -3156,7 +3165,11 @@ impl App {
             );
         }
         let copied = t.elapsed();
-        let _ = buffer.present_with_damage(&rects);
+        if buffer.present_with_damage(&rects).is_ok()
+            && let Some(pane) = self.preview.as_mut()
+        {
+            pane.frame_presented();
+        }
         copied
     }
 
@@ -3246,6 +3259,11 @@ impl App {
     }
 
     fn set_cursor(&mut self, c: CursorIcon) {
+        let c = if self.picture_open() {
+            CursorIcon::Default
+        } else {
+            c
+        };
         if c != self.cursor {
             self.cursor = c;
             if let Some(w) = &self.window {
@@ -3809,6 +3827,7 @@ impl App {
                 if self.picture_open() {
                     return;
                 }
+                self.preview_cancel_picture();
                 let steps = self.pinch.add(delta);
                 for _ in 0..steps.unsigned_abs() {
                     self.command(if steps > 0 { C::ZoomIn } else { C::ZoomOut });
@@ -3819,6 +3838,7 @@ impl App {
             }
             WindowEvent::DoubleTapGesture { .. } => {
                 if !self.picture_open() {
+                    self.preview_cancel_picture();
                     self.command(C::ZoomReset);
                 }
             }
@@ -4510,6 +4530,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
         }
     }
     if let Some((x, y)) = app.args.preview_click {
+        app.compose();
         app.ui.mouse = (x, y);
         if app.preview_press(x, y, 1) {
             app.left_release();

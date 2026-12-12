@@ -158,18 +158,35 @@ impl runs::Bin for Through<'_> {
 /// before the bin was built and all such a drive offers. It never deletes by path: a bin that is
 /// only not available now, or that refuses a file, keeps it, the report says why, and the run
 /// stays to be undone again (review of #51, 2).
-pub struct ForUndo<'a>(pub &'a mut dyn RecycleBin);
+pub struct ForUndo<'a> {
+    bin: &'a mut dyn RecycleBin,
+    permanent: Option<&'a [std::path::PathBuf]>,
+}
+
+impl<'a> ForUndo<'a> {
+    pub fn with_approval(
+        bin: &'a mut dyn RecycleBin,
+        permanent: Option<&'a [std::path::PathBuf]>,
+    ) -> Self {
+        Self { bin, permanent }
+    }
+}
 
 impl runs::Bin for ForUndo<'_> {
     fn recycle(&mut self, path: &Path) -> Result<(), String> {
-        if let Some(why) = self.0.bin_refusal(path) {
+        if let Some(why) = self.bin.bin_refusal(path) {
             return Err(why.text());
         }
-        self.0.recycle(path)
+        self.bin.recycle(path)
     }
 
     fn removes_for_good_at(&self, path: &Path) -> bool {
-        self.0.bin_refusal(path) == Some(BinRefusal::NoBin)
+        self.bin.bin_refusal(path) == Some(BinRefusal::NoBin)
+            && self.permanent.is_none_or(|files| {
+                files
+                    .iter()
+                    .any(|p| mdshared_app::paths::same_path(p, path))
+            })
     }
 }
 

@@ -583,6 +583,7 @@ impl Outcome {
                 || done.restore_kept.contains(p)
                 || done.led_to.contains(p)
                 || done.shown.contains(p)
+                || done.later.contains(p)
         };
         if !copies_kept.is_empty() {
             rows.push(OutRow::Heading(format!(
@@ -1737,14 +1738,16 @@ mod tests {
     /// Review of the audit 4 fixes, S2: the notes a later run wrote under this run's names are
     /// shown as kept, each with why, and are not counted as removed.
     #[test]
-    fn an_undo_shows_what_a_later_run_wrote_as_kept() {
+    fn review63_second_an_undo_shows_what_a_later_run_wrote_as_kept() {
         let lib = Path::new("library");
+        let later = vec![
+            lib.join("Trip").join("Nara.md"),
+            lib.join("Trip").join("Osaka.md"),
+        ];
         let done = mdedit_core::runs::UndoReport {
             removed_notes: vec![lib.join("Trip").join("Kyoto.md")],
-            later: vec![
-                lib.join("Trip").join("Nara.md"),
-                lib.join("Trip").join("Osaka.md"),
-            ],
+            kept: later.clone(),
+            later,
             ..Default::default()
         };
         let out = Outcome::undone(&done, lib);
@@ -1766,6 +1769,13 @@ mod tests {
         let osaka = Path::new("Trip").join("Osaka.md").display().to_string();
         assert_eq!(names, vec![nara.as_str(), osaka.as_str()]);
         assert!(out.title.contains("1 file"), "{}", out.title);
+        assert!(
+            !out.rows
+                .iter()
+                .any(|r| matches!(r, OutRow::Heading(h) if h.starts_with("Changed since"))),
+            "{:?}",
+            out.rows
+        );
     }
 
     /// Fable's second review of C1, nit: a copy kept because its original is gone is said to be

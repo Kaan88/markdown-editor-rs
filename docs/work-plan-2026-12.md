@@ -201,4 +201,6 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 5 | The AI changed nothing in a file changed on disk since it was sent: the run stops at it (review of #54, 3), wide and at 520 px | `task-edit-changed-since-sent`, `task-edit-changed-since-sent-520` (each also `-dark`) |
 | 5 | File them's rows say "the same as …" for files of the same bytes, wide and at 520 px | `task-files-same`, `task-files-same-520` (each also `-dark`) |
 | 3 | The preview with a 1600 x 900 screenshot under a bullet drawn 400 px wide, and the same picture opened whole by a click (D-345) | `preview-list-picture-light`, `preview-list-picture-dark`, `preview-picture-open-light`, `preview-picture-open-dark` |
-| 3 | A refusal to save a note's last-opened time, shown when closing the window | `library-open-log-refused-light`, `library-open-log-refused-dark` |
+| 3 | A refusal to save a note's last-opened time, visible after dismissing a preview picture on close | `library-open-log-refused`, `library-open-log-refused-picture` (each `-light` and `-dark`) |
+| 4 | Cross-group drop refused because the rewritten link would change the target | `library-move-target-refused` (each `-light` and `-dark`) |
+| 4 | Undo asks again and names the permanent removal after the Recycle Bin disappears | `parts-undo-bin-changed-new` (each `-light` and `-dark`) |

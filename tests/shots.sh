@@ -982,5 +982,11 @@ done
 
 shot library-open-log-refused-light --light --library-demo open-log-refused
 shot library-open-log-refused-dark --dark --library-demo open-log-refused
+shot library-open-log-refused-picture-light --light --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
+shot library-open-log-refused-picture-dark --dark --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
+shot library-move-target-refused-light --light --library-demo move-target-refused
+shot library-move-target-refused-dark --dark --library-demo move-target-refused
+shot parts-undo-bin-changed-new-light --light --task-demo parts-undo-bin-changed-new
+shot parts-undo-bin-changed-new-dark --dark --task-demo parts-undo-bin-changed-new
 
 ls "$out" | wc -l

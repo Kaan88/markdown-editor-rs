@@ -286,7 +286,7 @@ impl App {
             && linked_any
         {
             let group = file.file_stem().unwrap_or_default().to_string_lossy();
-            let mut links_written = false;
+            let mut links_written = 0;
             let added = before(Step::Links).and_then(|()| {
                 let mut after_links = || before(Step::LinksWritten);
                 let mut gate = crate::app::plan_write::PlanGate::new(self, library.clone());
@@ -312,13 +312,14 @@ impl App {
                     }
                 }
                 Err(why) => {
-                    let listing = if links_written {
+                    let listing = if links_written > 0 {
                         self.library_rows();
+                        let added = crate::import_ui::count(links_written, "link", "links");
                         format!(
-                            "The new notes were listed in {group}, but the record could not save their links"
+                            "Added {added} to {group}, but the record could not save the new links"
                         )
                     } else {
-                        format!("The new notes are made but not listed in {group}")
+                        format!("The run could not add its links to {group}")
                     };
                     warnings.push(format!(
                         "{listing}: {}. The run stopped there: no other note was written and the source is left whole.",
@@ -912,7 +913,26 @@ impl App {
             } else {
                 None
             };
+            let bin = if name == "parts-undo-bin-changed-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(BinThatLosesTheRecord(path.clone())),
+                ))
+            } else {
+                bin
+            };
             self.run_undo_ask(path.clone());
+            if name == "parts-undo-bin-changed-new" {
+                self.recycle = Box::new(crate::recycle::NoBin);
+                self.run_undo(path.clone());
+                if let Some(line) = self
+                    .docs
+                    .toast_line()
+                    .filter(|line| line.text.starts_with("The Recycle Bin changed"))
+                {
+                    self.args.toasts.push(line.text.to_owned());
+                }
+            }
             if let Some(bin) = bin {
                 self.recycle = bin;
             }
