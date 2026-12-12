@@ -80,8 +80,14 @@ fn unsigned(m: &Made) -> Record {
 
 /// Why the toolkit's undo refuses `record`, as it says it, or `None`.
 fn undo_refusal(m: &Made, record: &Record) -> Option<String> {
-    let planned = runs::prepare(record, &m.library).refusal;
-    let done = runs::undo(&m.path, record, &m.library, &mut NoGate).refusal;
+    // The toolkit executes against the record actually on disk. Write the older,
+    // unsigned fixture as such, while leaving the signed and tampered fixtures alone.
+    if runs::standing(record) == runs::Standing::Unsigned {
+        std::fs::write(&m.path, record.to_json(&m.library)).unwrap();
+    }
+    let record = runs::load(&m.path, &m.library).expect("the record under test");
+    let planned = runs::prepare(&record, &m.library).refusal;
+    let done = runs::undo(&m.path, &record, &m.library, &mut NoGate).refusal;
     assert_eq!(planned, done, "the plan and the undo say the same");
     done
 }

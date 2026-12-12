@@ -110,6 +110,7 @@ fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
     let runs = runs::list(&dir.join("library"));
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].record.originals.len(), 3);
+    assert_eq!(runs[0].record.sent.as_ref().unwrap().requests, 3);
 }
 
 #[test]

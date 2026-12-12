@@ -535,11 +535,36 @@ impl Outcome {
     pub fn undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let root = library;
         let mut rows = Vec::new();
+        let unverified_links = !done.links_kept.is_empty() && !done.failures.is_empty();
         if let Some(why) = &done.mark_error {
             rows.push(OutRow::Failed {
                 name: "the run record".into(),
                 why: format!("The record could not be updated: {why}"),
             });
+        }
+        let held_notes = |rows: &mut Vec<OutRow>| {
+            if !done.held_back.is_empty() {
+                rows.push(OutRow::Heading(format!(
+                    "Kept, because a line in the library still lists them ({})",
+                    done.held_back.len()
+                )));
+                rows.extend(done.held_back.iter().map(|p| OutRow::Skipped {
+                    name: rel(root, p),
+                    why: "a line in the library still lists it".to_string(),
+                }));
+            }
+        };
+        if unverified_links {
+            rows.extend(done.failures.iter().map(|f| OutRow::Failed {
+                name: rel(root, &f.path),
+                why: f.why.clone(),
+            }));
+            rows.push(OutRow::Skipped {
+                name: "To finish undo".into(),
+                why: "Remove the run's kept lines by hand, then choose Undo again in AI runs."
+                    .into(),
+            });
+            held_notes(&mut rows);
         }
         let mut removed = done.removed_notes.clone();
         removed.extend(done.removed_pictures.iter().cloned());
@@ -653,15 +678,8 @@ impl Outcome {
                 why: f.why.clone(),
             }));
         }
-        if !done.held_back.is_empty() {
-            rows.push(OutRow::Heading(format!(
-                "Kept, because a line in the library still lists them ({})",
-                done.held_back.len()
-            )));
-            rows.extend(done.held_back.iter().map(|p| OutRow::Skipped {
-                name: rel(root, p),
-                why: "a line in the library still lists it".to_string(),
-            }));
+        if !unverified_links {
+            held_notes(&mut rows);
         }
         if !done.before.is_empty() {
             rows.push(OutRow::Heading(format!(
@@ -707,12 +725,16 @@ impl Outcome {
                 why: "not empty".to_string(),
             }));
         }
-        rows.extend(done.failures.iter().map(|f| OutRow::Failed {
-            name: rel(root, &f.path),
-            why: f.why.clone(),
-        }));
+        if !unverified_links {
+            rows.extend(done.failures.iter().map(|f| OutRow::Failed {
+                name: rel(root, &f.path),
+                why: f.why.clone(),
+            }));
+        }
         let title = if let Some(why) = &done.refusal {
             why.clone()
+        } else if unverified_links {
+            "Undo incomplete · library links and their notes were kept".into()
         } else if let Some(failure) = done.failures.first() {
             // The lines are still in the library file, so the notes stayed with them, the record
             // is not undone, and Undo can be pressed again once the reason is gone.

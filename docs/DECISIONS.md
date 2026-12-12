@@ -4288,3 +4288,17 @@ row stays, marked empty, and is not written), or wanting the refused places list
 the reason.
 **From.** `docs/ai-tasks-next-plan.md` 4.1 ("Missed: Put in…"), `docs/ai-organize-plan.md` phase 7;
 toolkit `docs/features/parts-put-in.md`; DESIGN 107.
+
+## D-351 — 2026-12-12 — File its parts commits its source under the run lock
+
+**Decision.** On toolkit `2344308d`, File its parts uses `Record::write_parts_source` for
+every source cut. A run that leaves the source whole saves its outcome without replacing the
+source file. Undo uses the record and full plan shown in its question with
+`runs::undo_with_approved` and verifies link receipts against the text being replaced. If the
+plan grew, Undo refuses. If a group cannot prove its links, Undo keeps those lines and their
+notes and reports the next step. An interrupted undo offers to clear its recovery marker
+after the owner reviews the record, library files, and Recycle Bin.
+**Why.** An undo between the outcome save and the source cut could otherwise put back
+destinations and then lose the source's lines. The confirmation has to bound execution.
+**From.** Toolkit #376. Toolkit #377–#379's picture hit and viewport changes run inside the
+embedded preview server, with the existing picture-cap request.

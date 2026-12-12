@@ -278,8 +278,8 @@ impl App {
         }
         self.ui.runs.asked = Some(crate::ui::UndoApproval {
             run: path.clone(),
-            kind: record.kind,
-            removals: Vec::new(),
+            record: record.clone(),
+            plan: mdedit_core::runs::UndoPlan::default(),
             permanent: Vec::new(),
         });
         self.ui.runs.undo = Some((path, plan.sentence(), plan.acts()));
