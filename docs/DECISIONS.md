@@ -4060,7 +4060,25 @@ switch.
 **Overturned by.** The owner's look at `library-head-160`.
 **From.** Review of #53, F26.
 
-## D-339 — 2026-12-12 — Toolkit `5f1b1d2`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in, copy names
+## D-339 — 2026-12-12 — A held bar of the main window keeps what the window showed, and lets go when that changes
+
+**Decision.** A press on one of the main window's scroll bars keeps, with the scroller it was
+on, what the window showed when it was pressed (`ui::Shown`: the active tab, the second pane's
+tab and its side, whether both panes show one document, and which list the left pane shows).
+Every later use of the hold (a move, a due repeat, the release) first compares it with what the
+window shows now; when they differ, the hold, its repeat and the drag are let go and nothing
+scrolls. A left press while a bar is still held (its release was lost) lets the bar go first, as
+the toolkit's own press elsewhere does.
+**Why.** The review of #46 (1): the hold kept only the pane (`Scroller::Text` is "the pane with
+the keyboard"), so after Ctrl+Tab the next move scrolled the document shown then. Cancelling on
+each route that changes the document (Ctrl+Tab, a tab clicked or closed, a file opened, the
+other pane given the keyboard) would need a call on every such route, now and in future; one
+comparison where the hold is used covers them all, and costs a few compares per move.
+**Overturned by.** A hold that should follow its document to wherever it is shown, which no one
+has asked for.
+**From.** Review of #46, item 1.
+
+## D-340 — 2026-12-12 — Toolkit `5f1b1d2`: pictures in lists, tight lists in new notes, the reviews of #53, #51 and #369, Put in, copy names
 
 **Decision.** Replaces D-323's toolkit pin: every live `markdown-shared-rs` crate in the root
 `Cargo.toml` moves from `2fe67cb` to the toolkit's `main` after #372,
@@ -4071,7 +4089,7 @@ the review of mdedit #51; #370, "Put in…" for a part in review, opt-in, taken 
 #371, the fixes from the review of toolkit #369; #372, copy names for "Copy them in", opt-in,
 taken by its own branch). The branch moved first to `05d7f45` (#370), then to `3e8f27b` (#371),
 then to `5f1b1d2`, on the coordinator's word. The pin itself is the head of the toolkit branch
-`feat/preview-pictures`, which is `5f1b1d2` and the preview's picture request (D-344), until that
+`feat/preview-pictures`, which is `5f1b1d2` and the preview's picture request (D-345), until that
 branch is merged. The 1.0.6 updater test pin `49de4ec` stays. Their `docs/CHANGES.md`
 entries: no item was deprecated, and the build and clippy (`-D warnings`) gave no warning. The
 behaviour changes reach mdedit without a line of its own: new notes join tight lists (#367,
@@ -4085,7 +4103,7 @@ refuse a foreign `library.ini` or `opened.ini`; and from #371, `create_new` writ
 what an unreadable later record may own, `link_made_notes` claims no line the gate did not add,
 a planned line the library holds already is not the run's, and a destination put back to its
 original counts as changed. The test `undo_gives_the_owners_group_file_back_byte_for_byte`
-failed on `3e8f27b` until the window's gate said what its add read (D-343). The opt-ins are taken in the commits after this
+failed on `3e8f27b` until the window's gate said what its add read (D-344). The opt-ins are taken in the commits after this
 one, #368's last (it waits for `fix/review-53`). `Cargo.lock` changes only the nine `mdshared-*`
 entries (the two `mdshared-app` entries trade places again): no third-party package is new or
 moved. At `05d7f45`, of the 863 shots, 847 were byte-identical to `2fe67cb`'s; the 16 that differ show the
@@ -4102,7 +4120,7 @@ of `crates/mdedit-core/tests/undo_rules.rs` built a record with no runs folder i
 since #371 a runs folder that cannot be listed counts as a later run that may own every note,
 so their fixture now makes the folder, as every run's record has it.
 
-## D-340 — 2026-12-12 — A new note keeps a tight source list tight
+## D-341 — 2026-12-12 — A new note keeps a tight source list tight
 
 **Decision.** Amends D-324 in one point: in a note File its parts makes, two parts that were
 items of one tight list in the source (one mark, one column, no blank line inside either part or
@@ -4117,7 +4135,7 @@ room between items and is not what was written.
 **Overturned by.** The owner.
 **From.** D-324; the toolkit's #367 and its `docs/features/parts-new-notes.md` (check 7).
 
-## D-341 — 2026-12-12 — File its parts after the review of #51: mdedit's items
+## D-342 — 2026-12-12 — File its parts after the review of #51: mdedit's items
 
 **Decision.** Amends D-324. The items of the review of #51 that are mdedit's (2, 3, 10 to 16, 18),
 each shown by a test that failed first: undo deletes nothing by path in its bin, only a drive with
@@ -4142,7 +4160,7 @@ whole", is what the review found.
 **Overturned by.** The owner wanting the run refused for 14 or 15 instead.
 **From.** The review of #51; the toolkit's #369.
 
-## D-342 — 2026-12-12 — The library takes the toolkit's #368 opt-ins
+## D-343 — 2026-12-12 — The library takes the toolkit's #368 opt-ins
 
 **Decision.** Amends D-327 to D-331 and D-335 to D-338 in three points. A note moved between
 groups is written into the other file as it was written (`library::written_note`,
@@ -4160,9 +4178,9 @@ the first and say the second.
 **Overturned by.** The toolkit changing how a moved note is written.
 **From.** The toolkit's `docs/CHANGES.md`, 2026-12-11 (`fix/review-53-library`).
 
-## D-343 — 2026-12-12 — File its parts on the toolkit's #371
+## D-344 — 2026-12-12 — File its parts on the toolkit's #371
 
-**Decision.** Amends D-341. On the toolkit's `3e8f27b` (#371, the review of toolkit #369), the
+**Decision.** Amends D-342. On the toolkit's `3e8f27b` (#371, the review of toolkit #369), the
 window's gate implements `Gate::add_links_read`, for every run kind's add; an error from
 `Record::link_made_notes` stops the run (the notes made stay, nothing else is written, every
 destination not written is passed as failed, the source is left whole); `create_new`'s
@@ -4177,7 +4195,7 @@ first.
 **Overturned by.** The owner wanting the run to go on with its notes unlisted, as it did.
 **From.** The toolkit's `docs/features/parts-new-notes.md`, "The review of toolkit #369".
 
-## D-344 — 2026-12-12 — Pictures in the preview's lists are capped, and a click opens one whole
+## D-345 — 2026-12-12 — Pictures in the preview's lists are capped, and a click opens one whole
 
 **Decision.** The work plan's phase 3, item 1, the owner's. The preview turns on the toolkit's
 list-picture cap (#366): a picture inside a list item is drawn at the smaller of its item's text
@@ -4193,4 +4211,3 @@ until it is merged, when the pin moves to the merge.
 default width); the owner asked for it capped and whole on a click.
 **Overturned by.** The owner wanting a zoomable view, or the cap as a setting.
 **From.** The work plan, phase 3, item 1; the toolkit's `docs/features/list-pictures.md`.
-

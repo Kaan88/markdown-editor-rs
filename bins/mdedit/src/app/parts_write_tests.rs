@@ -1013,7 +1013,7 @@ impl Case {
     }
 }
 
-/// D-335, the owner's word of 2026-12-11 (toolkit #367): items that were one tight list in the
+/// D-341, the owner's word of 2026-12-11 (toolkit #367): items that were one tight list in the
 /// source stay one tight list in the new note they are filed into, with no blank line put
 /// between them, whether they were next to each other in the source or not.
 #[test]

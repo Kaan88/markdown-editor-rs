@@ -1,4 +1,4 @@
-//! A picture of the preview opened whole (work plan phase 3, item 1; D-335): a click on a
+//! A picture of the preview opened whole (work plan phase 3, item 1; D-345): a click on a
 //! picture in the Markdown preview shows it over the window, the window dimmed behind it by the
 //! toolkit's scrim, at its own size or shrunk to fit. Escape or any click closes it. Nothing is
 //! read here: the preview's server gives the picture's pixels with the click

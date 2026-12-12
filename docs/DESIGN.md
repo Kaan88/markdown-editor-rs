@@ -4567,7 +4567,7 @@ fallback. The shared renderer refuses network image paths before probing the fil
 does not let SVG load local files, and bounds image/preview sizes and work on untrusted input.
 Shared text rasterization hints only vertically; horizontal text placement is not hinted.
 
-**Pictures in lists** (D-344; work plan phase 3, item 1; the toolkit's #366 and
+**Pictures in lists** (D-345; work plan phase 3, item 1; the toolkit's #366 and
 `feat/preview-pictures`). When the pane opens it sends `Request::Pictures { cap: true, open:
 true }`: a picture inside a list item is drawn at the smaller of its item's text width and 400
 logical px, and a press and release that did not move, on any picture of the page, comes back as
@@ -4703,7 +4703,7 @@ the list beside "Untick the new headings"; the line over the list says when most
 new note, and how many titles were past the 50. Each new note's text is composed and proved by
 the toolkit on every tick, as a sent note's is; the source's preview takes both kinds of receipt.
 Parts that were items of one tight list in the source are joined in the new note with a
-single line break, so the list stays tight (D-340; the toolkit's `compose_new_note` from #367
+single line break, so the list stays tight (D-341; the toolkit's `compose_new_note` from #367
 decides it: two list items of one kind and column at the seam, no blank line on either side).
 The footer counts the new notes that will be made, and Apply counts the parts that move
 (`Plan::part_moves`), not the ticks.
@@ -4723,7 +4723,7 @@ toolkit removes a made note only after the source is back, only with the run's o
 and only when no library line lists it; the question names the notes it removes, the link lines
 it takes out, and the notes it keeps because they changed or are listed.
 
-**The review of #51** (D-341; toolkit `3e8f27b`, its `docs/features/parts-new-notes.md`,
+**The review of #51** (D-342; toolkit `3e8f27b`, its `docs/features/parts-new-notes.md`,
 "The review of mdedit #51"). The made notes' link lines go in through `Record::link_made_notes`
 and the window's gate, so the record keeps what the add really did: undo gives the library file
 back byte for byte, and a refused add leaves the record without those lines, so undo takes out
@@ -4748,7 +4748,7 @@ not counted), the footer's sentence is `Review::footer_note` (ticked lines kept 
 taken new notes say so), and with only the source in the window the list still says every part
 goes to a new note.
 
-**The review of toolkit #369** (D-343; toolkit `3e8f27b`, #371). The window's gate says what its
+**The review of toolkit #369** (D-344; toolkit `3e8f27b`, #371). The window's gate says what its
 add read and wrote (`Gate::add_links_read`, `LinksAdded`), for every run kind's add: the record
 keeps that text, so undo gives a library file back byte for byte, a last line with no line break
 included. An error from `link_made_notes` (the gate refused, or the record could not keep what
@@ -4924,22 +4924,38 @@ app's `wipe` is a safe copy of the idea (a zeroed `Vec`, kept visible to the opt
 
 ## The main window's scroll bars (`BarPointer`, 2026-12-11)
 
-`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `drag_to`, `left_release`, `end_held`),
-`app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_target`). The text of both panes (down
-and across), the files pane, the dialogs' list, the results list and the visual editing page use
-the toolkit's `scroll::BarPointer`. Each call builds the bars and a `Viewport` from the
-geometry (the text in rows down and px across, kept in `view.top` and `view.left`, written back
-with `view::scroll_to` and `clamp_left` after each outcome that scrolled). A press on a thumb
-holds it and moves nothing; the drag is worked out in `f64` from the bars as they are, also
-outside the bar. A press on the track pages once (a row less than the view in the text, a tenth
-less elsewhere and sideways, as before) and, held, pages again after 200 ms and then every 50 ms
-until the thumb reaches the pointer. The next page is a deadline of `timers`, so an idle window
-has none and no wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets
-`Drag::Thumb` as it always did, which the drawing and the other holders know it by; the panes
-that set `Drag::Thumb` themselves (the outline, the library, the minimap's neighbours) still drag
-by their own grab. The hover of the bars is still the app's. The card lists (the AI review, the
-task window, the notes plan, the filing review, the sent card) keep their own thumb code: not
-yet moved.
+`app/bars.rs`, `app/input.rs` (`scrollbar_press`, `left_press`, `drag_to`, `left_release`,
+`end_held`), `app/commands.rs` (`timers`), `ui.rs` (`Ui::bars`, `Ui::bar_hold`, `BarHold`,
+`Shown`); tests in `app/bars_tests.rs` and, for the visual editing page, `app/preview.rs`. The
+text of both panes (down and across), the files pane (and the outline and notes lists in its
+place), the dialogs' list, the results list and the visual editing page use the toolkit's
+`scroll::BarPointer`. Each call builds the bars and a `Viewport` from the geometry (the text in
+rows down and px across, kept in `view.top` and `view.left`, written back with `view::scroll_to`
+and `clamp_left` after each outcome that scrolled). A press on a thumb holds it and moves
+nothing; the drag is worked out in `f64` from the bars as they are, also outside the bar. A
+press on the track pages once (a row less than the view in the text, a tenth less elsewhere and
+sideways, as before) and, held, pages again after 200 ms and then every 50 ms until the thumb
+reaches the pointer. The next page is a deadline of `timers`, so an idle window has none and no
+wake. `end_held` (focus lost, Settings opening) calls `cancel`. A held bar sets `Drag::Thumb`,
+which the drawing knows it by; nothing else sets it. The hover of the bars is still the app's.
+The card lists over the window keep a `BarPointer` each (D-334).
+
+**A press is the bar's until its release.** `Ui::bar_hold` is set by a press the bar took and
+cleared by the release or a cancel, apart from `BarPointer::held()`: when a resize takes the held
+thumb's bar away (the text now fits), the toolkit lets go of the thumb and waits for the
+release, and the moves meanwhile still go to it (they move nothing), so a bar that comes back
+does not jump to the pointer, and the release always reaches it. A cancel drops `Drag::Thumb`
+with the hold.
+
+**A held bar keeps what the window showed (D-339).** `BarHold::shown` is what the window showed
+at the press (`ui::Shown`: the active tab, the second pane's tab and its side, whether both
+panes show one document, which list the left pane shows), because the bars are named by pane
+(`Scroller::Text` is the pane with the keyboard). A move, a due repeat and the release compare
+it with what the window shows now; when they differ (Ctrl+Tab, a tab clicked or closed, a file
+opened or dropped, F8 or a click giving the other pane the keyboard), the hold, its repeat and
+the drag are let go and nothing scrolls. A left press while a bar is still held (its release
+was lost) lets the bar go first. Until the next move or due repeat, a hold after such a change
+still draws its bar active.
 
 **The AI bar in a narrow window (2026-12-11).** The toolkit's `InfoBar` keeps the action on the
 title row only while the title has `MIN_INLINE_TEXT` (160 px) beside it; below that it puts the
@@ -5215,7 +5231,7 @@ for the age.
 Not changed: a times thread that cannot be started still reads the times on the event loop
 (F20's second half): no test can make a thread fail to start.
 
-**On the toolkit's `3e8f27b`** (D-342, its #368). A note moved into another group's file is
+**On the toolkit's `3e8f27b`** (D-343, its #368). A note moved into another group's file is
 written there as it was written in the first (`library::written_note`, then
 `add_written_before` or `add_written_in_group`): its link as the owner wrote it, not rebuilt
 from its title and path; a line that is no note line, or one that links by a whole path (from a

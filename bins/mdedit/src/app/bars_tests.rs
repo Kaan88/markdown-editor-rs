@@ -4,6 +4,8 @@
 
 use super::files_tests::{app, open_now, scratch};
 use super::*;
+use crate::keys::{Key, KeyName};
+use mdedit_highlight::DocId;
 use std::time::Duration;
 use winit::event::WindowEvent;
 
@@ -490,4 +492,439 @@ fn losing_focus_lets_go_of_a_held_track_on_every_card() {
             "the parts diff",
         );
     }
+}
+
+/// The top row of the tab `id`.
+fn top_of(a: &App, id: DocId) -> f64 {
+    let i = a.docs.index_of_id(id).expect("the tab is open");
+    a.docs.tabs[i].ready().expect("read").view.top
+}
+
+/// A key with Ctrl held, as the window gets it.
+fn ctrl_key(a: &mut App, key: KeyName) {
+    a.mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    a.key_pressed(Key::Name(key), None);
+    a.mods = Mods::default();
+}
+
+/// Review of #46, 1: a held bar kept the pane it was on, not the document, so once another
+/// document was shown there (Ctrl+Tab, a tab clicked or closed, a file opened, the other pane
+/// given the keyboard) the next move or repeat scrolled that one. Each route, with the thumb
+/// held and dragged a little, and with the track held and its repeat waiting: after it, a move
+/// and a due repeat scroll nothing, and the hold is gone.
+#[test]
+fn a_held_bar_never_scrolls_the_document_shown_after_it() {
+    type Route = fn(&mut App, DocId);
+    let routes: [(&str, Route); 5] = [
+        ("Ctrl+Tab", |a, _| ctrl_key(a, KeyName::Tab)),
+        // The pointer went to the tab with the bar held (which dragged the thumb, as it should),
+        // and a press came with no release before it (winit lost it); the release comes last.
+        ("a tab clicked", |a, _| a.left_press()),
+        ("the tab closed", |a, _| ctrl_key(a, KeyName::Char('w'))),
+        ("a file dropped", |a, to| {
+            let i = a.docs.index_of_id(to).unwrap();
+            let path = a.docs.tabs[i].path.clone().unwrap();
+            a.on_window_event(WindowEvent::DroppedFile(path));
+        }),
+        ("the other pane given the keyboard", |a, _| {
+            a.key_pressed(Key::Name(KeyName::F(8)), None)
+        }),
+    ];
+    for (what, route) in routes {
+        for thumb in [true, false] {
+            let what = format!("{what}, {}", if thumb { "thumb" } else { "track" });
+            let dir = scratch("bars-doc");
+            let text: String = (0..6000).map(|i| format!("line {i}\n")).collect();
+            for name in ["b.txt", "c.txt", "a.txt"] {
+                std::fs::write(dir.join(name), &text).unwrap();
+            }
+            let mut a = app();
+            for name in ["b.txt", "c.txt", "a.txt"] {
+                open_now(&mut a, &dir.join(name));
+            }
+            let id = |a: &App, i: usize| a.docs.tabs[i].id;
+            let (held_on, to) = (id(&a, 2), id(&a, 0));
+            if what.starts_with("the other pane") {
+                // Shift+F8: the tab after the active one (the first) in the second pane.
+                a.mods = Mods {
+                    shift: true,
+                    ..Mods::default()
+                };
+                a.key_pressed(Key::Name(KeyName::F(8)), None);
+                a.mods = Mods::default();
+                assert_eq!(a.docs.other, Some(to), "{what}: split");
+            }
+            a.compose();
+            assert_eq!(a.docs.active_doc().unwrap().id, held_on, "{what}");
+            let (track, bar_thumb) = a.text_bars(0).unwrap().0.unwrap();
+            let (x, y) = if thumb {
+                (bar_thumb.cx(), bar_thumb.cy())
+            } else {
+                (track.cx(), track.bottom() - 4.0)
+            };
+            press_at(&mut a, x, y);
+            if thumb {
+                a.pointer_moved(x, y + 40.0);
+            }
+            assert!(
+                top_of(&a, held_on) > 0.0,
+                "{what}: the held bar scrolled its document"
+            );
+            if what.starts_with("a tab clicked") {
+                let i = a.docs.index_of_id(to).unwrap();
+                let r = a.hit_rect(Hit::Tab(i)).expect("the tab is drawn");
+                a.pointer_moved(r.cx(), r.cy());
+            }
+            let held_top = top_of(&a, held_on);
+            let due = a.ui.bars.deadline();
+            assert_eq!(due.is_some(), !thumb, "{what}");
+
+            route(&mut a, to);
+            a.compose();
+            let shown = a.docs.active_doc().unwrap().id;
+            assert_ne!(shown, held_on, "{what}: another document has the pane");
+            let shown_top = top_of(&a, shown);
+
+            a.pointer_moved(x, y + 300.0);
+            if let Some(due) = due {
+                a.timers(due + Duration::from_millis(500));
+            }
+            near(
+                top_of(&a, shown),
+                shown_top,
+                &format!("{what}: the shown one"),
+            );
+            if a.docs.index_of_id(held_on).is_some() {
+                near(
+                    top_of(&a, held_on),
+                    held_top,
+                    &format!("{what}: the held one"),
+                );
+            }
+            assert!(
+                a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none(),
+                "{what}: the hold is gone"
+            );
+            assert!(
+                !matches!(a.ui.drag, Some(Drag::Thumb { .. })) && a.ui.bar_hold.is_none(),
+                "{what}: the drag is gone"
+            );
+            a.left_release();
+            near(
+                top_of(&a, shown),
+                shown_top,
+                &format!("{what}: after the release"),
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Review of #46, 2: a thumb held while a resize takes its bar away (the text now fits). The
+/// toolkit lets go of the thumb and waits for the release; the window must still give it that
+/// release, and must not drag the thumb some other way meanwhile. Before, a move after the bar
+/// came back jumped the thumb to the pointer (`thumb_to`, with the old grab), and the release
+/// never reached the toolkit, which went on waiting for it.
+#[test]
+fn a_thumb_whose_bar_goes_away_mid_hold_neither_jumps_nor_stays_held() {
+    use winit::dpi::PhysicalSize;
+    let dir = scratch("bars-vanish");
+    let text: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    a.compose();
+    let (_, thumb) = a.text_bars(0).unwrap().0.expect("a bar at 800 px");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    press_at(&mut a, x, y);
+    a.pointer_moved(x, y + 20.0);
+    assert!(top(&a) > 0.0, "the thumb was dragged");
+
+    // Taller: the text fits and the bar goes.
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1280, 2400)));
+    a.compose();
+    assert!(a.text_bars(0).unwrap().0.is_none(), "no bar at 2400 px");
+    a.pointer_moved(x, y + 60.0);
+    let gone = top(&a);
+
+    // Back: the bar is there again, and the pointer far from where the thumb is.
+    a.on_window_event(WindowEvent::Resized(PhysicalSize::new(1280, 800)));
+    a.compose();
+    assert!(a.text_bars(0).unwrap().0.is_some(), "the bar is back");
+    let back = top(&a);
+    for to in [y + 200.0, y + 400.0] {
+        a.pointer_moved(x, to);
+        near(top(&a), back, "a move after the bar came back");
+    }
+    assert!(
+        a.ui.bars.held().is_none(),
+        "the toolkit let go of the thumb"
+    );
+    let _ = gone;
+
+    // Released away from the bar: nothing is held or waited for.
+    a.pointer_moved(x - 300.0, y + 400.0);
+    a.left_release();
+    near(top(&a), back, "the release");
+    assert!(a.ui.drag.is_none() && a.ui.bar_hold.is_none());
+    let mut idle = a.ui.bars;
+    idle.cancel();
+    assert_eq!(
+        a.ui.bars, idle,
+        "the toolkit holds nothing and waits for no release"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A bar of the main window as a test drives it: where it is now, and the offset it moves.
+struct Driven {
+    what: &'static str,
+    /// The bar's track and thumb as the window draws them now.
+    rects: fn(&mut App) -> (Rect, Rect),
+    /// The offset the bar moves, in its own unit.
+    offset: fn(&mut App) -> f64,
+    /// The bar lies across the bottom (it moves the text sideways).
+    across: bool,
+}
+
+impl Driven {
+    /// The point `along` px from the start of `r` along the bar, in its middle across.
+    fn at(&self, r: Rect, along: f32) -> (f32, f32) {
+        if self.across {
+            (r.x + along, r.cy())
+        } else {
+            (r.cx(), r.y + along)
+        }
+    }
+
+    fn len(&self, r: Rect) -> f32 {
+        if self.across { r.w } else { r.h }
+    }
+
+    fn start(&self, r: Rect) -> f32 {
+        if self.across { r.x } else { r.y }
+    }
+}
+
+/// Item 6 of the review of #46, per bar: a press on the track pages once, held it pages again
+/// when the repeat is due, the thumb held follows the pointer there and back, and the window's
+/// focus lost lets go of a held track. Everything through the window's own pointer events.
+fn drive(a: &mut App, b: &Driven) {
+    let what = b.what;
+    a.compose();
+    let start = (b.offset)(a);
+    let (track, thumb) = (b.rects)(a);
+    assert!(
+        b.len(track) > b.len(thumb) + 40.0,
+        "{what}: a thumb shorter than its track"
+    );
+
+    // A press near the end of the track pages once and holds it.
+    let (x, y) = b.at(track, b.len(track) - 4.0);
+    press_at(a, x, y);
+    let paged = (b.offset)(a);
+    assert!(
+        paged > start,
+        "{what}: the press paged ({start} -> {paged})"
+    );
+    assert!(
+        matches!(a.ui.drag, Some(Drag::Thumb { .. })),
+        "{what}: held"
+    );
+    let due = a.ui.bars.deadline().expect("a repeat is waiting");
+    a.timers(due - Duration::from_millis(1));
+    assert_eq!(
+        (b.offset)(a),
+        paged,
+        "{what}: nothing before the repeat is due"
+    );
+    a.timers(due);
+    let again = (b.offset)(a);
+    assert!(
+        again > paged,
+        "{what}: the held track paged again ({paged} -> {again})"
+    );
+    a.left_release();
+    assert!(
+        a.ui.drag.is_none() && a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none(),
+        "{what}: let go"
+    );
+    a.compose();
+
+    // The thumb held follows the pointer along the bar, there and back.
+    let (_, thumb) = (b.rects)(a);
+    let mid = b.start(thumb) - b.start(track) + b.len(thumb) / 2.0;
+    let (x, y) = b.at(track, mid);
+    press_at(a, x, y);
+    assert_eq!(
+        (b.offset)(a),
+        again,
+        "{what}: a press on the thumb moves nothing"
+    );
+    let (x2, y2) = b.at(track, mid + 30.0);
+    a.pointer_moved(x2, y2);
+    let followed = (b.offset)(a);
+    assert!(
+        followed > again,
+        "{what}: the thumb followed ({again} -> {followed})"
+    );
+    a.pointer_moved(x, y);
+    let back = (b.offset)(a);
+    assert!(
+        (back - again).abs() <= 1.0,
+        "{what}: and came back with the pointer ({back}, not {again})"
+    );
+    a.left_release();
+    assert!(a.ui.drag.is_none() && a.ui.bars.held().is_none(), "{what}");
+    a.compose();
+
+    // Focus lost with the track held: the hold and its repeat are dropped, the offset stays.
+    let (track, _) = (b.rects)(a);
+    let (x, y) = b.at(track, b.len(track) - 4.0);
+    press_at(a, x, y);
+    let held = (b.offset)(a);
+    assert!(a.ui.bars.deadline().is_some(), "{what}: the repeat waits");
+    a.on_window_event(WindowEvent::Focused(false));
+    assert!(
+        a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none() && a.ui.drag.is_none(),
+        "{what}: the focus loss let go"
+    );
+    a.timers(Instant::now() + Duration::from_secs(5));
+    a.pointer_moved(x, y - 50.0);
+    a.left_release();
+    assert_eq!((b.offset)(a), held, "{what}: nothing after the focus left");
+}
+
+/// The bar of a list scroller as the window draws it now.
+fn list_bar(a: &mut App, target: Scroller) -> (Rect, Rect) {
+    let (area, content, view, offset) = a.scroll_geom(target).expect("the list is on screen");
+    mdshared_ui::scroll::scrollbar(area, content, view, offset).expect("a bar")
+}
+
+#[test]
+fn the_text_across_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-across");
+    let long = "word ".repeat(1500);
+    let text: String = (0..40).map(|i| format!("{i} {long}\n")).collect();
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    drive(
+        &mut a,
+        &Driven {
+            what: "the text across",
+            rects: |a| a.text_bars(0).unwrap().1.expect("a bar across"),
+            offset: |a| a.docs.active_ready().unwrap().view.left,
+            across: true,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_second_pane_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-other");
+    let text: String = (0..6000).map(|i| format!("line {i}\n")).collect();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(dir.join(name), &text).unwrap();
+    }
+    let mut a = app();
+    open_now(&mut a, &dir.join("a.txt"));
+    open_now(&mut a, &dir.join("b.txt"));
+    // Shift+F8: a.txt in the second pane.
+    a.mods = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    a.key_pressed(Key::Name(KeyName::F(8)), None);
+    a.mods = Mods::default();
+    assert!(a.docs.other().is_some(), "split");
+    drive(
+        &mut a,
+        &Driven {
+            what: "the second pane",
+            rects: |a| a.text_bars(1).unwrap().0.expect("a bar"),
+            offset: |a| a.docs.pane_view(1).unwrap().2.top,
+            across: false,
+        },
+    );
+    // The pane with the keyboard did not move.
+    assert_eq!(top(&a), 0.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_files_pane_pages_repeats_follows_and_lets_go() {
+    let dir = scratch("bars-files");
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("file{i:03}.txt")), "x\n").unwrap();
+    }
+    let mut a = app();
+    a.set_folder(dir.clone());
+    drive(
+        &mut a,
+        &Driven {
+            what: "the files pane",
+            rects: |a| list_bar(a, Scroller::Files),
+            offset: |a| f64::from(a.ui.panes.files_scroll),
+            across: false,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_results_page_repeat_follow_and_let_go() {
+    let dir = scratch("bars-results");
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("file{i:03}.txt")), "one foo\n").unwrap();
+    }
+    let mut a = app();
+    a.set_folder(dir.clone());
+    a.ui.find.set_text("foo");
+    a.docs.find_set("foo", a.ui.options());
+    a.find_in_files();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !matches!(a.ui.results.state, crate::results::State::Done { .. }) && Instant::now() < end
+    {
+        a.ui.results.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        a.ui.results.state,
+        crate::results::State::Done { .. }
+    ));
+    drive(
+        &mut a,
+        &Driven {
+            what: "the results",
+            rects: |a| list_bar(a, Scroller::Results),
+            offset: |a| f64::from(a.ui.results.scroll),
+            across: false,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dialog_s_list_pages_repeats_follows_and_lets_go() {
+    let mut a = app();
+    // A short window, so the list is several pages long.
+    a.on_window_event(WindowEvent::Resized(winit::dpi::PhysicalSize::new(
+        1280, 520,
+    )));
+    a.command(crate::commands::CommandId::ShowShortcuts);
+    assert!(a.ui.dialog.is_some());
+    drive(
+        &mut a,
+        &Driven {
+            what: "the shortcuts dialog",
+            rects: |a| list_bar(a, Scroller::Dialog),
+            offset: |a| f64::from(a.ui.dialog.as_ref().unwrap().scroll),
+            across: false,
+        },
+    );
 }

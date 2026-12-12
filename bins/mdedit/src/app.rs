@@ -523,7 +523,7 @@ struct App {
     /// The Recycle Bin (5.4): the system's, or in a test a bin of the test's own, so no test can
     /// reach the system's.
     recycle: Box<dyn crate::recycle::RecycleBin>,
-    /// A picture of the preview opened whole, over everything (D-344).
+    /// A picture of the preview opened whole, over everything (D-345).
     picture: Option<crate::picture_view::PictureView>,
     /// The number the next opened picture takes.
     picture_serial: u64,
@@ -2824,7 +2824,7 @@ impl App {
                         self.overlay_bounds.insert(at, menu);
                     }
                 }
-                // A picture of the preview opened whole: over everything (D-344).
+                // A picture of the preview opened whole: over everything (D-345).
                 if let Some(view) = &self.picture {
                     crate::picture_view::draw(c.p, &pal, view, w, h, self.scale);
                 }

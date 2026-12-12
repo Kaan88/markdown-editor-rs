@@ -283,7 +283,7 @@ pub struct Args {
     /// `--trace` and `--type-steps`. Does nothing without mdview.
     pub preview_pane: bool,
     /// `--preview-click x,y`: with `--preview-pane`, a click at that logical point of the window
-    /// once the page is drawn, and the answer waited for (a picture opened whole, D-344).
+    /// once the page is drawn, and the answer waited for (a picture opened whole, D-345).
     pub preview_click: Option<(f32, f32)>,
     /// `--exit-after-ms N`: close the window N ms after the first frame, as if the user closed
     /// it, so a real window can be started and stopped from a script. Added in package C; not in

@@ -425,7 +425,7 @@ impl App {
         }
     }
 
-    /// A picture clicked on the page: it opens whole over the window (D-344).
+    /// A picture clicked on the page: it opens whole over the window (D-345).
     fn preview_picture(&mut self) {
         let Some(picture) = self.preview.as_mut().and_then(|p| p.take_picture()) else {
             return;
@@ -668,7 +668,7 @@ mod tests {
         b
     }
 
-    /// Work plan phase 3, item 1 (D-344): a screenshot under a bullet is drawn at most 400 px
+    /// Work plan phase 3, item 1 (D-345): a screenshot under a bullet is drawn at most 400 px
     /// wide in the preview, a click on it opens it whole over the window, and Escape or a click
     /// closes it, the click reaching nothing under it.
     #[test]
@@ -1686,6 +1686,54 @@ Last.
         let want = mdshared_ui::scroll::offset_for_thumb(track, thumb2.h, to - grab, content, view);
         let top = a.preview.as_ref().unwrap().top / a.scale;
         assert!((top - want).abs() < 2.0, "dragged to {want}, page at {top}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #46, 6: the visual editing page's bar, as the window's other bars: a press on
+    /// the track pages and holds it, the repeat due pages again, a release lets go, and the
+    /// window's focus lost with the track held drops the hold and its repeat. (Its thumb drag is
+    /// `the_page_in_visual_editing_has_a_scrollbar_to_click_and_drag`.)
+    #[test]
+    fn the_visual_page_s_held_track_repeats_and_lets_go_when_the_focus_leaves() {
+        let text: String = (0..300).map(|i| format!("Paragraph {i}.\n\n")).collect();
+        let Some((mut a, dir)) = visual_long("visual-page-hold", text) else {
+            return;
+        };
+        settle(&mut a);
+        let top = |a: &App| a.preview.as_ref().unwrap().top;
+        let (track, _) = page_bar(&a).expect("the page is longer than the window");
+        a.pointer_moved(track.cx(), track.bottom() - 6.0);
+        a.left_press();
+        pump(&mut a, |a| a.preview.as_ref().unwrap().top > 0.0);
+        settle(&mut a);
+        let paged = top(&a);
+        assert!(paged > 0.0, "the press paged");
+        let due = a.ui.bars.deadline().expect("a repeat waits");
+        a.timers(due);
+        pump(&mut a, |a| a.preview.as_ref().unwrap().top > paged);
+        settle(&mut a);
+        let again = top(&a);
+        assert!(
+            again > paged,
+            "the held track paged again: {paged} -> {again}"
+        );
+        a.left_release();
+        assert!(a.ui.drag.is_none() && a.ui.bars.held().is_none());
+        assert!(a.ui.bars.deadline().is_none());
+
+        let (track, _) = page_bar(&a).unwrap();
+        a.pointer_moved(track.cx(), track.bottom() - 6.0);
+        a.left_press();
+        assert!(a.ui.bars.deadline().is_some(), "held, a repeat waits");
+        a.on_window_event(winit::event::WindowEvent::Focused(false));
+        assert!(a.ui.bars.held().is_none() && a.ui.bars.deadline().is_none());
+        assert!(a.ui.drag.is_none());
+        settle(&mut a);
+        let held = top(&a);
+        a.timers(Instant::now() + Duration::from_secs(5));
+        a.left_release();
+        settle(&mut a);
+        assert_eq!(top(&a), held, "nothing after the focus left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

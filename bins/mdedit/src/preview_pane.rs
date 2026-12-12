@@ -294,7 +294,7 @@ impl Pane {
             block_stale: false,
         };
         // A picture in a list item is drawn at most 400 px wide, and a click on a picture gives
-        // it whole (D-344). A viewer too old to know the request reads past it.
+        // it whole (D-345). A viewer too old to know the request reads past it.
         pane.send(Request::Pictures {
             cap: true,
             open: true,

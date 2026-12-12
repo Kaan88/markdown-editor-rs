@@ -83,6 +83,28 @@ pub enum Scroller {
     Page,
 }
 
+/// A scroll bar of the main window that a left press was taken on, from the press to its
+/// release (`app/bars.rs`): the scroller, and what the window showed when it was pressed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BarHold {
+    pub target: Scroller,
+    pub shown: Shown,
+}
+
+/// What the window shows where its bars scroll: the active tab, the second pane's tab, that
+/// pane's side, whether both panes show one document, and which list the left pane shows (the
+/// outline, the notes). A held bar whose window shows something else lets go rather than scroll
+/// it (review of #46, 1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shown {
+    pub active: Option<DocId>,
+    pub other: Option<DocId>,
+    pub other_left: bool,
+    pub same_file: bool,
+    pub outline: bool,
+    pub library: bool,
+}
+
 /// What the left pane shows, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PaneFace {
@@ -1140,10 +1162,9 @@ pub enum Drag {
         x: f32,
         y: f32,
     },
-    /// A scrollbar thumb, grabbed `grab` logical px from its start.
+    /// A press on a scroll bar of the main window, until its release (`app/bars.rs`).
     Thumb {
         target: Scroller,
-        grab: f32,
     },
     /// Selecting text: the unit and the range first pressed.
     Select {
@@ -1267,9 +1288,9 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
-    /// The toolkit's pointer for the main window's scroll bars, and the bar it holds.
+    /// The toolkit's pointer for the main window's scroll bars, and the bar a press is with.
     pub bars: mdshared_ui::scroll::BarPointer,
-    pub bar_target: Option<Scroller>,
+    pub bar_hold: Option<BarHold>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// What the question dialog on screen is about.
@@ -1401,7 +1422,7 @@ impl Ui {
             pressed: None,
             drag: None,
             bars: mdshared_ui::scroll::BarPointer::new(),
-            bar_target: None,
+            bar_hold: None,
             popup: None,
             dialog: None,
             pending: None,
