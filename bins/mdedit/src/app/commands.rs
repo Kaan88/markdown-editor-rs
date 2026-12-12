@@ -266,7 +266,9 @@ impl App {
                 if let Some(run) = self.ui.runs.list.get(self.ui.runs.sel) {
                     let path = run.path.clone();
                     self.run_finish(path);
-                    self.open_runs();
+                    if self.ui.runs.recovery.is_none() {
+                        self.open_runs();
+                    }
                 }
             }
             Hit::ResultsCancel => self.ui.results.replace.cancel(),
@@ -1688,6 +1690,7 @@ impl App {
         self.picture_close();
         if kind != DialogKind::RunUndo {
             self.ui.runs.asked = None;
+            self.ui.runs.recovery = None;
         }
         self.ui.popup = None;
         self.ui.hide_tip();
@@ -1711,6 +1714,7 @@ impl App {
             self.ui.results.replace.confirm = None;
         }
         self.ui.runs.asked = None;
+        self.ui.runs.recovery = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;

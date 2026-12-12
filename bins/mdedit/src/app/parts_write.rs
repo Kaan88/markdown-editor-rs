@@ -26,7 +26,6 @@ enum Step {
     Note(usize),
     SaveOutcome,
     Source,
-    Close,
 }
 
 struct Destination {
@@ -404,21 +403,28 @@ impl App {
         // second proof fails, persist the note outcome with the source left whole.
         // A run that stopped cuts nothing from the source.
         let cut: &[PlacedParts] = if stopped.is_some() { &[] } else { &receipts };
-        let after = source_edit(plan, source, input.take, cut);
-        let source_text = after
-            .as_ref()
-            .ok()
-            .and_then(|s| s.as_deref())
-            .unwrap_or(&source.text);
-        let save = before(Step::SaveOutcome).and_then(|()| {
-            record
-                .save_parts_outcome(
+        let mut after = source_edit(plan, source, input.take, cut);
+        let commit = before(Step::SaveOutcome).and_then(|()| {
+            if after.as_ref().is_ok_and(Option::is_some)
+                && let Err(why) = before(Step::Source)
+            {
+                after = Err(why);
+            }
+            if let Ok(Some(text)) = &after {
+                // Undo cannot spend or restore the notes between recording their outcome,
+                // cutting the source, and closing this run.
+                record.write_parts_source(
                     &run,
                     &library,
-                    record_body(source_text, source_record.bom),
+                    record_body(text, source_record.bom),
                     &failed,
                 )
-                .map_err(|e| record_update_error(e, &failed))
+            } else {
+                // Leave the source untouched (it may be read-only). There is no source
+                // write to protect, and close refuses if undo changed the record meanwhile.
+                record.save_parts_outcome(&run, &library, &source_record.before, &failed)
+            }
+            .map_err(|e| record_update_error(e, &failed))
         });
         if not_made > 0 {
             warnings.push(format!(
@@ -436,72 +442,50 @@ impl App {
                 source.name,
             ));
         }
-        let (status, detail) = match (&save, after) {
-            (Err(why), _) => {
-                warnings.push(format!(
-                    "The record could not be updated: {}.",
-                    why.trim_end_matches('.')
-                ));
-                (
-                    Status::Kept,
-                    "Not written because the record could not be updated · lines kept".into(),
-                )
-            }
-            (Ok(()), Err(why)) => (Status::Failed, format!("{why} The source was not written.")),
-            (Ok(()), Ok(None)) => (Status::Kept, "Left whole · no lines removed".into()),
-            (Ok(()), Ok(Some(text))) => {
-                let attempt = before(Step::Source).and_then(|()| {
-                    // A note this run made or wrote that changed since (a sync client put
-                    // another copy there): its lines would be in no file once the source is
-                    // cut, so the source stays whole (review of #51, 6).
-                    let changed = record.parts_receipts_changed();
-                    if !changed.is_empty() {
-                        return Err(format!(
-                            "{} changed since this run wrote {}, so no lines were taken out.",
-                            names_of(&changed),
-                            if changed.len() == 1 { "it" } else { "them" }
-                        ));
-                    }
-                    plan.prove_source(&receipts, &text)
-                        .map_err(|_| failed_proof(source))?;
-                    checked_write(source, &text)
-                });
-                match attempt {
-                    Ok(()) => {
-                        written.push(source.path.clone());
-                        let lines = line_count(&source.text).saturating_sub(line_count(&text));
-                        (
-                            Status::Written,
-                            format!(
-                                "−{} · written",
-                                crate::import_ui::count(lines, "line", "lines")
-                            ),
-                        )
-                    }
-                    Err(why) => {
-                        warnings.push(format!(
-                            "{} could not be written. No lines were removed by this run.",
-                            source.name
-                        ));
-                        (Status::Failed, format!("Not written: {why}"))
-                    }
-                }
-            }
+        let cuts = after.as_ref().is_ok_and(Option::is_some);
+        let source_written = after.as_ref().ok().and_then(Option::as_ref).filter(|text| {
+            commit.is_ok()
+                || (record
+                    .originals
+                    .first()
+                    .is_some_and(|o| !o.written.is_empty())
+                    && files::read_stable(&source.path, text.len())
+                        .is_ok_and(|actual| actual.bytes == text.as_bytes()))
+        });
+        if let Err(why) = &commit {
+            let what = if source_written.is_some() {
+                "The record could not be marked done"
+            } else {
+                "The record could not be updated"
+            };
+            warnings.push(format!("{what}: {}.", why.trim_end_matches('.')));
+        }
+        let (status, detail) = if let Some(text) = source_written {
+            written.push(source.path.clone());
+            let lines = line_count(&source.text).saturating_sub(line_count(text));
+            (
+                Status::Written,
+                format!(
+                    "−{} · written",
+                    crate::import_ui::count(lines, "line", "lines")
+                ),
+            )
+        } else if let Err(why) = commit.as_ref() {
+            (Status::Failed, format!("Not written: {why}"))
+        } else if let Err(why) = after {
+            (Status::Failed, format!("Not written: {why}"))
+        } else {
+            (Status::Kept, "Left whole · no lines removed".into())
         };
         rows.push(ReportRow {
             name: source.name.clone(),
             status,
             detail,
         });
-        if save.is_ok() {
+        if commit.is_ok() && !cuts {
             record.state = runs::State::Done;
-            if let Err(why) = before(Step::Close)
-                .and_then(|()| record.close(&run, &library).map_err(|e| e.to_string()))
-            {
-                warnings.push(format!(
-                    "The record could not be marked done: {}.",
-                    why.trim_end_matches('.')
-                ));
+            if let Err(why) = record.close(&run, &library) {
+                warnings.push(format!("The record could not be marked done: {why}."));
             }
         }
         self.parts_refresh_tabs(&written);
@@ -685,24 +669,6 @@ fn why_not_made(name: &str, e: &std::io::Error) -> String {
             "this drive cannot make {name} without the risk of writing over a file made there at the same moment"
         ),
         _ => format!("{name} could not be made: {e}"),
-    }
-}
-
-/// File names, for a sentence: "a.md", "a.md and b.md", "a.md, b.md and c.md".
-fn names_of(paths: &[PathBuf]) -> String {
-    let names: Vec<String> = paths
-        .iter()
-        .map(|p| {
-            p.file_name().map_or_else(
-                || p.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
-    match names.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
     }
 }
 
@@ -922,6 +888,42 @@ impl App {
                 bin
             };
             self.run_undo_ask(path.clone());
+            if name == "parts-undo-recovery-new" {
+                if std::fs::write(path.with_extension("undo-intent"), "Interrupted undo\n").is_err()
+                {
+                    return false;
+                }
+                self.run_undo(path.clone());
+                if self.ui.runs.recovery.is_none() {
+                    return false;
+                }
+            }
+            if name == "parts-undo-unverified-new" {
+                let Some(record) = runs::load(&path, &library) else {
+                    return false;
+                };
+                let Some(file) = record.added.first().map(|entry| &entry.file) else {
+                    return false;
+                };
+                let Ok(mut edited) = std::fs::read_to_string(file) else {
+                    return false;
+                };
+                edited.push_str("\n## Added after filing\n");
+                if std::fs::write(file, edited).is_err() {
+                    return false;
+                }
+                self.run_undo(path.clone());
+                if !self
+                    .ui
+                    .results
+                    .replace
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|out| out.title.starts_with("Undo incomplete"))
+                {
+                    return false;
+                }
+            }
             if name == "parts-undo-bin-changed-new" {
                 self.recycle = Box::new(crate::recycle::NoBin);
                 self.run_undo(path.clone());

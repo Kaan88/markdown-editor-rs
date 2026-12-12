@@ -3840,9 +3840,15 @@ impl App {
         let Some((record_path, record)) = self.task_record.as_mut() else {
             return Err("The run's record could not be made.".to_string());
         };
-        record.sent = Some(sent);
+        // The guarded write compares this record to the last checkpoint on disk.
+        // Save the newer request totals only after the file's rewrite succeeds.
         runs::rewrite_into(record_path, record, library, file)?;
-        Ok(record.close(record_path.as_path(), library))
+        let previous = record.sent.replace(sent);
+        let closed = record.close(record_path, library);
+        if closed.is_err() {
+            record.sent = previous;
+        }
+        Ok(closed)
     }
 
     /// A review kept from a window since closed: its file is a run of its own, done at once, so

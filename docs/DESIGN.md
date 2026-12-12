@@ -2977,7 +2977,7 @@ were cut from in the Recycle Bin, as step 8 of the write, last.
   source where it was and says so in the toast and in the report ("Not in the Recycle Bin");
   success adds "In the Recycle Bin" and, when a library file lists the source as a note
   (`runs::listed_in`), "is still listed under {group}; it will show as missing."
-- **Undo** (`runs::undo_with`). A run whose source is in the bin is refused until it is back
+- **Undo** (`runs::undo_with_approved`). A run whose source is in the bin is refused until it is back
   ("Put '{name}' back from the Recycle Bin first, then undo."), and the question then has "Open the
   Recycle Bin". Its removals go to the bin where the drive has one (`recycle::ForUndo`), with "The
   notes go to the Recycle Bin." in the question, and are a plain delete where it has none, as
@@ -3515,7 +3515,9 @@ endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
 is started and each file's original is written into it before the file is** (`runs::start_rewrite`,
 `runs::rewrite_into`, D-076), so a crash between leaves the original where undo finds it. The
-file is written only while it still holds the text the answer was made from, to the byte and the
+toolkit checks the record revision before writing. Edit each saves its updated request totals
+after that write. The file is written only while it still holds the text the answer was made
+from, to the byte and the
 byte-order mark; a file changed since is refused with the review staying open and its list and
 ticks kept. Undo is in "AI runs…" with the other runs: every original goes back while the file
 still holds what the run wrote; a file changed since is kept and listed (`undo`, `UndoPlan`).
@@ -3921,7 +3923,7 @@ file) it calls `take_back` and nothing is left.
 **The record** is `Kind::Copies` (`runs::copies_record`, `links_record`'s record with the
 copies marked): a line that leads to a copy this run made is a note with `created: true` and
 its digest; every other line is a file linked as it was. A picture carries `original` and
-`original_sha256`. **Undo** (`plan_of`, `undo_with`): no source; a copy of any extension goes
+`original_sha256`. **Undo** (`prepare`, `undo_with_approved`): no source; a copy of any extension goes
 while it is the bytes written and no library file lists it; a picture copy goes only while its
 original is where it was with the same digest, so the copy is never the only one; folders it
 made go when empty; the group's file comes back to the byte as for a run of links. `Reach::of`
@@ -4665,12 +4667,11 @@ counts only after the last disk check and only in **Take the lines out** mode; i
 rewritten. A failed destination contributes no cut. The card names just that file and says why
 in this task's words. The composer trims blank lines at a newly exposed end of the source;
 the comparison and the write both use that text.
-The initial source digest is empty. The composer proves the actual source text, and
-`save_parts_outcome` seals its digest and drops the failed destinations before any source write.
-It refuses a stale record or a failed destination still holding the proposed replacement.
-A failed save leaves the source whole and the record untouched. If the source was
-left whole by choice, no source write is attempted; if its write fails, it loses no lines
-to the run. If marking the record `done` fails, the saved outcome is still usable for undo.
+The initial source digest is empty. The composer proves the actual source text.
+`Record::write_parts_source` verifies the source and destination receipts, saves the outcome,
+writes the cut and closes the record under one run lock. Undo refuses while that lock is held.
+When there is no cut, the window records the outcome and leaves the source file untouched,
+including read-only sources. If closing a cut run fails, the saved outcome is still usable for undo.
 An interruption before saving the outcome leaves some unwritten originals in the record;
 the toolkit recognizes original disk bytes and does not restore them. Clean tabs holding
 files actually replaced are reloaded explicitly, not left to the filesystem watcher.
@@ -4726,7 +4727,7 @@ library file and section through the window's gate (`PlanGate::add_links`), befo
 notes are written; a refused line is a warning, the notes stay made and unlisted. The source is
 composed last from the receipts of the notes filed and the notes made. The report has a row per
 new note and its title says "(n new)". Undo of a parts run now goes through the Recycle Bin
-like every other undo (`runs::undo_with`, sparing notes open with changes not saved). The
+like every other undo (`runs::undo_with_approved`, sparing notes open with changes not saved). The
 toolkit removes a made note only after the source is back, only with the run's own bytes in it
 and only when no library line lists it; the question names the notes it removes, the link lines
 it takes out, and the notes it keeps because they changed or are listed.
@@ -4735,9 +4736,8 @@ it takes out, and the notes it keeps because they changed or are listed.
 "The review of mdedit #51"). The made notes' link lines go in through `Record::link_made_notes`
 and the window's gate, so the record keeps what the add really did: undo gives the library file
 back byte for byte, and a refused add leaves the record without those lines, so undo takes out
-no owner's line that reads the same. Just before the source write `Record::parts_receipts_changed`
-is asked again; a made or written note that changed since leaves the source whole, and its row
-says which. A library file that is also the source or a sent note is not written by the link
+no owner's line that reads the same. The locked source commit checks the made and written
+notes' receipts before cutting. A changed note leaves the source whole, and the report says which. A library file that is also the source or a sent note is not written by the link
 step (the notes are made, not listed, and the report says so). A source listed in more than one
 place lists its notes in the group of the library row the window was opened from
 (`PartsState::group`, carried to the card), and in none when it was opened elsewhere. The new
@@ -4748,11 +4748,16 @@ typed `BinRefusal`; on a drive with no bin it answers `removes_for_good_at` and 
 file itself through the handle it checked, and any other refusal keeps the file and the run
 pending, never a delete by path; `SparingUnsaved` passes that answer through and matches tabs
 by the file they hold (`recycle::same_file`). A made note a tab holds unsaved refuses the parts
-undo before anything changes. The question remembers the files it said undo removes and which
-ones it said it removes permanently (`RunsDialog::asked`). Undo asks again if either list gains
-a file by the time the user confirms. A renewed question takes a fresh key or press after
-presentation. A failed reread disables Undo and leaves its error in the question. Undo requires
-the matching approval and the bin adapter permanently removes only files named for that mode.
+undo before anything changes. The question keeps its record, full plan, and permanent-removal
+list (`RunsDialog::asked`). `runs::undo_with_approved` compares the record and proposed work
+against that approval under the run lock. Larger plans and rewritten records are refused.
+If a file the question already named now requires permanent removal, the window asks again
+and requires fresh input. A failed reread disables Undo and leaves its error in the question.
+The bin adapter permanently removes only files named for that mode. The verified unlink gate
+compares the add receipt with the text it reads to write. Partial undo reports the failed group
+file, keeps its unverified links and their notes, and tells the owner how to finish. An
+interrupted undo blocks Undo and Finish until the owner has checked the run record, library
+files and Recycle Bin. The recovery question calls `runs::clear_undo_intent` only on confirmation.
 The question scrolls and uses full paths for matching base names. The filing report counts links
 actually written and says when their ownership could not be saved.
 A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what

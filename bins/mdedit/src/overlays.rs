@@ -1758,7 +1758,16 @@ pub fn draw_dialog(
             }
         }
         DialogKind::RunUndo => {
-            title(c, r, "Undo this run?");
+            let recovering = runs.recovery.is_some();
+            title(
+                c,
+                r,
+                if recovering {
+                    "Interrupted undo"
+                } else {
+                    "Undo this run?"
+                },
+            );
             let (body, can) = runs
                 .undo
                 .as_ref()
@@ -1766,7 +1775,11 @@ pub fn draw_dialog(
                 .unwrap_or_default();
             draw_undo_body(c, d, r, footer, &body);
             let mut x = r.right() - PAD;
-            let labels = run_undo_buttons(can);
+            let labels = if recovering {
+                [("Clear recovery marker", true), ("Cancel", false)]
+            } else {
+                run_undo_buttons(can)
+            };
             let count = if can { 2 } else { 1 };
             for (n, (label, primary)) in labels.iter().enumerate().take(count).rev() {
                 let bw = dialog_button_w(c.p, label);

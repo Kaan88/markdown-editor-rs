@@ -1235,6 +1235,8 @@ pub struct RunsDialog {
     pub undo: Option<(PathBuf, String, bool)>,
     /// The removals displayed in the current question, checked again at confirmation.
     pub asked: Option<UndoApproval>,
+    /// An interrupted undo whose recovery the user is reviewing.
+    pub recovery: Option<mdedit_core::runs::UndoRecovery>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
@@ -1242,8 +1244,8 @@ pub struct RunsDialog {
 
 pub struct UndoApproval {
     pub run: PathBuf,
-    pub kind: mdedit_core::runs::Kind,
-    pub removals: Vec<PathBuf>,
+    pub record: mdedit_core::runs::Record,
+    pub plan: mdedit_core::runs::UndoPlan,
     pub permanent: Vec<PathBuf>,
 }
 
