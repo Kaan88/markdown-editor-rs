@@ -2890,6 +2890,9 @@ impl App {
         if let Some(due) = self.task_rewrite_retry(now) {
             at(due);
         }
+        if let Some(due) = self.task_rewrite_closes(now) {
+            at(due);
+        }
         // The selection of the bar's box held past one of its ends: its text scrolls on.
         if let Some(due) = self.field_pointer.deadline() {
             if now >= due {

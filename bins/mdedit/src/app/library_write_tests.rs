@@ -784,7 +784,7 @@ fn a_note_moved_into_another_file_stacks_its_toast() {
 }
 
 #[test]
-fn when_the_removal_fails_the_note_is_in_the_new_place_and_the_toast_says_so() {
+fn a_read_only_source_takes_back_the_new_listing_and_explains_why() {
     let (mut a, l) = lib("libw-move-half");
     let work = l.dir.join("library").join("work.md");
     std::fs::write(&work, "# Work\n\n## Projects\n").unwrap();
@@ -809,19 +809,15 @@ fn when_the_removal_fails_the_note_is_in_the_new_place_and_the_toast_says_so() {
     assert!(!moved);
     assert_eq!(
         read(&work),
-        format!(
-            "# Work\n\n## Projects\n- [Taxes 2026]({})\n",
-            slash(&l.taxes)
-        ),
-        "the target was written first"
+        "# Work\n\n## Projects\n",
+        "the target listing was rolled back"
     );
     assert_eq!(read(&l.file), l.text(), "the old place is as it was");
     let said = toast(&a);
     assert!(
-        said.contains("is in Work now")
-            && said.contains("could not be taken out")
+        said.contains("Could not move Taxes 2026")
             && said.contains("read-only")
-            && said.contains("both"),
+            && said.contains("taken back"),
         "{said}"
     );
     let _ = std::fs::remove_dir_all(&l.dir);
@@ -1904,6 +1900,22 @@ fn a_move_across_files_by_a_stale_line_writes_neither_file() {
     assert!(read(&work).contains("[Taxes 2026]"));
     assert!(!read(&l.file).contains("[Taxes 2026]"));
     let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn a_move_that_cannot_remove_the_old_listing_takes_back_its_own_add() {
+    let (mut a, l) = lib("libw-move-rollback");
+    let work = l.dir.join("library").join("work.md");
+    let destination = "# Work\r\n\r\n## Projects\r\n";
+    std::fs::write(&work, destination).unwrap();
+    let changed_source = format!("\n{}", read(&l.file));
+    let file = l.file.clone();
+    let changed = changed_source.clone();
+    super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
+
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&work), destination);
+    assert_eq!(read(&l.file), changed_source);
 }
 
 /// Review of #53, F5, and #368's opt-in: a note moved into another group's file is written

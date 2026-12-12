@@ -16,6 +16,7 @@ impl App {
         if self.ui.dialog.is_some() || self.ui.settings.is_some() {
             return;
         }
+        self.preview_cancel_picture();
         self.ui.popup = None;
         self.ui.hide_tip();
         self.ui.hover = None;
@@ -37,6 +38,7 @@ impl App {
         {
             return;
         }
+        self.preview_cancel_picture();
         self.ui.popup = None;
         self.ui.hide_tip();
         self.ui.hover = None;

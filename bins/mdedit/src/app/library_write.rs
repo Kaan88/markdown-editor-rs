@@ -29,10 +29,19 @@ pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
 /// outside ASCII. The pane reads such a file and lists it; only the writers refuse it (audit 3
 /// C9, audit 4 F17). The reason is said plainly, for the caller to put in its sentence.
 pub(super) fn library_text(file: &Path) -> Result<(String, bool), String> {
-    library::read_text_bounded(file).map_err(|error| match error {
-        library::ReadTextError::NotUtf8 => library::put::PutError::NotUtf8.to_string(),
-        _ => error.to_string(),
-    })
+    use mdshared_app::files;
+    let bytes = crate::library_pane::read_regular_bounded(file, library::MAX_FILE_BYTES).map_err(
+        |error| match error.kind() {
+            std::io::ErrorKind::NotFound => library::ReadTextError::NotFound.to_string(),
+            std::io::ErrorKind::FileTooLarge => library::ReadTextError::TooLarge.to_string(),
+            _ => error.to_string(),
+        },
+    )?;
+    let (text, invalid) = files::decode(&bytes);
+    if invalid || files::utf16_marked(&bytes) {
+        return Err(library::put::PutError::NotUtf8.to_string());
+    }
+    Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
 }
 
 /// Writes a library file's new `text`, with the byte order mark it had (`bom`), through
@@ -279,7 +288,14 @@ impl App {
     ) {
         #[cfg(test)]
         between::run();
-        self.docs.library_order = match order.write_merged(dir, read) {
+        let path = dir.join(library::order::FILE);
+        let regular = match path.metadata() {
+            Ok(meta) if meta.is_file() => Ok(()),
+            Ok(_) => Err(std::io::Error::other("library.ini is not a regular file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        self.docs.library_order = match regular.and_then(|()| order.write_merged(dir, read)) {
             Ok(written) => written,
             Err(e) => {
                 self.docs
@@ -542,7 +558,8 @@ impl App {
     /// Opens a library file with the caret on a note's line, or on a section's heading.
     fn library_go_to(&mut self, file: &Path, line: Option<usize>, section: &[String]) {
         let line = line.or_else(|| {
-            let bytes = mdshared_app::files::read_bounded(file, library::MAX_FILE_BYTES).ok()?;
+            let bytes =
+                crate::library_pane::read_regular_bounded(file, library::MAX_FILE_BYTES).ok()?;
             library::section_line(&mdshared_app::files::decode(&bytes).0, section)
         });
         self.open(file);
@@ -1296,16 +1313,23 @@ impl App {
                 .filter(|e| same_path(&e.path, note))
                 .count()
         };
+        let mut receipt = None;
         let added = self.library_write(
             to,
-            |t| match (before, written.as_deref()) {
-                (Some(b), Some(w)) if b.holds(t, &dir) => library::add_written_before(t, b.line, w),
-                (Some(b), None) if b.holds(t, &dir) => {
-                    library::add_note_before(t, b.line, title, &link)
-                }
-                (Some(_), _) => None,
-                (None, Some(w)) => library::add_written_in_group(t, section, w),
-                (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
+            |t| {
+                let after = match (before, written.as_deref()) {
+                    (Some(b), Some(w)) if b.holds(t, &dir) => {
+                        library::add_written_before(t, b.line, w)
+                    }
+                    (Some(b), None) if b.holds(t, &dir) => {
+                        library::add_note_before(t, b.line, title, &link)
+                    }
+                    (Some(_), _) => None,
+                    (None, Some(w)) => library::add_written_in_group(t, section, w),
+                    (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
+                }?;
+                receipt = Some((t.to_owned(), after.clone()));
+                Some(after)
             },
             |b, a| a.entries.len() == b.entries.len() + 1 && matches_note(a) == matches_note(b) + 1,
         );
@@ -1324,27 +1348,36 @@ impl App {
         );
         let there = self.library_group_name(to);
         let here = self.library_group_name(from);
-        match removed {
+        let why = match removed {
             Wrote::Done => {
                 self.docs
                     .confirm_toast(&strings::library_moved(title, &there));
-                true
+                return true;
             }
-            Wrote::Nothing => {
-                self.docs.set_toast(&strings::library_move_half(
-                    title,
-                    &there,
-                    &here,
-                    "its line there had changed",
-                ));
-                false
-            }
-            Wrote::Refused(why) => {
-                self.docs
-                    .set_toast(&strings::library_move_half(title, &there, &here, &why));
-                false
-            }
+            Wrote::Nothing => "its line there had changed".into(),
+            Wrote::Refused(why) => why,
+        };
+        // Only take back our exact add, and keep it if we cannot prove the old listing still
+        // exists. A later edit to either group must not cost the note its last link.
+        if let Some((before, after)) = receipt
+            && library_text(from)
+                .is_ok_and(|(text, _)| matches_note(&library::parse(&text, &dir)) > 0)
+            && self.library_attempt(
+                to,
+                |t| (t == after).then_some(before),
+                |b, a| {
+                    b.entries.len() == a.entries.len() + 1 && matches_note(b) == matches_note(a) + 1
+                },
+            ) == Wrote::Done
+        {
+            self.docs.fail_toast(&format!(
+                "Could not move {title} from {here}: {why}. Its new listing was taken back."
+            ));
+        } else {
+            self.docs
+                .fail_toast(&strings::library_move_half(title, &there, &here, &why));
         }
+        false
     }
 
     /// "Find the file…": a picker, then the link's target is the file chosen. A note moved in

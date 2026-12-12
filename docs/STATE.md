@@ -1,6 +1,6 @@
 # State of the work
 
-Rewritten, not appended to. Last rewritten 2026-12-12, for the release review of 1.8.0.
+Last rewritten 2026-12-13 for the 1.8.0 gap review.
 
 ## Released
 
@@ -15,8 +15,9 @@ Rewritten, not appended to. Last rewritten 2026-12-12, for the release review of
 
 ## On main, not released (1.8.0)
 
-Every phase of `docs/work-plan-2026-12.md` is merged (`main` at `e30d3a3`, #68). The release
-notes: `docs/release-notes/1.8.0.md`.
+Every phase of `docs/work-plan-2026-12.md` is merged. The base for this review is `main` at
+`c01a66f` after #70 and #71, with the CI fixes from #72 (`eed8cc4`) underneath this branch.
+The release notes are `docs/release-notes/1.8.0.md`. The workspace version is still 1.7.1.
 - Phase 0 (the outside audit): a key goes only over `https://` or to this computer (#30); pasted
   pictures in a private folder (#29); CI checks dependencies and pins its actions (#28); nothing
   is signed (D-305); the crash-copy notice (#31).
@@ -36,19 +37,26 @@ notes: `docs/release-notes/1.8.0.md`.
 - The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
   +602 KiB).
 
-## In hand
+The first release review (#70, D-354 to D-358) is merged. The engine refuses requests with the
+AI off. Write them up stops on a record failure and records the library text its add read.
+Outside reads are bounded, and new note creation and a library rename avoid replacing files.
+File its parts rereads the library before making notes. Undo asks again when a move's plan
+changes, and older runs can recycle notes outside the library. Unreadable histories are kept.
+The AI task window and Split by AI boxes support Ctrl+Z. #71 requires a fresh Enter after the
+task picker and overlays (D-360).
 
-The release review of 1.8.0 (the sorted list is the last comment of PR #69), fixed on the branch
-`fix/release-1.8.0`, not merged:
-- Fixed there (D-354 to D-358): no request leaves with the AI off; Write them up stops when its
-  record cannot be updated and keeps the text its own add read; outside files are read no
-  further than their limits; a new note and a renamed library file never replace a file; the
-  engine is asked to end before it is killed; field deadlines are not armed while covered; File
-  its parts reads the library again and refuses new notes in the library folder; a move's undo
-  asks again when what it would do changed; an unreadable prompt history is left alone; an
-  older run's notes outside the library go to the Recycle Bin; Ctrl+Z in the task window's and
-  Split by AI's boxes.
-- Left, each with its reason, below under "Known to be wrong" and "Waiting for the owner".
+## Gap review branch
+
+`fix/gap-review` follows #72 and clears held input on focus loss, ends text drags when a visual
+block closes, hides an old tab's preview, and schedules briefly busy rewrite locks through the
+event loop. It checks the room for new request totals before a rewrite and preserves the undo
+record when a checkpoint is refused. It also bounds local library reads to regular files,
+refuses lossy prompt history, consumes outside presses on task popovers, and cancels a pending
+picture when the keyboard palette opens. The AI shutdown watchdog can still stop a child after
+its stdout closes. Filing rechecks an unchanged source before closing the record, and a failed
+cross-group move takes back its own add when the original listing and destination still prove it.
+
+The remaining toolkit work is in D-364 and D-365. The shared revision stays at `9d016e82`.
 
 ## For the owner's look at the end
 
@@ -59,14 +67,17 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - the last line: `nowrap-*`; the crash-copy notice, cut to "…" at 520 px with a crowded strip;
 - `settings-field-focus` (the toolkit's accent outline on a focused box, #32);
 - the library: `library-sort-*`, `library-manual-drag`, `library-group-drag`, `library-search`;
+- gap review: `preview-switch-waiting-*`, history read refusals, rewrite checkpoint warnings,
+  AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 
 ## Not verified
 
 - Nothing of 1.8.0 has been run by hand in a real window. Linux and macOS are checked by CI only.
-- The release-review fixes have run on Windows only, in the tests; `ci` has not seen the branch.
-  Off Windows, `docs::move_no_replace` still looks and renames on a disk with no hard links.
+- The gap review is verified locally on Windows. Unix FIFO handling and native macOS Control-click
+  delivery still need their platforms. Off Windows, `docs::move_no_replace` still looks and
+  renames on a disk with no hard links.
 - Budgets: the phase 0 and 1 figures were taken on a busy machine (first frame about 120 to 130
   ms, the same on `main` and the branches; about 80 ms on a quieter one). A measurement on a
   quiet machine is owed before 1.8.0.
@@ -121,7 +132,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - **The move**: a crash between the library rewrites and the digest update gives a half-undo;
   folders emptied in a home outside the library stay.
 - **File its parts duplicate check**: the pinned toolkit's `parts/compose.rs` ignores trailing
-  spaces, so a line with a Markdown hard break can match a line without one.
+  spaces. The gap review makes mdedit refuse a cut on that proof when the source has trailing
+  whitespace. The toolkit still needs to compare the actual line content.
 - A debug-profile `cargo test` failed `closed_stderr` (ICU4X warns on stderr); release is fine.
 - `the_preview_page_is_made_again_150_ms_after_a_tick` (`preview-test.yml`, by hand) fails on
   this PC, whose CPU logs WHEA errors on one core; timing tests here are suspect.
@@ -142,9 +154,7 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
   `e7342ff`. The opt-ins taken are listed in `docs/CODE.md` and the decisions it names. The
   1.0.6 updater test pin `49de4ec` serves `tests/release_manifest.rs`. winit `62fa727`,
   softbuffer `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
-- Branches: `main`; `fix/release-1.8.0` (in hand); the merged `feat/*`, `fix/*` and `f/*`
+- Branches: `main`; `fix/ci-main` (#72); `fix/gap-review` (this review); the merged `feat/*`, `fix/*` and `f/*`
   branches kept on origin; the unmerged `mock/*` drawings, `spike/v-resizer`,
   `spike/frosted-window`, `chore/dependabot`.
-- Worktrees: `main` in `Desktop\markdown-editor-ai`; `Desktop\md-wt\md-final-fixes`
-  (`fix/release-1.8.0`) and `md-wt\review-1.8.0` (detached, the review's copy);
-  `hub-wt\app-prs2\mdedit` (hub/notes-file).
+- Worktrees: `main` in `Desktop\markdown-editor-ai`; `Desktop\md-wt\gap-fixes` (gap review).

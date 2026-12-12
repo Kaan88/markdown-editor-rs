@@ -13,7 +13,9 @@
 
 set -euo pipefail
 
-out="${1:?usage: tests/shots.sh <output-dir>}"
+out="${1:?usage: tests/shots.sh <output-dir> | --list}"
+list=false
+if [ "$out" = --list ]; then list=true; fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 t="${CARGO_TARGET_DIR:-target}"
@@ -21,7 +23,7 @@ exe="$t/release/mdedit.exe"
 [ -x "$exe" ] || exe="$t/release/mdedit"
 fx="fixtures"
 data="target/data"
-mkdir -p "$out" "$data"
+if ! "$list"; then mkdir -p "$out" "$data"; fi
 
 py=python
 command -v "$py" >/dev/null 2>&1 || py=python3
@@ -29,6 +31,10 @@ command -v "$py" >/dev/null 2>&1 || py=python3
 shot() {
     local name="$1"
     shift
+    if "$list"; then
+        printf '%s\n' "$name"
+        return
+    fi
     # The scale is pinned, so the system's display scale cannot change the pictures; a shot
     # that asks for its own --scale comes later on the line and wins.
     bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
@@ -127,6 +133,7 @@ fi
 file_name_shots
 
 # Large inputs, made once.
+if ! "$list"; then
 if [ ! -f "$data/100mb.txt" ]; then
     cargo run --release -q -p mdedit-core --example gen -- lines 100 "$data/100mb.txt"
 fi
@@ -185,6 +192,7 @@ text = "\n\n".join(["# Long lines keep their colours", first,
                    "## After them", "- a list item with *emphasis*"]) + "\n"
 open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 EOF
+fi
 fi
 
 parts_review_shots
@@ -263,6 +271,8 @@ shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
 shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
 shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-125-dark --dark --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150 --light --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
@@ -477,7 +487,7 @@ done
 # changes), and a 400-line file with twenty-eight changes, scrolled to the eighteenth, its scrollbar
 # showing, and a review whose document was closed (the banner, Copy result only). The long file and
 # its rewrite are made once under target/data.
-if [ ! -f "$data/review-long-after.md" ]; then
+if ! "$list" && [ ! -f "$data/review-long-after.md" ]; then
     "$py" - "$data" <<'EOF'
 import sys
 d = sys.argv[1]
@@ -587,6 +597,18 @@ for t in "" "-dark"; do
     # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
     # heading, its foot inside the window and nothing over the box.
     shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
+    shot "task-history-unreadable$t" "$th" --size 1280x800 --task-demo parts-history-unreadable
+    shot "task-history-too-large$t" "$th" --size 1280x800 --task-demo parts-history-too-large
+    shot "edit-checkpoint-warning$t" "$th" --size 1280x800 --toast '!pasta.md rewritten, but the run record could not be updated: the record is busy' "$fx/sample.rs"
+    shot "edit-rewrite-busy$t" "$th" --size 1280x800 --toast '!The run record is busy. Apply again to retry.' "$fx/sample.rs"
+    shot "library-move-rolled-back$t" "$th" --size 1280x800 --toast '!Could not move Taxes 2026 from Personal: its line there had changed. Its new listing was taken back.' "$fx/sample.rs"
+    shot "undo-recovery-changed$t" "$th" --size 1280x800 --toast '!The recovery marker or run record changed. Open AI runs and review it again.' "$fx/sample.rs"
+    shot "parts-review-whitespace-match$t" "$th" --size 1280x800 --task-demo parts-review-whitespace-match
+    shot "parts-report-copy-source-changed$t" "$th" --size 1280x800 --task-demo parts-report-copy-source-changed
+    shot "ai-base-url-refused$t" "$th" --size 1280x800 --ai-demo bar-url-refused "$fx/sample.rs"
+    shot "ai-redirect-refused$t" "$th" --size 1280x800 --ai-demo bar-redirect-refused "$fx/sample.rs"
+    # Loopback ignores the system proxy. A refusal from the local server is an ordinary connection error.
+    shot "settings-ai-loopback-unavailable$t" "$th" "${custom[@]}" --pref ai_custom_0_model=gpt-4.1-mini --ai-demo settings-error --settings-section ai-rewrite "$fx/sample.rs"
     # The examples a task shows while it has no saved prompt (4.6, 1): five, each tagged "an
     # example"; the third under the pointer; one clicked, its text in the box; and the stacked
     # 520 px window, where three fit and the rest scroll.
@@ -679,6 +701,7 @@ shot menu-view-compared-dark --dark --menu view --next-difference 1 --compare "$
 
 # Replace in files, in a folder made fresh for each shot (the report shot really replaces).
 rfolder() {
+    if "$list"; then return; fi
     rm -rf "$data/rfolder"
     mkdir -p "$data/rfolder/sub"
     cp "$fx/sample.rs" "$fx/sample.py" "$fx/sample.md" "$data/rfolder/"
@@ -692,7 +715,7 @@ rfolder
 shot replace-files-dialog-dark --dark --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-dialog "$data/rfolder/sample.rs"
 rfolder
 shot replace-files-report --light --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-report "$data/rfolder/sample.rs"
-rm -rf "$data/rfolder"
+if ! "$list"; then rm -rf "$data/rfolder"; fi
 
 # One file in both panes: each pane its own caret, selection, scroll, folds and minimap.
 shot same-file-split --light --minimap --split-same --select 9:1-14:3 --other-fold 16 --other-goto 70:1 "$fx/sample.rs"
@@ -708,6 +731,7 @@ shot menu-view-md-linked-dark --dark --demo-link --menu view "$fx/sample.md"
 shot menu-view-rs-linked --light --demo-link --menu view "$fx/sample.rs"
 shot menu-tab-md --light --menu tab "$fx/sample.md" "$fx/sample.rs"
 shot menu-tab-md-linked-dark --dark --demo-link --menu tab "$fx/sample.md" "$fx/sample.rs"
+if ! "$list"; then
 "$py" - "$data/preview-scroll.md" <<'EOF'
 import sys
 from pathlib import Path
@@ -715,10 +739,14 @@ Path(sys.argv[1]).write_text("# Preview scroll\n\n" + "".join(
     f"Paragraph {i}. The preview and the editor scroll together.\n\n" for i in range(1, 81)
 ), encoding="utf-8")
 EOF
+fi
 shot preview-scrollbar-light --light --preview-pane --goto 45:1 "$data/preview-scroll.md"
 shot preview-scrollbar-dark --dark --preview-pane --goto 45:1 "$data/preview-scroll.md"
+shot preview-switch-waiting-light --light --preview-pane --preview-switch "$fx/sample.md" "$data/preview-scroll.md"
+shot preview-switch-waiting-dark --dark --preview-pane --preview-switch "$fx/sample.md" "$data/preview-scroll.md"
 # Pictures in lists (D-344): a 1600 x 900 screenshot under a bullet drawn at most 400 px wide in
 # the preview, and the same picture opened whole by a click on it.
+if ! "$list"; then
 "$py" - "$data/list-picture.png" <<'EOF'
 import struct
 import sys
@@ -752,6 +780,7 @@ EOF
 printf '%s\n' "# Release checklist" "" "- Build the installer and check its size." "" \
     "  ![The installer's first screen](list-picture.png)" "" "- Sign the files." "- Upload them." \
     > "$data/list-picture.md"
+fi
 shot preview-list-picture-light --light --preview-pane "$data/list-picture.md"
 shot preview-list-picture-dark --dark --preview-pane "$data/list-picture.md"
 shot preview-picture-open-light --light --preview-pane --preview-click 900,370 "$data/list-picture.md"
@@ -1053,4 +1082,4 @@ shot parts-undo-recovery-new-dark --dark --task-demo parts-undo-recovery-new
 shot parts-undo-unverified-new-light --light --task-demo parts-undo-unverified-new
 shot parts-undo-unverified-new-dark --dark --task-demo parts-undo-unverified-new
 
-ls "$out" | wc -l
+if ! "$list"; then ls "$out" | wc -l; fi

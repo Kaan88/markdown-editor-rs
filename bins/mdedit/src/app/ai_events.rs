@@ -1678,6 +1678,16 @@ impl App {
                 "Claude API did not accept the key (401). Check it in Settings.".into(),
                 None,
             ),
+            "bar-url-refused" => self.ai_failed(
+                "bad_request",
+                "The base URL must start with https://, or with http:// only for a server on this computer.".into(),
+                None,
+            ),
+            "bar-redirect-refused" => self.ai_failed(
+                "http",
+                "Local server answered 302: the server has moved. Put its new address in Settings › AI.".into(),
+                None,
+            ),
             "bar-info" => self.ai_set_bar(Bar {
                 text: "AI is off. Choose a connection in Settings \u{203A} AI to rewrite with it."
                     .into(),

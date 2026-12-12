@@ -9,6 +9,13 @@ use crate::keys::KeyName;
 use crate::task_ui::{Focus, Hit, TaskKind};
 use mdedit_core::prompt_history::{self as history, History};
 
+pub(super) fn history_unreadable(why: impl std::fmt::Display) -> String {
+    format!(
+        "The instruction history ({}) could not be read, so it is left as it is: {why}",
+        history::FILE
+    )
+}
+
 impl App {
     /// The history file, beside the settings file; none for a build with no settings folder.
     pub(super) fn prompt_history_path(&self) -> Option<PathBuf> {
@@ -29,13 +36,12 @@ impl App {
         let Some(path) = self.prompt_history_path() else {
             return Ok(History::default());
         };
-        match mdshared_app::files::read_bounded(&path, history::MAX_BYTES as usize) {
-            Ok(bytes) => Ok(History::parse(&String::from_utf8_lossy(&bytes))),
+        match crate::library_pane::read_regular_bounded(&path, history::MAX_BYTES as usize) {
+            Ok(bytes) => std::str::from_utf8(&bytes)
+                .map(History::parse)
+                .map_err(|_| history_unreadable("the file is not UTF-8")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
-            Err(e) => Err(format!(
-                "The instruction history ({}) could not be read, so it is left as it is: {e}",
-                history::FILE
-            )),
+            Err(e) => Err(history_unreadable(e)),
         }
     }
 

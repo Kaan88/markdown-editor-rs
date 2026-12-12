@@ -1377,6 +1377,64 @@ fn pin_final_finish_shows_recovery_and_clear_does_not_finish_the_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_replaced_undo_recovery_marker_requires_a_new_review() {
+    use mdedit_core::runs;
+    let (mut a, library, _, dir) = planned("run-finish-replaced-recovery");
+    press(&mut a, KeyName::Enter);
+    let mut run = runs::list(&library).pop().unwrap();
+    run.record.state = runs::State::LinksPending;
+    run.record.close(&run.path, &library).unwrap();
+    let marker = run.path.with_extension("undo-intent");
+    std::fs::write(&marker, "Interrupted undo").unwrap();
+    a.open_runs();
+    a.compose();
+    let (_, rect) = *a
+        .overlay_hits
+        .iter()
+        .find(|(hit, _)| *hit == Hit::DlgRunFinish)
+        .unwrap();
+    a.pointer_moved(rect.cx(), rect.cy());
+    a.left_press();
+    a.left_release();
+    assert!(a.ui.runs.recovery.is_some());
+    std::fs::write(&marker, "A different interrupted undo").unwrap();
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&marker), "A different interrupted undo");
+    assert!(toast(&a).contains("review it again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_extra_bom_cannot_alias_the_verified_unlink_digest() {
+    use mdedit_core::runs::{Added, Gate, LinkRemoval};
+    let dir = scratch("verified-unlink-bom");
+    let library = dir.join("library");
+    std::fs::create_dir(&library).unwrap();
+    let group = library.join("group.md");
+    let before = "# Group\n";
+    let line = "- [Note](note.md)";
+    let after = format!("{before}\n{line}\n");
+    let bytes = format!("\u{FEFF}\u{FEFF}{after}");
+    std::fs::write(&group, &bytes).unwrap();
+    let added = Added {
+        file: group.clone(),
+        before: before.into(),
+        written: mdshared_app::update::sha256_hex(after.as_bytes()),
+    };
+    let removal = LinkRemoval {
+        path: library.join("note.md"),
+        sections: Vec::new(),
+        line: line.into(),
+    };
+    let mut a = app_in(&dir);
+    let mut gate = super::plan_write::PlanGate::new(&mut a, library);
+    let result = gate.remove_links_verified(&group, &[removal], &[], &added);
+    assert!(result.is_err());
+    assert_eq!(read(&group), bytes);
+}
+
 /// Release review 1.8.0 (a Low): a name that holds something that cannot be read as the note's
 /// text (here a folder) is taken, not free: the note of the rest gets the next name.
 #[test]

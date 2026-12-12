@@ -590,6 +590,21 @@ fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Done\n");
 }
 
+#[test]
+fn a_rewrite_checkpoint_warning_is_visible_even_if_the_run_finishes() {
+    let (mut a, dir) = ai_open("task-checkpoint-warning", TaskKind::Rewrite, Vec::new());
+    let file = pasta(&dir);
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    super::task::CHECKPOINT_REFUSAL.set(Some("checkpoint unavailable"));
+    a.task_review_apply();
+    assert!(a.task.is_none());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
+    assert!(said(&a).contains("checkpoint unavailable"));
+}
+
 struct NoGate;
 impl runs::Gate for NoGate {
     fn add_links(&mut self, _file: &Path, _links: &[runs::Link]) -> Result<(), String> {
@@ -859,6 +874,25 @@ fn task_enter_closes_options_without_sending() {
     assert_eq!(a.task_sent.requests, 0, "closing Options sends nothing");
     assert!(!a.task.as_ref().unwrap().options_open);
     task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn a_run_button_press_only_dismisses_the_task_options_popover() {
+    let (mut a, dir) = ai_open("click-options", TaskKind::Notes, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_act(Hit::Options);
+    a.compose();
+    let s = a.task.as_ref().unwrap();
+    let (_, rect) = s.hits.iter().find(|(h, _)| *h == Hit::Primary).unwrap();
+    assert_eq!(s.hit_at(rect.cx(), rect.cy()), Some(Hit::Primary));
+    a.ui.mouse = (rect.cx(), rect.cy());
+    a.task_press();
+    a.task_release();
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.options_open);
+    assert!(s.asking.is_none());
+    assert_eq!(a.task_sent.requests, 0);
 }
 
 #[test]

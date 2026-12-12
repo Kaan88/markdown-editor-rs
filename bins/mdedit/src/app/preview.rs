@@ -228,8 +228,10 @@ impl App {
     pub(super) fn page_area(&self) -> Option<Rect> {
         let pane = self.preview.as_ref()?;
         let shown = pane.ended.is_none()
-            && pane.frame.width > 1
-            && self.docs.active_doc().is_some_and(previewable);
+            && self
+                .docs
+                .active_doc()
+                .is_some_and(|doc| previewable(doc) && pane.has_frame_for(doc.id));
         self.areas.preview.filter(|_| shown)
     }
 
@@ -959,6 +961,16 @@ mod tests {
         assert!(a.docs.active_doc().unwrap().modified());
         a.preview_picture(Instant::now() + platform::double_click_time());
         assert!(!a.picture_open(), "the old revision's answer was dropped");
+    }
+
+    #[test]
+    fn opening_the_keyboard_palette_cancels_a_pending_picture() {
+        let (mut a, _, at) = review_picture();
+        receive_picture_for_review(&mut a, at);
+        a.command(C::CommandPalette);
+        assert!(a.palette_open());
+        a.preview_picture(Instant::now() + platform::double_click_time());
+        assert!(!a.picture_open());
     }
 
     #[test]

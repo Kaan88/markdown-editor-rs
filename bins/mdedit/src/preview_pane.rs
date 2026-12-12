@@ -455,6 +455,10 @@ impl Pane {
         self.sent.doc
     }
 
+    pub fn has_frame_for(&self, doc: DocId) -> bool {
+        self.frame.width > 1 && self.frame_source.is_some_and(|(id, _)| id == doc)
+    }
+
     /// Sends the caret's line (from 1) and byte column (from 0) when it moved.
     pub fn follow(&mut self, line: u32, column: u32) {
         if self.sent.follow != Some((line, column)) {
@@ -1005,7 +1009,7 @@ pub fn draw(
         note(c, "No preview: this is not a Markdown document.");
         return false;
     };
-    if pane.frame.width <= 1 || !pane.frame_source.is_some_and(|(id, _)| id == doc.id) {
+    if !pane.has_frame_for(doc.id) {
         return false;
     }
     let (x0, y0, x1, y1) = c.p.dev_rect(rect);

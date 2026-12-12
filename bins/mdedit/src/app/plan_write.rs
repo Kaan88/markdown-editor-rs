@@ -163,7 +163,14 @@ impl Gate for PlanGate<'_> {
         match self.app.library_attempt_at(
             file,
             &base,
-            |text| runs::with_removals_verified(text, links, headings, &base, added),
+            |text| {
+                // The pinned toolkit strips a BOM inside its verifier too. A leading FEFF
+                // here is already decoded body text and must not be treated as another mark.
+                if text.starts_with('\u{FEFF}') {
+                    return None;
+                }
+                runs::with_removals_verified(text, links, headings, &base, added)
+            },
             |old, new| runs::check_links_removed(old, new, links, &base),
         ) {
             Wrote::Done => Ok(()),
@@ -1307,19 +1314,23 @@ impl App {
         );
         self.ui.runs.asked = None;
         self.ui.runs.bin = false;
+        let marker = recovery.marker;
+        let snapshot = self.undo_recovery_snapshot(&path, &marker);
         self.ui.runs.undo = Some((path, words, true));
-        self.ui.runs.recovery = Some(recovery);
+        self.ui.runs.recovery = Some(crate::ui::UndoRecoveryApproval { marker, snapshot });
         self.open_dialog(DialogKind::RunUndo);
         self.redraw();
     }
 
     fn clear_undo_recovery(&mut self, path: &Path) {
-        if !self
-            .library_dir()
-            .is_some_and(|library| runs::load(path, &library).is_some())
-        {
-            self.docs
-                .fail_toast("The recovery marker was kept because the run record cannot be read.");
+        let approved = self.ui.runs.recovery.as_ref().is_some_and(|recovery| {
+            recovery.snapshot.is_some()
+                && recovery.snapshot == self.undo_recovery_snapshot(path, &recovery.marker)
+        });
+        if !approved {
+            self.docs.fail_toast(
+                "The recovery marker or run record changed. Open AI runs and review it again.",
+            );
         } else if let Err(why) = runs::clear_undo_intent(path) {
             self.docs
                 .fail_toast(&format!("The recovery marker could not be cleared: {why}"));
@@ -1330,6 +1341,18 @@ impl App {
                 .confirm_toast("Recovery marker cleared. You can try Undo again.");
         }
         self.redraw();
+    }
+
+    fn undo_recovery_snapshot(
+        &self,
+        path: &Path,
+        marker: &Path,
+    ) -> Option<(mdshared_app::files::FileStamp, Vec<u8>, runs::Record)> {
+        let library = self.library_dir()?;
+        let record = runs::load(path, &library)?;
+        let stamp = mdshared_app::files::stamp(marker);
+        let bytes = crate::library_pane::read_regular_bounded(marker, 4096).ok()?;
+        (stamp == mdshared_app::files::stamp(marker)).then_some((stamp, bytes, record))
     }
 
     fn refuse_undo_question(&mut self, path: PathBuf, why: &str) {

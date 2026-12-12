@@ -184,10 +184,10 @@ fn each_task_lists_only_its_own() {
 }
 
 #[test]
-fn a_damaged_or_huge_file_reads_as_what_it_can() {
+fn an_ill_formed_utf8_history_can_still_list_its_well_formed_rows() {
     let (mut a, dir) = open("hist-damaged", TaskKind::Parts, false);
     let mut bytes = b"parts\t1\tstill here\n".to_vec();
-    bytes.extend((0..=255u8).cycle().take(3000));
+    bytes.extend((b' '..=b'~').cycle().take(3000));
     bytes.extend(b"\nparts\tnope\tbad\nparts\n\t\t\n");
     std::fs::write(file(&dir), &bytes).expect("damaged");
     alt_down(&mut a);
@@ -199,6 +199,7 @@ fn a_damaged_or_huge_file_reads_as_what_it_can() {
     alt_down(&mut a);
     assert!(is_open(&a));
     assert!(shown(&a).is_empty());
+    assert!(a.task.as_ref().unwrap().notice.is_some());
 }
 
 #[test]
@@ -741,6 +742,25 @@ fn a_history_that_cannot_be_read_is_never_written_over() {
     std::fs::create_dir(file(&dir)).expect("a folder");
     a.task_history_record(TaskKind::Parts, "a new instruction");
     assert!(file(&dir).is_dir());
+}
+
+#[test]
+fn non_utf8_history_is_reported_and_never_reencoded() {
+    let (mut a, dir) = open("hist-invalid-utf8", TaskKind::Parts, false);
+    let bytes = b"parts\t1\tbad\xff text\n";
+    std::fs::write(file(&dir), bytes).unwrap();
+    alt_down(&mut a);
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.contains("UTF-8"))
+    );
+    a.task_history_record(TaskKind::Parts, "a new instruction");
+    a.task_act(Hit::HistoryClear);
+    assert_eq!(std::fs::read(file(&dir)).unwrap(), bytes);
 }
 
 /// Release review 1.8.0, High 4: a file that grew past what the window takes after it was

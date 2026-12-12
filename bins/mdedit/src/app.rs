@@ -511,6 +511,7 @@ struct App {
     /// A rewrite run's record, made when its first file is written.
     task_record: Option<(PathBuf, mdedit_core::runs::Record)>,
     task_rewrite_retry: Option<task::RewriteRetry>,
+    task_rewrite_closes: Vec<task::RewriteClose>,
     /// The last task window's id ([`crate::task_ui::TaskScreen::id`]).
     task_seq: u64,
     /// Files the task window's run rewrote, over every record it took (a run whose originals
@@ -729,6 +730,7 @@ impl App {
             task_plan: None,
             task_record: None,
             task_rewrite_retry: None,
+            task_rewrite_closes: Vec::new(),
             task_seq: 0,
             task_rewritten: 0,
             task_sent: Default::default(),
@@ -4551,6 +4553,19 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.compose_layout_only();
             app.preview_sync();
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if app.args.preview_switch {
+        let active = app.docs.active();
+        let next = app.docs.tabs.iter().enumerate().find_map(|(i, doc)| {
+            (Some(i) != active && previewable(doc) && doc.ready().is_some()).then_some(i)
+        });
+        match next {
+            Some(i) if app.preview_ready() => app.docs.activate(i),
+            _ => {
+                eprintln!("mdedit: --preview-switch needs a drawn page and another Markdown tab");
+                return 1;
+            }
         }
     }
     if let Some((x, y)) = app.args.preview_click {

@@ -1236,10 +1236,19 @@ pub struct RunsDialog {
     /// The removals displayed in the current question, checked again at confirmation.
     pub asked: Option<UndoApproval>,
     /// An interrupted undo whose recovery the user is reviewing.
-    pub recovery: Option<mdedit_core::runs::UndoRecovery>,
+    pub recovery: Option<UndoRecoveryApproval>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
+}
+
+pub struct UndoRecoveryApproval {
+    pub marker: PathBuf,
+    pub snapshot: Option<(
+        mdshared_app::files::FileStamp,
+        Vec<u8>,
+        mdedit_core::runs::Record,
+    )>,
 }
 
 pub struct UndoApproval {

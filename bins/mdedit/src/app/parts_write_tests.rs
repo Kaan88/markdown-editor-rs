@@ -831,6 +831,45 @@ fn a_stale_record_refuses_sealing_before_any_source_write() {
 }
 
 #[test]
+fn a_copy_run_cannot_close_done_when_the_source_changed_during_the_writes() {
+    let mut c = Case::new("parts-copy-source-changed");
+    c.review(false, BREAD);
+    c.a.parts_apply_with(|step| {
+        if step == Step::SaveOutcome {
+            fs::write(&c.src, "# Revised while filing\n").unwrap();
+        }
+        Ok(())
+    });
+    let disk = record(&c.library).record;
+    assert_eq!(disk.state, runs::State::Writing);
+    assert!(disk.originals[0].written.is_empty());
+    assert_eq!(text(&c.src), "# Revised while filing\n");
+    assert!(c.report().warning.contains("changed since it was read"));
+}
+
+#[test]
+fn a_whitespace_insensitive_duplicate_cannot_cut_a_hard_break() {
+    let mut c = Case::new("parts-hard-break-duplicate");
+    let with_break = "# Loose\n\nFirst line  \nSecond line.\n";
+    let without_break = "# Destination\n\nFirst line\nSecond line.\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, with_break),
+            notes: vec![snapshot(&c.pasta, without_break)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    let part = &c.a.parts_review.as_ref().unwrap().plan.parts()[0];
+    assert!(part.ticked && part.checks.contains(&Check::AlreadyThere));
+    c.a.parts_apply();
+    c.refused("ignores trailing whitespace");
+    assert_eq!(text(&c.src), with_break);
+    assert_eq!(text(&c.pasta), without_break);
+}
+
+#[test]
 fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_write() {
     let mut c = Case::new("parts-run-failed-note-with-output");
     c.review(true, BREAD);

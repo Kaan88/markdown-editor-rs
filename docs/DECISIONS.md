@@ -4454,3 +4454,56 @@ the descriptor while starting, so an immediate follow-up write can find the lock
 explicit unlock in the toolkit would remove that interval.
 
 **From.** The 1.8.0 CI failures in Edit each. DESIGN 83.
+
+## D-362 — 2026-12-13 — Input stays with the screen that took it
+
+Focus loss releases the AI review and the Notes and Import cards, including the Notes plan menu
+and macOS Control-click release state. A visual block ends its selection drag as it closes.
+The preview paints a frame, selection and scrollbar only for the active tab. An outside press
+on a task popover dismisses it. Opening the keyboard palette cancels a pending picture.
+
+From the 1.8.0 gap review, items 1–4 and 12. DESIGN 72 and 83.
+
+## D-363 — 2026-12-13 — Edit each retries busy locks through the event loop
+
+This replaces the synchronous retry in D-361. An Apply retry belongs to the unchanged review.
+A busy final checkpoint can retry after the task closes. A checkpoint checks the expected record
+on every attempt and preserves the prior checkpoint on refusal. The fit check includes the new
+request totals. The app shows a checkpoint failure after the file result so that it stays visible.
+An atomic caller-revision check needs a toolkit `Record::close_if_current` that calls
+`record_revision` and `close_locked` under the same `RunLock`. Explicitly unlocking on release
+would also avoid the Unix fork inheritance interval from D-361.
+
+From the 1.8.0 gap review, items 5, 8 and 14. DESIGN 83.
+
+## D-364 — 2026-12-13 — Library reads reject special files and undo approvals expire when they change
+
+mdedit's bounded library reads open nonblocking on Unix and verify that the descriptor names a
+regular file. The sort writer also checks the pathname before handing it to the toolkit. In the
+toolkit, put the nonblocking open and descriptor check in the bounded and stable readers, and
+use those readers for the library and its order and opened log. That closes the check-to-open
+interval on those shared paths.
+
+The verified unlink gate refuses a body with a leading U+FEFF after BOM decoding. In the toolkit,
+strip the byte BOM once and use that decoded body for receipt creation, comparison and unlink
+composition. Pass the BOM separately when encoding the result. The recovery dialog remembers
+the marker and record it showed and compares them again on confirmation. In the toolkit, put a
+unique token in each intent and compare the approved token and record under `RunLock` before
+unlinking the marker. The pinned API leaves a check-to-lock interval.
+
+From the 1.8.0 gap review, items 6, 10 and 11. DESIGN 100 and 103.
+
+## D-365 — 2026-12-13 — Filing and cross-group moves keep verifiable copies
+
+mdedit refuses to cut a part whose duplicate match ignored trailing whitespace. The review can
+mark it to stay in the source. In the toolkit, compare the full line in the duplicate search and
+keep the existing line-ending handling. A copy-only run checks the source again before it saves
+the outcome. The toolkit's parts Undo must keep the old cut digest until the final source check
+succeeds, or retain it separately as the recognised retry state while marking the restore spent.
+Retiring it early leaves no recognised digest if the source reverts to the cut bytes mid-undo.
+
+A failed cross-group move takes back the insertion only when the original listing is still
+present and the destination still holds the text the move wrote. The existing partial-move
+message applies when either proof fails.
+
+From the 1.8.0 gap review, items 7, 9, 15 and 17. DESIGN 103 and 108.

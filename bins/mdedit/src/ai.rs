@@ -313,7 +313,10 @@ impl Client {
                     .into(),
             );
         };
-        let mut cmd = Command::new(&path);
+        Self::start_command(Command::new(&path), wake)
+    }
+
+    fn start_command(mut cmd: Command, wake: Waker) -> Result<Client, String> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -391,7 +394,9 @@ impl Client {
                     let _ = end_queued_tx.send(());
                 }
                 if let Ok(mut c) = reaper.lock() {
-                    let _ = c.wait();
+                    // EOF on stdout is not process exit. Leave the watchdog able to kill a
+                    // child that closed the pipe and stayed alive.
+                    let _ = c.try_wait();
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -449,13 +454,15 @@ impl Drop for Client {
         let reap = move || {
             let until = std::time::Instant::now() + ENGINE_END;
             loop {
-                // Held by the reader thread: it is waiting for the engine's end already.
-                let Ok(mut c) = child.try_lock() else { return };
+                // The reader and startup watchdog use only nonblocking process operations.
+                let Ok(mut c) = child.lock() else { return };
                 if !matches!(c.try_wait(), Ok(None)) {
                     return;
                 }
                 if std::time::Instant::now() >= until {
-                    let _ = c.kill();
+                    if c.kill().is_ok() {
+                        let _ = c.wait();
+                    }
                     return;
                 }
                 drop(c);
@@ -1031,6 +1038,64 @@ pub fn ensure_prompts_file(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watchdog_ends_a_child_that_closed_stdout_but_kept_running() {
+        const CHILD: &str = "MDEDIT_TEST_WATCHDOG_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::io::stdout()
+                .write_all(b"{\"ev\":\"hello\",\"version\":2}\n")
+                .unwrap();
+            std::io::stdout().flush().unwrap();
+            // This is the disposable child. Close its pipe at the OS level, with no shell
+            // process left holding a second copy, and then remain alive past the deadline.
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                let handle = std::io::stdout().as_raw_handle();
+                // SAFETY: the handle names this process's inherited stdout, used no more.
+                unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+            }
+            #[cfg(unix)]
+            // SAFETY: this process has finished writing to its inherited stdout.
+            unsafe {
+                libc::close(libc::STDOUT_FILENO)
+            };
+            std::thread::sleep(Duration::from_secs(20));
+            std::process::exit(0);
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env(CHILD, "1").args([
+            "--exact",
+            "ai::tests::watchdog_ends_a_child_that_closed_stdout_but_kept_running",
+            "--nocapture",
+        ]);
+        let client = Client::start_command(command, Arc::new(|_| {})).unwrap();
+        client
+            .end_queued
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(client.version(), 2);
+        let child = client.child_for_test();
+        drop(client);
+        let until = std::time::Instant::now() + ENGINE_END + Duration::from_secs(4);
+        loop {
+            if let Ok(mut child) = child.try_lock()
+                && let Some(status) = child.try_wait().unwrap()
+            {
+                assert!(
+                    !status.success(),
+                    "the watchdog should have killed the process"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the watchdog did not stop the engine"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     #[test]
     fn engine_events_are_read() {

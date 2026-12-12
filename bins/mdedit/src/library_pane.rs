@@ -54,6 +54,43 @@ impl LibraryRead {
 /// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
 const ORDER_BYTES: usize = 256 * 1024;
 
+/// Limit a read from a user-editable pathname. On Unix even opening a FIFO for reading can
+/// wait for a writer, so open without waiting and check the kind on the opened descriptor.
+pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a regular file",
+        ));
+    }
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file holds more than {max} bytes"),
+        )
+    };
+    if meta.len() > max as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take((max as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
 /// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
 /// event loop, a file that is not UTF-8 text is not read again and again with a wait between
 /// (the toolkit's `Order::read` retries a file caught mid-write, 80 ms in all; review of #53,
@@ -61,7 +98,7 @@ const ORDER_BYTES: usize = 256 * 1024;
 /// large is the default order, as there.
 pub fn read_order(dir: &Path) -> Order {
     let path = dir.join(mdshared_app::library::order::FILE);
-    match mdshared_app::files::read_bounded(&path, ORDER_BYTES) {
+    match read_regular_bounded(&path, ORDER_BYTES) {
         Ok(bytes) => Order::parse(&mdshared_app::files::decode(&bytes).0),
         Err(_) => Order::default(),
     }

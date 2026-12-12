@@ -4,7 +4,7 @@ use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
     files, moves,
-    parts::{NewNoteEdit, NoteEdit, PlacedParts, Plan},
+    parts::{Check, NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
     runs::{self, PartsNewNote, PartsNote, PartsOptions, RewriteFile},
     update::sha256_hex,
@@ -104,6 +104,22 @@ impl App {
             verify_bytes(file)
                 .map_err(|why| Refusal(format!("{why} Nothing was written. Ask again.")))?;
             self.parts_file_free(&file.path)?;
+        }
+        if input.take {
+            use mdshared_app::split::{Lines, Text};
+            let text = Text::new(body(&source.text));
+            if let Some(part) = plan.parts().iter().find(|part| {
+                part.ticked
+                    && !part.keep_in_source()
+                    && part.checks.contains(&Check::AlreadyThere)
+                    && part.range.clone().any(|line| {
+                        text.as_str()
+                            .get(text.line_range(line))
+                            .is_some_and(|line| line.ends_with([' ', '\t']))
+                    })
+            }) {
+                return Err(format!("The match for source line {} ignores trailing whitespace. Mark the part to keep in the source before applying", part.range.start + 1).into());
+            }
         }
         let mut destinations = Vec::new();
         let mut note_records = Vec::new();
@@ -448,6 +464,7 @@ impl App {
             } else {
                 // Leave the source untouched (it may be read-only). There is no source
                 // write to protect, and close refuses if undo changed the record meanwhile.
+                verify_bytes(source)?;
                 record.save_parts_outcome(&run, &library, &source_record.before, &failed)
             }
             .map_err(|e| record_update_error(e, &failed))
@@ -858,11 +875,17 @@ impl App {
                 )
                 .ok()?;
             }
-            let (plan, mut input) = crate::parts_ui::demo(if new {
-                "parts-report-new"
-            } else {
-                "parts-review"
-            })?;
+            let (plan, mut input) =
+                crate::parts_ui::demo(if name == "parts-review-whitespace-match" {
+                    name
+                } else if new {
+                    "parts-report-new"
+                } else {
+                    "parts-review"
+                })?;
+            if name == "parts-report-copy-source-changed" {
+                input.take = false;
+            }
             for file in std::iter::once(&mut input.source).chain(&mut input.notes) {
                 file.path = notes.join(&file.name);
                 std::fs::write(&file.path, &file.text).ok()?;
@@ -901,6 +924,10 @@ impl App {
                     // An existing .runs directory has become unavailable. Keep the original
                     // fixture record separate until the writer has hit the real I/O failure.
                     std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
+                }
+                Step::SaveOutcome if name == "parts-report-copy-source-changed" => {
+                    std::fs::write(&source, "# Edited after the run started\n")
+                        .map_err(|e| e.to_string())?;
                 }
                 Step::LinksWritten if name == "parts-report-link-record-failed-new" => {
                     std::fs::rename(&records, &parked).map_err(|e| e.to_string())?;

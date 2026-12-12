@@ -2698,6 +2698,10 @@ keeps the drawing, the cursor, folding and the name box.
 
 ## 72. Visual editing follows the tab (2026-11-21)
 
+Closing a visual block ends its selection drag and cancels autoscroll. A collapsed text area
+has no pointer offset. The preview draws only a frame from the current tab, with its selection
+and scrollbar. Opening the command or language palette cancels any pending picture (D-362).
+
 The owner, using it: in visual editing (`Ctrl+E`) switching to another tab dropped the window
 into the text and the page side by side, and switching back did not bring the mode back. The
 mode is the window's, not one file's: `bins/mdedit/src/app/visual.rs`.
@@ -3461,6 +3465,13 @@ This leaves the task's keys covered while winit dispatches input buffered by the
 message loop. The answer belongs to the task window that opened it. The task ignores repeated
 Enter throughout its keyboard route, and a fresh Enter with Options open dismisses it before any
 task action (D-360).
+
+The task gives its add, destination and Options popovers the first press. An outside press
+dismisses the popover without arming the control under it. Edit each retries a busy lock from an
+event-loop deadline. Apply retries only while its review is current. Final checkpoints can retry
+after the window closes, comparing their previous record on each attempt. The fit check uses the
+new request totals and leaves room for the signature and Undo. A refused checkpoint leaves the
+previous record and its warning stays visible after the file result (D-362, D-363).
 
 **File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
 dropdown, and the source gets its own marked row instead of a tick. The other ticked,
@@ -4795,7 +4806,10 @@ The bin adapter permanently removes only files named for that mode. The verified
 compares the add receipt with the text it reads to write. Partial undo reports the failed group
 file, keeps its unverified links and their notes, and tells the owner how to finish. An
 interrupted undo blocks Undo and Finish until the owner has checked the run record, library
-files and Recycle Bin. The recovery question calls `runs::clear_undo_intent` only on confirmation.
+files and Recycle Bin. The recovery question rereads the approved marker and record before
+calling `runs::clear_undo_intent`. The pinned toolkit does not accept that approval under its
+lock. The verified unlink gate refuses an extra leading U+FEFF until the toolkit uses the same
+BOM representation for its receipt and write (D-364).
 The question scrolls and uses full paths for matching base names. The filing report counts links
 actually written and says when their ownership could not be saved.
 A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
@@ -4846,7 +4860,7 @@ The window's part is `app/task_history.rs`. The file sits beside the settings fi
 and a `--no-session` build without one keeps none (no ▾). It is read when the list opens and
 again before each change (a run, Delete, Clear), never at launch, and written whole with
 `settings::write_atomic`. A file over `MAX_BYTES` (512 KiB), or one that is there and cannot be
-read, lists nothing, is said in the window and is never written over: a run, Delete and Clear
+read, including invalid UTF-8, lists nothing, is said in the window and is never written over: a run, Delete and Clear
 leave it as it is (D-358). The limit is above the most
 a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
 builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
@@ -5246,7 +5260,10 @@ for the age.
 - *Writes.* `library_attempt_at` reads the file again just before `files::replace` and refuses
   when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a
   group already past `library::MAX_FILE_BYTES` or a write that would take it past that limit
-  (F18, D-353). The group writer and the Markdown note card use `read_text_bounded`.
+  (F18, D-353). The group writer and the Markdown note card use the regular-file bounded read.
+  `library.ini` uses it too. On Unix it opens without waiting and checks the opened descriptor
+  (D-364). If a cross-group move fails on removal, it restores the destination text only while
+  the original listing is still present and the destination still contains exactly its add (D-365).
   Go to section bounds its heading lookup and still opens the file as an ordinary document.
   Add open file uses `put_note`, which also bounds the result and creates a missing group
   exclusively. A refusal names the group and gives the reason. A drop
@@ -5707,7 +5724,9 @@ wrote.
 
 Toolkit `744f4b1e` supplies the opt-ins (#380, D-352). Mixed runs use
 `Record::write_parts_source` for the cut and its outcome under one lock (D-351).
-Copy-only runs save their outcome without replacing the source. The filing report lists
+Copy-only runs verify the current source before saving their outcome and leave its bytes in place.
+If a duplicate proof ignored trailing whitespace, Apply asks the user to keep that part in the
+source before cutting (D-365). The filing report lists
 the copied ranges. The toolkit can clear the signed record’s keep tags when undo removes
 the links it added for new notes.
 

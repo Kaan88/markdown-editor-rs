@@ -26,12 +26,38 @@ use std::collections::HashSet;
 use std::io;
 use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CHECKPOINT_REFUSAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// A short retry for a run lock that a new Unix child may still hold until exec.
 pub(super) struct RewriteRetry {
     pub(super) due: Instant,
     until: Instant,
     review: FileReview,
     tick: u64,
+}
+
+pub(super) struct RewriteClose {
+    due: Instant,
+    until: Instant,
+    path: PathBuf,
+    record: runs::Record,
+    library: PathBuf,
+    sent: Option<Sent>,
+}
+
+impl RewriteClose {
+    fn save(&mut self) -> io::Result<()> {
+        save_rewrite_checkpoint(
+            &self.path,
+            &mut self.record,
+            &self.library,
+            runs::State::Done,
+            self.sent.clone(),
+        )
+    }
 }
 
 /// Saves the run's state and totals only if the previous checkpoint still matches. The pinned
@@ -44,6 +70,10 @@ fn save_rewrite_checkpoint(
     state: runs::State,
     sent: Option<Sent>,
 ) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(why) = CHECKPOINT_REFUSAL.take() {
+        return Err(io::Error::other(why));
+    }
     let unchanged = runs::load(path, library)
         .is_some_and(|saved| saved == *record || saved.to_json(library) == record.to_json(library));
     if !unchanged {
@@ -55,8 +85,14 @@ fn save_rewrite_checkpoint(
         return Ok(());
     }
     let mut next = record.clone();
-    next.state = state;
     next.sent = sent;
+    next.state = runs::State::LinksPending; // the longest state in the record format
+    if !super::notes_write::record_fits(next.to_json(library).len(), &next) {
+        return Err(io::Error::other(
+            "The updated run record is too large to keep its undo.",
+        ));
+    }
+    next.state = state;
     next.close(path, library)?;
     *record = next;
     Ok(())
@@ -83,6 +119,27 @@ fn rewrite_checkpoint_error(e: io::Error) -> String {
     } else {
         format!("The record could not be updated: {e}")
     }
+}
+
+fn rewrite_fits_with_sent(
+    record: &runs::Record,
+    library: &Path,
+    file: &runs::RewriteFile,
+    sent: &Sent,
+) -> bool {
+    if !runs::rewrite_fits(record, library, file) {
+        return false;
+    }
+    if record.sent.as_ref() == Some(sent) {
+        return true;
+    }
+    let mut candidate = record.clone();
+    let mut sent = sent.clone();
+    // Allow the checkpoint the same extra signature room that its final write reserves.
+    sent.model
+        .push_str(&" ".repeat(super::notes_write::SIGNATURE_ROOM));
+    candidate.sent = Some(sent);
+    runs::rewrite_fits(&candidate, library, file)
 }
 
 #[cfg(test)]
@@ -139,6 +196,83 @@ mod record_tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), changed);
         assert_eq!(record.sent, None);
+    }
+
+    #[test]
+    fn a_checkpoint_retry_refuses_a_change_made_after_lock_contention() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-retry");
+        let library = dir.join("library");
+        let (path, record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let lock_path = library
+            .join(".run-locks")
+            .join(path.file_name().unwrap())
+            .with_extension("lock");
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        let mut app = super::super::files_tests::app();
+        app.task_close_rewrite_record(path.clone(), record.clone(), library.clone(), None)
+            .unwrap();
+        let due = app.task_rewrite_closes[0].due;
+        lock.unlock().unwrap();
+        let mut other = record.clone();
+        other.instruction.push_str(" Changed in another window.");
+        other.close(&path, &library).unwrap();
+
+        assert!(app.task_rewrite_closes(due).is_none());
+        assert!(
+            app.docs
+                .toast_line()
+                .unwrap()
+                .text
+                .contains("record changed")
+        );
+        assert_eq!(
+            runs::load(&path, &library).unwrap().instruction,
+            other.instruction
+        );
+    }
+
+    #[test]
+    fn rewrite_room_includes_the_sent_totals_that_will_be_saved_afterward() {
+        let dir = super::super::files_tests::scratch("rewrite-sent-size");
+        let library = dir.join("library");
+        let file = runs::RewriteFile {
+            path: dir.join("note.md"),
+            before: "x".repeat(super::super::notes_write::RECORD_MAX - 4096),
+            after: "Done".into(),
+            bom: false,
+        };
+        let (_, record) = runs::start_rewrite(&library, "Tidy it", None, &file.path).unwrap();
+        let sent = Sent {
+            model: "M".repeat(4096),
+            ..Sent::default()
+        };
+        assert!(runs::rewrite_fits(&record, &library, &file));
+        assert!(!rewrite_fits_with_sent(&record, &library, &file, &sent));
+    }
+
+    #[test]
+    fn a_checkpoint_that_would_outgrow_undo_keeps_the_previous_record() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-size");
+        let library = dir.join("library");
+        let (path, mut record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let sent = Sent {
+            model: "M".repeat(super::super::notes_write::RECORD_MAX),
+            ..Sent::default()
+        };
+        assert!(
+            save_rewrite_checkpoint(&path, &mut record, &library, runs::State::Done, Some(sent))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(record.sent.is_none());
     }
 }
 
@@ -1760,6 +1894,26 @@ impl App {
         self.task_tip_press(hit);
         if self.task_history_press(hit) {
             return;
+        }
+        if let Some(s) = self.task.as_mut() {
+            let dismiss = (s.add_open
+                && !matches!(hit, Some(Hit::AddFiles | Hit::AddItem(_) | Hit::Popover)))
+                || (s.options_open
+                    && !matches!(
+                        hit,
+                        Some(Hit::Options | Hit::HowMany(_) | Hit::Tick(_) | Hit::Popover)
+                    ))
+                || (s.dest_open
+                    && !matches!(hit, Some(Hit::Dest | Hit::DestItem(_) | Hit::Popover)));
+            if dismiss {
+                s.add_open = false;
+                s.options_open = false;
+                s.dest_open = false;
+                s.pressed = None;
+                s.tick += 1;
+                self.redraw();
+                return;
+            }
         }
         if let Some(s) = self.task.as_mut()
             && s.parts.key_focus
@@ -3878,7 +4032,7 @@ impl App {
         let written = if own {
             self.task_rewrite_into(&library, &fr, &file)
         } else {
-            Self::task_rewrite_alone(&library, &fr, &file)
+            self.task_rewrite_alone(&library, &fr, &file)
         };
         match written {
             Ok(closed) => {
@@ -3985,8 +4139,9 @@ impl App {
         fr: &FileReview,
         file: &runs::RewriteFile,
     ) -> Result<std::io::Result<()>, String> {
+        let sent = self.task_sent_now();
         let full = self.task_record.as_ref().is_some_and(|(_, record)| {
-            !record.originals.is_empty() && !runs::rewrite_fits(record, library, file)
+            !record.originals.is_empty() && !rewrite_fits_with_sent(record, library, file, &sent)
         });
         if full && let Some((path, record)) = self.task_record.as_mut() {
             let sent = record.sent.clone();
@@ -3996,16 +4151,17 @@ impl App {
             self.task_record = None;
         }
         if self.task_record.is_none() {
-            let sent = self.task_sent_now();
-            match runs::start_rewrite(library, &fr.instruction, Some(sent), &fr.path) {
+            match runs::start_rewrite(library, &fr.instruction, Some(sent.clone()), &fr.path) {
                 Ok(record) => self.task_record = Some(record),
                 Err(e) => return Err(format!("The run's record could not be made: {e}")),
             }
         }
-        let sent = self.task_sent_now();
         let Some((record_path, record)) = self.task_record.as_mut() else {
             return Err("The run's record could not be made.".to_string());
         };
+        if record.originals.is_empty() && !rewrite_fits_with_sent(record, library, file, &sent) {
+            return Err(runs::RECORD_FULL.to_string());
+        }
         // The guarded write compares this record to the last checkpoint on disk.
         // Save the newer request totals only after the file's rewrite succeeds.
         write_rewrite_record(record_path, record, library, file)?;
@@ -4022,6 +4178,7 @@ impl App {
     /// A review kept from a window since closed: its file is a run of its own, done at once, so
     /// no other window's record takes it (audit 4, B4).
     fn task_rewrite_alone(
+        &mut self,
         library: &Path,
         fr: &FileReview,
         file: &runs::RewriteFile,
@@ -4033,11 +4190,10 @@ impl App {
             let _ = std::fs::remove_file(&path);
             return Err(why);
         }
-        Ok(save_rewrite_checkpoint(
-            &path,
-            &mut record,
-            library,
-            runs::State::Done,
+        Ok(self.task_close_rewrite_record(
+            path,
+            record,
+            library.to_path_buf(),
             Some(fr.sent.clone()),
         ))
     }
@@ -4196,7 +4352,7 @@ impl App {
 
     /// Closes the active rewrite record on completion or Cancel. An empty record goes away.
     fn task_finish_record(&mut self) -> io::Result<()> {
-        let Some((path, mut record)) = self.task_record.take() else {
+        let Some((path, record)) = self.task_record.take() else {
             return Ok(());
         };
         if record.originals.is_empty() {
@@ -4207,13 +4363,58 @@ impl App {
             return Ok(());
         };
         // Count every request, including one asked ahead after the last file was written.
-        save_rewrite_checkpoint(
-            &path,
-            &mut record,
-            &library,
-            runs::State::Done,
-            Some(self.task_sent_now()),
-        )
+        self.task_close_rewrite_record(path, record, library, Some(self.task_sent_now()))
+    }
+
+    fn task_close_rewrite_record(
+        &mut self,
+        path: PathBuf,
+        record: runs::Record,
+        library: PathBuf,
+        sent: Option<Sent>,
+    ) -> io::Result<()> {
+        let now = Instant::now();
+        let mut close = RewriteClose {
+            due: now + Duration::from_millis(2),
+            until: now + Duration::from_millis(100),
+            path,
+            record,
+            library,
+            sent,
+        };
+        match close.save() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.task_rewrite_closes.push(close);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn task_rewrite_closes(&mut self, now: Instant) -> Option<Instant> {
+        let mut failure = None;
+        self.task_rewrite_closes.retain_mut(|close| {
+            if now < close.due {
+                return true;
+            }
+            match close.save() {
+                Ok(()) => false,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && now < close.until => {
+                    close.due = (now + Duration::from_millis(2)).min(close.until);
+                    true
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    false
+                }
+            }
+        });
+        if let Some(error) = failure {
+            self.docs
+                .fail_toast(&format!("The run record could not be updated: {error}"));
+            self.redraw();
+        }
+        self.task_rewrite_closes.iter().map(|close| close.due).min()
     }
 
     /// What the window has sent: its bytes and requests, and the connection and model the last
@@ -4611,6 +4812,8 @@ impl App {
                 | "parts-field-menu"
                 | "parts-history-open"
                 | "parts-history-full"
+                | "parts-history-unreadable"
+                | "parts-history-too-large"
                 | "parts-examples"
                 | "parts-examples-filled"
                 | "parts-new"
@@ -4763,6 +4966,15 @@ impl App {
                 s.history_open = true;
                 s.history_sel = Some(0);
                 s.history_now = (now, 0);
+            }
+            "parts-history-unreadable" | "parts-history-too-large" => {
+                let why = if name == "parts-history-too-large" {
+                    format!("the file holds more than {} bytes", mdedit_core::prompt_history::MAX_BYTES)
+                } else {
+                    "access denied".into()
+                };
+                s.history_open = true;
+                s.notice = Some(super::task_history::history_unreadable(why));
             }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
             "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),

@@ -1882,6 +1882,29 @@ mod tests {
         let (a, b) = (glyphs(&plain), glyphs(&coloured));
         assert!(a.len() > 1000, "{}", a.len());
         assert_eq!(a, b);
+        // Keep the exact shape checks above, and compare the positions the painter actually
+        // uses. The f32 sums can differ by a fraction of a pixel across brush run boundaries.
+        let positions = |layout: &Layout<Brush>| {
+            let mut out = Vec::new();
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let parley::PositionedLayoutItem::GlyphRun(run) = item {
+                        out.extend(run.positioned_glyphs().map(|g| (g.x, g.y)));
+                    }
+                }
+            }
+            out
+        };
+        for (i, ((ax, ay), (bx, by))) in positions(&plain)
+            .into_iter()
+            .zip(positions(&coloured))
+            .enumerate()
+        {
+            assert!(
+                (ax - bx).abs() < 0.25 && ay == by,
+                "glyph {i}: ({ax}, {ay}) vs ({bx}, {by})"
+            );
+        }
         assert_eq!(plain.width().to_bits(), coloured.width().to_bits());
     }
 

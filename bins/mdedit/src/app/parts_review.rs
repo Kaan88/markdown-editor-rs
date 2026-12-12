@@ -655,6 +655,8 @@ impl App {
                 | "parts-report-failed"
                 | "parts-report-none"
                 | "parts-report-record-failed"
+                | "parts-report-copy-source-changed"
+                | "parts-review-whitespace-match"
                 | "parts-undone"
                 | "parts-undo-refused"
                 | "parts-report-new"

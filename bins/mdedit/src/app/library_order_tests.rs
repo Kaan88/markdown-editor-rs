@@ -12,6 +12,42 @@ use mdshared_app::library::order::{FILE, Sort};
 use mdshared_app::library::times::OPENED_FILE;
 use std::time::{Duration, SystemTime};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn library_order_refuses_a_fifo_instead_of_reading_from_it() {
+    use mdshared_app::library::order::Order;
+    use std::io::Write;
+    let dir = scratch("library-order-fifo");
+    let path = dir.join(FILE);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut pipe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let order = Order {
+        sort: Sort::Title,
+        ..Order::default()
+    };
+    let fake_order = order.to_text();
+    assert_ne!(order.sort, Order::default().sort);
+    pipe.write_all(fake_order.as_bytes()).unwrap();
+    // A regression that reads the stream gets EOF and fails this test instead of hanging.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(pipe);
+    });
+    let actual = crate::library_pane::read_order(&dir);
+    writer.join().unwrap();
+    assert_eq!(actual.sort, Order::default().sort);
+}
+
 /// A library of two groups whose file names and titles sort differently, and five notes:
 /// `a-work.md` is "Work" (Plan), `b-personal.md` is "Personal" (Banana, apple, Cherry, and
 /// Taxes under Money). Rows in the manual sort: Work, Plan, Personal, Banana, apple, Cherry,

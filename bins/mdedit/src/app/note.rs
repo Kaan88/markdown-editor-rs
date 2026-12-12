@@ -320,7 +320,7 @@ impl App {
         if let Err(why) = self.library_file_free(&target.file) {
             return Some(why);
         }
-        let text = match library::read_text_bounded(&target.file) {
+        let text = match super::library_write::library_text(&target.file) {
             Ok((text, _)) => text,
             Err(e) => {
                 let name = target.file.file_name().unwrap_or(target.file.as_os_str());

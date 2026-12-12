@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-# The smoke check of CI: after tests/shots.sh <dir>, every shot the script always takes (a `shot NAME`
-# line at the start of a line; the indented ones are taken only where a font or tool is there) must
-# exist, and every PNG in the folder must be a non-empty PNG. No pixel comparison: fonts differ
-# between machines.
+# The smoke check of CI: every shot enumerated by tests/shots.sh must exist, including the
+# names built in loops. Every PNG in the folder must be non-empty and have a PNG header.
 #   tests/shots-check.sh target/shots
 set -euo pipefail
 dir="${1:?usage: tests/shots-check.sh <output-dir>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# The names are the first argument of every unconditional `shot NAME ...` line of shots.sh.
-want="$(sed -n 's/^shot \([A-Za-z0-9@._-]*\)[ ].*/\1/p' "$root/tests/shots.sh" | sort -u)"
+want="$(bash "$root/tests/shots.sh" --list | sort -u)"
 [ -n "$want" ] || { echo "shots-check: no shots found in shots.sh" >&2; exit 1; }
 bad=0 n=0
 for name in $want; do

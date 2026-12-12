@@ -286,6 +286,8 @@ pub struct Args {
     /// `--preview-click x,y`: with `--preview-pane`, a click at that logical point of the window
     /// once the page is drawn, and the answer waited for (a picture opened whole, D-345).
     pub preview_click: Option<(f32, f32)>,
+    /// `--preview-switch`: a shot after activating a different Markdown tab before its frame arrives.
+    pub preview_switch: bool,
     /// `--exit-after-ms N`: close the window N ms after the first frame, as if the user closed
     /// it, so a real window can be started and stopped from a script. Added in package C; not in
     /// DESIGN.md section 12.
@@ -540,6 +542,7 @@ impl Args {
                 "--trace" => out.trace = true,
                 "--preview-pane" => out.preview_pane = true,
                 "--preview-click" => out.preview_click = checked(&a, value(&a), |v| pair(v, ',')),
+                "--preview-switch" => out.preview_switch = true,
                 "--folder" => out.folder = value(&a).map(PathBuf::from),
                 "--shot" => out.shot = value(&a).map(PathBuf::from),
                 "--find" => out.find = value(&a).filter(|v| !v.is_empty()),
