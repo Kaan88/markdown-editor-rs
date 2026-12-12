@@ -48,6 +48,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | AI rewriting, and its review with ticks | 68, 79 |
 | File its parts: review, write, report and undo, new notes | 100 |
 | The AI task window's prompt history | 101 |
+| Copy and Move names from File them titles | 106 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
 | Edit each asks one file ahead | 83, 103 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
@@ -5480,45 +5481,44 @@ in" and "Move them in" a copy takes its name from the title File them already ge
 points at the file where it lies, and renaming a file there would break the links other notes
 have to it. Nothing more is sent: the request and its contract are as they were.
 
-**The name** is the toolkit's `copy_in::name_from_title(words, from)` (shared, branch
-`feat/copy-names` of `markdown-shared-rs`): the stem `parts::new_note_file_name` makes of the
-words for a new note (lower case, a hyphen for each run of spaces, no character a file system
-refuses, no device name, no leading dot, at most 64 characters), the source's own extension after
-it (never doubled when the words end in it), and the whole cut at a character's edge to 255
-bytes. Words with no letter or digit in them give no name: the copy keeps the file's own name by
-C1's rules (`-2` and on, the same bytes linked), and the row says "under its own name: the title
+**The name** comes from `copy_in::name_from_title(words, from)` in toolkit #372 and #375.
+`parts::new_note_file_name` makes a lower-case stem up to 64 characters with hyphens in place of
+spaces. It removes leading dots and makes Windows device names such as `COM¹` and `LPT³` safe.
+The source's exact extension is appended once. For an extensionless source, dots in the stem
+become hyphens. The whole name fits in 255 bytes and is cut at a character boundary. Section
+folder names also fit in 255 bytes. Words with no letter or digit in them give no name. The copy
+keeps the file's own name by C1's rules (`-2` and on, the same bytes linked), and the row says "under its own name: the title
 gives no file name"; so does a file the model placed with an empty title, which the answer's
 reader takes as none. The title is named from only when the model gave it or the owner typed it
 (`FileEntry::title_names`); the AI-off plan's titles are the file's own heading or name, and its
 copies keep their own names, as before.
 
-**The plan row** says the name before anything is written: "in Pasta · copied in as
-fresh-pasta.md" (`task_ui::copy_name_note`). A title with no section now says "in the group" where
-it said "not placed". On File them's plan a row's second line runs up to where the title at its
-right begins; where a name or a refusal still does not fit, the title goes up to the file's line
-and the second line has the row's whole width, and a name too long even then is cut from its
-left, so its end and extension stay (`task_draw::named_sub`). The names are worked out by `TaskScreen::refresh_copy_names` when the plan
-is made, a title is typed, a tick, the group or THE FILES changes, and again before the write, so
-nothing is looked at while drawing; looking is one `symlink_metadata` per named row.
+**The plan row** shows the name before writing, including rows filed with another file.
+A title with no section says "in the group". Titles are shortened to their clickable width.
+If a copy name or refusal needs more space, the title or its editor goes up to the file's line. A copy name
+that still needs more space is cut from its left so its end and extension stay in view
+(`task_draw::named_sub`). `TaskScreen::refresh_copy_names` works out the names when the plan is
+made, a title is typed, a tick, the group or THE FILES changes, and again before the write.
 
-**A taken name is refused on its row, never written over and never numbered**: a file (or folder)
-of that name in the row's folder, whatever its bytes, or a name an earlier row's copy takes,
-compared as the file system compares names (`paths::same_path`). The row reads "not copied: a file
-named fresh-pasta.md is in the folder · F2 renames it" (or "… is the name of bread.md's copy …"),
-its tick is off and cannot be put back on, and it is not written; the other rows are. A row
-unticked frees its name for a later one. A name taken between the plan and the press stops the
-whole write, nothing written, with `NAMES_TAKEN` in the window and the row marked; the toolkit's
-`plan_named` refuses the same way if one is taken in the moment between (`Refused`,
-`NameFault`). A file inside the library's folder is linked where it is, its title unused.
+**An explicit name takes its destination or is refused on its row.** A file or folder on disk or
+an earlier explicit name can claim it (`paths::same_path`). A named path longer than the toolkit's
+240-character limit is also refused on the plan. The row shows the reason and F2 can edit the
+title. A row unticked frees its name for a later one. Copies that use their source name still
+follow C1, including numbering around destinations claimed by explicit names.
+Before Add writes anything it compares the approved rows and named destinations with the updated
+ones. A row entering or leaving the run, or a changed destination, stops the run and shows the
+updated plan. `plan_named` also refuses the batch if it finds a clash during Markdown link
+rewriting. If the toolkit can only link a row after the plan promised a named copy, Add gives
+the reason and stops. A file already inside the library's folder is planned as a link.
 
 **F2** (or a click on the row's title, at its right) types the title anew in a field over the
-row, wired whole as the window's other fields (`Focus::Title`, the fourth `FieldInput`: drag, the
-edit menu, press loss). F2 takes the row under the pointer, else the one last pressed, else the
-first refused. Enter keeps the words, cleaned as a model's title is, and the name follows them;
-Escape, or a press outside the field, leaves the title as it was. **Nothing typed gives the file
-its own title back** (its first heading, else its name) **and its own name**: the one field says
-both, and the line's label and the copy's name stay one thing, as they are for a model's title.
-A menu item would have been a second way to the same state, on a row with no menu.
+row, using the window's fourth `FieldInput`. F2 takes the placed row currently under the pointer,
+including an untitled row, then falls back to the last pressed or the first refused row.
+A second F2 leaves the draft open. Scrolling the field out of view ends its held drag and timer.
+Enter keeps edited words and Escape or a press outside cancels them. Keeping an unchanged
+AI-off heading preserves its original length and the copy's source name. Clearing the field
+restores the file's own title and name. In Link mode editing a title changes its label. Switching
+tasks after dropping a plan also clears its row titles and placements.
 
 **The record and undo** need nothing new: a run of copies or of a move records each copy by its
 path and its original by its own (`Record::copied`), and undo checks the copy's extension against
@@ -5538,14 +5538,20 @@ a move names the copy and undo puts the original back; F2 types a title, Escape 
 Enter takes the new and the name follows, nothing typed gives the own title and name; a click on
 the title opens the field, a press beside leaves it; a name the folder has is refused on its row
 and never written over; a name an earlier row takes is refused until it is free, and F2 finds it;
-a name taken after the plan stops the write; and nothing more is sent.
+a name taken after the plan stops the write; and nothing more is sent. The #62 regressions
+cover a freed name during Move, a copy that can no longer be made, F2 targeting and drafts,
+the hidden drag, dropping a plan, long headings and paths, title hit bounds, the editor's
+clearance above the copy note, a named companion
+row, the section byte cap and an extensionless README through filing and undo.
 
 **Shots** (`tests/shots.sh`, both themes, 1280 and 520 px, `--task-demo files-names…` over
 `fixtures/task-demo/` into `fixtures/task-demo-library/Recipes`): `task-files-names` (the plan,
 each copy's name on its row; the PDF keeps `.pdf`; a title of punctuation keeps its own name),
 `task-files-names-taken` (one name the folder has, one an earlier row takes), `task-files-names-edit`
 (F2's field open on the refused row) and `task-files-names-renamed` (the words kept, the name
-following).
+following). The review adds the updated Move plan (`-changed`), the path refusal (`-long-path`),
+the named copy stopped at Add (`-copy-stopped`), the untitled row's editor (`-untitled-edit`),
+the fitted long title (`-wide-title`) and the named companion row (`-with`).
 
 **Budgets.** Nothing on the launch path: all of it runs when File them's plan is made, typed or
 written. Drawing reads nothing: the names are made at those moments, one stat per named row.

@@ -130,9 +130,11 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
   (D-323) on main; 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces
   only the long-line colours (D-315), File its parts' new notes (D-324) and their review fixes
   (D-342, D-344), the library's sorts, ages and manual order (D-327 to D-331) and #368's
-  opt-ins (D-343), and pictures in lists (D-345) and title-based copy names (D-349) are taken; Put in (#370) is not yet. The 1.0.6 updater test pin `49de4ec` stays: its one user,
-  `tests/release_manifest.rs`, reads the format-1 manifest the release still publishes. winit `62fa727`, softbuffer
-  `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
+  opt-ins (D-343), pictures in lists (D-345) and title-based copy names (D-349) are taken.
+  Put in (#370) is still pending. The 1.0.6 updater test pin `49de4ec` serves
+  `tests/release_manifest.rs`, which reads the format-1 manifest the release still publishes.
+  winit `62fa727`, softbuffer `dd18fec`. On Linux, mdedit finds a co-installed viewer off
+  `PATH` (D-286).
 - Branches: `main`; old merged branches kept on origin (`f/renderer`, `f/task-names`,
   `f/parts-run`) or locally (`f/1.6.2`, `f/shared-48eedb8`, `f/parts-review`, `f/parts-window`);
   the unmerged `mock/*` drawings, `archive/doc-reorg-draft`, `spike/v-resizer`,
