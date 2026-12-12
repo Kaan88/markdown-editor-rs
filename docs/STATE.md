@@ -34,12 +34,14 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
   - the toolkit pin to `ce0a195` (D-314; a `target/release` build no longer counts as installed,
     #359), and lines over the old limits coloured up to 50,000 characters (D-315), a moment
     after the first frame and never in the minimap (D-316).
+- Phase 2 adds “Put in…” to the parts card (#61, D-350, DESIGN 107).
 - The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
   +602 KiB).
 
 ## In hand
 
-- Phase 2's "Put in…" is on `feat/p2-put-in` (D-350, DESIGN 107).
+- Phase 5 item 1, “Keep it in the source too”, is on `feat/p5-keep-source` (D-352, DESIGN
+  108) with the merged toolkit opt-in and main’s locked filing path (#66).
 
 Phase 1 of `docs/work-plan-2026-12.md`; the process is D-313 (one builder per change, Fable's
 review, Windows checks here, merged to `main`, CI looked at on `main` afterwards).
@@ -85,7 +87,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - From `docs/ai-tasks-next-plan.md` (the owner, 2026-12-01, "ok to most"): File its parts makes
   new notes (built, D-324, but for its one real run on a copy of the owner's wiki), example
   prompts, a report's link
-  to the next task, "keep it in the source too", Edit each asking ahead, File them
+  to the next task, Edit each asking ahead, File them
   marking copies. Phase 2 of the work plan takes the small ones.
 - **Dependabot**: mdview #3 (`windows-sys`) and toolkit #320 to #323 are not handled; mdedit's
   #36: `regex-automata` 0.4.19 and `sha2` 0.11.3 are taken; `ureq` 3.6.0 waits for the owner,
@@ -128,8 +130,8 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `feat/pin-final` moves the live pin to toolkit main
-  `2344308d` (#376–#379, D-351), from `9cbd5c57` on main. The earlier pin was `2fe67cb`
+- Shared crates and embedded preview: `feat/p5-keep-source` uses toolkit main `744f4b1e`
+  (#380, D-352), after `2344308d` on main (#66, D-351). An earlier pin was `2fe67cb`
   (D-323); 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Shared opt-ins include
   long-line colours (D-315), File its parts' new notes (D-324, D-342, D-344) and Put in
   (D-350), the library's sorts, ages and manual order (D-327 to D-331), #368's opt-ins

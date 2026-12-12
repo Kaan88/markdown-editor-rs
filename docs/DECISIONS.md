@@ -4302,3 +4302,18 @@ after the owner reviews the record, library files, and Recycle Bin.
 destinations and then lose the source's lines. The confirmation has to bound execution.
 **From.** Toolkit #376. Toolkit #377–#379's picture hit and viewport changes run inside the
 embedded preview server, with the existing picture-cap request.
+
+## D-352 — 2026-12-12 — A filed part can keep its lines in the source
+
+**Decision.** With toolkit `744f4b1e` (#380), K and the row menu toggle a per-part keep mark.
+The mark leaves the part's tick and destination alone and follows the part through “Put in…”.
+The run's source setting applies to every unmarked part. Destination proofs still check every
+filed line. The signed record
+and the report identify copied parts by their source line ranges. Undo restores only changes
+the run made, with the same file ownership and digest checks as other File its parts runs.
+
+**Why.** One review can copy a passage the source still needs and move the rest. Showing the
+source ranges in the report makes the result checkable against the card.
+
+**From.** `docs/ai-tasks-next-plan.md` 4.1 row 3 and plan row 7. Phase 5 item 1 of the work plan,
+DESIGN 108 and D-295.

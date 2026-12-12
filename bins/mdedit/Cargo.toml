@@ -21,6 +21,7 @@ unicode-segmentation.workspace = true
 mdedit-core = { path = "../../crates/mdedit-core" }
 mdedit-highlight = { path = "../../crates/mdedit-highlight" }
 mdedit-outline = { path = "../../crates/mdedit-outline" }
+# The runtime toolkit, including the embedded preview, inherits the workspace pin.
 mdshared-app.workspace = true
 mdshared-fetch.workspace = true
 mdshared-text.workspace = true

@@ -46,7 +46,7 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
-| File its parts: review, write, report and undo, new notes, "Put in…" | 100, 107 |
+| File its parts: review, write, report and undo, new notes, "Put in…", per-part keep | 100, 107, 108 |
 | The AI task window's prompt history | 101 |
 | Copy and Move names from File them titles | 106 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
@@ -5638,3 +5638,38 @@ placement labels after moving a part the AI was unsure of.
 
 The row menu computes the eligible destinations at opening and uses the same list for
 “Put in…”. Applying a placement validates the chosen destination against the current plan.
+
+## 108. Keep a filed part in the source (2026-12-12, phase 5)
+
+On the review card, **K** on a part or **Keep it in the source too** in its row menu marks it.
+The row reads “Keep in source”. **K** again or **Use the run’s source setting** clears the
+mark. The mark follows the part through ticking, unticking and “Put in…”. Unmarked parts
+follow **Take the lines out** or **Leave it whole**. A part already present in its destination
+needs no write when it will stay in the source.
+
+`parts::Plan::set_part_kept` changes the source composition and proof. The card refreshes the
+source preview from its cached destination receipts. The same note composition and proof
+run for copied parts, including in new notes. Apply uses only receipts from successful
+destinations. When none of their parts need to leave, it skips the source write entirely.
+
+The signed run record lists the copied parts by one-based source range in `kept_parts`.
+Saving the outcome drops ranges for failed destinations. The report lists the ranges beside
+each destination. Undo uses the recorded byte checks. In a mixed run it restores the removed
+lines and any joins the run changed, preserving copied lines in the source. When the source
+was left whole, undo does not replace it. Destination undo still acts only on bytes the run
+wrote.
+
+Toolkit `744f4b1e` supplies the opt-ins (#380, D-352). Mixed runs use
+`Record::write_parts_source` for the cut and its outcome under one lock (D-351).
+Copy-only runs save their outcome without replacing the source. The filing report lists
+the copied ranges. The toolkit can clear the signed record’s keep tags when undo removes
+the links it added for new notes.
+
+On Windows, seven interleaved runs of the 200,000-byte note demo on a busy host put the median
+time through present for Space at 5.255 ms before (3.813–5.768 ms) and 5.050 ms after
+(3.616–6.161 ms). K took 2.003 ms (1.198–2.639 ms). The new work runs only on the filing card.
+
+The shots show the marked row with the source preview where there is room, the menu to set or
+clear its mark, and the mixed report, each wide and at 520 px in both themes. The review tests exercise
+both controls, a reassigned part, the source preview, duplicate parts, and mixed and all-copy
+apply and undo.

@@ -6,7 +6,7 @@ use mdshared_app::{
     files, moves,
     parts::{NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
-    runs::{self, PartsNewNote, PartsNote, RewriteFile},
+    runs::{self, PartsNewNote, PartsNote, PartsOptions, RewriteFile},
     update::sha256_hex,
 };
 
@@ -177,22 +177,29 @@ impl App {
             .map(|d| d.edit.placed.clone())
             .chain(making.iter().map(|m| m.edit.placed.clone()))
             .collect();
+        let kept: Vec<_> = all
+            .iter()
+            .flat_map(|receipt| kept_ranges(plan, input.take, receipt))
+            .collect();
         let preview = source_edit(plan, source, input.take, &all)?;
         if preview.is_some() {
             check_writable(source)?;
         }
         let source_record = original(source, &source.text);
         before(Step::Start)?;
-        let (run, mut record) = runs::start_parts_new(
+        let (run, mut record) = runs::start_parts_with_kept(
             &library,
             &input.instruction,
             card.sent.clone(),
             &source_record,
             &note_records,
-            &new_records,
-            listed_in
-                .as_deref()
-                .filter(|_| making.iter().any(|m| m.link.is_some())),
+            PartsOptions {
+                new_notes: &new_records,
+                listed_in: listed_in
+                    .as_deref()
+                    .filter(|_| making.iter().any(|m| m.link.is_some())),
+                kept: &kept,
+            },
         )
         .map_err(|e| format!("Could not start the run: {e}"))?;
         drop(note_records);
@@ -231,9 +238,12 @@ impl App {
                         linked_any |= m.link.is_some();
                         (
                             Status::Written,
-                            format!(
-                                "New note · {} · made",
-                                crate::import_ui::count(lines, "line", "lines")
+                            with_kept(
+                                format!(
+                                    "New note · {} · made",
+                                    crate::import_ui::count(lines, "line", "lines")
+                                ),
+                                kept_ranges(plan, input.take, &m.edit.placed),
                             ),
                         )
                     }
@@ -349,15 +359,21 @@ impl App {
             let (status, detail) = match attempt {
                 Ok(()) => {
                     receipts.push(d.edit.placed.clone());
-                    if input.take || !unchanged {
-                        counts.0 += count;
+                    let kept = kept_ranges(plan, input.take, &d.edit.placed);
+                    let filed = if unchanged {
+                        count - kept.clone().count()
+                    } else {
+                        count
+                    };
+                    if filed > 0 {
+                        counts.0 += filed;
                         counts.1 += 1;
                         counts.2 += headings;
                     }
                     if unchanged {
                         (
                             Status::Kept,
-                            "Already held these lines · not rewritten".into(),
+                            with_kept("Already held these lines · not rewritten".into(), kept),
                         )
                     } else {
                         written.push(note.path.clone());
@@ -372,9 +388,12 @@ impl App {
                         };
                         (
                             Status::Written,
-                            format!(
-                                "+{}{heads} · written",
-                                crate::import_ui::count(lines, "line", "lines")
+                            with_kept(
+                                format!(
+                                    "+{}{heads} · written",
+                                    crate::import_ui::count(lines, "line", "lines")
+                                ),
+                                kept,
                             ),
                         )
                     }
@@ -690,6 +709,35 @@ fn ranges_of(plan: &Plan, placed: &PlacedParts) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn kept_ranges<'a>(
+    plan: &'a Plan,
+    take: bool,
+    placed: &'a PlacedParts,
+) -> impl Iterator<Item = (usize, usize)> + Clone + 'a {
+    placed
+        .parts()
+        .iter()
+        .filter_map(move |&i| plan.parts().get(i))
+        .filter(move |part| !take || part.keep_in_source())
+        .map(|part| (part.range.start + 1, part.range.end))
+}
+
+fn with_kept(mut detail: String, ranges: impl Iterator<Item = (usize, usize)>) -> String {
+    let ranges: Vec<_> = ranges.collect();
+    let label = match ranges.as_slice() {
+        [] => return detail,
+        [(first, last)] if first == last => "line",
+        _ => "lines",
+    };
+    let lines = ranges
+        .into_iter()
+        .map(|(first, last)| crate::parts_ui::range_text(&(first - 1..last)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    detail.push_str(&format!(" · Kept in source ({label} {lines})"));
+    detail
+}
+
 fn source_edit(
     plan: &Plan,
     source: &File,
@@ -819,6 +867,12 @@ impl App {
             self.library_rows();
         }
         self.parts_open_review(plan, input);
+        if name == "parts-report-keep-new"
+            && let Some(card) = self.parts_review.as_mut()
+        {
+            card.toggle_keep(crate::parts_ui::RowId::Part(0));
+            card.toggle_keep(crate::parts_ui::RowId::Part(2));
+        }
         self.parts_apply_with(|step| {
             match step {
                 Step::Note(i)

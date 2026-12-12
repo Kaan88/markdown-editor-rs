@@ -2118,3 +2118,116 @@ fn pin_final_the_verified_gate_refuses_group_text_that_changed_after_the_proof()
     assert!(error.contains("link receipt"), "{error}");
     assert_eq!(text(&group), edited);
 }
+
+#[test]
+fn a_mixed_run_records_the_kept_copy_and_undo_restores_only_its_own_changes() {
+    let mut c = Case::new("parts-mixed-keep");
+    c.review(true, BREAD);
+    c.a.parts_review
+        .as_mut()
+        .unwrap()
+        .toggle_keep(crate::parts_ui::RowId::Part(0));
+    c.a.parts_apply();
+    assert_eq!(
+        text(&c.src),
+        "\u{feff}# Loose\r\n\r\nA tomato sauce.\r\n\r\nKeep this.\r\n"
+    );
+    assert!(text(&c.pasta).contains("A tomato sauce.\r\n"));
+    assert!(text(&c.bread).contains("A sourdough loaf."));
+    let report = c.report();
+    assert!(report.rows[0].detail.contains("Kept in source (line 3)"));
+    assert!(!report.rows[1].detail.contains("Kept in source"));
+    assert_eq!(
+        record(&c.library).record.parts_kept().collect::<Vec<_>>(),
+        [(3, 3)]
+    );
+
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    c.all_original();
+    assert_eq!(record(&c.library).record.state, runs::State::Undone);
+}
+
+#[test]
+fn a_copy_only_run_does_not_write_the_source_on_apply_or_undo() {
+    let mut c = Case::new("parts-keep-all");
+    c.review(true, BREAD);
+    let card = c.a.parts_review.as_mut().unwrap();
+    for i in [0, 1] {
+        card.toggle_keep(crate::parts_ui::RowId::Part(i));
+    }
+    fs::File::options()
+        .write(true)
+        .open(&c.src)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .unwrap();
+    let time = fs::metadata(&c.src).unwrap().modified().unwrap();
+    c.a.parts_apply_with(|step| {
+        assert_ne!(step, Step::Source);
+        Ok(())
+    });
+    assert_eq!(text(&c.src), SOURCE);
+    assert_eq!(fs::metadata(&c.src).unwrap().modified().unwrap(), time);
+    assert_eq!(
+        record(&c.library).record.parts_kept().collect::<Vec<_>>(),
+        [(3, 3), (7, 7)]
+    );
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    c.all_original();
+    assert_eq!(fs::metadata(&c.src).unwrap().modified().unwrap(), time);
+    assert_eq!(record(&c.library).record.state, runs::State::Undone);
+}
+
+#[test]
+fn marking_a_duplicate_to_keep_leaves_no_work_for_that_part() {
+    let mut c = Case::new("parts-keep-duplicate");
+    let bread = "# Bread\n\nA sourdough loaf.\n";
+    c.review(true, bread);
+    let card = c.a.parts_review.as_mut().unwrap();
+    card.toggle(crate::parts_ui::RowId::Part(0));
+    assert_eq!(card.apply_label().as_deref(), Some("File 1 part"));
+    card.toggle_keep(crate::parts_ui::RowId::Part(1));
+    assert_eq!(card.apply_label(), None);
+    assert!(
+        card.rows
+            .iter()
+            .any(|r| r.id == crate::parts_ui::RowId::Part(1) && r.title.contains("nothing to add"))
+    );
+}
+
+#[test]
+fn keeping_a_part_in_a_new_note_preserves_its_source_and_undo_removes_the_new_note_and_link() {
+    let mut c = Case::new("parts-keep-new");
+    let group = c.list_source();
+    let listed = text(&group);
+    c.review_new();
+    c.a.parts_review
+        .as_mut()
+        .unwrap()
+        .toggle_keep(crate::parts_ui::RowId::Part(1));
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert!(text(&group).contains("bread-baking.md"));
+    assert_eq!(
+        text(&c.src),
+        "\u{feff}# Loose\r\n\r\nKeep this.\r\n\r\nA sourdough loaf.\r\n"
+    );
+    assert!(
+        c.report()
+            .rows
+            .iter()
+            .any(|r| r.name == "bread-baking.md" && r.detail.contains("Kept in source (line 7)"))
+    );
+    assert_eq!(
+        record(&c.library).record.parts_kept().collect::<Vec<_>>(),
+        [(7, 7)]
+    );
+
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+    assert_eq!(text(&group), listed);
+    c.all_source_and_pasta();
+}

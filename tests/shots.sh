@@ -8,6 +8,7 @@
 # target/data on the first run and never committed. Every shot uses --no-session, so the user's
 # session is neither read nor written. isolated.sh gives each shot its own scratch environment.
 # Set SHOTS_PARTS_ONLY=1 for the filing review, reports and run dialogs, or
+# SHOTS_PARTS_KEEP_ONLY=1 for keeping a part in the source, or
 # SHOTS_FILE_NAMES_ONLY=1 for the title-based Copy and Move plans.
 
 set -euo pipefail
@@ -51,7 +52,27 @@ if [ "${SHOTS_FILE_NAMES_ONLY:-0}" = 1 ]; then
     exit 0
 fi
 
+parts_keep_shots() {
+    local th size suffix
+    for th in light dark; do
+        for size in 1280x800 520x600; do
+            suffix=""
+            if [ "$size" = "520x600" ]; then suffix="-520"; fi
+            shot "parts-review-keep$suffix-$th" "--$th" --size "$size" --task-demo parts-review-keep
+            shot "parts-review-keep-menu-off$suffix-$th" "--$th" --size "$size" --task-demo parts-review-keep-menu-off
+            shot "parts-review-keep-menu$suffix-$th" "--$th" --size "$size" --task-demo parts-review-keep-menu
+            shot "parts-report-keep-new$suffix-$th" "--$th" --size "$size" --task-demo parts-report-keep-new
+        done
+    done
+}
+
+if [ "${SHOTS_PARTS_KEEP_ONLY:-0}" = 1 ]; then
+    parts_keep_shots
+    exit
+fi
+
 parts_review_shots() {
+    parts_keep_shots
     local th name size suffix
     for th in light dark; do
         for name in parts-review parts-review-source parts-review-nothing parts-review-heading-off \

@@ -127,7 +127,10 @@ fn a_right_press_on_a_part_selects_it_and_opens_put_in_and_untick_and_on_a_file_
     let mut a = card("parts-review");
     right_click_part(&mut a, 1);
     assert_eq!(review(&a).selected, RowId::Part(1));
-    assert_eq!(labels(&a), ["Put in\u{2026}", "Untick"]);
+    assert_eq!(
+        labels(&a),
+        ["Put in\u{2026}", "Untick", "Keep it in the source too"]
+    );
     assert_eq!(lit(&a), None, "the mouse lights nothing");
     // A press elsewhere closes it and does nothing else.
     a.pointer_moved(5.0, 5.0);
@@ -142,7 +145,10 @@ fn a_right_press_on_a_part_selects_it_and_opens_put_in_and_untick_and_on_a_file_
     assert!(review(&a).menu.is_none(), "a file row has no menu");
     // The menu's tick line works on an unticked part: Tick.
     right_click_part(&mut a, 4);
-    assert_eq!(labels(&a), ["Put in\u{2026}", "Tick"]);
+    assert_eq!(
+        labels(&a),
+        ["Put in\u{2026}", "Tick", "Keep it in the source too"]
+    );
     click_line(&mut a, "Tick");
     assert!(review(&a).plan.parts()[4].ticked);
     assert!(review(&a).menu.is_none());
@@ -154,7 +160,10 @@ fn the_menu_key_and_shift_f10_open_the_row_menu_lit_and_escape_closes_it() {
     select_part(&mut a, 2);
     a.key_pressed(Key::Menu, None);
     a.compose();
-    assert_eq!(labels(&a), ["Put in\u{2026}", "Untick"]);
+    assert_eq!(
+        labels(&a),
+        ["Put in\u{2026}", "Untick", "Keep it in the source too"]
+    );
     assert_eq!(lit(&a).as_deref(), Some("Put in\u{2026}"));
     // Under the selected row, inside the list.
     let menu = review(&a).menu.as_ref().unwrap().menu.rect();
@@ -542,7 +551,10 @@ fn lines_that_hold_an_unclosed_code_block_can_go_nowhere_so_put_in_is_greyed() {
     a.compose();
     right_click_part(&mut a, 1);
     let m = &review(&a).menu.as_ref().unwrap().menu;
-    assert_eq!(labels(&a), ["Put in\u{2026}", "Tick"]);
+    assert_eq!(
+        labels(&a),
+        ["Put in\u{2026}", "Tick", "Keep it in the source too"]
+    );
     assert!(
         m.items.iter().all(|i| !i.enabled),
         "nowhere to go, and no tick"
@@ -872,4 +884,49 @@ fn put_places_use_one_scan_and_revalidate_the_chosen_destination() {
     click_line(&mut a, "quick-dinners.md");
     assert_eq!(review(&a).plan.parts()[0].note, Some(0));
     assert!(review(&a).notice.is_some());
+}
+
+#[test]
+fn k_marks_the_selected_part_and_refreshes_only_the_source_preview() {
+    let mut a = card("parts-review");
+    select_part(&mut a, 0);
+    let original_note = review(&a).comparison().unwrap().0.result().to_owned();
+    let _ = review(&a).take_composed_notes();
+    key(&mut a, KeyName::Char('k'));
+    let c = review(&a);
+    assert!(c.plan.parts()[0].keep_in_source());
+    assert!(c.plan.parts()[0].ticked);
+    assert!(
+        c.rows
+            .iter()
+            .any(|r| r.id == RowId::Part(0) && r.title.ends_with("Keep in source"))
+    );
+    assert_eq!(c.comparison().unwrap().0.result(), original_note);
+    assert!(c.take_composed_notes().is_empty());
+    a.parts_review
+        .as_mut()
+        .unwrap()
+        .pick(RowId::File(FileId::Source));
+    let c = review(&a);
+    let source = c.comparison().unwrap().0.result();
+    assert!(source.contains(c.files.source.text.lines().nth(2).unwrap()));
+    assert!(!source.contains(c.files.source.text.lines().nth(5).unwrap()));
+    select_part(&mut a, 0);
+    key(&mut a, KeyName::Char('K'));
+    assert!(!review(&a).plan.parts()[0].keep_in_source());
+}
+
+#[test]
+fn a_part_menu_sets_and_clears_the_mark_and_put_in_keeps_it_with_the_part() {
+    let mut a = card("parts-review-new");
+    right_click_part(&mut a, 0);
+    click_line(&mut a, "Keep it in the source too");
+    assert!(review(&a).plan.parts()[0].keep_in_source());
+    right_click_part(&mut a, 0);
+    click_line(&mut a, "Put in…");
+    click_line(&mut a, "bread.md");
+    assert!(review(&a).plan.parts()[0].keep_in_source());
+    right_click_part(&mut a, 0);
+    click_line(&mut a, "Use the run’s source setting");
+    assert!(!review(&a).plan.parts()[0].keep_in_source());
 }
