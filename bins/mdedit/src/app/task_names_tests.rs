@@ -21,11 +21,15 @@ fn planned(tag: &str, go: FilesGo, instruction: &str) -> (App, PathBuf) {
 
 /// [`planned`] into the folder `dir`, which may already hold what a test put there.
 fn planned_into(dir: &Path, go: FilesGo, instruction: &str) -> (App, PathBuf) {
+    planned_files(dir, go, instruction, "pasta.md")
+}
+
+fn planned_files(dir: &Path, go: FilesGo, instruction: &str, second: &str) -> (App, PathBuf) {
     engine();
     std::fs::create_dir_all(dir.join("library")).expect("library");
     let bread = dir.join("bread.md");
     std::fs::write(&bread, "# Bread\n\nBake it.\n").expect("bread");
-    let pasta = dir.join("pasta.md");
+    let pasta = dir.join(second);
     std::fs::write(&pasta, "# Pasta\n\nBoil it.\n").expect("pasta");
     let mut a = app();
     a.session_path = Some(dir.join("settings.ini"));
@@ -135,7 +139,8 @@ fn a_copy_takes_its_name_from_the_model_s_title_and_undo_takes_it_away() {
         "the record names the copy by its name: {:?}",
         run.record.copied
     );
-    a.run_undo(run.path.clone());
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    a.run_undo_for_test(run.path);
     assert!(!copy.exists(), "undo takes the named copy away");
     assert!(dir.join("pasta.md").is_file(), "and leaves the original");
     let _ = std::fs::remove_dir_all(&dir);
@@ -196,7 +201,7 @@ fn a_move_names_the_copy_and_undo_puts_the_original_back_as_it_was() {
     assert!(!dir.join("pasta.md").exists(), "the original went");
     let library = dir.join("library");
     let run = runs::list(&library).remove(0);
-    a.run_undo(run.path.clone());
+    a.run_undo_for_test(run.path);
     assert_eq!(
         std::fs::read_to_string(dir.join("pasta.md")).expect("put back"),
         "# Pasta\n\nBoil it.\n"
@@ -393,7 +398,7 @@ fn a_name_taken_after_the_plan_stops_the_write() {
     std::fs::write(&theirs, "made since\n").expect("theirs");
     a.task_act(Hit::Primary);
     let s = a.task.as_ref().expect("the window stays");
-    assert_eq!(s.notice.as_deref(), Some(crate::task_ui::NAMES_TAKEN));
+    assert_eq!(s.notice.as_deref(), Some(crate::task_ui::NAMES_CHANGED));
     assert!(s.reason_of(pasta).is_some());
     assert!(
         !pasta_folder(&dir).join("bread.md").exists(),
@@ -482,4 +487,304 @@ fn an_empty_title_leaves_the_copy_its_own_name_and_the_row_says_so() {
         "its own name"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dotted_title_keeps_readme_extensionless() {
+    let dir = scratch("names-readme");
+    let (mut a, dir) = planned_files(&dir, FilesGo::Copy, "COPYREADME", "README");
+    let readme = row(&a, "README");
+    let s = a.task.as_ref().expect("the plan");
+    assert_eq!(s.copy_name(readme), &CopyName::Named("release-1-2".into()));
+    a.task_act(Hit::Primary);
+    assert!(a.task.is_none());
+    let copy = pasta_folder(&dir).join("release-1-2");
+    assert_eq!(copy.extension(), None);
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(dir.join("README")).unwrap()
+    );
+    let run = runs::list(&dir.join("library")).remove(0);
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    a.run_undo_for_test(run.path);
+    assert!(!copy.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_move_stops_when_a_refused_row_becomes_writable() {
+    let dir = scratch("names-freed");
+    let folder = pasta_folder(&dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let blocker = folder.join("fresh-pasta-for-sunday.md");
+    std::fs::write(&blocker, "already there").unwrap();
+    let (mut a, dir) = planned_into(&dir, FilesGo::Move, "COPYNAMES");
+    let (bread, pasta) = (row(&a, "bread.md"), row(&a, "pasta.md"));
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.to_write(), vec![bread]);
+    assert!(s.reason_of(pasta).is_some());
+    std::fs::remove_file(&blocker).unwrap();
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    a.task_act(Hit::Primary);
+    assert!(
+        dir.join("pasta.md").is_file(),
+        "the unseen row's source was moved"
+    );
+    assert!(dir.join("bread.md").is_file());
+    assert!(!blocker.exists());
+    assert!(!folder.join("bread.md").exists());
+    assert!(!dir.join("library").join("Recipes.md").exists());
+    let s = a.task.as_ref().expect("the changed plan stays open");
+    assert_eq!(s.to_write(), vec![bread, pasta]);
+    assert_eq!(s.notice.as_deref(), Some(crate::task_ui::NAMES_CHANGED));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn make_names_list_scroll(a: &mut App) {
+    let s = a.task.as_mut().unwrap();
+    for n in 0..30 {
+        let mut file = s.files[0].clone();
+        file.name = format!("item-{n}.md");
+        file.path.set_file_name(&file.name);
+        file.title = Some(format!("Item {n}"));
+        s.files.push(file);
+    }
+    s.tick += 1;
+    a.compose();
+}
+
+fn editing_row(a: &App) -> Option<usize> {
+    a.task.as_ref().unwrap().title_edit.as_ref().map(|e| e.row)
+}
+
+#[test]
+fn review_f2_targets_the_row_now_under_the_pointer_after_wheel_scroll() {
+    let (mut a, dir) = planned("names-hover", FilesGo::Copy, "COPYNAMES");
+    make_names_list_scroll(&mut a);
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    a.task_wheel(crate::task_ui::ROW_H * 2.0);
+    a.compose();
+    let (x, y) = a.ui.mouse;
+    let Some(Hit::File(under) | Hit::Title(under)) = a.task.as_ref().unwrap().hit_at(x, y) else {
+        panic!("there should be another row under the stationary pointer");
+    };
+    assert_ne!(under, pasta);
+    key(&mut a, KeyName::F(2));
+    assert_eq!(editing_row(&a), Some(under));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_f2_edits_a_placed_row_without_a_title() {
+    let (mut a, dir) = planned("names-untitled-f2", FilesGo::Copy, "COPYEMPTY");
+    let (bread, pasta) = (row(&a, "bread.md"), row(&a, "pasta.md"));
+    a.task.as_mut().unwrap().title_row = Some(pasta);
+    point_at(&mut a, Hit::File(bread));
+    key(&mut a, KeyName::F(2));
+    assert_eq!(editing_row(&a), Some(bread));
+    a.compose();
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .field_area(crate::task_ui::Focus::Title)
+            .is_some()
+    );
+    type_text(&mut a, "Sourdough");
+    key(&mut a, KeyName::Enter);
+    assert_eq!(
+        a.task.as_ref().unwrap().copy_name(bread),
+        &CopyName::Named("sourdough.md".into())
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_second_f2_keeps_the_open_draft() {
+    let (mut a, dir) = planned("names-second-f2", FilesGo::Copy, "COPYNAMES");
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    key(&mut a, KeyName::F(2));
+    type_text(&mut a, "Sunday lunch");
+    key(&mut a, KeyName::F(2));
+    assert_eq!(
+        a.task.as_ref().unwrap().focused_text(),
+        Some("Sunday lunch")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_scrolling_a_title_field_out_of_view_releases_its_drag() {
+    let (mut a, dir) = planned("names-field-scroll", FilesGo::Copy, "COPYNAMES");
+    make_names_list_scroll(&mut a);
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    key(&mut a, KeyName::F(2));
+    type_text(&mut a, &"W".repeat(120));
+    point_at(&mut a, Hit::TitleField);
+    a.task_press();
+    let (x, y) = a.ui.mouse;
+    a.ui.mouse = (x - 400.0, y);
+    a.task_pointer(a.ui.mouse.0, y);
+    assert!(
+        a.task_field_deadline().is_some(),
+        "edge scrolling is waiting"
+    );
+    a.task_wheel(10_000.0);
+    a.compose();
+    let s = a.task.as_ref().unwrap();
+    assert!(s.field_area(crate::task_ui::Focus::Title).is_none());
+    assert!(!s.field_inputs[3].is_dragging());
+    assert!(a.task_field_deadline().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_an_unchanged_long_heading_keeps_its_own_name_with_ai_off() {
+    let dir = scratch("names-long-heading");
+    let source = dir.join("recipe.md");
+    let heading = "Fresh pasta ".repeat(14).trim().to_string();
+    std::fs::write(&source, format!("# {heading}\n")).unwrap();
+    let mut a = app();
+    std::fs::create_dir(dir.join("library")).unwrap();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.docs.prefs.ai_connection = Connection::Off;
+    a.docs.prefs.ai_files = FilesGo::Copy;
+    a.task_open(TaskKind::File, vec![source]);
+    a.task_run();
+    let i = row(&a, "recipe.md");
+    point_at(&mut a, Hit::File(i));
+    key(&mut a, KeyName::F(2));
+    key(&mut a, KeyName::Enter);
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.files[i].title.as_deref(), Some(heading.as_str()));
+    assert!(!s.files[i].title_names);
+    assert_eq!(s.copy_name(i), &CopyName::Own);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_discarding_a_plan_clears_row_titles_and_placements() {
+    let (mut a, dir) = planned("names-discard", FilesGo::Copy, "COPYNAMES");
+    a.task_act(Hit::Kind(TaskKind::Rewrite));
+    assert!(a.task.as_ref().unwrap().planned, "the first switch warns");
+    a.task_act(Hit::Kind(TaskKind::Rewrite));
+    let s = a.task.as_ref().unwrap();
+    assert_eq!(s.task, TaskKind::Rewrite);
+    assert!(!s.planned);
+    assert!(
+        s.files.iter().all(|f| f.title.is_none()
+            && !f.title_names
+            && f.sections.is_empty()
+            && f.with.is_none())
+    );
+    assert!(s.copy_names.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_an_overlong_named_destination_is_refused_on_the_plan() {
+    let (mut a, dir) = planned("names-long-path", FilesGo::Move, "COPYNAMES");
+    let pasta = row(&a, "pasta.md");
+    let s = a.task.as_mut().unwrap();
+    s.files[pasta].sections = vec!["d".repeat(64); 3];
+    s.refresh_copy_names();
+    a.compose();
+    let s = a.task.as_ref().unwrap();
+    assert!(
+        s.reason_of(pasta)
+            .is_some_and(|why| why.contains("path") && why.contains("F2"))
+    );
+    assert!(!s.to_write().contains(&pasta));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_named_copy_cannot_turn_into_a_link_at_write_time() {
+    let (mut a, dir) = planned("names-source-changed", FilesGo::Copy, "COPYNAMES");
+    let source = dir.join("pasta.md");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    a.task_act(Hit::Primary);
+    let s = a
+        .task
+        .as_ref()
+        .expect("the write stopped before turning a copy into a link");
+    assert!(
+        s.notice
+            .as_deref()
+            .is_some_and(|why| why.contains("not a file"))
+    );
+    assert!(!pasta_folder(&dir).exists());
+    assert!(!dir.join("library").join("Recipes.md").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_long_drawn_title_stays_inside_its_click_target() {
+    let (mut a, dir) = planned("names-wide-title", FilesGo::Link, "COPYNAMES");
+    let pasta = row(&a, "pasta.md");
+    let s = a.task.as_mut().unwrap();
+    s.files[pasta].title = None;
+    s.tick += 1;
+    a.compose();
+    let before = row_pixels(&a, pasta);
+    let s = a.task.as_mut().unwrap();
+    s.files[pasta].title = Some("W".repeat(120));
+    s.tick += 1;
+    a.compose();
+    let after = row_pixels(&a, pasta);
+    assert!(before != after, "changing the title should change the row");
+    let s = a.task.as_ref().unwrap();
+    let file = s
+        .hits
+        .iter()
+        .find(|(h, _)| *h == Hit::File(pasta))
+        .unwrap()
+        .1;
+    let title = s
+        .hits
+        .iter()
+        .find(|(h, _)| *h == Hit::Title(pasta))
+        .unwrap()
+        .1;
+    let row_bytes = (file.right() as usize - file.x as usize) * 4;
+    let before_title = ((title.x - file.x) as usize) * 4;
+    assert!(
+        before
+            .chunks_exact(row_bytes)
+            .zip(after.chunks_exact(row_bytes))
+            .all(|(a, b)| a[..before_title] == b[..before_title])
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_named_copy_filed_with_another_row_shows_its_name() {
+    let (mut a, dir) = planned("names-with", FilesGo::Copy, "COPYNAMES");
+    let (bread, pasta) = (row(&a, "bread.md"), row(&a, "pasta.md"));
+    let s = a.task.as_mut().unwrap();
+    s.files[pasta].with = Some(bread);
+    s.refresh_copy_names();
+    s.tick += 1;
+    a.compose();
+    let named = row_pixels(&a, pasta);
+    let s = a.task.as_mut().unwrap();
+    s.files[pasta].title_names = false;
+    s.refresh_copy_names();
+    a.compose();
+    assert!(
+        row_pixels(&a, pasta) != named,
+        "the name should affect the with row"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn review_a_section_fits_the_folder_component_byte_limit() {
+    let section = "𐐀".repeat(64);
+    let cleaned = crate::task_ui::clean_sections(&[section]);
+    assert_eq!(cleaned, ["𐐀".repeat(63)]);
 }

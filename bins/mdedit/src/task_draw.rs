@@ -823,7 +823,7 @@ pub fn draw(
                     hits.push((Hit::File(*i), row));
                     let name_x = tick_at.right() + 12.0;
                     // Where it goes, on the plan face and after the answers.
-                    let dest = if f.done {
+                    let mut dest = if f.done {
                         "written".to_string()
                     } else if s.planned {
                         match (f.title.as_ref(), f.sections.first()) {
@@ -842,56 +842,65 @@ pub fn draw(
                     } else {
                         String::new()
                     };
+                    let titled = s.can_edit_title(*i);
+                    let right = row.right() - 12.0;
+                    let title_room = row.w * 0.5;
+                    let mut dest_w = if dest.is_empty() {
+                        0.0
+                    } else {
+                        p.measure(Face::Ui, 11.5, &dest)
+                    };
+                    if titled && dest_w > title_room {
+                        dest = p.elide(Face::Ui, 11.5, &dest, title_room);
+                        dest_w = p.measure(Face::Ui, 11.5, &dest);
+                    }
                     // On File them's plan the second line may run up to where the title at the
                     // right begins: a copy's name or a refusal is read whole where it fits. Where
                     // it does not, the title goes up to the name's line and the second line has
                     // the row's whole width (phase 5).
                     let plan_row = s.planned && s.task == TaskKind::File && !f.done;
                     let copy_name = s.copy_name(*i);
-                    let named = plan_row
-                        && s.copy_note(*i).is_some()
-                        && task_ui::copy_name_note(copy_name).is_some();
+                    let copy_note = if plan_row { s.copy_note(*i) } else { None };
+                    let named = copy_note.zip(task_ui::copy_name_note(copy_name));
+                    let place = if let Some(w) = f.with {
+                        let target = s
+                            .files
+                            .get(w)
+                            .map(|t| t.title.as_deref().unwrap_or(&t.name))
+                            .unwrap_or_default();
+                        Some(format!("with {target}"))
+                    } else if !f.sections.is_empty() {
+                        Some(format!("in {}", f.sections.join(" \u{203A} ")))
+                    } else if s.planned && f.title.is_some() {
+                        Some("in the group".to_string())
+                    } else {
+                        None
+                    };
                     let refused =
                         plan_row && matches!(copy_name, task_ui::CopyName::Refused { .. });
                     let beside = if plan_row {
-                        let dest_w = if dest.is_empty() {
-                            0.0
-                        } else {
-                            p.measure(Face::Ui, 11.5, &dest) + 14.0
-                        };
-                        (row.right() - 12.0 - dest_w - name_x).max((row.w - 260.0).max(80.0))
+                        let spare = right - name_x - dest_w;
+                        if dest.is_empty() { spare } else { spare - 14.0 }
                     } else {
                         (row.w - 260.0).max(80.0)
                     };
-                    let whole = match (named, refused, &reason) {
-                        (_, true, Some(why)) => Some(why.clone()),
-                        (true, _, _) => s
-                            .copy_note(*i)
-                            .zip(task_ui::copy_name_note(copy_name))
-                            .map(|(note, name)| {
-                                let place = if f.sections.is_empty() {
-                                    "in the group".to_string()
-                                } else {
-                                    format!("in {}", f.sections.join(" \u{203A} "))
-                                };
-                                format!("{place} \u{00B7} {note} {name}")
-                            }),
-                        _ => None,
+                    let whole = if refused {
+                        reason.clone()
+                    } else {
+                        named
+                            .as_ref()
+                            .zip(place.as_ref())
+                            .map(|((note, name), place)| format!("{place} \u{00B7} {note} {name}"))
                     };
                     let lift = !dest.is_empty()
                         && whole.is_some_and(|t| p.measure(Face::Ui, 11.0, &t) > beside);
-                    let sub_room = if lift {
-                        (row.right() - 12.0 - name_x).max(80.0)
-                    } else {
-                        beside
-                    };
+                    let sub_room = if lift { right - name_x } else { beside };
                     // With the title lifted to its line, the name keeps clear of it.
+                    let name_room = (row.w - 260.0).max(80.0);
                     let name_room = if lift {
-                        let dest_w = p.measure(Face::Ui, 11.5, &dest) + 14.0;
-                        (row.right() - 12.0 - dest_w - name_x)
-                            .clamp(40.0, (row.w - 260.0).max(80.0))
+                        name_room.min(beside)
                     } else {
-                        (row.w - 260.0).max(80.0)
+                        name_room
                     };
                     p.text(
                         Face::Ui,
@@ -910,30 +919,15 @@ pub fn draw(
                         with_same(why.clone(), same)
                     } else if s.task == TaskKind::Parts {
                         task_ui::size_text(f.size)
-                    } else if let Some(with) = f.with {
-                        let target = s
-                            .files
-                            .get(with)
-                            .map(|t| t.title.clone().unwrap_or_else(|| t.name.clone()))
-                            .unwrap_or_default();
-                        with_same(format!("with {target}"), same)
-                    } else if !f.sections.is_empty() || (s.planned && f.title.is_some()) {
-                        // A title with no section is filed at the group's own level.
-                        let place = if f.sections.is_empty() {
-                            "in the group".to_string()
-                        } else {
-                            format!("in {}", f.sections.join(" \u{203A} "))
+                    } else if let Some(place) = place {
+                        let sub = match (named, copy_note) {
+                            (Some((note, name)), _) => named_sub(p, &place, note, &name, sub_room),
+                            (None, Some(note)) if f.with.is_none() => {
+                                format!("{place} \u{00B7} {note}")
+                            }
+                            _ => place,
                         };
-                        match s.copy_note(*i).filter(|_| s.planned && !f.done) {
-                            // A copy named from its title says the name (phase 5).
-                            Some(note) => match task_ui::copy_name_note(s.copy_name(*i)) {
-                                Some(name) => {
-                                    with_same(named_sub(p, &place, note, &name, sub_room), same)
-                                }
-                                None => with_same(format!("{place} \u{00B7} {note}"), same),
-                            },
-                            None => with_same(place, same),
-                        }
+                        with_same(sub, same)
                     } else if s.planned && !s.was_sent(*i) {
                         with_same(s.left_out_note().to_string(), same)
                     } else if s.planned {
@@ -971,8 +965,6 @@ pub fn draw(
                         sub_room,
                     );
                     // On the plan a row's title is typed anew by a click on it, as by F2.
-                    let titled =
-                        s.planned && s.task == TaskKind::File && f.title.is_some() && !f.done;
                     let editing = s.title_edit.as_ref().is_some_and(|e| e.row == *i);
                     if editing {
                         // Over the title's place: its own line when it was lifted, so the
@@ -983,20 +975,22 @@ pub fn draw(
                         } else {
                             (row.y + 4.0, row.h - 8.0)
                         };
-                        title_field = Some(Rect::new(row.right() - 8.0 - fw, fy, fw, fh));
+                        if fy < g.list.bottom() && fy + fh > g.list.y {
+                            title_field = Some(Rect::new(row.right() - 8.0 - fw, fy, fw, fh));
+                        }
                     } else if !dest.is_empty() {
                         let lit = titled && hover == Some(Hit::Title(*i));
                         let dest_y = if lift { row.y + 12.0 } else { row.cy() };
-                        p.text_right(
+                        p.text(
                             Face::Ui,
                             11.5,
-                            row.right() - 12.0,
+                            right - dest_w,
                             dest_y,
                             &dest,
                             if f.done || lit { pal.accent } else { pal.muted },
+                            f32::INFINITY,
                         );
                         if titled {
-                            let tw = p.measure(Face::Ui, 11.5, &dest).min(row.w * 0.5);
                             let (ty, th) = if lift {
                                 (row.y + 3.0, 18.0)
                             } else {
@@ -1004,7 +998,7 @@ pub fn draw(
                             };
                             hits.push((
                                 Hit::Title(*i),
-                                Rect::new(row.right() - 16.0 - tw, ty, tw + 8.0, th),
+                                Rect::new(right - 4.0 - dest_w, ty, dest_w + 8.0, th),
                             ));
                         }
                     }
@@ -1033,6 +1027,9 @@ pub fn draw(
             title_caret,
         );
         hits.push((Hit::TitleField, frame));
+    } else if s.title_edit.is_some() {
+        // The draft can still be kept or cancelled by keyboard. Its hidden field holds no press.
+        s.field_inputs[3].cancel();
     }
     p.restore(old);
     if let Some((track, thumb)) = s.list.bar() {

@@ -1216,7 +1216,7 @@ impl App {
         // pointer, else the one last pressed, else the first whose name is refused.
         if name == KeyName::F(2) && !self.mods.ctrl && !self.mods.alt {
             if let Some(s) = self.task.as_mut()
-                && let Some(i) = s.title_target()
+                && let Some(i) = s.title_target(self.ui.mouse)
                 && s.start_title_edit(i)
             {
                 self.caret_reset();
@@ -2394,12 +2394,8 @@ impl App {
     /// "File them" with the AI off: every file under the section, composed now.
     fn task_file_plan_now(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        let section = task_ui::clean_name(s.section.text(), 64);
-        let section = if section.is_empty() {
-            Vec::new()
-        } else {
-            vec![mdshared_app::library::folder_name(&section)]
-        };
+        s.reset_filing_plan();
+        let section = task_ui::typed_section(s.section.text());
         for &i in &s.taking_part() {
             let f = &mut s.files[i];
             f.title = Some(task_ui::default_title(f));
@@ -2426,7 +2422,7 @@ impl App {
             .map(<[usize]>::to_vec)
             .collect();
         s.answers.clear();
-        s.planned = false;
+        s.reset_filing_plan();
         // The batches are asked this; the box cannot change while they are out.
         s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
@@ -2492,12 +2488,7 @@ impl App {
     /// The answers are in: each file takes its title and section, and the window shows the plan.
     fn task_merge_answers(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        for f in s.files.iter_mut() {
-            f.title = None;
-            f.title_names = false;
-            f.sections.clear();
-            f.with = None;
-        }
+        s.reset_filing_plan();
         let answers = std::mem::take(&mut s.answers);
         for (ids, filing) in answers {
             for placed in filing.placed {
@@ -2565,22 +2556,30 @@ impl App {
 
     /// "Add N to the library": links into the chosen group, each written and read back.
     pub(super) fn task_file_write(&mut self) {
-        // The names are looked at again now: the folder may have changed since the plan. A name
-        // refused only now stops the write, so no row is left out of it unseen.
+        // The folder may have changed since the plan. Compare the rows and named destinations
+        // in both directions: a previously refused row may now be able to join a Move.
         if let Some(s) = self.task.as_mut() {
             if s.title_edit.is_some() {
-                s.commit_title_edit();
+                return;
             }
-            let refused = |s: &TaskScreen| {
-                (0..s.files.len())
-                    .filter(|&i| matches!(s.copy_name(i), task_ui::CopyName::Refused { .. }))
-                    .collect::<Vec<usize>>()
+            let approved = |s: &TaskScreen| {
+                s.to_write()
+                    .into_iter()
+                    .map(|i| {
+                        let named = match s.copy_name(i) {
+                            task_ui::CopyName::Named(name) => {
+                                s.file_folder(i).map(|dir| dir.join(name))
+                            }
+                            _ => None,
+                        };
+                        (i, named)
+                    })
+                    .collect::<Vec<_>>()
             };
-            let before = refused(s);
+            let before = approved(s);
             s.refresh_copy_names();
-            if refused(s).iter().any(|i| !before.contains(i)) {
-                self.task_say(task_ui::NAMES_TAKEN);
-                self.redraw();
+            if approved(s) != before {
+                self.task_say(task_ui::NAMES_CHANGED);
                 return;
             }
         }
@@ -2689,11 +2688,24 @@ impl App {
                         }
                         s.tick += 1;
                     }
-                    self.task_say(task_ui::NAMES_TAKEN);
-                    self.redraw();
+                    self.task_say(task_ui::NAMES_CHANGED);
                     return;
                 }
             };
+            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
+                if let Some(name) = name
+                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
+                {
+                    let why = match &p.copy {
+                        copy_in::Copy::Stays { why } => {
+                            why.strip_suffix(": linked where it is").unwrap_or(why)
+                        }
+                        _ => "its destination changed",
+                    };
+                    self.task_say(&named_copy_failure(name, why));
+                    return;
+                }
+            }
             // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
             // the library folder itself, where the reader would take it for a library file.
             if plan.iter().any(|p| {
@@ -4772,7 +4784,10 @@ impl App {
             s.dest = DestChoice::Group(0);
             s.files_go = mdedit_core::prefs::FilesGo::Copy;
             s.planned = true;
-            let taken = name != "files-names";
+            let taken = matches!(
+                name,
+                "files-names-taken" | "files-names-edit" | "files-names-renamed"
+            );
             for f in s.files.iter_mut() {
                 let (title, section) = match f.name.as_str() {
                     "pasta.md" if taken => ("Fresh pasta", "Pasta"),
@@ -4787,9 +4802,64 @@ impl App {
                 f.title_names = true;
                 f.sections = vec![section.to_string()];
             }
+            let pasta = s.files.iter().position(|f| f.name == "pasta.md");
+            let menu = s.files.iter().position(|f| f.name == "menu.pdf");
+            let bread = s.files.iter().position(|f| f.name == "bread.md");
+            let mut show = None;
+            if let Some(i) = pasta {
+                match name {
+                    "files-names-changed" => {
+                        s.files_go = mdedit_core::prefs::FilesGo::Move;
+                        s.notice = Some(task_ui::NAMES_CHANGED.to_string());
+                        show = Some(i);
+                    }
+                    "files-names-long-path" => {
+                        s.files[i].sections = [
+                            "Pasta recipes collected from friends and family over the years",
+                            "Fresh pasta dough and recipes for special occasions at home",
+                            "Lasagne recipes for family celebrations and Sunday lunches",
+                        ]
+                        .map(str::to_string)
+                        .to_vec();
+                        s.files[i].title = Some(
+                            "Handmade fresh pasta and slow cooked Sunday lasagne with tomato sauce"
+                                .to_string(),
+                        );
+                        show = Some(i);
+                    }
+                    "files-names-untitled-edit" => {
+                        s.files[i].title = None;
+                        show = Some(i);
+                    }
+                    "files-names-wide-title" => {
+                        s.files[i].title = Some(
+                            "Lasagne with handmade pasta, tomatoes from the garden, fresh basil and slow cooked sauce for a family lunch"
+                                .to_string(),
+                        );
+                        show = Some(i);
+                    }
+                    "files-names-copy-stopped" => {
+                        s.notice = Some(named_copy_failure(
+                            "lasagne-al-forno.md",
+                            "not a file that can be copied",
+                        ));
+                        show = Some(i);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(i) = menu.filter(|_| name == "files-names-with") {
+                s.files[i].with = bread;
+                if let Some(bread) = bread {
+                    s.files[i].sections = s.files[bread].sections.clone();
+                }
+                show = Some(i);
+            }
             s.leave_out_unplaced();
             s.refresh_copy_names();
-            let pasta = s.files.iter().position(|f| f.name == "pasta.md");
+            if let Some(i) = pasta.filter(|_| name == "files-names-untitled-edit") {
+                s.start_title_edit(i);
+            }
             if let Some(i) =
                 pasta.filter(|_| name == "files-names-edit" || name == "files-names-renamed")
                 && s.start_title_edit(i)
@@ -4803,7 +4873,13 @@ impl App {
             if s.win.0 < 700.0 {
                 // The narrow shots show the rows they are about: the PDF and the title with no
                 // name, or the two refused rows (the wide window shows every row).
-                let rows = if name == "files-names" { 1.0 } else { 2.0 };
+                let rows = if let Some(i) = show {
+                    (0..i).filter(|&k| s.is_placed(k)).count() as f32
+                } else if name == "files-names" {
+                    1.0
+                } else {
+                    2.0
+                };
                 s.list.scroll = 4.0 + task_ui::GROUP_H + rows * task_ui::ROW_H;
             }
         }
@@ -4982,6 +5058,10 @@ impl App {
         self.redraw();
         true
     }
+}
+
+fn named_copy_failure(name: &str, why: &str) -> String {
+    format!("Nothing was added. Could not copy as {name} ({why}).")
 }
 
 /// The plan face of the shot `task-files-plan`: every file but the other kind is placed under

@@ -75,6 +75,8 @@ while IFS= read -r line; do
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"Fresh pasta\",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh  PASTA\",\"sections\":[\"Pasta\"]}]}"}';;
     *'"op":"run"'*COPYEMPTY*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"  \",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh pasta for Sunday\",\"sections\":[\"Pasta\"]}]}"}';;
+    *'"op":"run"'*COPYREADME*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":1,\"title\":\"Release 1.2\",\"sections\":[\"Pasta\"]}]}"}';;
     *'"op":"run"'*COPYNAMES*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"!!!\",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh pasta for Sunday\",\"sections\":[\"Pasta\"]}]}"}';;
     *'"op":"run"'*TASKFILE*)

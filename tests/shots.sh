@@ -7,7 +7,8 @@
 # Needs a release build (cargo build --release -p mdedit). The large files are made under
 # target/data on the first run and never committed. Every shot uses --no-session, so the user's
 # session is neither read nor written. isolated.sh gives each shot its own scratch environment.
-# Set SHOTS_PARTS_ONLY=1 to draw just the filing review, reports and run dialogs.
+# Set SHOTS_PARTS_ONLY=1 for the filing review, reports and run dialogs, or
+# SHOTS_FILE_NAMES_ONLY=1 for the title-based Copy and Move plans.
 
 set -euo pipefail
 
@@ -31,6 +32,24 @@ shot() {
     # that asks for its own --scale comes later on the line and wins.
     bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
 }
+
+file_name_shots() {
+    local th suffix name
+    for th in light dark; do
+        suffix=""
+        [ "$th" = dark ] && suffix="-dark"
+        for name in names names-taken names-edit names-renamed names-changed names-long-path \
+            names-untitled-edit names-wide-title names-with names-copy-stopped; do
+            shot "task-files-$name$suffix" "--$th" --size 1280x800 --task-demo "files-$name"
+            shot "task-files-$name-520$suffix" "--$th" --size 520x600 --task-demo "files-$name"
+        done
+    done
+}
+
+if [ "${SHOTS_FILE_NAMES_ONLY:-0}" = 1 ]; then
+    file_name_shots
+    exit 0
+fi
 
 parts_review_shots() {
     local th name size suffix
@@ -73,6 +92,8 @@ if [ "${SHOTS_PARTS_ONLY:-0}" = 1 ]; then
     parts_review_shots
     exit
 fi
+
+file_name_shots
 
 # Large inputs, made once.
 if [ ! -f "$data/100mb.txt" ]; then
@@ -494,13 +515,6 @@ for t in "" "-dark"; do
     # at both widths; the mark takes the place of "read and sent" in a narrow window.
     shot "task-files-same$t" $th --size 1280x800 --task-demo files-same
     shot "task-files-same-520$t" $th --size 520x600 --task-demo files-same
-    # File them names a copy from its title (phase 5, item 3): each copy's name on its row, two
-    # names refused (one the folder has, one an earlier row takes), F2's field open on the
-    # refused row, and the words typed there kept, the name following; at both widths.
-    for n in names names-taken names-edit names-renamed; do
-        shot "task-files-$n$t" $th --size 1280x800 --task-demo "files-$n"
-        shot "task-files-$n-520$t" $th --size 520x600 --task-demo "files-$n"
-    done
     # Fable's review of the task fixes: Settings opened from the window, in front of it.
     shot "task-settings$t" $th --size 1280x800 --task-demo files-settings
     # Fable's second review: the Add menu open in a narrow window, over the line under the title.
