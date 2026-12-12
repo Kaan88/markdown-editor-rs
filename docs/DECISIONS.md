@@ -4317,3 +4317,18 @@ source ranges in the report makes the result checkable against the card.
 
 **From.** `docs/ai-tasks-next-plan.md` 4.1 row 3 and plan row 7. Phase 5 item 1 of the work plan,
 DESIGN 108 and D-295.
+
+## D-353 — 2026-12-12 — Library writes merge order and bound group reads
+
+**Decision.** Toolkit `9d016e82` (#382). A sort change or group drop passes the order it
+read to `Order::write_merged`. The window takes the merged order the write returns.
+Group writers and the Markdown note card read with `library::read_text_bounded` and the
+heading lookup and order reader use `files::read_bounded`. Add open file names the
+group when the toolkit refuses a write, including a group already past the size limit or
+one the added note would push past it.
+
+**Why.** mdedit and mdview can write to the same library. A sort change should preserve
+a group order written by the other window. The same limit on the writer and reader
+keeps a group from disappearing from the pane after a write.
+
+**From.** Toolkit #382, DESIGN 103.

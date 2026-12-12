@@ -29,14 +29,10 @@ pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
 /// outside ASCII. The pane reads such a file and lists it; only the writers refuse it (audit 3
 /// C9, audit 4 F17). The reason is said plainly, for the caller to put in its sentence.
 pub(super) fn library_text(file: &Path) -> Result<(String, bool), String> {
-    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-    // A UTF-16 mark behind a UTF-8 one is UTF-16 to `decode` too (review of the audit 4, RB5).
-    let utf16 = mdshared_app::files::utf16_marked(&bytes);
-    let (text, invalid) = mdshared_app::files::decode(&bytes);
-    if utf16 || invalid {
-        return Err(library::put::PutError::NotUtf8.to_string());
-    }
-    Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
+    library::read_text_bounded(file).map_err(|error| match error {
+        library::ReadTextError::NotUtf8 => library::put::PutError::NotUtf8.to_string(),
+        _ => error.to_string(),
+    })
 }
 
 /// Writes a library file's new `text`, with the byte order mark it had (`bom`), through
@@ -239,6 +235,29 @@ impl App {
             Some(open) => Err(strings::library_unsaved(&open.name())),
             None => Ok(()),
         }
+    }
+
+    /// Commits only the changes to the order just read. Display the merged order the toolkit
+    /// wrote, so the next action starts from what is now shared with the other app.
+    pub(super) fn library_commit_order(
+        &mut self,
+        dir: &Path,
+        stamp: mdshared_app::files::FileStamp,
+        read: &library::order::Order,
+        order: &library::order::Order,
+    ) {
+        #[cfg(test)]
+        between::run();
+        self.docs.library_order = match order.write_merged(dir, read) {
+            Ok(written) => written,
+            Err(e) => {
+                self.docs
+                    .fail_toast(&strings::library_failed(&e.to_string()));
+                crate::library_pane::read_order(dir)
+            }
+        };
+        // A write after ours still has to be noticed at the next poll.
+        self.docs.library_order_stamp = stamp;
     }
 
     /// Rewrites a library file. `change` makes the new text from the old, or `None` when there
@@ -492,7 +511,7 @@ impl App {
     /// Opens a library file with the caret on a note's line, or on a section's heading.
     fn library_go_to(&mut self, file: &Path, line: Option<usize>, section: &[String]) {
         let line = line.or_else(|| {
-            let bytes = std::fs::read(file).ok()?;
+            let bytes = mdshared_app::files::read_bounded(file, library::MAX_FILE_BYTES).ok()?;
             library::section_line(&mdshared_app::files::decode(&bytes).0, section)
         });
         self.open(file);

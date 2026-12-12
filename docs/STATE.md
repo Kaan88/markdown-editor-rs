@@ -130,8 +130,9 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: `feat/p5-keep-source` uses toolkit main `744f4b1e`
-  (#380, D-352), after `2344308d` on main (#66, D-351). An earlier pin was `2fe67cb`
+- Shared crates and embedded preview: `feat/pin-bounds` uses toolkit main `9d016e82`
+  (#382, D-353), after `744f4b1e` on main (#67, D-352) and `2344308d` (#66, D-351).
+  An earlier pin was `2fe67cb`
   (D-323); 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Shared opt-ins include
   long-line colours (D-315), File its parts' new notes (D-324, D-342, D-344) and Put in
   (D-350), the library's sorts, ages and manual order (D-327 to D-331), #368's opt-ins

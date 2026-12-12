@@ -1945,3 +1945,86 @@ fn a_note_moved_between_groups_is_written_there_as_it_was_written() {
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 }
+
+#[test]
+fn bounds_group_writer_refuses_an_oversized_input_even_to_shrink_it() {
+    use mdshared_app::library::MAX_FILE_BYTES;
+    let (mut a, l) = lib("bounds-group-writer");
+    let original = l.text();
+    let mut large = original.clone();
+    large.push_str(&" ".repeat(MAX_FILE_BYTES + 1 - large.len()));
+    std::fs::write(&l.file, &large).unwrap();
+
+    let result = a.library_attempt(
+        &l.file,
+        |_| Some(original),
+        |old, new| old.entries == new.entries,
+    );
+
+    let super::library_write::Wrote::Refused(why) = result else {
+        panic!("the oversized group cannot be rewritten: {result:?}");
+    };
+    assert!(why.contains("larger than a library file"), "{why}");
+    assert_eq!(read(&l.file), large);
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn bounds_go_to_section_leaves_the_caret_alone_when_the_group_grew_too_large() {
+    use mdshared_app::library::MAX_FILE_BYTES;
+    let (mut a, l) = lib("bounds-go-to-section");
+    open_now(&mut a, &l.file);
+    let mut large = l.text();
+    large.push_str(&" ".repeat(MAX_FILE_BYTES + 1 - large.len()));
+    std::fs::write(&l.file, large).unwrap();
+
+    pick(&mut a, LibAct::GoToLine, 1);
+
+    let ready = a.docs.active_ready().unwrap();
+    assert_eq!(ready.buffer.line_of(ready.view.sel.caret), 0);
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+fn check_add_open_size_refusal(size: usize, reason: &str) {
+    let (mut a, l) = lib("bounds-add-open");
+    let draft = l.dir.join("draft.md");
+    std::fs::write(&draft, "# Draft\n").unwrap();
+    open_now(&mut a, &draft);
+    let original = format!(
+        "# Personal\n{}\n",
+        " ".repeat(size - "# Personal\n\n".len())
+    );
+    std::fs::write(&l.file, &original).unwrap();
+
+    pick(&mut a, LibAct::AddOpen, 0);
+
+    let said = toast(&a);
+    assert!(
+        said.starts_with("Could not add the note to personal.md"),
+        "{said}"
+    );
+    assert!(said.contains(reason), "{said}");
+    assert!(said.contains("1024 KB"), "{said}");
+    assert_eq!(
+        read(&l.file),
+        original,
+        "the group and its entries are kept"
+    );
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn bounds_add_open_explains_when_the_group_is_already_too_large() {
+    check_add_open_size_refusal(
+        mdshared_app::library::MAX_FILE_BYTES + 1,
+        "the file is larger",
+    );
+}
+
+#[test]
+fn bounds_add_open_explains_when_the_added_link_would_make_the_group_too_large() {
+    check_add_open_size_refusal(
+        mdshared_app::library::MAX_FILE_BYTES,
+        "the file would be larger",
+    );
+}

@@ -667,3 +667,30 @@ fn a_note_that_does_not_open_turns_no_preview_on() {
     assert!(super::preview::preview_asked().is_empty());
     let _ = std::fs::remove_dir_all(&p.dir);
 }
+
+#[test]
+fn bounds_make_a_markdown_note_refuses_a_group_that_grew_too_large() {
+    use mdshared_app::library::MAX_FILE_BYTES;
+    let (mut a, p) = lib("bounds-note-group");
+    let original = read(&p.group);
+    let large = format!(
+        "{original}{}",
+        " ".repeat(MAX_FILE_BYTES + 1 - original.len())
+    );
+    // The picker already has the group. It grows before the file is picked.
+    std::fs::write(&p.group, &large).unwrap();
+
+    open_card(&mut a, &p);
+
+    let card = a.note.as_ref().unwrap();
+    let why = card
+        .blocked
+        .as_deref()
+        .expect("the card must refuse to send the source");
+    assert!(
+        why.contains("Recipes.md") && why.contains("larger than a library file"),
+        "{why}"
+    );
+    assert_eq!(read(&p.group), large);
+    let _ = std::fs::remove_dir_all(&p.dir);
+}

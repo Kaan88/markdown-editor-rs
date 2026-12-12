@@ -5203,17 +5203,22 @@ for the age.
 **After the outside review of #53** (`app/library_review_tests.rs`, one test per finding):
 
 - *Writes.* `library_attempt_at` reads the file again just before `files::replace` and refuses
-  when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a new
-  text past `library::MAX_FILE_BYTES`, which the reader would take for no group (F18). A drop
+  when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a
+  group already past `library::MAX_FILE_BYTES` or a write that would take it past that limit
+  (F18, D-353). The group writer and the Markdown note card use `read_text_bounded`.
+  Go to section bounds its heading lookup and still opens the file as an ordinary document.
+  Add open file uses `put_note`, which also bounds the result and creates a missing group
+  exclusively. A refusal names the group and gives the reason. A drop
   between rows carries the note it goes above (`library_write::Before`: its line, its file, its
   heading path); `library_move_before` reads the destination first and refuses, with a toast,
   when that line is no longer that note under that heading, and the writers' closures check it
-  again (F2). `library_move_group` and `library_set_sort` start from `library.ini` as it is on
-  disk (`library_pane::read_order`), so a sort or an order another window wrote is kept; a group
-  drag under a sort that is no longer the manual one moves nothing and says so (F3). A sort whose
-  write fails is not taken, so choosing it again tries again (F27). `read_order` reads
-  `library.ini` once, with no retries: the toolkit's `Order::read` waits 40 ms twice on a file
-  that is not UTF-8 text, on the event loop (F20).
+  again (F2). `library_move_group` and `library_set_sort` read the current order once using
+  `files::read_bounded` on the event loop (F20). They pass that snapshot to
+  `Order::write_merged`, which keeps the other field if another app wrote it in the meantime.
+  The window displays the merged order. A group drag that reads a sort other than Manual
+  leaves the order alone and says why (F3). If the write fails, the pane shows the current file
+  and choosing the sort again retries the write (F27). The toolkit reads `opened.ini` within
+  its own limit, as it does for writes to both settings files (D-353).
 - *Held presses.* `Ui::drop_library_press` / `App::library_drag_cancel` is the one let-go for a
   pressed note or group, moving or not: `Esc` (a press not yet moving lets the key go on to do
   its job), a pane switched or shut (`set_pane_face`, `hide_pane`), the window's new size, a new

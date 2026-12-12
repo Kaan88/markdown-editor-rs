@@ -203,6 +203,8 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 3 | The preview with a 1600 x 900 screenshot under a bullet drawn 400 px wide, and the same picture opened whole by a click (D-345) | `preview-list-picture-light`, `preview-list-picture-dark`, `preview-picture-open-light`, `preview-picture-open-dark` |
 | 3 | A refusal to save a note's last-opened time, visible after dismissing a preview picture on close | `library-open-log-refused`, `library-open-log-refused-picture` (each `-light` and `-dark`) |
 | 4 | Cross-group drop refused because the rewritten link would change the target | `library-move-target-refused` (each `-light` and `-dark`) |
+| 4 | Add open file identifies a group already above the size limit or one the added link would push above it | `library-add-group-too-large`, `library-add-link-too-large` (each `-light` and `-dark`) |
+| 4 | A Markdown note from a file refuses an oversized group before asking the AI | `library-note-group-too-large` (each `-light` and `-dark`) |
 | 4 | Undo asks again and names the permanent removal after the Recycle Bin disappears | `parts-undo-bin-changed-new` (each `-light` and `-dark`) |
 | 4 | A long permanent-removal question scrolls and shows the folders of identically named notes | `runs-undo-many-permanent` (each `-light` and `-dark`) |
 | 4 | An interrupted undo reports the steps to check and asks before clearing its recovery marker | `parts-undo-recovery-new` (each `-light` and `-dark`) |
