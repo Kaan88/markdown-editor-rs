@@ -457,10 +457,7 @@ impl App {
         };
         let library = job.library.clone();
         let report = {
-            let mut gate = PlanGate {
-                app: self,
-                library: library.clone(),
-            };
+            let mut gate = PlanGate::new(self, library.clone());
             write(&job, &mut gate)
         };
         if let Some(why) = &report.start_error {

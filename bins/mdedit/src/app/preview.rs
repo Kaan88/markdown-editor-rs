@@ -306,6 +306,12 @@ impl App {
         }
     }
 
+    pub(super) fn preview_cancel_picture(&mut self) {
+        if let Some(pane) = self.preview.as_mut() {
+            pane.cancel_picture();
+        }
+    }
+
     /// A tick of the auto-scroll while a selection on the page is dragged past its edge: the
     /// page moves (and leads synced scrolling), and the selection follows the pointer.
     pub(super) fn preview_autoscroll(&mut self) {
@@ -427,15 +433,26 @@ impl App {
 
     /// A picture clicked on the page: it opens whole over the window (D-345).
     fn preview_picture(&mut self) {
-        let Some(picture) = self.preview.as_mut().and_then(|p| p.take_picture()) else {
+        let Some(((id, version), picture)) = self.preview.as_mut().and_then(|p| p.take_picture())
+        else {
             return;
         };
+        if !self.docs.active_doc().is_some_and(|doc| {
+            doc.id == id
+                && doc
+                    .ready()
+                    .is_some_and(|r| (doc.revision, r.buffer.revision()) == version)
+        }) {
+            return;
+        }
         self.picture_serial += 1;
         self.picture = Some(crate::picture_view::PictureView {
             picture,
             serial: self.picture_serial,
         });
         self.ui.hide_tip();
+        self.pinch.end();
+        self.set_cursor(CursorIcon::Default);
         self.full = true;
         self.redraw();
     }
@@ -443,6 +460,15 @@ impl App {
     /// Whether a picture is open over the window.
     pub(super) fn picture_open(&self) -> bool {
         self.picture.is_some()
+    }
+
+    pub(super) fn picture_dismiss_press(&mut self, button: MouseButton) -> bool {
+        if !self.picture_open() {
+            return false;
+        }
+        self.picture_eats_left_release = button == MouseButton::Left;
+        self.picture_close();
+        true
     }
 
     /// Escape or a click: the picture closes, and the window is as it was.
@@ -738,6 +764,243 @@ mod tests {
         assert!(!a.picture_open());
         assert!(a.ui.drag.is_none(), "the click reached nothing under it");
         a.left_release();
+    }
+
+    fn review_picture() -> (App, PathBuf, (f32, f32)) {
+        let dir = scratch("review63-preview-picture");
+        let image =
+            mdshared_text::image::Image::new(1600, 900, [200, 30, 40, 255].repeat(1600 * 900))
+                .unwrap();
+        std::fs::write(
+            dir.join("shot.png"),
+            mdshared_text::image::encode_png(&image),
+        )
+        .unwrap();
+        let md = dir.join("a.md");
+        std::fs::write(
+            &md,
+            "- [ ] Keep this unchecked\n\n# Title\n\n- Open the installer.\n\n  ![Picture](shot.png)\n\nMore text.\n",
+        )
+        .unwrap();
+        let mut a = app();
+        a.size = (1600, 900);
+        open_now(&mut a, &md);
+        a.viewer_path = Some(test_viewer());
+        a.command(C::PreviewPane);
+        pump(&mut a, |a| red_box(a).is_some());
+        let (x0, y0, x1, y1) = red_box(&a).expect("the picture is rendered in the pane");
+        let at = (
+            (x0 + x1) as f32 / 2.0 / a.scale,
+            (y0 + y1) as f32 / 2.0 / a.scale,
+        );
+        (a, dir, at)
+    }
+
+    fn left(a: &mut App, state: ElementState) {
+        a.on_window_event(WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        });
+    }
+
+    fn click(a: &mut App, at: (f32, f32)) {
+        a.pointer_moved(at.0, at.1);
+        left(a, ElementState::Pressed);
+        left(a, ElementState::Released);
+    }
+
+    fn receive_picture_for_review(a: &mut App, at: (f32, f32)) {
+        click(a, at);
+        await_picture_batch(a);
+        assert!(
+            a.preview.as_ref().unwrap().picture_buffered(),
+            "the renderer answered the original click with a picture"
+        );
+    }
+
+    /// Let the real renderer answer without dispatching the picture to the app yet.
+    fn await_picture_batch(a: &mut App) {
+        let pane = a.preview.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pane.idle() {
+            pane.poll();
+            assert!(Instant::now() < deadline, "the renderer answered");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn review63_a_picture_from_another_document_cannot_open() {
+        let (mut a, dir, at) = review_picture();
+        receive_picture_for_review(&mut a, at);
+        let other = dir.join("other.md");
+        std::fs::write(&other, "# Different tab\n").unwrap();
+        open_now(&mut a, &other);
+        a.preview_picture();
+        assert!(!a.picture_open(), "the old tab's answer was dropped");
+    }
+
+    #[test]
+    fn review63_a_picture_from_an_older_text_revision_cannot_open() {
+        let (mut a, _, at) = review_picture();
+        receive_picture_for_review(&mut a, at);
+        a.edit(EditOp::Insert("New text"));
+        assert!(a.docs.active_doc().unwrap().modified());
+        a.preview_picture();
+        assert!(!a.picture_open(), "the old revision's answer was dropped");
+    }
+
+    #[test]
+    fn review63_a_second_press_supersedes_the_first_picture_click() {
+        let (mut a, _, at) = review_picture();
+        receive_picture_for_review(&mut a, at);
+        a.ui.last_press = Some((Instant::now(), at, 1));
+        // A second press over the same pixels arrives before the editor takes the first answer.
+        left(&mut a, ElementState::Pressed);
+        await_picture_batch(&mut a);
+        a.preview_picture();
+        assert!(
+            !a.picture_open(),
+            "the first result cannot act between double-click events"
+        );
+        left(&mut a, ElementState::Released);
+        await_picture_batch(&mut a);
+        a.preview_picture();
+        assert!(
+            !a.picture_open(),
+            "the double-click cannot open the picture"
+        );
+    }
+
+    #[test]
+    fn review63_a_checkbox_click_supersedes_a_queued_picture() {
+        let (mut a, _, at) = review_picture();
+        let pane = a.page_area().unwrap();
+        let mut checkbox = None;
+        'find: for y in (0..100).step_by(4) {
+            for x in (0..176).step_by(4) {
+                let point = (pane.x + x as f32, pane.y + y as f32);
+                a.preview_hover(point.0, point.1);
+                await_picture_batch(&mut a);
+                if a.preview.as_ref().unwrap().pointer == mdview_preview::Pointer::Hand {
+                    checkbox = Some(point);
+                    break 'find;
+                }
+            }
+        }
+        let checkbox = checkbox.expect("the checkbox answers with a hand cursor");
+        receive_picture_for_review(&mut a, at);
+        click(&mut a, checkbox);
+        await_picture_batch(&mut a);
+        a.preview_picture();
+        assert!(
+            !a.picture_open(),
+            "the previous click's picture was dropped even before the text edit"
+        );
+        a.preview_task();
+        assert!(now_text(&a).contains("- [x] Keep this unchecked"));
+    }
+
+    #[test]
+    fn review63_focus_loss_ends_a_picture_press_without_clicking() {
+        let (mut a, _, at) = review_picture();
+        a.pointer_moved(at.0, at.1);
+        left(&mut a, ElementState::Pressed);
+        assert_eq!(a.ui.drag, Some(Drag::Preview));
+        a.on_window_event(WindowEvent::Focused(false));
+        left(&mut a, ElementState::Released);
+        await_picture_batch(&mut a);
+        a.preview_picture();
+        assert!(!a.picture_open(), "a cancelled press cannot open a picture");
+    }
+
+    #[test]
+    fn review63_a_dismissing_release_cannot_choose_a_menu_row_under_the_picture() {
+        let (mut a, _, at) = review_picture();
+        click(&mut a, at);
+        pump(&mut a, App::picture_open);
+        assert!(a.picture_open());
+        a.open_popup(PopupKind::Main);
+        let menu = a.ui.popup.as_mut().unwrap().root_mut();
+        menu.hover = Some(0);
+        assert!(
+            menu.chosen().is_some(),
+            "the underlying row is ready to act"
+        );
+        let row = menu.row_rect(0);
+        a.pointer_moved(row.cx(), row.cy());
+        left(&mut a, ElementState::Pressed);
+        assert!(!a.picture_open());
+        assert!(
+            a.picture_eats_left_release,
+            "the dismissal owns the matching release"
+        );
+        left(&mut a, ElementState::Released);
+        assert!(
+            !a.picture_eats_left_release,
+            "the release was consumed by the picture"
+        );
+        assert_eq!(
+            a.ui.popup_kind(),
+            Some(PopupKind::Main),
+            "the menu received no release"
+        );
+    }
+
+    #[test]
+    fn review63_mac_zoom_gestures_do_not_reach_the_editor_under_a_picture() {
+        let (mut a, _, at) = review_picture();
+        click(&mut a, at);
+        pump(&mut a, App::picture_open);
+        assert!(a.picture_open());
+        a.command(C::ZoomIn);
+        let zoom = a.docs.zoom;
+        let device_id = winit::event::DeviceId::dummy();
+        a.on_window_event(WindowEvent::PinchGesture {
+            device_id,
+            delta: 1.0,
+            phase: TouchPhase::Moved,
+        });
+        assert_eq!(a.docs.zoom, zoom, "the pinch was consumed");
+        a.on_window_event(WindowEvent::DoubleTapGesture { device_id });
+        assert_eq!(a.docs.zoom, zoom, "the smart zoom was consumed");
+    }
+
+    #[test]
+    fn review63_dismissing_the_picture_drops_its_snapshot_during_a_theme_flip() {
+        let (mut a, _, at) = review_picture();
+        a.motion = crate::motion::Motion::moving(mdshared_ui::anim::ManualClock::new());
+        click(&mut a, at);
+        pump(&mut a, App::picture_open);
+        assert!(a.picture_open());
+        a.set_theme(if a.dark() {
+            ThemeChoice::Light
+        } else {
+            ThemeChoice::Dark
+        });
+        a.compose();
+        assert!(a.motion.theme_fade.is_some());
+        a.key_pressed(crate::keys::Key::Name(KeyName::Escape), None);
+        a.compose();
+        assert!(
+            a.motion.theme_fade.is_none(),
+            "the dismissed picture is no longer blended in"
+        );
+    }
+
+    #[test]
+    fn review63_a_shot_cannot_succeed_when_the_picture_never_opens() {
+        let dir = scratch("review63-shot-missed-picture");
+        let path = dir.join("bad.png");
+        let md = dir.join("a.md");
+        std::fs::write(&md, "# No picture here\n").unwrap();
+        let mut a = app();
+        open_now(&mut a, &md);
+        a.args.preview_pane = true;
+        a.args.preview_click = Some((5.0, 5.0));
+        assert_ne!(super::super::shot(a, &path), 0);
+        assert!(!path.exists());
     }
 
     #[test]

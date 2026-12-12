@@ -128,8 +128,8 @@ fn write(job: Job, failed: &mpsc::Sender<String>) {
     match job {
         Job::Record(dir, note, when, wake) => {
             if let Err(e) = library::times::record_open(&dir, &note, when)
-                && let Some(wake) = wake
                 && failed.send(e.to_string()).is_ok()
+                && let Some(wake) = wake
             {
                 wake(super::Wake::Library);
             }
@@ -137,8 +137,10 @@ fn write(job: Job, failed: &mpsc::Sender<String>) {
         Job::Resolve(dir, files) => {
             let read = library::read(&dir);
             for (file, when) in files {
-                if let Some((_, entry)) = library::tree::listing(&read, &file) {
-                    let _ = library::times::record_open(&dir, &entry.path, when);
+                if let Some((_, entry)) = library::tree::listing(&read, &file)
+                    && let Err(why) = library::times::record_open(&dir, &entry.path, when)
+                {
+                    let _ = failed.send(why.to_string());
                 }
             }
         }

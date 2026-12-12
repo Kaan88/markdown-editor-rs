@@ -21,8 +21,21 @@ use mdshared_app::paths::same_path;
 
 /// The window's half of [`runs::Gate`]: the same library writer every other command uses.
 pub(super) struct PlanGate<'a> {
-    pub(super) app: &'a mut App,
-    pub(super) library: PathBuf,
+    app: &'a mut App,
+    library: PathBuf,
+    pub(super) links_written: bool,
+    pub(super) after_links: Option<&'a mut dyn FnMut() -> Result<(), String>>,
+}
+
+impl<'a> PlanGate<'a> {
+    pub(super) fn new(app: &'a mut App, library: PathBuf) -> Self {
+        Self {
+            app,
+            library,
+            links_written: false,
+            after_links: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -31,6 +44,8 @@ thread_local! {
     /// disk can refuse the links into a group file the run made a moment before without refusing
     /// the making of it too (review of the audit 4 fixes, T4).
     pub(super) static REFUSE_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test may interrupt the record write after a real library write succeeded.
+    pub(super) static AFTER_LINKS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Gate for PlanGate<'_> {
@@ -76,7 +91,17 @@ impl Gate for PlanGate<'_> {
             },
             |old, new| runs::check_links_added(old, new, links, &base),
         ) {
-            Wrote::Done => Ok(seen),
+            Wrote::Done => {
+                self.links_written = true;
+                if let Some(after) = self.after_links.as_mut() {
+                    after()?;
+                }
+                #[cfg(test)]
+                if let Some(after) = AFTER_LINKS.with(|slot| slot.take()) {
+                    after();
+                }
+                Ok(seen)
+            }
             Wrote::Nothing => Err("the file was not changed".to_string()),
             Wrote::Refused(why) => Err(why),
         }
@@ -202,10 +227,7 @@ impl App {
         }
         let library = request.library.clone();
         let mut report = {
-            let mut gate = PlanGate {
-                app: self,
-                library: library.clone(),
-            };
+            let mut gate = PlanGate::new(self, library.clone());
             runs::write(&request, &mut gate)
         };
         // The gate's borrow ends here: the window is the window's again.
@@ -720,10 +742,7 @@ impl App {
                 .fail_toast("The record of that run cannot be read.");
             return;
         };
-        let mut gate = PlanGate {
-            app: self,
-            library: library.clone(),
-        };
+        let mut gate = PlanGate::new(self, library.clone());
         let report = runs::finish(&path, &record, &library, &mut gate);
         if let Some(why) = report.error {
             self.docs.set_toast(&why);
@@ -1136,14 +1155,35 @@ impl App {
         }
         let sentence = if parts {
             let mut sentence = parts_undo_sentence(&record, &plan);
-            // The new notes it made go where every undo's notes go (4.5, rule 3).
-            if plan.refusal.is_none()
-                && plan
+            if plan.refusal.is_none() {
+                let mut recycled = 0;
+                let permanent: Vec<_> = plan
                     .notes
-                    .first()
-                    .is_some_and(|p| self.recycle.refusal(p).is_none())
-            {
-                sentence.push_str("\nThe new notes go to the Recycle Bin.");
+                    .iter()
+                    .filter_map(|p| match self.recycle.bin_refusal(p) {
+                        None => {
+                            recycled += 1;
+                            None
+                        }
+                        Some(crate::platform::BinRefusal::NoBin) => {
+                            Some(p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if recycled > 0 {
+                    sentence.push_str(if recycled == plan.notes.len() {
+                        "\nThe new notes go to the Recycle Bin."
+                    } else {
+                        "\nNew notes on drives with a Recycle Bin go there."
+                    });
+                }
+                if !permanent.is_empty() {
+                    sentence.insert_str(0, &format!(
+                        "Permanently removes {}. No Recycle Bin is available for these files.\n",
+                        permanent.join(", ")
+                    ));
+                }
             }
             sentence
         } else {
@@ -1195,7 +1235,16 @@ impl App {
             return true;
         };
         let Some(record) = runs::load(&path, &library) else {
-            return true;
+            self.ui.runs.asked = None;
+            self.ui.runs.bin = false;
+            self.ui.runs.undo = Some((
+                path,
+                "Undo stopped because the record of that run cannot be read.".into(),
+                false,
+            ));
+            self.open_dialog(DialogKind::RunUndo);
+            self.redraw();
+            return false;
         };
         if record.kind == runs::Kind::Move {
             self.move_undo(path, &record, &library);
@@ -1246,10 +1295,7 @@ impl App {
                     .filter_map(|d| d.path.clone())
                     .collect();
                 let report = {
-                    let mut gate = PlanGate {
-                        app: self,
-                        library: library.clone(),
-                    };
+                    let mut gate = PlanGate::new(self, library.clone());
                     runs::undo_with(
                         &path,
                         &record,
@@ -1301,10 +1347,7 @@ impl App {
             .filter_map(|d| d.path.clone())
             .collect();
         let report = {
-            let mut gate = PlanGate {
-                app: self,
-                library: library.clone(),
-            };
+            let mut gate = PlanGate::new(self, library.clone());
             runs::undo_with(
                 &path,
                 &record,
@@ -1337,10 +1380,11 @@ impl App {
         // link line out and then keep the note, listed nowhere. Refused before anything changes
         // (review of #51, 11).
         if plan.refusal.is_none()
-            && let Some(why) = plan
+            && let Some(why) = record
                 .notes
                 .iter()
-                .find_map(|note| self.parts_file_free(note).err())
+                .filter(|note| note.created)
+                .find_map(|note| self.parts_file_free(&note.path).err())
         {
             plan.refusal = Some(format!("{why} Nothing was put back."));
         }
@@ -1542,16 +1586,20 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         ));
     }
     if !plan.later.is_empty() {
-        words.push(format!(
-            "New notes a later run made again, kept with their lines: {}.",
-            paths(&plan.later)
-        ));
+        let reason = if plan.later_unread.is_empty() {
+            "New notes a later run made again, kept with their lines"
+        } else {
+            "New notes a later run may own, kept with their lines"
+        };
+        words.push(format!("{reason}: {}.", paths(&plan.later)));
     }
     if !plan.restore_later.is_empty() {
-        words.push(format!(
-            "Notes a later run wrote again, not put back: {}.",
-            paths(&plan.restore_later)
-        ));
+        let reason = if plan.later_unread.is_empty() {
+            "Notes a later run wrote again, not put back"
+        } else {
+            "Notes a later run may have written again, not put back"
+        };
+        words.push(format!("{reason}: {}.", paths(&plan.restore_later)));
     }
     if !plan.later_unread.is_empty() {
         // Its own words, after the toolkit's (`unread_sentence`): a record that cannot be read
@@ -1566,8 +1614,8 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
                 )
             })
             .collect();
-        words.push(format!(
-            "A run started at the same time or later may have made some of these files again, and its record cannot be read ({}): whatever it may own is kept.",
+        words.insert(0, format!(
+            "These records cannot be read and may belong to later runs ({}). Files they may claim are kept.",
             names.join(", ")
         ));
     }

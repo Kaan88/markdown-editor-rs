@@ -774,6 +774,16 @@ impl App {
         self.library_opens.drain(dir);
     }
 
+    /// Drains queued opens while the window can still show a refusal. Each reason is said once.
+    pub(super) fn library_opens_closing(&mut self) -> Option<String> {
+        self.library_opens_drain();
+        let mut failures = Vec::new();
+        while let Some(why) = self.library_opens.take_failure() {
+            failures.push(why);
+        }
+        (!failures.is_empty()).then(|| failures.join("\n"))
+    }
+
     /// The "Notes library" command: the list of notes, read again first.
     pub(super) fn library_open(&mut self) {
         self.library_load();

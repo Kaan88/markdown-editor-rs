@@ -538,6 +538,31 @@ fn a_listed_note_opened_before_the_library_is_read_is_written_when_it_is() {
     assert!(text.contains("taxes.md"), "{text}");
 }
 
+#[test]
+fn review63_a_refused_open_log_write_is_said_before_the_window_closes() {
+    let (a, l) = Two::new("review63-open-log-on-close");
+    let log = l.lib.join(mdshared_app::library::times::OPENED_FILE);
+    std::fs::write(&log, "not the library's log\n").unwrap();
+    let mut b = super::files_tests::app();
+    b.session_path = a.session_path.clone();
+    b.open(&l.note["taxes"]);
+    assert!(b.docs.library.groups.is_empty());
+    assert!(!b.library_opens.unlisted.is_empty());
+    b.on_window_event(winit::event::WindowEvent::CloseRequested);
+    let said = super::library_write_tests::toast(&b);
+    assert!(
+        said.contains("The last note opens could not be kept"),
+        "{said}"
+    );
+    assert!(!b.exit, "the user can see the error");
+    assert_eq!(
+        super::library_write_tests::read(&log),
+        "not the library's log\n"
+    );
+    b.on_window_event(winit::event::WindowEvent::CloseRequested);
+    assert!(b.exit, "the problem has already been reported");
+}
+
 // ---- F13: the log written by another window, a note changed elsewhere -------------------------
 
 #[test]

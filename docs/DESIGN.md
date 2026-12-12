@@ -4577,11 +4577,14 @@ old to know the request (the comparison build) reads past it. The window shows t
 `picture_view.rs`, the smallest honest view: the toolkit's scrim over the whole window
 (`overlay::draw_scrim`) and the picture at its own size, one of its pixels on one of the
 screen's, shrunk to fit 24 px inside the window when larger, never enlarged
-(`Painter::image`). It is drawn last, over everything, and the window lies under it whole
-(a full frame when it opens and closes). Escape, or any press, closes it; no other key, press or
-wheel reaches the window while it is open. Nothing new runs at launch: the request goes with the
-pane's first, and a picture is decoded only by the click that asks for it. Shots
-`preview-list-picture-*` and `preview-picture-open-*` (`--preview-click X,Y`).
+(`Painter::image`). It is drawn last, over everything, with a full frame when it opens and closes.
+The pane associates the server batch that answers the release with the document and version at
+the press. The editor checks both again on receipt. Losing the press, changing the text or starting
+another gesture drops the pending click and clears its picture on the server. Escape or a press
+dismisses the view. Its dismissing release, wheel and trackpad zoom stay with the view. The theme
+fade also drops a snapshot of a dismissed picture. The first pane request enables these options,
+including in the AI comparisons. Shots `preview-list-picture-*` and `preview-picture-open-*`
+show both states. `--preview-click X,Y` fails the capture if the picture does not open.
 
 ## 100. File its parts: review, write, report and undo
 
@@ -4760,6 +4763,12 @@ file made there at the same moment") and the note's lines stay in the source. Th
 question names the later runs' notes it keeps, the destinations a later run wrote again, and a
 record named as started in the same second or later that cannot be read (`later_unread`), whose
 run may own what this one made, kept.
+
+**The review of #63.** When a group write succeeds and the record write fails, the report
+says the notes were listed and the run stopped. Undo checks for unsaved tabs holding any note
+the run made, including notes kept by another library link. Its confirmation names notes that
+will be removed permanently. A record that becomes unreadable during confirmation stops undo
+with a notice. The undo report shows a record-update error alongside any Recycle Bin failure.
 
 Nothing of it is on the launch path: all of it is reached from the task window, and the folder
 is listed only when a plan is made. Measured on Windows against toolkit `ce0a195`'s build, seven
@@ -5242,6 +5251,10 @@ toolkit's refusal (a file that is not the library's own, unreadable, or too larg
 is) to the window, woken by `Wake::Library`, which says it once for each reason
 (`OpenLog::take_failure`); `Order::write`'s error was already said where the sort and the group
 order are written.
+
+**The review of #63.** A move between groups uses `library::parse` with no base folder to
+classify the link as written. Whole paths are rewritten by the library's usual rule. A close
+drains the opens waiting for the library's first read and shows any new refusal before exiting.
 
 **Shots:** `library-sort-menu`, `library-sort-name`, `library-sort-changed`, `library-sort-opened`,
 `library-sort-created`, `library-sort-manual`, `library-manual-drag`, `library-group-drag`,

@@ -1247,6 +1247,14 @@ impl App {
     }
 
     fn perform(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart)
+            && let Some(why) = self.library_opens_closing()
+        {
+            self.docs
+                .fail_toast(&format!("The last note opens could not be kept: {why}"));
+            self.redraw();
+            return;
+        }
         let service = self.service.as_ref();
         let index = |docs: &Docs, id: DocId| docs.index_of_id(id);
         match after {

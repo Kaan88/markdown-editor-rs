@@ -858,6 +858,17 @@ fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_
                 assert!(rec.notes.iter().any(|n| n.path == note && n.created));
                 assert_eq!(text(&c.pasta), PASTA, "the new note comes first");
             }
+            Step::LinksWritten => {
+                assert!(text(&group).contains("bread-baking.md)"));
+                let rec = record(&c.library).record;
+                assert!(
+                    rec.notes
+                        .iter()
+                        .any(|n| n.path == note && n.created && n.line.is_empty())
+                );
+                assert_eq!(text(&c.pasta), PASTA, "the destination still waits");
+                assert_eq!(text(&c.src), SOURCE, "the source still waits");
+            }
             _ => {}
         }
         Ok(())
@@ -868,6 +879,7 @@ fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_
             Step::Start,
             Step::NewNote(_),
             Step::Links,
+            Step::LinksWritten,
             Step::Note(0),
             Step::SaveOutcome,
             Step::Source,
@@ -1368,7 +1380,7 @@ fn a_drive_that_cannot_make_a_note_safely_says_so() {
 /// #371 (e): a record named as started in the same second or later that cannot be read may own
 /// what the run made: the question names it, and what it may own stays.
 #[test]
-fn the_undo_question_names_a_later_record_it_cannot_read() {
+fn review63_the_undo_question_names_a_record_that_may_belong_to_a_later_run() {
     let mut c = Case::new("parts-new-unread-later");
     c.list_source();
     c.review_new();
@@ -1380,8 +1392,126 @@ fn the_undo_question_names_a_later_record_it_cannot_read() {
     c.a.run_undo_ask(run);
     let (_, words, _) = c.a.ui.runs.undo.clone().unwrap();
     assert!(words.contains("cannot be read"), "{words}");
+    assert!(words.contains("may belong to later runs"), "{words}");
+    assert!(words.contains("may claim"), "{words}");
     assert!(
         words.contains(&later.file_name().unwrap().to_string_lossy().into_owned()),
         "{words}"
     );
+}
+
+#[test]
+fn review63_a_held_made_note_with_unsaved_text_blocks_the_undo() {
+    let mut c = Case::new("review63-held-dirty-note");
+    let group = c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let other = c.library.join("Other.md");
+    fs::write(&other, format!("# Other\n\n{}\n", c.new_note_line())).unwrap();
+    let listed = text(&group);
+    let filed = text(&c.src);
+    let note = c.new_note();
+    let tab = open_now(&mut c.a, &note);
+    assert!(
+        c.a.docs
+            .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
+    );
+    c.click_report(Hit::Undo);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("not saved"), "{words}");
+    c.undo_enter();
+    assert_eq!(text(&c.src), filed);
+    assert_eq!(text(&group), listed);
+    assert_eq!(text(&note), NEW_NOTE);
+}
+
+#[test]
+fn review63_the_report_keeps_credit_for_links_written_before_the_record_failed() {
+    let mut c = Case::new("review63-link-record-failed");
+    let group = c.list_source();
+    c.review_new();
+    let records = c.library.join(".runs");
+    let parked = c.library.join("parked-runs");
+    crate::app::plan_write::AFTER_LINKS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&records, &parked).unwrap();
+            fs::write(&records, "a file took the folder's place").unwrap();
+        }));
+    });
+    c.click_report(Hit::Apply);
+    assert!(text(&group).contains("bread-baking.md"));
+    assert_eq!(text(&c.src), SOURCE);
+    assert_eq!(text(&c.pasta), PASTA);
+    let warning = &c.report().warning;
+    assert!(
+        warning.contains("were listed") && warning.contains("could not save their links"),
+        "{warning}"
+    );
+}
+
+#[test]
+fn review63_parts_undo_names_a_note_it_will_remove_permanently() {
+    let mut c = Case::new("review63-undo-no-bin");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.click_report(Hit::Undo);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(
+        *can && words.starts_with("Permanently removes bread-baking.md"),
+        "{words}"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_parts_undo_shows_a_record_error_even_when_the_bin_refuses() {
+    let mut c = Case::new("review63-undo-mark-error");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(BinThatLosesTheRecord(c.report().run.clone()));
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    let rows = &c.a.ui.results.replace.outcome.as_ref().unwrap().rows;
+    assert!(
+        rows.iter().any(
+            |row| matches!(row, OutRow::Failed { why, .. } if why.contains("the bin is busy"))
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(rows.first(), Some(OutRow::Failed { why, .. }) if why.contains("The record could not be updated")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn review63_a_record_that_becomes_unreadable_while_asking_reports_the_failure() {
+    let mut c = Case::new("review63-undo-missing-record");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let filed = text(&c.src);
+    c.click_report(Hit::Undo);
+    fs::write(&c.report().run, "unreadable").unwrap();
+    c.undo_enter();
+    let (_, said, can) =
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .expect("the refusal stays visible");
+    assert!(
+        !can && said.contains("record of that run cannot be read"),
+        "{said}"
+    );
+    assert_eq!(
+        c.a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::RunUndo)
+    );
+    assert!(c.new_note().exists());
+    assert_eq!(text(&c.src), filed);
 }

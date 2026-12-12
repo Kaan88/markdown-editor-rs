@@ -123,16 +123,19 @@ impl Before<'_> {
 /// Whether a note line as written (`[Title](target)`, `<target>` or a bare path) links by a
 /// whole path: from a root, a drive letter or a `file:` address.
 fn whole_path(written: &str) -> bool {
-    let w = written.trim();
-    let target = match w.rfind("](") {
-        Some(i) if w.ends_with(')') => &w[i + 2..w.len() - 1],
-        _ => w,
+    // The writer returned the body without its list marker. Parse it as a note row so a
+    // path beginning with `#` still has the same meaning it had in the library file.
+    let parsed = library::parse(&format!("- {written}"), Path::new(""));
+    let Some(entry) = parsed.entries.first() else {
+        return true;
     };
-    let t = target.trim().trim_start_matches('<');
-    let b = t.as_bytes();
-    t.starts_with(['/', '\\'])
-        || t.to_ascii_lowercase().starts_with("file:")
-        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    let path = entry.path.to_string_lossy();
+    entry.path.has_root()
+        || path.starts_with('\\')
+        || path
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
 /// A name as a file name, by the one rule of the shared crate

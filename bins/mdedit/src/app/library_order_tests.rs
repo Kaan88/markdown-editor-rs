@@ -494,6 +494,31 @@ fn a_note_dropped_above_a_note_of_another_group_is_moved_there() {
 }
 
 #[test]
+fn review63_moving_a_note_uses_the_library_parser_before_rewriting_an_absolute_link() {
+    let (mut a, l) = Two::new("review63-library-target");
+    let folder = l.lib.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let note = folder.join("Budget](today).md");
+    std::fs::write(&note, "# Budget\n").unwrap();
+    let absolute = slash(&note);
+    std::fs::write(
+        &l.personal,
+        format!("# Personal\n\n- [Budget](<{absolute}>)\n"),
+    )
+    .unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Budget", "Plan");
+    let work = read(&l.work);
+    assert!(
+        !work.contains(&absolute),
+        "the absolute target leaked: {work}"
+    );
+    let parsed = mdshared_app::library::parse(&work, &l.lib);
+    assert_eq!(parsed.entries[0].path, note);
+    assert!(!read(&l.personal).contains("[Budget]"));
+}
+
+#[test]
 fn a_group_dropped_above_another_is_kept_in_library_ini() {
     let (mut a, l) = Two::new("lord-group");
     drop_above(&mut a, "Personal", "Work");

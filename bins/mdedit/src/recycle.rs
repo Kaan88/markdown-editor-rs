@@ -72,17 +72,15 @@ impl RecycleBin for Taken {
 
 /// The bin a test window has: none at all, as on a drive with no Recycle Bin, so no test can
 /// reach the system's.
-#[cfg(test)]
 pub struct NoBin;
 
-#[cfg(test)]
 impl RecycleBin for NoBin {
     fn bin_refusal(&self, _path: &Path) -> Option<BinRefusal> {
         Some(BinRefusal::NoBin)
     }
 
     fn recycle(&mut self, _path: &Path) -> Result<(), String> {
-        Err("a test has none".to_string())
+        Err("this fixture has no Recycle Bin".to_string())
     }
 
     fn open(&self) -> bool {

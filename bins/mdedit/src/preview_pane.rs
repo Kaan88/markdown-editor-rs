@@ -59,6 +59,14 @@ pub enum Lead {
     Page,
 }
 
+type PictureSource = (DocId, (u64, u64));
+
+/// The source of a click and the number of answers through its release request.
+struct PictureClick {
+    source: PictureSource,
+    due: u32,
+}
+
 /// One open preview pane.
 pub struct Pane {
     requests: Sender<Request>,
@@ -118,8 +126,10 @@ pub struct Pane {
     /// before that is about the gap before it.
     gap_due: u32,
     block: Option<Option<mdview_preview::wire::BlockLines>>,
-    /// A picture clicked on the page, whole, until the editor has taken it.
-    picture: Option<mdview_preview::Picture>,
+    /// A press eligible to open a picture and the click awaiting its server batch.
+    picture_press: Option<PictureSource>,
+    picture_click: Option<PictureClick>,
+    picture: Option<(PictureSource, mdview_preview::Picture)>,
     /// Another document has taken the page: a block answer still to come is about the old text,
     /// and is dropped until the page is asked about the new one.
     block_stale: bool,
@@ -290,6 +300,8 @@ impl Pane {
             gap_y: None,
             gap_due: 0,
             block: None,
+            picture_press: None,
+            picture_click: None,
             picture: None,
             block_stale: false,
         };
@@ -336,6 +348,7 @@ impl Pane {
             self.held = false;
             return;
         }
+        self.cancel_picture();
         if self.waiting > 0 && self.sent.doc == Some(doc) {
             self.held = true;
             return;
@@ -430,6 +443,10 @@ impl Pane {
     /// The main button went down on the page at `x, y` (device pixels from the page's top
     /// left): the page takes the keyboard and a selection starts there.
     pub fn press(&mut self, x: f32, y: f32, clicks: u32) {
+        self.cancel_picture();
+        if clicks == 1 {
+            self.picture_press = self.sent.doc.zip(self.sent.version);
+        }
         self.focused = true;
         self.send(Request::Press { x, y, clicks });
     }
@@ -446,6 +463,30 @@ impl Pane {
 
     pub fn release(&mut self) {
         self.send(Request::Release);
+        if let Some(source) = self.picture_press.take() {
+            self.picture_click = Some(PictureClick {
+                source,
+                due: self.waiting,
+            });
+        }
+    }
+
+    /// Forgets a cancelled or superseded gesture on both sides. Disabling opening clears a
+    /// picture already produced within a batch, before any later release can be mistaken for it.
+    pub fn cancel_picture(&mut self) {
+        let pressed = self.picture_press.take().is_some();
+        let waiting = self.picture_click.take().is_some();
+        self.picture = None;
+        if pressed || waiting {
+            self.send(Request::Pictures {
+                cap: true,
+                open: false,
+            });
+            self.send(Request::Pictures {
+                cap: true,
+                open: true,
+            });
+        }
     }
 
     pub fn select_all(&mut self) {
@@ -455,6 +496,7 @@ impl Pane {
     /// The page gives the keyboard back, its selection cleared.
     pub fn blur(&mut self) {
         if self.focused {
+            self.cancel_picture();
             self.focused = false;
             self.send(Request::Unselect);
         }
@@ -538,8 +580,18 @@ impl Pane {
     }
 
     /// The picture a click on the page opened, once.
-    pub fn take_picture(&mut self) -> Option<mdview_preview::Picture> {
+    pub fn take_picture(&mut self) -> Option<(PictureSource, mdview_preview::Picture)> {
         self.picture.take()
+    }
+
+    /// Whether a release is still waiting for the batch that could open a picture.
+    pub fn picture_pending(&self) -> bool {
+        self.picture_click.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn picture_buffered(&self) -> bool {
+        self.picture.is_some()
     }
 
     /// While the page leads: the source line at its top (from 0, fractional) from an update the
@@ -586,9 +638,16 @@ impl Pane {
                         self.last_round_trip = Some(at.elapsed());
                         self.round_trips.push(at.elapsed());
                     }
-                    if let Some(picture) = u.picture.take().filter(|p| p.is_whole()) {
-                        self.picture = Some(picture);
-                        changed = true;
+                    if let Some(click) = self.picture_click.as_mut() {
+                        click.due = click.due.saturating_sub(u.answers);
+                        if click.due == 0 {
+                            let source = click.source;
+                            self.picture_click = None;
+                            if let Some(picture) = u.picture.take().filter(|p| p.is_whole()) {
+                                self.picture = Some((source, picture));
+                                changed = true;
+                            }
+                        }
                     }
                     if let Some(b) = u.block.take()
                         && !self.block_stale

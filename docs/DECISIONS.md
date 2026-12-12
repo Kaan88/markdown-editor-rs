@@ -4211,3 +4211,15 @@ until it is merged, when the pin moves to the merge.
 default width); the owner asked for it capped and whole on a click.
 **Overturned by.** The owner wanting a zoomable view, or the cap as a setting.
 **From.** The work plan, phase 3, item 1; the toolkit's `docs/features/list-pictures.md`.
+
+## D-346 — 2026-12-12 — The preview checks the answer against the click that asked for it
+
+**Decision.** Amends D-345. The toolkit pin moves to `9cbd5c5799546abc7006e27dcdcfb73c26c27b43`
+after toolkit #373, #374 and #375. mdedit binds a picture answer to the most recent eligible
+release and to the document and text revision at its press. Changing text, ending the press or
+starting another click, including a checkbox click, invalidates the old answer on both sides.
+All preview panes use the 400 px list cap, including AI comparison panes.
+**Why.** A server batch can answer while the editor is already showing another revision or taking
+a new gesture. A checkbox press does not itself replace a pending server picture.
+**Overturned by.** A protocol that names the document, revision and gesture in every reply.
+**From.** The review of #63, items 9, 10 and 14, and the owner's word on the cap.

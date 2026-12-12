@@ -62,6 +62,10 @@ parts_review_shots() {
                 shot "$name$suffix-$th" "--$th" --size "$size" --dialog "$name"
             done
         done
+        for name in parts-report-link-record-failed-new parts-undone-record-failed-new parts-undo-permanent-new parts-undo-unread-later-new \
+            parts-undo-dirty-held-new parts-undo-lost-record-new; do
+            shot "$name-$th" "--$th" --size 1280x800 --task-demo "$name"
+        done
     done
 }
 
@@ -975,5 +979,8 @@ for t in "" "-dark"; do
         shot "library-$kind$t" $th --library-demo "$kind"
     done
 done
+
+shot library-open-log-refused-light --light --library-demo open-log-refused
+shot library-open-log-refused-dark --dark --library-demo open-log-refused
 
 ls "$out" | wc -l

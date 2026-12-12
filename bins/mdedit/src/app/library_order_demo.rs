@@ -158,9 +158,8 @@ impl App {
             "sort-changed" => Sort::Changed,
             "sort-opened" => Sort::Opened,
             "sort-created" => Sort::Created,
-            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" | "head-160" => {
-                Sort::Manual
-            }
+            "sort-menu" | "sort-manual" | "manual-drag" | "group-drag" | "search" | "head-160"
+            | "open-log-refused" => Sort::Manual,
             _ => return false,
         };
         let now = SystemTime::now();
@@ -176,6 +175,21 @@ impl App {
                 return true;
             }
         };
+        if name == "open-log-refused" {
+            if std::fs::write(
+                dir.join(mdshared_app::library::times::OPENED_FILE),
+                "foreign log\n",
+            )
+            .is_err()
+            {
+                DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+            self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
+            self.open(&dir.join("work/plan.md"));
+            self.on_window_event(WindowEvent::CloseRequested);
+            return true;
+        }
         self.docs.hold_library_read(read_library(&dir));
         self.docs.library_order.sort = sort;
         self.docs.rearrange_library();

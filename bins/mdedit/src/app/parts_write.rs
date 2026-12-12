@@ -21,6 +21,8 @@ enum Step {
     NewNote(usize),
     /// The new notes' link lines, just before they go into the library file.
     Links,
+    /// The link lines are written, just before the record is updated.
+    LinksWritten,
     Note(usize),
     SaveOutcome,
     Source,
@@ -283,19 +285,21 @@ impl App {
         if let Some(file) = listed_in.as_deref()
             && linked_any
         {
+            let group = file.file_stem().unwrap_or_default().to_string_lossy();
+            let mut links_written = false;
             let added = before(Step::Links).and_then(|()| {
-                let mut gate = crate::app::plan_write::PlanGate {
-                    app: self,
-                    library: library.clone(),
-                };
-                record
+                let mut after_links = || before(Step::LinksWritten);
+                let mut gate = crate::app::plan_write::PlanGate::new(self, library.clone());
+                gate.after_links = Some(&mut after_links);
+                let result = record
                     .link_made_notes(&run, &library, &mut gate)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
+                links_written = gate.links_written;
+                result
             });
             match added {
                 Ok(linked) => {
                     self.library_rows();
-                    let group = file.file_stem().unwrap_or_default().to_string_lossy();
                     let listed: Vec<&str> = linked
                         .iter()
                         .filter_map(|l| l.file_name()?.to_str())
@@ -308,9 +312,16 @@ impl App {
                     }
                 }
                 Err(why) => {
+                    let listing = if links_written {
+                        self.library_rows();
+                        format!(
+                            "The new notes were listed in {group}, but the record could not save their links"
+                        )
+                    } else {
+                        format!("The new notes are made but not listed in {group}")
+                    };
                     warnings.push(format!(
-                        "The new notes are made but not listed in {}: {}. The run stopped there: no other note was written and the source is left whole.",
-                        file.file_stem().unwrap_or_default().to_string_lossy(),
+                        "{listing}: {}. The run stopped there: no other note was written and the source is left whole.",
                         why.trim_end_matches('.')
                     ));
                     stopped = Some(());
@@ -765,6 +776,29 @@ fn report_title((parts, notes, heads, new): (usize, usize, usize, usize)) -> Str
     title
 }
 
+/// A fixture bin that refuses the note and puts a directory in the run record's place.
+struct BinThatLosesTheRecord(PathBuf);
+
+impl crate::recycle::RecycleBin for BinThatLosesTheRecord {
+    fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+        None
+    }
+
+    fn recycle(&mut self, _: &Path) -> Result<(), String> {
+        std::fs::rename(&self.0, self.0.with_extension("parked")).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&self.0).map_err(|e| e.to_string())?;
+        Err("the bin is busy".into())
+    }
+
+    fn open(&self) -> bool {
+        false
+    }
+
+    fn can_open(&self) -> bool {
+        false
+    }
+}
+
 impl App {
     /// Shot-only fixture. Use a fresh subfolder of the explicit scratch settings, never
     /// the configured library or a real document. Exercise the writer and undo themselves.
@@ -832,6 +866,10 @@ impl App {
                     // fixture record separate until the writer has hit the real I/O failure.
                     std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
                 }
+                Step::LinksWritten if name == "parts-report-link-record-failed-new" => {
+                    std::fs::rename(&records, &parked).map_err(|e| e.to_string())?;
+                    std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
+                }
                 _ => {}
             }
             Ok(())
@@ -840,18 +878,55 @@ impl App {
             let _ = std::fs::remove_file(&records);
             let _ = std::fs::rename(&parked, &records);
         }
-        if name == "parts-undo-new"
+        if name.starts_with("parts-undo-")
+            && name.ends_with("-new")
             && let Some(path) = self
                 .parts_review
                 .as_ref()
                 .and_then(|c| c.report.as_ref())
                 .map(|r| r.run.clone())
         {
-            self.run_undo_ask(path);
+            let library = dir.join("library");
+            if name == "parts-undo-unread-later-new" {
+                let _ = std::fs::write(
+                    records.join("9999-01-01T00-00-00Z-parts.json"),
+                    "unreadable",
+                );
+            }
+            if name == "parts-undo-dirty-held-new"
+                && let Some(note) = runs::load(&path, &library)
+                    .and_then(|r| r.notes.into_iter().find(|n| n.created))
+            {
+                let link = mdshared_app::library::link_line("A second listing", &note.path);
+                let _ = std::fs::write(library.join("Other.md"), format!("# Other\n\n{link}\n"));
+                let tab = self.docs.open(&note.path);
+                self.docs.load_now(tab, None, false);
+                self.docs
+                    .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None);
+            }
+            let bin = if name == "parts-undo-permanent-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(crate::recycle::NoBin),
+                ))
+            } else {
+                None
+            };
+            self.run_undo_ask(path.clone());
+            if let Some(bin) = bin {
+                self.recycle = bin;
+            }
+            if name == "parts-undo-lost-record-new" {
+                let _ = std::fs::write(&path, "unreadable");
+                self.run_undo(path);
+            }
         }
         if matches!(
             name,
-            "parts-undone" | "parts-undo-refused" | "parts-undone-new"
+            "parts-undone"
+                | "parts-undo-refused"
+                | "parts-undone-new"
+                | "parts-undone-record-failed-new"
         ) && let Some(path) = self
             .parts_review
             .as_ref()
@@ -862,7 +937,18 @@ impl App {
             if name == "parts-undo-refused" {
                 let _ = std::fs::write(source, "# Edited after the undo question\n");
             }
+            let bin = if name == "parts-undone-record-failed-new" {
+                Some(std::mem::replace(
+                    &mut self.recycle,
+                    Box::new(BinThatLosesTheRecord(path.clone())),
+                ))
+            } else {
+                None
+            };
             self.run_undo(path);
+            if let Some(bin) = bin {
+                self.recycle = bin;
+            }
         }
         self.settings_override = settings;
         self.docs.prefs.library_dir = library_pref;

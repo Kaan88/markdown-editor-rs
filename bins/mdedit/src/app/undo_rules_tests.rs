@@ -135,10 +135,7 @@ fn the_windows_gate_says_so_when_there_is_no_line_of_the_run_to_take_out() {
         sections: Vec::new(),
         line: "- [Nowhere](Trip/Nowhere.md)".to_string(),
     };
-    let mut gate = PlanGate {
-        app: &mut a,
-        library: library.clone(),
-    };
+    let mut gate = PlanGate::new(&mut a, library.clone());
     let said = gate.remove_links(&group, &[removal], &[]);
     assert!(
         said.is_err(),

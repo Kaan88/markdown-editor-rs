@@ -535,6 +535,12 @@ impl Outcome {
     pub fn undone(done: &mdedit_core::runs::UndoReport, library: &Path) -> Outcome {
         let root = library;
         let mut rows = Vec::new();
+        if let Some(why) = &done.mark_error {
+            rows.push(OutRow::Failed {
+                name: "the run record".into(),
+                why: format!("The record could not be updated: {why}"),
+            });
+        }
         let mut removed = done.removed_notes.clone();
         removed.extend(done.removed_pictures.iter().cloned());
         if !removed.is_empty() {
@@ -669,13 +675,22 @@ impl Outcome {
         // What a later run wrote or lists under this run's names: its own, kept (review of the
         // audit 4 fixes, S2).
         if !done.later.is_empty() {
-            rows.push(OutRow::Heading(format!(
-                "A later run's, kept ({})",
-                done.later.len()
-            )));
+            let uncertain = done
+                .plan
+                .as_ref()
+                .is_some_and(|plan| !plan.later_unread.is_empty());
+            let (heading, why) = if uncertain {
+                (
+                    "Kept for possible later runs",
+                    "an unreadable record may belong to a later run that claims it",
+                )
+            } else {
+                ("A later run's, kept", "a later run wrote it or lists it")
+            };
+            rows.push(OutRow::Heading(format!("{heading} ({})", done.later.len())));
             rows.extend(done.later.iter().map(|p| OutRow::Skipped {
                 name: rel(root, p),
-                why: "a later run wrote it or lists it".to_string(),
+                why: why.to_string(),
             }));
         }
         if done.group_kept {

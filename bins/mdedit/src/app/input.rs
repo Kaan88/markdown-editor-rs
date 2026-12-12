@@ -27,6 +27,9 @@ impl App {
     pub(super) fn pointer_moved(&mut self, x: f32, y: f32) {
         let was = self.ui.mouse;
         self.ui.mouse = (x, y);
+        if self.picture_open() {
+            return;
+        }
         // A saved prompt's Modify button in the AI menu lights up under the pointer: a frame
         // when the pointer crosses its edge, though the menu's row stays the same.
         let ai_menu = self.ui.popup.as_ref().and_then(|p| {
@@ -594,8 +597,8 @@ impl App {
 
     pub(super) fn left_press(&mut self) {
         self.ui.keyboard = false;
-        if self.picture_open() {
-            self.picture_close();
+        self.picture_eats_left_release = false;
+        if self.picture_dismiss_press(MouseButton::Left) {
             return;
         }
         let (x, y) = self.ui.mouse;
@@ -896,6 +899,9 @@ impl App {
     }
 
     pub(super) fn left_release(&mut self) {
+        if std::mem::take(&mut self.picture_eats_left_release) || self.picture_open() {
+            return;
+        }
         // A note pressed in the notes pane before a screen came over it (the palette, Settings,
         // a plan, the task window) is let go of: the release is that screen's (review of #53,
         // F9).
@@ -998,6 +1004,8 @@ impl App {
         self.ui.pressed = None;
         self.bar_cancel();
         self.field_pointer.cancel();
+        self.preview_cancel_picture();
+        self.ui.last_press = None;
         // The toolkit's own screens: a press on them chooses nothing, and a drag in their text
         // fields ends with the selection kept.
         if let Some(p) = self.palette.open.as_mut()
@@ -1064,8 +1072,7 @@ impl App {
 
     pub(super) fn right_press(&mut self) {
         self.ui.keyboard = false;
-        if self.picture_open() {
-            self.picture_close();
+        if self.picture_dismiss_press(MouseButton::Right) {
             return;
         }
         let (x, y) = self.ui.mouse;
@@ -1187,8 +1194,7 @@ impl App {
 
     pub(super) fn middle_press(&mut self) {
         self.ui.keyboard = false;
-        if self.picture_open() {
-            self.picture_close();
+        if self.picture_dismiss_press(MouseButton::Middle) {
             return;
         }
         if self.ui.dialog.is_some() || self.plan_is_open() || self.ai_panel_open() {
