@@ -1184,6 +1184,46 @@ impl App {
                 return;
             }
         }
+        // The title being typed on File them's plan has Enter, Escape and Tab first (phase 5):
+        // Enter keeps it, Escape leaves the title as it was, Tab keeps it and goes on.
+        if self.task.as_ref().is_some_and(|s| s.title_edit.is_some()) {
+            match name {
+                KeyName::Enter => {
+                    if let Some(s) = self.task.as_mut() {
+                        s.commit_title_edit();
+                    }
+                    self.caret_reset();
+                    self.redraw();
+                    return;
+                }
+                KeyName::Escape => {
+                    if let Some(s) = self.task.as_mut() {
+                        s.cancel_title_edit();
+                    }
+                    self.caret_reset();
+                    self.redraw();
+                    return;
+                }
+                KeyName::Tab => {
+                    if let Some(s) = self.task.as_mut() {
+                        s.commit_title_edit();
+                    }
+                }
+                _ => {}
+            }
+        }
+        // F2 types the title of a placed row of File them's plan anew: the row under the
+        // pointer, else the one last pressed, else the first whose name is refused.
+        if name == KeyName::F(2) && !self.mods.ctrl && !self.mods.alt {
+            if let Some(s) = self.task.as_mut()
+                && let Some(i) = s.title_target(self.ui.mouse)
+                && s.start_title_edit(i)
+            {
+                self.caret_reset();
+                self.redraw();
+            }
+            return;
+        }
         // Escape stops a request first, then closes a list, then the window.
         if name == KeyName::Escape {
             if self.task_stop_request() {
@@ -1409,6 +1449,8 @@ impl App {
             s.new_group = None;
             s.focus = Focus::Instruction;
         }
+        // Another group is another folder: the copies' names are looked at there (phase 5).
+        s.refresh_copy_names();
         s.tick += 1;
         self.caret_reset();
         self.redraw();
@@ -1459,6 +1501,7 @@ impl App {
         s.dest = DestChoice::Group(s.groups.len() - 1);
         s.new_group = None;
         s.focus = Focus::Instruction;
+        s.refresh_copy_names();
         s.tick += 1;
         self.redraw();
     }
@@ -1503,8 +1546,10 @@ impl App {
             _ => None,
         };
         self.task_point_tip(tip, (x, y), Instant::now);
-        let text = matches!(hit, Some(Hit::Field | Hit::Section | Hit::NewGroupField))
-            && self.task.as_ref().is_some_and(|s| !s.busy());
+        let text = matches!(
+            hit,
+            Some(Hit::Field | Hit::Section | Hit::NewGroupField | Hit::TitleField)
+        ) && self.task.as_ref().is_some_and(|s| !s.busy());
         self.set_cursor(if text {
             CursorIcon::Text
         } else {
@@ -1602,6 +1647,15 @@ impl App {
                 s.focus = Focus::Instruction;
                 self.caret_reset();
             }
+        }
+        // A press anywhere but in the title being typed (or its edit menu) leaves the title as it
+        // was, as a press beside a rename on the parts card does (phase 5).
+        if hit != Some(Hit::TitleField)
+            && let Some(s) = self.task.as_mut()
+            && !s.field_inputs[3].menu_open()
+            && s.cancel_title_edit()
+        {
+            self.redraw();
         }
         if self.task_field_press(false) {
             return;
@@ -1741,6 +1795,8 @@ impl App {
                     | Hit::Section
                     | Hit::Field
                     | Hit::NewGroupField
+                    | Hit::TitleField
+                    | Hit::Title(_)
                     | Hit::FilesGo(_)
                     | Hit::PartsSource
                     | Hit::PartsTake(_)
@@ -1814,6 +1870,9 @@ impl App {
             }
             Hit::File(i) => {
                 if let Some(s) = self.task.as_mut() {
+                    if s.planned {
+                        s.title_row = Some(i);
+                    }
                     s.toggle(i);
                     // A plan made of other files is no longer the plan.
                     if let Some(run) = s.notes_run.as_mut() {
@@ -1869,6 +1928,8 @@ impl App {
                 // THE FILES (D-209): the window's, and remembered once changed.
                 if let Some(s) = self.task.as_mut() {
                     s.files_go = go;
+                    // Copied or moved, a copy is named from its title; linked, none is made.
+                    s.refresh_copy_names();
                     s.tick += 1;
                 }
                 if self.docs.prefs.ai_files != go {
@@ -1943,6 +2004,24 @@ impl App {
             Hit::NewGroupField => {
                 if let Some(s) = self.task.as_mut() {
                     s.focus = Focus::NewGroup;
+                    s.tick += 1;
+                }
+                self.caret_reset();
+                self.redraw();
+            }
+            Hit::Title(i) => {
+                if let Some(s) = self.task.as_mut()
+                    && s.start_title_edit(i)
+                {
+                    self.caret_reset();
+                }
+                self.redraw();
+            }
+            Hit::TitleField => {
+                if let Some(s) = self.task.as_mut()
+                    && s.title_edit.is_some()
+                {
+                    s.focus = Focus::Title;
                     s.tick += 1;
                 }
                 self.caret_reset();
@@ -2315,19 +2394,18 @@ impl App {
     /// "File them" with the AI off: every file under the section, composed now.
     fn task_file_plan_now(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        let section = task_ui::clean_name(s.section.text(), 64);
-        let section = if section.is_empty() {
-            Vec::new()
-        } else {
-            vec![mdshared_app::library::folder_name(&section)]
-        };
+        s.reset_filing_plan();
+        let section = task_ui::typed_section(s.section.text());
         for &i in &s.taking_part() {
             let f = &mut s.files[i];
             f.title = Some(task_ui::default_title(f));
+            // The file's own heading or name: its copy keeps its own name (phase 5).
+            f.title_names = false;
             f.sections = section.clone();
         }
         s.planned = true;
         s.plan_instruction = s.instruction.text().trim().to_string();
+        s.refresh_copy_names();
         s.tick += 1;
         self.redraw();
     }
@@ -2344,7 +2422,7 @@ impl App {
             .map(<[usize]>::to_vec)
             .collect();
         s.answers.clear();
-        s.planned = false;
+        s.reset_filing_plan();
         // The batches are asked this; the box cannot change while they are out.
         s.plan_instruction = s.instruction.text().trim().to_string();
         s.tick += 1;
@@ -2410,11 +2488,7 @@ impl App {
     /// The answers are in: each file takes its title and section, and the window shows the plan.
     fn task_merge_answers(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        for f in s.files.iter_mut() {
-            f.title = None;
-            f.sections.clear();
-            f.with = None;
-        }
+        s.reset_filing_plan();
         let answers = std::mem::take(&mut s.answers);
         for (ids, filing) in answers {
             for placed in filing.placed {
@@ -2424,6 +2498,8 @@ impl App {
                 let Some(f) = s.files.get_mut(at) else {
                     continue;
                 };
+                // The model's own words: on Copy and Move its copy is named from them (phase 5).
+                f.title_names = placed.title.is_some();
                 f.title = placed.title;
                 f.sections = placed.sections;
                 f.with = placed.with.and_then(|w| ids.get(w).copied());
@@ -2446,6 +2522,7 @@ impl App {
         s.leave_out_unplaced();
         s.planned = true;
         s.asking = None;
+        s.refresh_copy_names();
         s.tick += 1;
         self.redraw();
     }
@@ -2479,6 +2556,33 @@ impl App {
 
     /// "Add N to the library": links into the chosen group, each written and read back.
     pub(super) fn task_file_write(&mut self) {
+        // The folder may have changed since the plan. Compare the rows and named destinations
+        // in both directions: a previously refused row may now be able to join a Move.
+        if let Some(s) = self.task.as_mut() {
+            if s.title_edit.is_some() {
+                return;
+            }
+            let approved = |s: &TaskScreen| {
+                s.to_write()
+                    .into_iter()
+                    .map(|i| {
+                        let named = match s.copy_name(i) {
+                            task_ui::CopyName::Named(name) => {
+                                s.file_folder(i).map(|dir| dir.join(name))
+                            }
+                            _ => None,
+                        };
+                        (i, named)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = approved(s);
+            s.refresh_copy_names();
+            if approved(s) != before {
+                self.task_say(task_ui::NAMES_CHANGED);
+                return;
+            }
+        }
         let Some(s) = self.task.as_ref() else { return };
         let DestChoice::Group(group_i) = s.dest else {
             self.task_say(task_ui::CHOOSE_GROUP);
@@ -2492,9 +2596,18 @@ impl App {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let targets: Vec<(PathBuf, String, Vec<String>)> = s
-            .to_write()
-            .into_iter()
+        let rows: Vec<usize> = s.to_write().into_iter().filter(|_| s.planned).collect();
+        // Each copy's name from its title, where the plan gives one (phase 5).
+        let names: Vec<Option<String>> = rows
+            .iter()
+            .map(|&i| match s.copy_name(i) {
+                task_ui::CopyName::Named(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let targets: Vec<(PathBuf, String, Vec<String>)> = rows
+            .iter()
+            .copied()
             .filter_map(|i| {
                 let f = &s.files[i];
                 if !s.planned {
@@ -2547,7 +2660,52 @@ impl App {
                     dir: mdshared_app::library::note_folder(&group.home, sections),
                 })
                 .collect();
-            let plan = copy_in::plan(&wanted, &inside);
+            let plan = match copy_in::plan_named(&wanted, &names, &inside) {
+                Ok(plan) => plan,
+                Err(refused) => {
+                    // A name taken since the plan was drawn: nothing is written, and each row
+                    // says why, as the plan would have.
+                    if let Some(s) = self.task.as_mut() {
+                        for r in &refused {
+                            let Some(&i) = rows.get(r.index) else {
+                                continue;
+                            };
+                            let name =
+                                r.to.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                            let other = match r.fault {
+                                copy_in::NameFault::TakenByRun(k) => rows
+                                    .get(k)
+                                    .and_then(|&k| s.files.get(k))
+                                    .map(|f| f.name.clone()),
+                                _ => None,
+                            };
+                            let why = task_ui::refused_why(&name, &r.fault, other.as_deref());
+                            if let Some(slot) = s.copy_names.get_mut(i) {
+                                *slot = task_ui::CopyName::Refused { name, why };
+                            }
+                        }
+                        s.tick += 1;
+                    }
+                    self.task_say(task_ui::NAMES_CHANGED);
+                    return;
+                }
+            };
+            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
+                if let Some(name) = name
+                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
+                {
+                    let why = match &p.copy {
+                        copy_in::Copy::Stays { why } => {
+                            why.strip_suffix(": linked where it is").unwrap_or(why)
+                        }
+                        _ => "its destination changed",
+                    };
+                    self.task_say(&named_copy_failure(name, why));
+                    return;
+                }
+            }
             // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
             // the library folder itself, where the reader would take it for a library file.
             if plan.iter().any(|p| {
@@ -4608,6 +4766,123 @@ impl App {
                 s.files_go = mdedit_core::prefs::FilesGo::Move;
             }
         }
+        if name.starts_with("files-names") {
+            // A copy named from its title (phase 5): "Copy them in" into a group whose folder
+            // is `fixtures/task-demo-library/Recipes`, where `Pasta/fresh-pasta.md` is already.
+            // `files-names` names each copy from the title the model gave it (the PDF keeps its
+            // extension; a title of punctuation leaves the file its own name); `-taken` refuses
+            // two names, one the folder has and one an earlier row's copy takes; `-edit` has F2's
+            // field open on the first refused row; `-renamed` has the words typed there kept.
+            let home = Path::new("fixtures")
+                .join("task-demo-library")
+                .join("Recipes");
+            s.groups = vec![crate::task_ui::Group {
+                name: "Recipes".to_string(),
+                file: home.with_extension("md"),
+                home,
+            }];
+            s.dest = DestChoice::Group(0);
+            s.files_go = mdedit_core::prefs::FilesGo::Copy;
+            s.planned = true;
+            let taken = matches!(
+                name,
+                "files-names-taken" | "files-names-edit" | "files-names-renamed"
+            );
+            for f in s.files.iter_mut() {
+                let (title, section) = match f.name.as_str() {
+                    "pasta.md" if taken => ("Fresh pasta", "Pasta"),
+                    "pasta.md" => ("Lasagne al forno", "Pasta"),
+                    "bread.md" => ("Sourdough loaf", "Bread"),
+                    "notes.md" if taken => ("Sourdough loaf", "Bread"),
+                    "notes.md" => ("!!!", "Lists"),
+                    "menu.pdf" => ("Dinner menu for Sunday", "Lists"),
+                    _ => continue,
+                };
+                f.title = Some(title.to_string());
+                f.title_names = true;
+                f.sections = vec![section.to_string()];
+            }
+            let pasta = s.files.iter().position(|f| f.name == "pasta.md");
+            let menu = s.files.iter().position(|f| f.name == "menu.pdf");
+            let bread = s.files.iter().position(|f| f.name == "bread.md");
+            let mut show = None;
+            if let Some(i) = pasta {
+                match name {
+                    "files-names-changed" => {
+                        s.files_go = mdedit_core::prefs::FilesGo::Move;
+                        s.notice = Some(task_ui::NAMES_CHANGED.to_string());
+                        show = Some(i);
+                    }
+                    "files-names-long-path" => {
+                        s.files[i].sections = [
+                            "Pasta recipes collected from friends and family over the years",
+                            "Fresh pasta dough and recipes for special occasions at home",
+                            "Lasagne recipes for family celebrations and Sunday lunches",
+                        ]
+                        .map(str::to_string)
+                        .to_vec();
+                        s.files[i].title = Some(
+                            "Handmade fresh pasta and slow cooked Sunday lasagne with tomato sauce"
+                                .to_string(),
+                        );
+                        show = Some(i);
+                    }
+                    "files-names-untitled-edit" => {
+                        s.files[i].title = None;
+                        show = Some(i);
+                    }
+                    "files-names-wide-title" => {
+                        s.files[i].title = Some(
+                            "Lasagne with handmade pasta, tomatoes from the garden, fresh basil and slow cooked sauce for a family lunch"
+                                .to_string(),
+                        );
+                        show = Some(i);
+                    }
+                    "files-names-copy-stopped" => {
+                        s.notice = Some(named_copy_failure(
+                            "lasagne-al-forno.md",
+                            "not a file that can be copied",
+                        ));
+                        show = Some(i);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(i) = menu.filter(|_| name == "files-names-with") {
+                s.files[i].with = bread;
+                if let Some(bread) = bread {
+                    s.files[i].sections = s.files[bread].sections.clone();
+                }
+                show = Some(i);
+            }
+            s.leave_out_unplaced();
+            s.refresh_copy_names();
+            if let Some(i) = pasta.filter(|_| name == "files-names-untitled-edit") {
+                s.start_title_edit(i);
+            }
+            if let Some(i) =
+                pasta.filter(|_| name == "files-names-edit" || name == "files-names-renamed")
+                && s.start_title_edit(i)
+                && let Some(edit) = s.title_edit.as_mut()
+            {
+                edit.field.set_text("Pasta for Sunday");
+                if name == "files-names-renamed" {
+                    s.commit_title_edit();
+                }
+            }
+            if s.win.0 < 700.0 {
+                // The narrow shots show the rows they are about: the PDF and the title with no
+                // name, or the two refused rows (the wide window shows every row).
+                let rows = if let Some(i) = show {
+                    (0..i).filter(|&k| s.is_placed(k)).count() as f32
+                } else if name == "files-names" {
+                    1.0
+                } else {
+                    2.0
+                };
+                s.list.scroll = 4.0 + task_ui::GROUP_H + rows * task_ui::ROW_H;
+            }
+        }
         if name == "files-from" {
             // Opened from a section of the Notes pane (pictures plan 4.2): Edit each, and
             // the header says where the notes came from.
@@ -4785,6 +5060,10 @@ impl App {
     }
 }
 
+fn named_copy_failure(name: &str, why: &str) -> String {
+    format!("Nothing was added. Could not copy as {name} ({why}).")
+}
+
 /// The plan face of the shot `task-files-plan`: every file but the other kind is placed under
 /// "Bread", and the one left over is left out as an answer leaves it: unticked.
 pub(super) fn demo_plan(s: &mut TaskScreen) {
@@ -4866,6 +5145,7 @@ impl Probe {
             digest: None,
             heading: None,
             title: None,
+            title_names: false,
             sections: Vec::new(),
             with: None,
             over_limit: false,

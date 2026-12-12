@@ -71,6 +71,14 @@ while IFS= read -r line; do
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"section\":0,\"confidence\":0.9,\"why\":\"pasta\"},{\"id\":1,\"section\":1,\"confidence\":0.4,\"why\":\"bread\"},{\"id\":2,\"section\":9,\"confidence\":0.9,\"why\":\"nowhere\"}]}"}';;
     *'"op":"run"'*'Put each of these files'*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"section\":0,\"confidence\":0.9,\"why\":\"first of the folder\"},{\"id\":1,\"section\":1,\"confidence\":0.4,\"why\":\"second\"},{\"id\":2,\"section\":2,\"confidence\":0.8,\"why\":\"third\"}]}"}';;
+    *'"op":"run"'*COPYTWINS*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"Fresh pasta\",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh  PASTA\",\"sections\":[\"Pasta\"]}]}"}';;
+    *'"op":"run"'*COPYEMPTY*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"  \",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh pasta for Sunday\",\"sections\":[\"Pasta\"]}]}"}';;
+    *'"op":"run"'*COPYREADME*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":1,\"title\":\"Release 1.2\",\"sections\":[\"Pasta\"]}]}"}';;
+    *'"op":"run"'*COPYNAMES*)
+      printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"!!!\",\"sections\":[\"Pasta\"]},{\"id\":1,\"title\":\"Fresh pasta for Sunday\",\"sections\":[\"Pasta\"]}]}"}';;
     *'"op":"run"'*TASKFILE*)
       printf '%s%s%s\n' '{"ev":"done","id":' "$id" ',"text":"{\"version\":1,\"files\":[{\"id\":0,\"title\":\"Pasta\",\"sections\":[\"Food\",\"Dinner\"]},{\"id\":1,\"with\":0}]}"}';;
     *'"op":"run"'*TASKBAD*)

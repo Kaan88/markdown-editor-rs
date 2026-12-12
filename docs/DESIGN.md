@@ -46,8 +46,9 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
 | AI rewriting, and its review with ticks | 68, 79 |
-| File its parts: review, write, report and undo, new notes, "Put in…" | 100, 106 |
+| File its parts: review, write, report and undo, new notes, "Put in…" | 100, 107 |
 | The AI task window's prompt history | 101 |
+| Copy and Move names from File them titles | 106 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
 | Edit each asks one file ahead | 83, 103 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
@@ -5472,7 +5473,90 @@ task window opens, draws or takes files. The digest is off the draw path — it 
 add time; the mark is a scan of the digests the visible rows stand over, microseconds even at
 the 2,000-file cap, and no file is read while drawing.
 
-## 106. "Put in…" on a part of File its parts (2026-12-12, phase 2)
+## 106. File them names a copy from its title (2026-12-12, phase 5)
+
+`docs/ai-tasks-next-plan.md` 4.3 item 1, the work plan's phase 5 item 3 (D-349). On "Copy them
+in" and "Move them in" a copy takes its name from the title File them already gets from the model
+(one line, at most 120 characters), not from the file's own name. Never on "Link them": a link
+points at the file where it lies, and renaming a file there would break the links other notes
+have to it. Nothing more is sent: the request and its contract are as they were.
+
+**The name** comes from `copy_in::name_from_title(words, from)` in toolkit #372 and #375.
+`parts::new_note_file_name` makes a lower-case stem up to 64 characters with hyphens in place of
+spaces. It removes leading dots and makes Windows device names such as `COM¹` and `LPT³` safe.
+The source's exact extension is appended once. For an extensionless source, dots in the stem
+become hyphens. The whole name fits in 255 bytes and is cut at a character boundary. Section
+folder names also fit in 255 bytes. Words with no letter or digit in them give no name. The copy
+keeps the file's own name by C1's rules (`-2` and on, the same bytes linked), and the row says "under its own name: the title
+gives no file name"; so does a file the model placed with an empty title, which the answer's
+reader takes as none. The title is named from only when the model gave it or the owner typed it
+(`FileEntry::title_names`); the AI-off plan's titles are the file's own heading or name, and its
+copies keep their own names, as before.
+
+**The plan row** shows the name before writing, including rows filed with another file.
+A title with no section says "in the group". Titles are shortened to their clickable width.
+If a copy name or refusal needs more space, the title or its editor goes up to the file's line. A copy name
+that still needs more space is cut from its left so its end and extension stay in view
+(`task_draw::named_sub`). `TaskScreen::refresh_copy_names` works out the names when the plan is
+made, a title is typed, a tick, the group or THE FILES changes, and again before the write.
+
+**An explicit name takes its destination or is refused on its row.** A file or folder on disk or
+an earlier explicit name can claim it (`paths::same_path`). A named path longer than the toolkit's
+240-character limit is also refused on the plan. The row shows the reason and F2 can edit the
+title. A row unticked frees its name for a later one. Copies that use their source name still
+follow C1, including numbering around destinations claimed by explicit names.
+Before Add writes anything it compares the approved rows and named destinations with the updated
+ones. A row entering or leaving the run, or a changed destination, stops the run and shows the
+updated plan. `plan_named` also refuses the batch if it finds a clash during Markdown link
+rewriting. If the toolkit can only link a row after the plan promised a named copy, Add gives
+the reason and stops. A file already inside the library's folder is planned as a link.
+
+**F2** (or a click on the row's title, at its right) types the title anew in a field over the
+row, using the window's fourth `FieldInput`. F2 takes the placed row currently under the pointer,
+including an untitled row, then falls back to the last pressed or the first refused row.
+A second F2 leaves the draft open. Scrolling the field out of view ends its held drag and timer.
+Enter keeps edited words and Escape or a press outside cancels them. Keeping an unchanged
+AI-off heading preserves its original length and the copy's source name. Clearing the field
+restores the file's own title and name. In Link mode editing a title changes its label. Switching
+tasks after dropping a plan also clears its row titles and placements.
+
+**The record and undo** need nothing new: a run of copies or of a move records each copy by its
+path and its original by its own (`Record::copied`), and undo checks the copy's extension against
+its original's, which a name from a title keeps. Old records are read and undone as before.
+
+**Tests.** Toolkit (`moves_copy_tests.rs`, `runs/tests/copies.rs`): a named copy takes its name and
+the original keeps its own; a name the folder has is refused whatever its bytes; a second named
+copy of one name is refused, compared as the file system compares; an unnamed file steps round a
+named copy (`-2`); a name that is not one file name is refused; a file inside the library stays;
+a link to a named copy leads to its new name; no names plan as `plan` does; the name keeps the
+extension, is cut to 255 bytes at a character, and makes no hidden or device name; undo of a
+named copy and of a named move. mdedit (`app/task_names_tests.rs`, against the AI tests' engine):
+the copy named from the model's title, said on the row before the write, in the line, the record
+and taken away by undo; a punctuation title, and an empty one, keep the own name and say so; the
+row draws the name (its pixels against the same row under its own name); Link names nothing;
+a move names the copy and undo puts the original back; F2 types a title, Escape keeps the old,
+Enter takes the new and the name follows, nothing typed gives the own title and name; a click on
+the title opens the field, a press beside leaves it; a name the folder has is refused on its row
+and never written over; a name an earlier row takes is refused until it is free, and F2 finds it;
+a name taken after the plan stops the write; and nothing more is sent. The #62 regressions
+cover a freed name during Move, a copy that can no longer be made, F2 targeting and drafts,
+the hidden drag, dropping a plan, long headings and paths, title hit bounds, the editor's
+clearance above the copy note, a named companion
+row, the section byte cap and an extensionless README through filing and undo.
+
+**Shots** (`tests/shots.sh`, both themes, 1280 and 520 px, `--task-demo files-names…` over
+`fixtures/task-demo/` into `fixtures/task-demo-library/Recipes`): `task-files-names` (the plan,
+each copy's name on its row; the PDF keeps `.pdf`; a title of punctuation keeps its own name),
+`task-files-names-taken` (one name the folder has, one an earlier row takes), `task-files-names-edit`
+(F2's field open on the refused row) and `task-files-names-renamed` (the words kept, the name
+following). The review adds the updated Move plan (`-changed`), the path refusal (`-long-path`),
+the named copy stopped at Add (`-copy-stopped`), the untitled row's editor (`-untitled-edit`),
+the fitted long title (`-wide-title`) and the named companion row (`-with`).
+
+**Budgets.** Nothing on the launch path: all of it runs when File them's plan is made, typed or
+written. Drawing reads nothing: the names are made at those moments, one stat per named row.
+
+## 107. "Put in…" on a part of File its parts (2026-12-12, phase 2)
 
 **What it is.** On File its parts' card a part's row has a menu: a right press on the row (or its
 tick), the menu key, or Shift+F10 on the selected part (from the keys its first line is lit).
@@ -5499,7 +5583,7 @@ marked NEW" counts only the AI's. The proofs at the write, the receipts, the rec
 are unchanged and read the edited plan as they read the answer's: a moved part is still the
 source's own lines, byte for byte, and undo takes a note named here away as it takes the AI's.
 
-**Rows left empty go (D-349).** A new heading or a new note whose last part leaves is gone from
+**Rows left empty go (D-350).** A new heading or a new note whose last part leaves is gone from
 the card, and composes nothing. The AI's answer never gives an empty one either.
 
 **"New note…"** opens a title field on the part's row, under its words, the `#` before it: the

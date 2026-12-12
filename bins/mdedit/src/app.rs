@@ -190,6 +190,8 @@ mod task_history;
 #[cfg(test)]
 mod task_history_tests;
 #[cfg(test)]
+mod task_names_tests;
+#[cfg(test)]
 mod task_tests;
 #[cfg(test)]
 mod task_tip_tests;
