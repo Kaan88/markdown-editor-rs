@@ -286,6 +286,22 @@ impl App {
         self.open_dialog(DialogKind::RunUndo);
     }
 
+    /// Whether the answer still holds: the record is the one the question was asked of, and
+    /// undo would do now exactly what the question said then.
+    pub(super) fn move_undo_approved(
+        &self,
+        path: &Path,
+        approval: &crate::ui::UndoApproval,
+        record: &Record,
+        library: &Path,
+    ) -> bool {
+        let now = moves::prepare(record, library);
+        approval.record == *record
+            && self.ui.runs.undo.as_ref().is_some_and(|(run, said, can)| {
+                same_path(run, path) && *can == now.acts() && *said == now.sentence()
+            })
+    }
+
     /// The answer: the move run the other way, through the same gate.
     pub(super) fn move_undo(&mut self, path: PathBuf, record: &Record, library: &Path) {
         let report = {

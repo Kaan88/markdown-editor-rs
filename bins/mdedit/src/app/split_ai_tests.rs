@@ -193,3 +193,46 @@ fn a_prompt_saved_from_the_split_panel_is_of_the_kind_split() {
     assert!(matches!(&a.ai.panel, Some(Panel::Instruction(_))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Release review 1.8.0, High 1: the second request of a split (the retry of an answer that
+/// could not be read) is not made when the AI was turned off while the first was out.
+#[test]
+fn the_retry_of_a_split_is_not_sent_with_the_ai_turned_off() {
+    let (mut a, dir) = planned("split-ai-off-retry");
+    ask(&mut a, "SPLITJUNK please");
+    assert_eq!(a.ai.waiting(), 1);
+    a.docs.prefs.ai_connection = Connection::Off;
+    wait(&mut a, |a| a.ai.split.is_none());
+    assert_eq!(a.ai.waiting(), 0, "no second request went out");
+    let screen = a.plan.as_ref().expect("open");
+    let notice = screen.ai_notice.as_ref().expect("said");
+    assert!(notice.text.contains("AI is off"), "{}", notice.text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Release review 1.8.0, 15: Ctrl+Z in Split by AI's instruction box undoes what was typed in
+/// it, and Ctrl+Y brings it back, as the release notes say of the AI instruction boxes.
+#[test]
+fn ctrl_z_in_the_split_instruction_box_undoes_its_text() {
+    let (mut a, dir) = planned("split-ai-ctrl-z");
+    a.plan_ai(AiAct::Ask);
+    for c in "one note per day".chars() {
+        let s = c.to_string();
+        a.key_pressed(Key::Name(KeyName::Char(c)), Some(&s));
+    }
+    let said = |a: &mut App| {
+        a.ai.instruction()
+            .expect("the panel")
+            .field
+            .text()
+            .to_string()
+    };
+    assert_eq!(said(&mut a), "one note per day");
+    a.mods.ctrl = true;
+    a.key_pressed(Key::Name(KeyName::Char('z')), None);
+    assert_eq!(said(&mut a), "one note per ");
+    a.key_pressed(Key::Name(KeyName::Char('y')), None);
+    a.mods = Default::default();
+    assert_eq!(said(&mut a), "one note per day");
+    let _ = std::fs::remove_dir_all(&dir);
+}

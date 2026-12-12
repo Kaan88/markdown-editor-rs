@@ -3016,7 +3016,9 @@ impl App {
         let Some(root) = self.library_dir() else {
             return;
         };
-        let bytes = match std::fs::read(&path) {
+        // Never more than the window takes: the file may have grown since it was added
+        // (release review 1.8.0, High 4).
+        let bytes = match mdshared_app::files::read_bounded(&path, task_ui::ADD_MAX as usize) {
             Ok(b) => b,
             Err(e) => {
                 self.task_say(&format!("{} could not be read: {e}", path.display()));
@@ -3681,7 +3683,10 @@ impl App {
     /// it is refused as changed, never taken for unchanged (review of #54, 4).
     fn task_file_changed(&self, path: &Path, original: &str, bom: bool) -> Option<String> {
         let changed = || Some(core_ai::BLOCKED_CHANGED.to_string());
-        let Ok(bytes) = std::fs::read(path) else {
+        // A file that still holds the original is no longer than it (and its mark): one that
+        // grew is changed, and is not read to find that out. A folder there now is not opened.
+        let most = original.len().saturating_add(3);
+        let Ok(bytes) = mdshared_app::files::read_bounded(path, most) else {
             return changed();
         };
         let (has, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -4298,7 +4303,9 @@ impl App {
                 let mut requests = 0;
                 for &i in &ids {
                     let f = &s.files[i];
-                    let Ok(bytes) = std::fs::read(&f.path) else {
+                    let Ok(bytes) =
+                        mdshared_app::files::read_bounded(&f.path, task_ui::ADD_MAX as usize)
+                    else {
                         continue;
                     };
                     let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
@@ -5213,7 +5220,7 @@ impl Probe {
             ));
             return out;
         }
-        let bytes = match std::fs::read(path) {
+        let bytes = match mdshared_app::files::read_bounded(path, task_ui::ADD_MAX as usize) {
             Ok(b) => b,
             Err(e) => {
                 out.why = Some(format!("could not be read: {e}"));

@@ -76,7 +76,9 @@ fn unsigned(record: &Record, library: &Path) -> Mark {
 }
 
 /// The files undo would create or replace, for the kinds that have any (the toolkit's
-/// `refusal_of` and `library_files_refusal`).
+/// `refusal_of` and `library_files_refusal`). A run of File its parts that listed a new note
+/// in the library has its library file asked too, as the toolkit's `check_made` asks it: undo
+/// takes that line out again (release review 1.8.0, 14).
 fn writes(record: &Record) -> Vec<&Path> {
     let originals = record.originals.iter().map(|o| o.path.as_path());
     let removed = record.removed.iter().map(|r| r.path.as_path());
@@ -84,8 +86,14 @@ fn writes(record: &Record) -> Vec<&Path> {
         .chain(record.added.iter().map(|a| a.file.as_path()))
         .filter(|file| !file.as_os_str().is_empty());
     match record.kind {
-        // These put the originals back and read no library file.
-        Kind::Rewrite | Kind::Parts => originals.collect(),
+        // A rewrite puts the originals back and reads no library file.
+        Kind::Rewrite => originals.collect(),
+        Kind::Parts => {
+            let listed = record.notes.iter().any(|n| !n.line.is_empty());
+            originals
+                .chain(library_files.filter(move |_| listed))
+                .collect()
+        }
         Kind::Copies => removed.chain(originals).chain(library_files).collect(),
         _ => library_files.collect(),
     }

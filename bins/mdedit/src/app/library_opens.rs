@@ -80,6 +80,12 @@ impl OpenLog {
         self.unlisted.push((file.to_path_buf(), when));
     }
 
+    /// Tests: whether the writer's thread was ever started.
+    #[cfg(test)]
+    pub(super) fn started(&self) -> bool {
+        self.failed.is_some()
+    }
+
     fn send(&mut self, job: Job) {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::channel::<Job>();
@@ -108,10 +114,14 @@ impl OpenLog {
     /// Writes what is waiting and lets the thread end: the opens waiting for a read of the
     /// library `dir` are handed to it to look up, and the close waits for it, at most
     /// [`DRAIN_WAIT`].
+    ///
+    /// With no library folder on disk there is no library to look an open up in: no thread is
+    /// started and nothing is read for it (release review 1.8.0, 6).
     pub(super) fn drain(&mut self, dir: Option<PathBuf>) {
         let unlisted = std::mem::take(&mut self.unlisted);
         if let Some(dir) = dir
             && !unlisted.is_empty()
+            && dir.is_dir()
         {
             self.send(Job::Resolve(dir, unlisted));
         }

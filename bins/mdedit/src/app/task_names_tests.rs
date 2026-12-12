@@ -822,3 +822,34 @@ fn review_a_section_fits_the_folder_component_byte_limit() {
     let cleaned = crate::task_ui::clean_sections(&[section]);
     assert_eq!(cleaned, ["𐐀".repeat(63)]);
 }
+
+/// Release review 1.8.0, 10: a deadline armed in a field that one of the window's lists then
+/// covers is not asked for while it cannot be ticked, so the window is not woken for it.
+#[test]
+fn a_field_deadline_is_not_armed_while_a_list_covers_the_field() {
+    let (mut a, dir) = planned("names-field-covered", FilesGo::Copy, "COPYNAMES");
+    make_names_list_scroll(&mut a);
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    key(&mut a, KeyName::F(2));
+    type_text(&mut a, &"W".repeat(120));
+    point_at(&mut a, Hit::TitleField);
+    a.task_press();
+    let (x, y) = a.ui.mouse;
+    a.ui.mouse = (x - 400.0, y);
+    a.task_pointer(a.ui.mouse.0, y);
+    let due = a.task_field_deadline().expect("edge scrolling is waiting");
+    a.task.as_mut().unwrap().add_open = true;
+    // The tick cannot reach the field now, so nothing would ever clear a deadline asked for.
+    a.task_field_tick(due + Duration::from_secs(1));
+    assert!(
+        a.task_field_deadline().is_none(),
+        "no wake-up while covered"
+    );
+    a.task.as_mut().unwrap().add_open = false;
+    assert!(
+        a.task_field_deadline().is_some(),
+        "and it is back with the field"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

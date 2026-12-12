@@ -184,6 +184,15 @@ impl runs::Bin for ForUndo<'_> {
                 .iter()
                 .any(|p| mdshared_app::paths::same_path(p, path))
     }
+
+    /// Every file this bin takes can be taken back: it hands a file to the Recycle Bin or
+    /// refuses it, and never deletes one (`recycle` above). Said so that the undo of a run
+    /// from before records were signed (a pre-1.8.0 run) recycles its notes in a group's
+    /// folder outside the library folder too, as it did then, rather than keep them for want
+    /// of this word (release review 1.8.0, 14).
+    fn recoverable(&self) -> bool {
+        true
+    }
 }
 
 /// Why undo keeps a note a tab holds with changes not saved.
@@ -226,6 +235,11 @@ impl runs::Bin for SparingUnsaved<'_> {
     /// (`removes_for_good()`, false) would hide that answer (review of #51, 2).
     fn removes_for_good_at(&self, path: &Path) -> bool {
         self.bin.removes_for_good_at(path)
+    }
+
+    /// The bin it wraps says whether what it takes can be taken back.
+    fn recoverable(&self) -> bool {
+        self.bin.recoverable()
     }
 
     /// A note a tab holds with changes not saved is not written by undo either (Fable's review

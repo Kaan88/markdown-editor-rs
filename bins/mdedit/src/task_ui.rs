@@ -1228,7 +1228,8 @@ impl TaskScreen {
             groups,
             dest,
             list: ListState::default(),
-            instruction: TextField::new(),
+            // Ctrl+Z undoes what was typed in the box, not the document behind the window.
+            instruction: crate::ui::undoable_field(),
             field_inputs: Box::new(std::array::from_fn(|_| {
                 FieldInput::new().labels(EditLabels::ENGLISH)
             })),

@@ -613,3 +613,22 @@ fn review63_third_large_permanent_undo_scrolls() {
     assert!(a.ui.dialog.as_ref().unwrap().scroll > 0.0);
     assert_eq!(a.hit_rect(crate::ui::Hit::DlgButton(0)), Some(button));
 }
+
+/// Release review 1.8.0, 14: undo's bin says that what it takes can be taken back (it recycles
+/// or refuses, and never deletes), and the bin that spares unsaved tabs passes that on. Without
+/// it the undo of a run from before records were signed keeps every note outside the library
+/// folder.
+#[test]
+fn undos_bin_says_what_it_takes_can_be_taken_back() {
+    use mdedit_core::runs::Bin;
+    let dir = scratch("bin-recoverable");
+    let mut bin = FolderBin::new(&dir.join("bin"));
+    let mut undo = crate::recycle::ForUndo::with_approval(&mut bin, &[]);
+    assert!(undo.recoverable());
+    let spare = crate::recycle::SparingUnsaved {
+        unsaved: &[],
+        bin: &mut undo,
+    };
+    assert!(spare.recoverable());
+    let _ = std::fs::remove_dir_all(&dir);
+}

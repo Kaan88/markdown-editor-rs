@@ -30,19 +30,77 @@ use mdshared_app::library;
 
 /// The longest record this program reads back (`runs`' own cap): what a record with the group's
 /// text before the links kept in it must stay under.
-const RECORD_MAX: usize = 4 * 1024 * 1024;
+pub(super) const RECORD_MAX: usize = 4 * 1024 * 1024;
+
+/// What a signature adds to a record's file, at most, with room to spare: the shared crate's own
+/// figure is private (about 100 bytes). A record that fits only without it would be written with
+/// no signature, and undo acts only on a signed run.
+pub(super) const SIGNATURE_ROOM: usize = 256;
+
+/// Whether a record whose text is `len` bytes still reads back, signed, after its undo: the
+/// signature's room, and one byte for each claim undo spends (a `true` written again as
+/// `false`), as the shared crate sizes its own records (release review 1.8.0, High 3).
+pub(super) fn record_fits(len: usize, record: &runs::Record) -> bool {
+    let growth = usize::from(record.group.created)
+        + record.notes.iter().filter(|n| n.created).count()
+        + record.pictures.iter().filter(|p| p.created).count();
+    len.saturating_add(growth).saturating_add(SIGNATURE_ROOM) <= RECORD_MAX
+}
+
+#[cfg(test)]
+type StepHook = (&'static str, Box<dyn FnOnce()>);
 
 #[cfg(test)]
 thread_local! {
     /// Tests only: the step the write stops at, as a process that died there would.
     pub(super) static DIES_AT: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
+    /// Tests only: what another program does when the write reaches the step named, once.
+    pub(super) static AT_STEP: std::cell::RefCell<Option<StepHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tests only: runs the hook set for `step`, if one is.
+#[cfg(test)]
+fn at_step(step: &str) {
+    let hook = AT_STEP.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.as_ref().is_some_and(|(s, _)| *s == step) {
+            h.take()
+        } else {
+            None
+        }
+    });
+    if let Some((_, f)) = hook {
+        f();
+    }
+}
+
+/// The record written again, before the run makes what it now says. `false` when it could not
+/// be: the report says why, and the run stops there, because whatever it made next would be in
+/// no record and undo would not know it (release review 1.8.0, High 3).
+fn record_kept(
+    record: &runs::Record,
+    path: &Path,
+    library: &Path,
+    report: &mut runs::Report,
+) -> bool {
+    match record.close(path, library) {
+        Ok(()) => true,
+        Err(e) => {
+            report.close_error = Some(format!(
+                "it could not be updated, so the run stopped there: {e}"
+            ));
+            false
+        }
+    }
 }
 
 /// Whether a test asked the write to stop at `step`; never in a build of the program.
 fn dies_at(step: &str) -> bool {
     #[cfg(test)]
     {
+        at_step(step);
         DIES_AT.with(|d| d.get() == Some(step))
     }
     #[cfg(not(test))]
@@ -518,6 +576,13 @@ pub(super) fn next_note(report: &runs::Report) -> Option<PathBuf> {
 /// Why the window stays open after a write, or `None` when it may close: no note was written, or
 /// a pasted picture could not be copied, and its file in the pasted folder is its only copy.
 fn stays_open(report: &runs::Report) -> Option<String> {
+    if report.notes() == 0
+        && let Some(why) = &report.close_error
+    {
+        return Some(format!(
+            "No note was written: the run\u{2019}s record, {why}. The window stays open with its pictures; AI runs\u{2026} can undo what was written."
+        ));
+    }
     if report.notes() == 0 {
         let why = report
             .note_failures
@@ -684,7 +749,9 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
             .collect();
         if !new.is_empty() {
             record.folders.extend(new.iter().cloned());
-            let _ = record.close(&record_path, library);
+            if !record_kept(&record, &record_path, library, &mut report) {
+                return report;
+            }
         }
         let made = std::fs::create_dir_all(&folder);
         // A folder that could not be made is not the run's after all.
@@ -704,6 +771,8 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
     //    before it is written.
     let mut failed: Vec<(usize, PathBuf, String)> = Vec::new();
     let mut copied = 0;
+    // The record could not take what a copy is before the copy was made: the run stops.
+    let mut lost: Option<String> = None;
     for copy in &job.planned.copies {
         let dir = copy.to.parent().map(Path::to_path_buf).unwrap_or_default();
         // The run's own entry for this copy, planned at step 1.
@@ -721,7 +790,10 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
             if !record.pictures.contains(&planned) {
                 record.pictures.retain(|r| !ours(r));
                 record.pictures.push(planned);
-                let _ = record.close(&record_path, library);
+                if let Err(e) = record.close(&record_path, library) {
+                    lost = Some(e.to_string());
+                    return Err("the run's record could not be updated".to_string());
+                }
             }
             match create_new(&copy.to, &bytes) {
                 Ok(()) => Ok((bytes, true)),
@@ -753,7 +825,10 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
                     original: None,
                     original_sha256: String::new(),
                 });
-                let _ = record.close(&record_path, library);
+                // Until the record says so, it claims a file that is not the run's.
+                if !record_kept(&record, &record_path, library, &mut report) {
+                    return report;
+                }
                 report.pictures_written.push(copy.to.clone());
             }
             Err(why) => {
@@ -767,8 +842,16 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
                     .push(failure(&copy.from, format!("could not be copied: {why}")));
             }
         }
+        if let Some(e) = lost.take() {
+            report.close_error = Some(format!(
+                "it could not be updated, so the run stopped there: {e}"
+            ));
+            return report;
+        }
     }
-    let _ = record.close(&record_path, library);
+    if !record_kept(&record, &record_path, library, &mut report) {
+        return report;
+    }
     if dies_at("before the notes") {
         return report;
     }
@@ -801,7 +884,9 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
                 }
             }
         }
-        let _ = record.close(&record_path, library);
+        if !record_kept(&record, &record_path, library, &mut report) {
+            return report;
+        }
     }
 
     // 4. The notes, each at its name and never over a file.
@@ -853,7 +938,9 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
             Err(why) => report.check_failures.push(failure(&note.path, why)),
         }
     }
-    let _ = record.close(&record_path, library);
+    if !record_kept(&record, &record_path, library, &mut report) {
+        return report;
+    }
     if dies_at("before the links") {
         return report;
     }
@@ -862,22 +949,40 @@ fn write(job: &Job, gate: &mut dyn Gate) -> runs::Report {
     if !sound.is_empty() {
         let file = &job.group.file;
         let links: Vec<runs::Link> = sound.iter().map(|&i| runs::Link::new(&notes[i])).collect();
-        let before = library_text(file).ok().map(|(t, _)| t);
-        let had = before.as_deref().map(|t| library::parse(t, library));
-        let mut added: Vec<Vec<String>> = Vec::new();
-        for link in &links {
-            for n in 1..=link.sections.len() {
-                let path: Vec<String> = link.sections[..n].to_vec();
-                let known = had
-                    .as_ref()
-                    .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
-                if !known && !added.iter().any(|s| sections_eq(s, &path)) {
-                    added.push(path);
+        // Read here only for a gate that does not say what its add read: the headings the
+        // run wrote are then judged by this text, and none is kept for undo, since another
+        // program may have written the file between this read and the gate's own.
+        let read = library_text(file).ok().map(|(t, _)| t);
+        #[cfg(test)]
+        at_step("before the gate");
+        match gate.add_links_read(file, &links) {
+            Ok(seen) => {
+                // The text the add really started from (the gate's own read, inside its one
+                // write), so the record never holds a text the run did not start from, and a
+                // heading another program added meanwhile is not taken for the run's.
+                let (started, before) = match seen {
+                    Some(seen) => {
+                        let text = match seen.before.strip_prefix('\u{FEFF}') {
+                            Some(rest) => rest.to_string(),
+                            None => seen.before,
+                        };
+                        (Some(text.clone()), Some(text))
+                    }
+                    None => (read, None),
+                };
+                let had = started.as_deref().map(|t| library::parse(t, library));
+                let mut added: Vec<Vec<String>> = Vec::new();
+                for link in &links {
+                    for n in 1..=link.sections.len() {
+                        let path: Vec<String> = link.sections[..n].to_vec();
+                        let known = had
+                            .as_ref()
+                            .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
+                        if !known && !added.iter().any(|s| sections_eq(s, &path)) {
+                            added.push(path);
+                        }
+                    }
                 }
-            }
-        }
-        match gate.add_links(file, &links) {
-            Ok(()) => {
                 record.sections_added = added;
                 keep_added(&mut record, file, before, &links, library);
                 report.linked.push(file.clone());
@@ -955,7 +1060,7 @@ fn keep_added(
     let mut probe = record.clone();
     probe.added.push(entry.clone());
     probe.state = runs::State::LinksPending;
-    if probe.to_json(library).len() <= RECORD_MAX {
+    if record_fits(probe.to_json(library).len(), &probe) {
         record.added.push(entry);
     }
 }

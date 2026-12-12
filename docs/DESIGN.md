@@ -19,9 +19,13 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 - **A section's date is when it was written**, and "not published", "branch `f/…`" or "core
   only" in a heading was true that day. Everything up to section 68 has been released.
 - **Not written yet.** These are built and have no section here: the notes library and its pane
-  (on `main` for 1.3.0), visual editing (1.2.0), pinned tabs, and the tabs left out at
+  as first built (on `main` for 1.3.0; its later parts are 71, 80, 81, 85 and 103), visual
+  editing (1.2.0; 72 is only how it follows the tab), pinned tabs, and the tabs left out at
   start. Until their sections exist, the code and its tests are the reference, and the old
   handoff in `docs/archive/` has the story. Whoever next changes one of them writes its section.
+- **Five sections of 2026-12-11 have no number** (the AI bar, tooltips with a shortcut, undo in
+  the bar's boxes, the API key, the main window's scroll bars): they sit between 101 and 102,
+  and the table below names them by title.
 
 ## Find a subject
 
@@ -42,15 +46,25 @@ What is being worked on is in `docs/STATE.md`, and why things were decided is in
 | Unsaved text across a close, crash recovery | 19, 61 |
 | Markdown preview: the hand-off, the live preview, the Preview button's modes, the embedded pane | 54, 65, 66, 78, 99 |
 | The window: shadow, corners, the frosted backdrop | 48, 55, 64, 67 |
-| Motion: the animator, the menus' fade, the Animations setting | 96 |
+| Motion: the animator, the menus' fade, toasts, the Settings form, the Animations setting | 96, 97, 98 |
 | Paste an image, plain paste, rich text pasted as Markdown | 62, 78 |
 | Updates | 17 |
-| AI rewriting, and its review with ticks | 68, 79 |
+| AI rewriting, and its review with ticks; the AI bar; the API key wiped | 68, 79, "The AI bar", "The API key is wiped from memory" |
+| Split into notes: the plan screen, the write and undo, the guards, Split by AI, the Recycle Bin | 69, 70, 73, 76, 77 |
+| The notes library: a large library, dragging, adding a folder, pictures and links, sorts and ages | 71, 80, 81, 85, 103 |
+| Visual editing follows the tab | 72 |
+| Move the notes | 74, 75 |
+| A Markdown note from a text file | 82 |
+| The AI task window: files, a row of the Notes pane, after a run, "what is sent" | 83, 86, 87, 93 |
+| Sort a folder by AI | 84 |
+| File them: copies, moves, same bytes | 88, 89, 105 |
+| Write them up: the engine's pictures, the answers, the window, the plan card, the write | 90, 91, 92, 94, 95 |
+| Tooltips with a shortcut; undo in the boxes; the main window's scroll bars | "Tooltips with a shortcut", "Undo in the bar's boxes", "The main window's scroll bars" |
 | File its parts: review, write, report and undo, new notes, "Put in…", per-part keep | 100, 107, 108 |
 | The AI task window's prompt history | 101 |
 | Copy and Move names from File them titles | 106 |
 | Menus: frosted, joined to the bar, heading and danger rows, the menu key | 102 |
-| Edit each asks one file ahead | 83, 103 |
+| Edit each asks one file ahead | 83, 104 |
 | History: what phase 2 was to add, the test plan, work packages, review fixes | 13, 14, 15, 49 |
 
 ## 0. How sections 1 to 15 began (2026-11-12)
@@ -2338,7 +2352,12 @@ rewriting. In the palette always; in the text menu's AI submenu while a connecti
 command works on the selection, or on the whole document when nothing is selected, up to 200 KB.
 
 **The engine.** `bins/mdedit-ai` is a separate program, started on the first AI command or when
-Settings › AI needs it, kept for the session, and killed with the window. mdedit's release build
+Settings › AI needs it, and kept for the session. When mdedit lets go of it (`Client`'s drop:
+the window closing, the engine's end read) its input is closed first, on which it stops its
+runs, ends the command-line programs it started and clears its temporary folders; it is killed
+only if it has not ended six seconds later, on a thread (D-358). Every request goes through
+`Ai::ask`, which refuses one whose connection is none (the AI is off; `conn_json` gives null)
+before the engine is started (D-354). mdedit's release build
 aborts on a panic, so the network, JSON and child-process code lives where a failure cannot take
 unsaved text with it: if the engine stops, a bar says so and the text is untouched. It speaks JSON
 lines on stdin and stdout (`bins/mdedit-ai/src/proto.rs`). Connections:
@@ -2772,8 +2791,13 @@ what they need.
   made; showing it again after the document changed refuses with "… has changed since this plan was
   made. Save it, then split it again." A document whose bytes are not text (`info.lossy`) is
   refused where the plan opens, as Save As refuses it.
+- **Never over a file.** "New note here…" makes its file with `files::create_new` and takes the
+  next free name when the one it looked up was taken meanwhile (`create_free`); "Rename the
+  file" moves it with `docs::move_no_replace`, the move the tab's rename uses: on Windows one
+  `MoveFileExW` without replace, elsewhere a hard link and the old name removed (D-359).
 - **A group's folder may not be the library folder.** Refused where the folder is picked, where a
-  `home:` line is read ("New note here…"), and by the plan's check: its notes would be `.md` files
+  `home:` line is read ("New note here…"), by File its parts for a source that lies in the
+  library folder itself (D-358), and by the plan's check: its notes would be `.md` files
   the reader takes for library files. The comparison is `library_write::same_folder`: both sides
   through `mdshared_app::paths::comparable`, which asks the disk about every part that exists and
   folds a `.` or `..` that follows a part that is not there, so `home: Trip/..` is the library
@@ -4215,8 +4239,11 @@ pressed.
 each folder saved to the record before it is made, the copies into `<note folder>/pictures/` once
 per folder (a name taken by other bytes numbered `-2` … `-99`; the same bytes reused), the notes
 (`compose_at`: a copy by its name, with Copy off a path relative to the note, or `file:///` on
-another drive), the read-back, the links (the group file's text before them kept for undo), and
-the record closed Done or LinksPending. A copy's name is the owner's from the card, else the
+another drive), the read-back, the links (through `Gate::add_links_read`: the group file's text
+as that one write read it is kept for undo, when the record still fits with room for its
+signature, `record_fits`), and the record closed Done or LinksPending. The record is written
+again before each thing it must hold first; when that write fails (another writer holds the
+record) the run stops there and says so, and nothing more is made (D-355). A copy's name is the owner's from the card, else the
 look's title with Rename on, else the original's own name, always with the original's extension.
 A pasted picture and one on a network share are always copied (D-227, D-230).
 
@@ -4696,7 +4723,9 @@ by its title's words. With no note ticked to file into, the window no longer ref
 source is in the request, the button reads "Make the plan for new notes", and the list's
 heading says every part goes to a new note. `PartsInput::parse` lists the source's folder once,
 names only (at most 100,000), when the plan is made; a name it has gives a row that cannot be
-ticked. `parse_in` takes the names, for the demos.
+ticked. `parse_in` takes the names, for the demos. At the write the library is read again from
+its files before the new notes are placed (`parts_commit`), so they are listed where the
+source is listed now, not where the pane last saw it (D-358).
 
 On the card a new note is a row of its own (`RowId::NewNote`, `FileId::New`) after the sent
 notes: its file name and "NEW NOTE · +n lines", then its title line beside "the AI's title" and
@@ -4807,7 +4836,9 @@ The window's part is `app/task_history.rs`. The file sits beside the settings fi
 (`snippets_path`'s folder), so a build with `MDEDIT_SETTINGS` keeps it in that scratch folder
 and a `--no-session` build without one keeps none (no ▾). It is read when the list opens and
 again before each change (a run, Delete, Clear), never at launch, and written whole with
-`settings::write_atomic`; over `MAX_BYTES` (512 KiB) it reads as empty. That is above the most
+`settings::write_atomic`. A file over `MAX_BYTES` (512 KiB), or one that is there and cannot be
+read, lists nothing, is said in the window and is never written over: a run, Delete and Clear
+leave it as it is (D-358). The limit is above the most
 a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
 builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
 always reads back. `task_run` records the instruction after dispatching a task only when the
@@ -4924,7 +4955,8 @@ the menus draw their shortcuts, in the words and the platform spelling of `hint`
 ## Undo in the bar's boxes (2026-12-11)
 
 `ui.rs` (`undoable_field`), `app/input.rs` (`find_key`), `app/ai_events.rs`. The find, replace and
-go to boxes and the AI instruction box are `TextField`s with `set_undo(true)`: Ctrl+Z undoes the
+go to boxes and the AI instruction boxes (the rewrite's panel, Split by AI's in
+`app/split_ai.rs`, the AI task window's in `task_ui.rs`) are `TextField`s with `set_undo(true)`: Ctrl+Z undoes the
 box's own text and Ctrl+Y or Ctrl+Shift+Z redoes it, by the toolkit's steps (a word, a paste, a run
 of Backspace). `find_key`, which routes the bar's keys by hand, takes the three chords; the
 instruction box takes them in `handle_key`. The document's undo is not reached while a box has

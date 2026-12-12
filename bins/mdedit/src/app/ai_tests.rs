@@ -1457,3 +1457,31 @@ fn the_ai_bar_action_is_not_clipped_in_a_narrow_window() {
     assert!(close.bottom() <= strip_bottom);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Release review 1.8.0, 9: dropping the client closes the engine's input and lets it end by
+/// itself (it then stops its runs and clears what it made); it is not killed first. The
+/// stand-in engine ends with success when its input ends, and a killed process does not.
+#[test]
+fn a_dropped_client_lets_the_engine_end_by_itself() {
+    engine();
+    let wake: crate::docs::Waker = std::sync::Arc::new(|_| {});
+    let client = crate::ai::Client::start(wake).expect("the engine starts");
+    let until = Instant::now() + Duration::from_secs(10);
+    while client.version() == 0 {
+        assert!(Instant::now() < until, "the engine did not greet");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let child = client.child_for_test();
+    drop(client);
+    let until = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Ok(mut c) = child.lock()
+            && let Ok(Some(status)) = c.try_wait()
+        {
+            break status;
+        }
+        assert!(Instant::now() < until, "the engine did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success(), "it ended by itself: {status:?}");
+}

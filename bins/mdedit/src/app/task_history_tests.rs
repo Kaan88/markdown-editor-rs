@@ -715,3 +715,73 @@ fn cut_into_notes_refused_before_its_request_keeps_nothing() {
     assert!(a.ai.split.is_none(), "nothing went out");
     assert!(!file(&dir).exists(), "nothing kept");
 }
+
+/// Release review 1.8.0, 13: a history file too large to be one, or one that cannot be read, is
+/// not taken for an empty history and written over: Clear, Delete and a run's own record leave
+/// its bytes as they are, and the window says why.
+#[test]
+fn a_history_that_cannot_be_read_is_never_written_over() {
+    let (mut a, dir) = open("hist-unread", TaskKind::Parts, false);
+    let big = "parts\t1\tx\n".repeat(history::MAX_BYTES as usize / 9);
+    std::fs::write(file(&dir), &big).expect("big");
+    alt_down(&mut a);
+    assert!(
+        a.task
+            .as_ref()
+            .and_then(|s| s.notice.as_deref())
+            .is_some_and(|n| n.contains(history::FILE)),
+        "the window says the file was not read"
+    );
+    a.task_act(Hit::HistoryClear);
+    assert_eq!(std::fs::read_to_string(file(&dir)).expect("there"), big);
+    a.task_history_record(TaskKind::Parts, "a new instruction");
+    assert_eq!(std::fs::read_to_string(file(&dir)).expect("there"), big);
+    // A folder at its name does not read either, and is not replaced.
+    std::fs::remove_file(file(&dir)).expect("removed");
+    std::fs::create_dir(file(&dir)).expect("a folder");
+    a.task_history_record(TaskKind::Parts, "a new instruction");
+    assert!(file(&dir).is_dir());
+}
+
+/// Release review 1.8.0, High 4: a file that grew past what the window takes after it was
+/// added is not read whole when its plan is asked for: the window says it could not be read.
+#[test]
+fn a_file_grown_past_the_limit_since_it_was_added_is_not_read_for_its_plan() {
+    let (mut a, dir) = open("hist-grown", TaskKind::Split, false);
+    let p = trip(&dir);
+    a.task_add_paths(vec![p.clone()]);
+    let mut grown = std::fs::read(&p).expect("trip");
+    grown.resize(crate::task_ui::ADD_MAX as usize + 1, b'x');
+    std::fs::write(&p, &grown).expect("grown");
+    a.task_split_start();
+    assert!(a.plan.is_none(), "no plan is made from it");
+    let said = a
+        .task
+        .as_ref()
+        .and_then(|s| s.notice.clone())
+        .unwrap_or_default();
+    assert!(said.contains("could not be read"), "{said}");
+}
+
+/// Release review 1.8.0, 15: Ctrl+Z in the AI task window's instruction box undoes what was
+/// typed in it, and Ctrl+Y brings it back.
+#[test]
+fn ctrl_z_in_the_task_windows_instruction_box_undoes_its_text() {
+    let (mut a, _dir) = open("task-ctrl-z", TaskKind::Parts, false);
+    type_in(&mut a, "by dish and season");
+    let said = |a: &App| {
+        a.task
+            .as_ref()
+            .expect("open")
+            .instruction
+            .text()
+            .to_string()
+    };
+    assert_eq!(said(&a), "by dish and season");
+    a.mods.ctrl = true;
+    key(&mut a, KeyName::Char('z'));
+    assert_eq!(said(&a), "by dish and ");
+    key(&mut a, KeyName::Char('y'));
+    a.mods = Default::default();
+    assert_eq!(said(&a), "by dish and season");
+}

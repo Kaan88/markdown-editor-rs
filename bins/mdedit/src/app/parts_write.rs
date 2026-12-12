@@ -137,6 +137,13 @@ impl App {
                 });
             }
         }
+        // The library as its files read now, before the new notes are placed by it: the one
+        // the pane holds may be from before another program listed the source, or took its
+        // line out, and the notes would be linked where the source no longer is, or not at
+        // all (release review 1.8.0, 11).
+        if plan.new_notes().next().is_some() {
+            self.library_changed();
+        }
         // The new notes: beside the source, listed where the library lists the source (3.4).
         let (mut making, mut listed_in, mut unlisted) =
             self.parts_new_notes(plan, source, &library, card.group.as_deref())?;
@@ -565,6 +572,14 @@ impl App {
             let folder = folder
                 .as_ref()
                 .ok_or_else(|| format!("{} has no folder to make notes in", source.name))?;
+            // A Markdown file in the library folder itself is read as a group of the library,
+            // not as a note (as "New note" refuses a `home:` that is the library folder).
+            if super::library_write::same_folder(folder, library) {
+                return Err(Refusal::from(format!(
+                    "{} is in the library folder itself, where a new note would be read as a group. Move it into a folder of its own, or untick the new notes",
+                    source.name
+                )));
+            }
             let path = folder.join(&edit.file_name);
             let link = listing.as_ref().map(|(_, sections)| {
                 let link = crate::library_pane::link_path(library, &path);

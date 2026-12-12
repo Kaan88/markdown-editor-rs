@@ -83,7 +83,9 @@ edit (the AI menu) while the AI is on.
   and shadow; where the window is opaque (X11, KDE with a square setting) it stays square.
 - **Window backdrop** (Windows 11, off by default): Settings > View > Window backdrop lets the
   system's Mica or Acrylic material show through the title row and tab strip, the bar, the side
-  pane and the status strip. The text, menus and dialogs stay solid. On KDE Plasma (Wayland) the
+  pane and the status strip. The text and dialogs stay solid; the menus are frosted
+  whatever this setting says (they show what is under them, blurred, and stay solid under high
+  contrast). On KDE Plasma (Wayland) the
   same setting asks the compositor to blur the desktop behind the chrome (not yet run on Linux).
 - **Menus:** access keys: the main menu, its submenus and the text menus underline one letter per
   item, and pressing it picks the item. On Windows 11 hovering the maximize button shows the

@@ -120,12 +120,16 @@ impl App {
         outcome.taken()
     }
 
+    /// The rename box's next deadline, only while [`App::parts_rename_tick`] can reach it: a box
+    /// not drawn has no area, its tick does nothing, and a deadline it kept would wake the
+    /// window again and again (release review 1.8.0, 10).
     pub(super) fn parts_rename_deadline(&self) -> Option<Instant> {
         let edit = self
             .parts_review_owned()
             .filter(|c| c.shown)?
             .rename
-            .as_ref()?;
+            .as_ref()
+            .filter(|edit| edit.area.is_some())?;
         edit.input.deadline()
     }
 

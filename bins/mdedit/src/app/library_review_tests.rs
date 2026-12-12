@@ -789,3 +789,21 @@ fn a_library_ini_that_is_not_text_is_read_once_on_the_event_loop() {
         "no wait between reads of it: {quickest:?}"
     );
 }
+
+/// Release review 1.8.0, 6: a window whose library folder is not on disk starts no thread and
+/// reads nothing at its close for the files it opened: there is no library to list them.
+#[test]
+fn a_close_with_no_library_folder_on_disk_starts_no_writer() {
+    let dir = super::files_tests::scratch("review18-no-library");
+    let mut a = super::files_tests::app();
+    a.session_path = Some(dir.join("settings.ini"));
+    let note = dir.join("loose.md");
+    std::fs::write(&note, "# Loose\n").unwrap();
+    a.open(&note);
+    assert!(!a.library_opens.unlisted.is_empty(), "the open waits");
+    assert!(a.library_dir().is_some_and(|d| !d.exists()));
+    a.library_opens_drain();
+    assert!(!a.library_opens.started(), "no thread for no library");
+    assert!(a.library_opens.unlisted.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

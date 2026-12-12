@@ -862,3 +862,29 @@ fn the_parts_diff_track_pages_again_while_held_and_stops_at_release() {
     a.timers(due + std::time::Duration::from_millis(500));
     near(scroll(&a), 3.0 * page, "nothing after the release");
 }
+
+/// Release review 1.8.0, 10: the rename box's deadline is not asked for while the box has no
+/// area to be ticked in.
+#[test]
+fn a_rename_deadline_is_not_armed_while_the_box_has_no_area() {
+    let mut a = card(1280, 800);
+    key(&mut a, KeyName::F(2));
+    a.ime_commit(&"dinners ".repeat(100));
+    a.compose();
+    let r = field(&a);
+    a.pointer_moved(r.right() - 20.0, r.cy());
+    a.left_press();
+    a.pointer_moved(r.x - 50.0, r.cy());
+    assert!(a.parts_rename_deadline().is_some());
+    let area = a
+        .parts_review
+        .as_mut()
+        .and_then(|c| c.rename.as_mut())
+        .and_then(|e| e.area.take());
+    assert!(area.is_some());
+    assert!(
+        a.parts_rename_deadline().is_none(),
+        "no wake-up with no area"
+    );
+    a.end_held();
+}

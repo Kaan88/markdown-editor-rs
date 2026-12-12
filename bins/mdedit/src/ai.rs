@@ -423,14 +423,54 @@ impl Client {
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
+
+    /// Tests: the engine's process, to see how it ended after the client was dropped.
+    #[cfg(test)]
+    pub fn child_for_test(&self) -> Arc<Mutex<Child>> {
+        self.child.clone()
+    }
 }
+
+/// How long an engine whose input was closed is given to end by itself before it is killed:
+/// a little more than the engine gives its own work after its input ends (5 s).
+const ENGINE_END: Duration = Duration::from_secs(6);
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // The input closes with the writer thread; a run in progress is stopped by the engine.
-        // Killed too, in case it is stuck in a request.
-        if let Ok(mut c) = self.child.lock() {
-            let _ = c.kill();
+        // The input is closed first: the writer thread ends with its channel and the engine
+        // reads the end of its input, on which it stops its runs, ends the command-line
+        // programs it started and removes its temporary folders. Killed at once, it did none
+        // of that: a Claude Code or Codex run went on with no parent, and a run's pictures
+        // stayed in the temp folder (release review 1.8.0, 9). It is killed only if it has not
+        // ended after [`ENGINE_END`], on a thread, so the window never waits for it; when
+        // mdedit itself ends first, the engine still reads the end of its input and ends.
+        self.input = mpsc::channel().0;
+        let child = self.child.clone();
+        let reap = move || {
+            let until = std::time::Instant::now() + ENGINE_END;
+            loop {
+                // Held by the reader thread: it is waiting for the engine's end already.
+                let Ok(mut c) = child.try_lock() else { return };
+                if !matches!(c.try_wait(), Ok(None)) {
+                    return;
+                }
+                if std::time::Instant::now() >= until {
+                    let _ = c.kill();
+                    return;
+                }
+                drop(c);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("ai-end".into())
+            .spawn(reap)
+        {
+            // No thread to wait on: as before, so that no engine is ever left running.
+            let _ = e;
+            if let Ok(mut c) = self.child.lock() {
+                let _ = c.kill();
+            }
         }
     }
 }
@@ -769,7 +809,15 @@ impl Ai {
     }
 
     /// Sends a request, starting the engine first if needed. On failure the reason.
+    ///
+    /// A request that names a connection is refused when that connection is none: the AI is off
+    /// ([`conn_json`] gives null for it). Every request that leaves the machine names one, so
+    /// this is the one place that keeps a retry, a later step of a run or a request ahead from
+    /// going out after the AI was turned off, and the engine is not started for it either.
     pub fn ask(&mut self, wake: &Waker, ask: Ask, mut req: Value) -> Result<u64, String> {
+        if req.get("conn").is_some_and(Value::is_null) {
+            return Err(AI_OFF.into());
+        }
         if self.client.is_none() {
             self.client = Some(Client::start(wake.clone())?);
         }
@@ -943,13 +991,18 @@ pub fn models_key(conn: Connection, base_url: &str) -> String {
     }
 }
 
-/// The connection as the engine takes it.
+/// What a request made with the AI off is refused with.
+pub const AI_OFF: &str = "AI is off. Choose a connection in Settings \u{203A} AI.";
+
+/// The connection as the engine takes it; null when the AI is off.
 pub fn conn_json(conn: Connection, prefs: &mdedit_core::prefs::Prefs) -> Value {
     match conn {
         Connection::ClaudeCode => json!({"kind": "claude-code", "program": prefs.ai_claude_path}),
         Connection::Codex => json!({"kind": "codex", "program": prefs.ai_codex_path}),
         Connection::ClaudeApi => json!({"kind": "claude-api"}),
-        Connection::OpenAi | Connection::Off => json!({
+        // Off is no connection: `Ai::ask` refuses a request that carries this.
+        Connection::Off => Value::Null,
+        Connection::OpenAi => json!({
             "kind": "openai",
             "base_url": mdedit_core::ai::base_url(&prefs.ai_preset, prefs.ai_url()),
             "slot": mdedit_core::ai::key_slot(Connection::OpenAi, &prefs.ai_preset, prefs.ai_url()).unwrap_or_default(),
@@ -1010,6 +1063,22 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
+    }
+
+    /// Release review 1.8.0, High 1: with the AI off no connection is named, and a request that
+    /// names none is refused before an engine is started; one that names no connection at all
+    /// (a key, a CLI check) is not this refusal's business.
+    #[test]
+    fn a_request_is_refused_with_the_ai_off_and_no_engine_is_started() {
+        let prefs = mdedit_core::prefs::Prefs::default();
+        assert!(conn_json(Connection::Off, &prefs).is_null());
+        assert!(conn_json(Connection::OpenAi, &prefs).is_object());
+        let mut ai = Ai::default();
+        let wake: Waker = Arc::new(|_| {});
+        let req = json!({"op": "run", "conn": conn_json(Connection::Off, &prefs), "prompt": "p"});
+        assert_eq!(ai.ask(&wake, Ask::Run, req), Err(AI_OFF.to_string()));
+        assert!(!ai.has_engine(), "the engine is not started for it");
+        assert_eq!(ai.waiting(), 0);
     }
 
     #[test]

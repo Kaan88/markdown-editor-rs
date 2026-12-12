@@ -163,6 +163,37 @@ pub(super) fn free_name(dir: &Path, stem: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Makes a new note `stem.md` in `dir` holding `text`, or `stem 2.md`, `stem 3.md` … when that
+/// is taken, and gives its path. The file is made without replacing: a file that took the name
+/// between the look for a free one and the write is left as it is, and the next name is tried
+/// (release review 1.8.0, High 5).
+fn create_free(dir: &Path, stem: &str, text: &str) -> std::io::Result<PathBuf> {
+    let mut path = free_name(dir, stem);
+    #[cfg(test)]
+    between::run();
+    for _ in 0..64 {
+        match mdshared_app::files::create_new(&path, text.as_bytes()) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = free_name(dir, stem);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every name tried for the note was taken",
+    ))
+}
+
+/// Takes away a note this file made, only while it still holds exactly what was put in it.
+fn remove_own_note(path: &Path, text: &str) {
+    let most = text.len();
+    if mdshared_app::files::read_bounded(path, most).is_ok_and(|b| b == text.as_bytes()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Removes the folders made for a note that could not be linked, deepest first, while they are
 /// empty. A folder holding anything is left as it is.
 fn remove_empty_folders(made: &[PathBuf]) {
@@ -694,9 +725,26 @@ impl App {
                 .set_toast(&strings::library_exists(&format!("{stem}.md")));
             return;
         }
-        if let Err(e) = std::fs::rename(file, &to) {
-            self.docs
-                .fail_toast(&strings::library_failed(&e.to_string()));
+        // The same file under a name that differs only in case is renamed in place: there is
+        // nothing at the new name but the file itself.
+        #[cfg(test)]
+        between::run();
+        // Any other name is taken by a move that never replaces: a file made there since the
+        // look above is not lost (`docs::move_no_replace`, the tab rename's own; release
+        // review 1.8.0, High 5).
+        let renamed = if same_path(&to, file) {
+            std::fs::rename(file, &to)
+        } else {
+            crate::docs::move_no_replace(file, &to)
+        };
+        if let Err(e) = renamed {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                self.docs
+                    .set_toast(&strings::library_exists(&format!("{stem}.md")));
+            } else {
+                self.docs
+                    .fail_toast(&strings::library_failed(&e.to_string()));
+            }
             return;
         }
         self.ui.library.cursor = Some(to);
@@ -896,14 +944,17 @@ impl App {
                 .fail_toast(&strings::library_home_failed(&e.to_string()));
             return;
         }
-        let note = free_name(&dir, &stem);
         let heading = name.replace(['[', ']'], "");
-        if let Err(e) = std::fs::write(&note, format!("# {}\n", heading.trim())) {
-            remove_empty_folders(&made);
-            self.docs
-                .fail_toast(&strings::library_failed(&e.to_string()));
-            return;
-        }
+        let body = format!("# {}\n", heading.trim());
+        let note = match create_free(&dir, &stem, &body) {
+            Ok(note) => note,
+            Err(e) => {
+                remove_empty_folders(&made);
+                self.docs
+                    .fail_toast(&strings::library_failed(&e.to_string()));
+                return;
+            }
+        };
         let link = crate::library_pane::link_path(&base, &note);
         let done = self.library_write(
             file,
@@ -930,7 +981,7 @@ impl App {
             }
             self.open(&note);
         } else {
-            let _ = std::fs::remove_file(&note);
+            remove_own_note(&note, &body);
             remove_empty_folders(&made);
         }
     }
