@@ -4542,3 +4542,25 @@ Timed exit drains the same queue and reports a refusal on stderr. The opens log 
 separate two-second close budget. This concerns record saves already queued after a rewrite.
 
 From the second gap review, items 5 and 6. DESIGN 83.
+
+## D-369 — 2026-12-13 — Require complete listings before deleting or planning a group move
+
+A pane may show part of a library. Delete checks every group again at confirmation. An unreadable
+group or omitted entry leaves the file in place. Move reads its selected group's titles through
+checked descriptors and uses the same complete listings to decide whether another note uses a
+picture. The toolkit still owns the final move checks and writes. Group rename compares file
+identities for case aliases and asks the OS to refuse replacement at the rename itself.
+
+## D-370 — 2026-12-13 — Keep rewrite evidence when its pathname might have been reused
+
+Extends D-363 and D-368. mdedit keeps an empty rewrite record after a failed write or cancellation.
+The pinned toolkit offers no unlink operation conditional on both file identity and record revision.
+A known read-only source is refused before a record is created. Apply retries compare the review,
+its original and the approved result. The final signature allowance applies even with unchanged
+request totals.
+
+## D-371 — 2026-12-13 — Check file kinds at the action that reads them
+
+Extends D-367. Cut into notes, its request preview, plan preflight, Write the note and saved prompts
+read bounded regular files. NUL bytes in instruction history cause a read refusal so a BOM-less
+UTF-16 history survives updates. Focus loss cancels outstanding Move and Markdown-note presses.

@@ -1338,20 +1338,64 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Elsewhere a hard link, which fails when `to` exists, then the old name removed; a file
-/// system without hard links falls back to a rename after a look.
-#[cfg(not(windows))]
+/// Let the filesystem arbitrate collisions, including on case-sensitive volumes.
+#[cfg(unix)]
 pub(crate) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        Ok(()) => std::fs::remove_file(from).inspect_err(|_| {
-            let _ = std::fs::remove_file(to);
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if std::fs::symlink_metadata(to).is_ok() => {
-            Err(std::io::ErrorKind::AlreadyExists.into())
-        }
-        Err(_) => std::fs::rename(from, to),
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both C strings live across the call.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+#[cfg(windows)]
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    fn id(file: &std::fs::File) -> std::io::Result<(u64, [u8; 16])> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the open handle and the correctly sized output remain valid across the call.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    }
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    Ok(id(&a)? == id(&b)?)
 }
 
 /// A name that says Markdown: `.md` or `.markdown`.

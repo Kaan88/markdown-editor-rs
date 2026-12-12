@@ -1452,3 +1452,13 @@ fn a_name_that_cannot_be_read_is_taken_not_free() {
     assert_eq!((path, already), (dir.join("rest 2.md"), true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gap_plan_preflight_refuses_a_stream_at_write() {
+    let (mut a, library, source, _dir) = planned("gap-plan-fifo");
+    crate::library_pane::test_read::with_fifo(&source, || {
+        press(&mut a, KeyName::Enter);
+        assert!(a.plan.is_some());
+        assert!(!library.join("Trip.md").exists());
+    });
+}

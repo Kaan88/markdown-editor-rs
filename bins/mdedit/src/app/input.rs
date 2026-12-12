@@ -1066,6 +1066,7 @@ impl App {
             if let Some(c) = s.sent.as_mut() {
                 c.bar.cancel();
                 c.selecting = false;
+                c.pressed = None;
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
@@ -1085,9 +1086,13 @@ impl App {
         }
         if let Some(c) = self.note.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
         if let Some(c) = self.mover.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
     }
 

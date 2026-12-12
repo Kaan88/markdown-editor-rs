@@ -1305,10 +1305,13 @@ impl App {
     /// The end of a timed run (`--exit-after-ms`, `--type-steps`, `--scroll-steps`): as the user's
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
-    fn timed_exit(&mut self) {
+    pub(super) fn timed_exit(&mut self) {
         if self.save && self.session_path.is_some() {
             self.request(After::Exit);
         } else {
+            if let Some(error) = self.task_rewrite_closing() {
+                eprintln!("mdedit: the run record could not be updated: {error}");
+            }
             self.exit = true;
         }
     }

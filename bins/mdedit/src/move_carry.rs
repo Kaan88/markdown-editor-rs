@@ -1,0 +1,317 @@
+//! Group move preview using the checked group listings. Adapted from toolkit 9d016e82.
+//! The toolkit still validates and writes the approved move.
+use crate::library_pane::read_regular_bounded;
+use mdshared_app::{
+    library::Library,
+    moves::{Carried, Carry, FileKind, PATH_MAX_CHARS, Plan, Verdict},
+    paths::{canonical_or_absolute as canon, same_path},
+    runs::{self, DIGEST_MAX_BYTES},
+    wikilink::{self, LinkSyntax},
+};
+use std::path::{Component, Path, PathBuf};
+const USERS_MAX: usize = 10_000;
+const TEXT_MAX: usize = 8 * 1024 * 1024;
+fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
+    let mut out = base.to_path_buf();
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    for part in rel.split(seps) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            p => {
+                let mut c = Path::new(p).components();
+                match (c.next(), c.next()) {
+                    (Some(Component::Normal(_)), None) => out.push(p),
+                    _ => return None,
+                }
+            }
+        }
+    }
+    Some(out)
+}
+fn lower_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+fn in_the_way(dir: &Path) -> Option<String> {
+    for a in dir.ancestors() {
+        match std::fs::symlink_metadata(a) {
+            Ok(m) if m.is_dir() => return None,
+            Ok(_) => {
+                return Some(
+                    a.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| a.display().to_string()),
+                );
+            }
+            Err(_) => {}
+        }
+    }
+    None
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    same_path(a, b) || same_path(&canon(a), &canon(b))
+}
+struct Link {
+    target: PathBuf,
+    relative: String,
+}
+fn links(text: &str, base: &Path) -> Vec<Link> {
+    let mut links = Vec::new();
+    wikilink::scan(text, |f| {
+        if matches!(f.syntax, LinkSyntax::Inline | LinkSyntax::Definition)
+            && let Some((relative, _)) = wikilink::relative_destination(
+                f.target.split(['#', '?']).next().unwrap_or_default(),
+            )
+            && let Some(target) = resolve(base, &relative)
+        {
+            links.push(Link { target, relative });
+        }
+        true
+    });
+    links
+}
+fn note_text(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    String::from_utf8(read_regular_bounded(path, TEXT_MAX).ok()?).ok()
+}
+struct Users {
+    files: Vec<PathBuf>,
+    /// (lower-case file name, the path the link resolves to, the file it is in).
+    links: Vec<(String, PathBuf, usize)>,
+    /// (lower-case name a wiki-link gives, the file it is in).
+    names: Vec<(String, usize)>,
+    /// Every file could be read: without it, nothing is said to have one user.
+    pub complete: bool,
+}
+
+impl Users {
+    /// Reads `files` (each once, a missing one passed over) for their links.
+    pub fn read(files: &[PathBuf]) -> Users {
+        let mut users = Users {
+            files: Vec::new(),
+            links: Vec::new(),
+            names: Vec::new(),
+            complete: true,
+        };
+        for file in files {
+            if users.files.iter().any(|f| same_path(f, file)) {
+                continue;
+            }
+            if users.files.len() >= USERS_MAX {
+                users.complete = false;
+                break;
+            }
+            match std::fs::metadata(file) {
+                Ok(meta) if !meta.is_file() => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    users.complete = false;
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            let Ok(bytes) = read_regular_bounded(file, TEXT_MAX) else {
+                users.complete = false;
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let at = users.files.len();
+            users.files.push(file.clone());
+            let base = file.parent().unwrap_or(Path::new(""));
+            for l in links(&text, base) {
+                users.links.push((lower_name(&l.target), l.target, at));
+            }
+            wikilink::scan(&text, |f| {
+                if let LinkSyntax::Wiki { .. } = f.syntax
+                    && let Some(t) = wikilink::parse_target(f.target)
+                {
+                    let name = t
+                        .note
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    if !name.is_empty() {
+                        users.names.push((name, at));
+                    }
+                }
+                true
+            });
+        }
+        users
+    }
+
+    pub fn others(&self, target: &Path, note: &Path) -> bool {
+        let name = lower_name(target);
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let not_note = |i: usize| self.files.get(i).is_some_and(|f| !same_file(f, note));
+        self.names
+            .iter()
+            .any(|(n, i)| (*n == name || *n == stem) && not_note(*i))
+            || self
+                .links
+                .iter()
+                .any(|(n, p, i)| *n == name && not_note(*i) && same_file(p, target))
+    }
+}
+pub fn carry(plan: &mut Plan, library: &Library) {
+    if plan.blocked.is_some() {
+        return;
+    }
+    // Each note that can move, its text and its links.
+    let mut notes: Vec<(usize, Vec<Link>)> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for (i, row) in plan.rows.iter().enumerate() {
+        if row.kind != FileKind::Note || row.verdict.blocked() {
+            continue;
+        }
+        let Some(base) = row.from.parent() else {
+            continue;
+        };
+        // A note that is not UTF-8 is not rewritten: its links stay as they are.
+        let Some(text) = note_text(&row.from) else {
+            continue;
+        };
+        let found = links(&text, base);
+        folders.push(base.to_path_buf());
+        folders.extend(
+            found
+                .iter()
+                .filter_map(|l| l.target.parent().map(Path::to_path_buf)),
+        );
+        notes.push((i, found));
+    }
+    // Who else links to what.
+    let mut users = Vec::new();
+    for group in &library.groups {
+        users.push(group.file.clone());
+        users.extend(group.entries.iter().map(|entry| entry.path.clone()));
+    }
+    folders.sort();
+    folders.dedup_by(|a, b| same_path(a, b));
+    let mut complete = true;
+    for dir in &folders {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => {
+                for (i, entry) in entries.enumerate() {
+                    if i >= 20_000 {
+                        complete = false;
+                        break;
+                    }
+                    let Ok(entry) = entry else {
+                        complete = false;
+                        continue;
+                    };
+                    if crate::docs::is_markdown_name(&entry.path()) {
+                        users.push(entry.path());
+                    }
+                }
+            }
+            Err(_) => complete = false,
+        }
+    }
+    let mut index = Users::read(&users);
+    index.complete &= complete;
+    let runs_dir = canon(&plan.library.join(runs::RUNS_DIR));
+    // Every name the plan already takes, so two files never go to one.
+    let mut taken: Vec<PathBuf> = plan.rows.iter().map(|r| r.to.clone()).collect();
+    let place_of_rows: Vec<(PathBuf, PathBuf)> = plan
+        .rows
+        .iter()
+        .filter(|r| !r.verdict.blocked())
+        .map(|r| (r.from.clone(), r.to.clone()))
+        .collect();
+    for (i, found) in notes {
+        let (from, to) = (plan.rows[i].from.clone(), plan.rows[i].to.clone());
+        let (Some(from_dir), Some(to_dir)) = (from.parent(), to.parent()) else {
+            continue;
+        };
+        let mut carry = Carry::default();
+        let mut verdict: Option<Verdict> = None;
+        for link in &found {
+            let t = &link.target;
+            if carry.files.iter().any(|c| same_path(&c.from, t)) {
+                continue;
+            }
+            let plain = std::fs::symlink_metadata(t).is_ok_and(|m| {
+                m.is_file() && !m.file_type().is_symlink() && m.len() <= DIGEST_MAX_BYTES
+            });
+            let canonical = canon(t);
+            let Ok(rel) = canonical.strip_prefix(canon(from_dir)) else {
+                continue;
+            };
+            let sole = index.complete
+                && plain
+                && !crate::docs::is_markdown_name(t)
+                && !canonical.starts_with(&runs_dir)
+                && !index.others(t, &from);
+            if !sole {
+                continue;
+            }
+            let Ok(bytes) = read_regular_bounded(t, DIGEST_MAX_BYTES as usize) else {
+                continue;
+            };
+            let dest = to_dir.join(rel);
+            if verdict.is_none() {
+                let name = t
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if std::fs::symlink_metadata(&dest).is_ok()
+                    || taken.iter().any(|p| same_path(p, &dest))
+                {
+                    verdict = Some(Verdict::CarriedTaken(name));
+                } else if dest.to_string_lossy().chars().count() > PATH_MAX_CHARS {
+                    verdict = Some(Verdict::TooLong(dest.to_string_lossy().chars().count()));
+                } else if let Some(blocker) = dest.parent().and_then(in_the_way) {
+                    verdict = Some(Verdict::InTheWay(blocker));
+                }
+            }
+            taken.push(dest.clone());
+            carry.files.push(Carried {
+                from: t.clone(),
+                to: dest,
+                len: bytes.len() as u64,
+                sha256: mdshared_app::update::sha256_hex(&bytes),
+            });
+        }
+        // How many of its links change: those to what stays, and to notes that move too.
+        let place = |p: &Path| -> PathBuf {
+            if let Some(c) = carry.files.iter().find(|c| same_path(&c.from, p)) {
+                return c.to.clone();
+            }
+            match place_of_rows.iter().find(|(f, _)| same_path(f, p)) {
+                Some((_, t)) => t.clone(),
+                None => p.to_path_buf(),
+            }
+        };
+        carry.rewrites = found
+            .iter()
+            .filter(|link| {
+                let now = place(&link.target);
+                let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
+                (exists(&link.target) || exists(&now))
+                    && !resolve(to_dir, &link.relative).is_some_and(|p| same_file(&p, &now))
+            })
+            .count();
+        let row = &mut plan.rows[i];
+        if let Some(v) = verdict {
+            row.verdict = v;
+            row.ticked = false;
+        }
+        row.carry = Some(carry);
+    }
+}

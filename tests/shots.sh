@@ -1062,6 +1062,9 @@ for t in "" "-dark"; do
     done
 done
 
+for theme in light dark; do
+    shot "library-delete-scan-refused-$theme" "--$theme" --library-demo delete-scan-refused "$fx/sample.rs"
+done
 shot library-open-log-refused-light --light --library-demo open-log-refused
 shot library-open-log-refused-dark --dark --library-demo open-log-refused
 shot library-open-log-refused-picture-light --light --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"

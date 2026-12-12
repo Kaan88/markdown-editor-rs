@@ -53,7 +53,9 @@ impl App {
         }
         self.ai.prompts_stamp = Some(stamp);
         let all = match (path, stamp) {
-            (Some(p), Some((_, len))) if len <= PROMPTS_BYTES => crate::ai::read_prompts(&p),
+            (Some(p), Some((_, len))) if len <= PROMPTS_BYTES => {
+                crate::ai::read_prompts(&p, PROMPTS_BYTES as usize)
+            }
             _ => Vec::new(),
         };
         let of = |kind: PromptKind| -> Vec<SavedPrompt> {
@@ -161,7 +163,7 @@ impl App {
         {
             return Err(format!("Already saved as \u{201c}{}\u{201d}.", p.name));
         }
-        let file = mdshared_app::files::read_bounded(&path, PROMPTS_BYTES as usize)
+        let file = crate::library_pane::read_regular_bounded(&path, PROMPTS_BYTES as usize)
             .and_then(|bytes| {
                 String::from_utf8(bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))

@@ -1,6 +1,6 @@
 # State of the work
 
-Last rewritten 2026-12-13 for the second 1.8.0 gap review.
+Last updated 2026-12-13 for the follow-up to the second 1.8.0 gap review.
 
 ## Released
 
@@ -59,6 +59,10 @@ old listing, and reports a partial move if that fails. History accepts one UTF-8
 reads and Edit each Apply check the opened file before reading. Editor close drains pending
 rewrite checkpoints within their retry windows.
 
+Group moves use checked listings and deletion requires a complete scan. Group renames use native
+no-replace operations. Saved prompts and note actions read bounded regular files. A failed rewrite
+keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
+
 The remaining toolkit work is in D-364 through D-367. The shared revision stays at `9d016e82`.
 
 ## For the owner's look at the end
@@ -79,8 +83,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 - Nothing of 1.8.0 has been run by hand in a real window. Linux and macOS are checked by CI only.
 - The gap review is verified locally on Windows. Unix FIFO handling and native macOS Control-click
-  delivery still need their platforms. Off Windows, `docs::move_no_replace` still looks and
-  renames on a disk with no hard links.
+  delivery and exclusive renames on Linux and macOS still need their platforms.
 - Budgets: the phase 0 and 1 figures were taken on a busy machine (first frame about 120 to 130
   ms, the same on `main` and the branches; about 80 ms on a quieter one). A measurement on a
   quiet machine is owed before 1.8.0.

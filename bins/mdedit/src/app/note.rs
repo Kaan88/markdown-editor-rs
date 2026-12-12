@@ -587,7 +587,7 @@ impl App {
         }
         // Read no further than the length the note was made from: a longer file has changed.
         let most = usize::try_from(card.source.len).unwrap_or(usize::MAX);
-        let read = match mdshared_app::files::read_bounded(&card.source.path, most) {
+        let read = match crate::library_pane::read_regular_bounded(&card.source.path, most) {
             Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Ok(Vec::new()),
             other => other,
         };

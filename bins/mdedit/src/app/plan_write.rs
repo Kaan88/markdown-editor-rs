@@ -579,7 +579,7 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
     // The source is still the file the plan was made from (A8).
     // Read no further than the length the plan was made from: a longer file has changed.
     let most = usize::try_from(screen.source.len).unwrap_or(usize::MAX);
-    let bytes = match mdshared_app::files::read_bounded(&req.source, most) {
+    let bytes = match crate::library_pane::read_regular_bounded(&req.source, most) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Vec::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", shown(&req.source))),
@@ -732,7 +732,7 @@ pub(super) fn free_or_same(
         // Read no further than the text it is compared with. Only a name with nothing at it
         // is free: one that cannot be read (a folder, a file with no access, one too large to
         // be this text) is taken, not written over (release review 1.8.0, a Low).
-        match mdshared_app::files::read_bounded(&path, text.len()) {
+        match crate::library_pane::read_regular_bounded(&path, text.len()) {
             Ok(bytes) if bytes == text.as_bytes() => return Ok((path, true)),
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((path, false)),

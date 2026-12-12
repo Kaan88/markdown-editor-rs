@@ -2135,3 +2135,92 @@ fn renaming_a_library_file_never_replaces_a_file_made_at_its_name_meanwhile() {
     assert!(!l.file.exists());
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+#[test]
+fn gap_delete_rechecks_oversize_groups_at_confirmation() {
+    let (mut a, l) = lib("gap-delete-oversize");
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some());
+    let folder = l.file.parent().unwrap();
+    std::fs::write(
+        folder.join("unread.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}
+
+#[test]
+fn gap_delete_rechecks_omitted_groups_at_confirmation() {
+    let (mut a, l) = lib("gap-delete-omitted");
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some());
+    let folder = l.file.parent().unwrap();
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(folder.join(format!("z{i:03}.md")), "# Group\n").unwrap();
+    }
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}
+
+#[test]
+fn gap_case_rename_uses_disk_identity_and_preserves_existing_files() {
+    let dir = scratch("gap-case-rename");
+    // A Windows test machine can provide an empty NTFS directory with per-directory case
+    // sensitivity enabled. Run the same command there and on the default filesystem.
+    let mut roots = vec![dir.clone()];
+    if let Some(base) = std::env::var_os("MDEDIT_CASE_TEST_DIR") {
+        roots.push(PathBuf::from(base).join(dir.file_name().unwrap()));
+    }
+    for (n, root) in roots.iter().enumerate() {
+        let library = root.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let source = library.join("personal.md");
+        let to = library.join("PERSONAL.md");
+        let before = "# Personal\n";
+        std::fs::write(&source, before).unwrap();
+        let mut a = app_in(root);
+        a.command(C::ToggleLibraryPane);
+        match std::fs::File::create_new(&to) {
+            Ok(mut other) => {
+                use std::io::Write;
+                other.write_all(b"# Other file\n").unwrap();
+                drop(other);
+                assert!(!crate::docs::same_file_identity(&source, &to).unwrap());
+                a.library_rename_file(&source, "PERSONAL");
+                assert_eq!(read(&source), before);
+                assert_eq!(read(&to), "# Other file\n");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                assert_eq!(n, 0, "the supplied test filesystem must distinguish case");
+                assert!(crate::docs::same_file_identity(&source, &to).unwrap());
+                a.library_rename_file(&source, "PERSONAL");
+                assert!(
+                    std::fs::read_dir(to.parent().unwrap())
+                        .unwrap()
+                        .any(|e| e.unwrap().file_name() == "PERSONAL.md")
+                );
+                assert_eq!(read(&to), before);
+            }
+            Err(e) => panic!("could not set up rename: {e}"),
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn gap_delete_refuses_a_group_with_a_hidden_entry() {
+    let (mut a, l) = lib("gap-delete-entry-cap");
+    let group = l.file.with_file_name("other.md");
+    let full = "- <elsewhere.md>\n".repeat(mdshared_app::library::MAX_ENTRIES);
+    std::fs::write(&group, &full).unwrap();
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some(), "an exactly full group is readable");
+    std::fs::write(group, format!("{full}- <personal.md>\n")).unwrap();
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}

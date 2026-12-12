@@ -212,7 +212,7 @@ fn create_free(dir: &Path, stem: &str, text: &str) -> std::io::Result<PathBuf> {
 /// Takes away a note this file made, only while it still holds exactly what was put in it.
 fn remove_own_note(path: &Path, text: &str) {
     let most = text.len();
-    if mdshared_app::files::read_bounded(path, most).is_ok_and(|b| b == text.as_bytes()) {
+    if crate::library_pane::read_regular_bounded(path, most).is_ok_and(|b| b == text.as_bytes()) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -762,26 +762,21 @@ impl App {
             return;
         };
         let to = file.with_file_name(format!("{stem}.md"));
-        if same_path(&to, file) && to.file_name() == file.file_name() {
+        if to.file_name() == file.file_name() {
             return;
         }
-        if to.exists() && !same_path(&to, file) {
+        if to.exists()
+            && !(same_path(&to, file)
+                && crate::docs::same_file_identity(file, &to).unwrap_or(false))
+        {
             self.docs
                 .set_toast(&strings::library_exists(&format!("{stem}.md")));
             return;
         }
-        // The same file under a name that differs only in case is renamed in place: there is
-        // nothing at the new name but the file itself.
         #[cfg(test)]
         between::run();
-        // Any other name is taken by a move that never replaces: a file made there since the
-        // look above is not lost (`docs::move_no_replace`, the tab rename's own; release
-        // review 1.8.0, High 5).
-        let renamed = if same_path(&to, file) {
-            std::fs::rename(file, &to)
-        } else {
-            crate::docs::move_no_replace(file, &to)
-        };
+        // The destination can change after the identity check. Let the OS refuse replacement.
+        let renamed = crate::docs::move_no_replace(file, &to);
         if let Err(e) = renamed {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 self.docs
@@ -1121,9 +1116,18 @@ impl App {
     /// as it is on disk now, so a list drawn before another window changed it is no excuse.
     fn library_lists_as_note(&mut self, file: &Path) -> bool {
         let Some(dir) = self.library_dir() else {
-            return false;
+            self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
+            return true;
         };
-        let read = crate::library_pane::read_groups(&dir);
+        let read = match crate::library_pane::checked_groups(&dir) {
+            Ok(read) => read,
+            Err(e) => {
+                self.docs.fail_toast(&format!(
+                    "The library could not be checked in full: {e}. The file was kept."
+                ));
+                return true;
+            }
+        };
         let Some((group, entry)) = crate::library_pane::listing(&read, file) else {
             return false;
         };

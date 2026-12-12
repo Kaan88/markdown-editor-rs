@@ -820,3 +820,32 @@ fn bounds_group_drop_keeps_the_sort_written_after_its_read() {
     assert_eq!(a.docs.library_order, written);
     assert_eq!(&labels(&a)[..2], ["Personal", "apple"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn gap_regular_file_open_never_waits_for_a_fifo_writer() {
+    let dir = scratch("gap-fifo-no-writer");
+    let path = dir.join(FILE);
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert_eq!(
+            crate::library_pane::read_regular_bounded(&path, 100)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn gap_untitled_note_does_not_wait_for_a_fifo_writer() {
+    let dir = scratch("gap-no-title-writer");
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let pipe = dir.join("stream.md");
+    std::fs::write(library.join("group.md"), "# Group\n- <../stream.md>\n").unwrap();
+    crate::library_pane::test_read::with_fifo(&pipe, || {
+        let read = crate::library_pane::read_groups(&library);
+        assert_eq!(read.groups[0].entries[0].title, "stream.md");
+    });
+}

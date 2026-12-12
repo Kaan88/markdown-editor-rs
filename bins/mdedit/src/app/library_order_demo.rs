@@ -166,6 +166,7 @@ impl App {
             | "head-160"
             | "open-log-refused"
             | "move-target-refused"
+            | "delete-scan-refused"
             | "add-group-too-large"
             | "add-link-too-large"
             | "note-group-too-large" => Sort::Manual,
@@ -256,6 +257,24 @@ impl App {
         self.library_build();
         self.compose();
         match name {
+            "delete-scan-refused" => {
+                self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
+                if std::fs::write(
+                    dir.join("oversize.md"),
+                    vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+                )
+                .is_ok()
+                    && !self.library_delete_file(&dir.join("work.md"))
+                    && let Some(line) = self
+                        .docs
+                        .toast_line()
+                        .filter(|l| l.text.contains("checked in full"))
+                {
+                    self.args.toasts.push(format!("!{}", line.text));
+                } else {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             "sort-menu" => {
                 if let Some(r) = self.hit_rect(Hit::LibrarySort) {
                     self.ui.mouse = (r.cx(), r.cy());

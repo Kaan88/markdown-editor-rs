@@ -36,7 +36,8 @@ pub(super) struct RewriteRetry {
     pub(super) due: Instant,
     until: Instant,
     review: FileReview,
-    tick: u64,
+    original: String,
+    approved: String,
 }
 
 pub(super) struct RewriteClose {
@@ -129,9 +130,6 @@ fn rewrite_fits_with_sent(
 ) -> bool {
     if !runs::rewrite_fits(record, library, file) {
         return false;
-    }
-    if record.sent.as_ref() == Some(sent) {
-        return true;
     }
     let mut candidate = record.clone();
     let mut sent = sent.clone();
@@ -282,6 +280,81 @@ mod record_tests {
             model: "M".repeat(4096),
             ..Sent::default()
         };
+        assert!(runs::rewrite_fits(&record, &library, &file));
+        assert!(!rewrite_fits_with_sent(&record, &library, &file, &sent));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gap_edit_each_apply_does_not_wait_for_a_fifo_writer() {
+        let dir = super::super::files_tests::scratch("gap-no-apply-writer");
+        let path = dir.join("source.md");
+        let app = super::super::files_tests::app();
+        crate::library_pane::test_read::with_fifo(&path, || {
+            assert_eq!(
+                app.task_file_changed(&path, "reviewed text", false)
+                    .as_deref(),
+                Some(core_ai::BLOCKED_CHANGED)
+            );
+        });
+    }
+
+    #[test]
+    fn gap_detached_rewrite_failure_keeps_its_record() {
+        let dir = super::super::files_tests::scratch("gap-detached-failure");
+        let library = dir.join("library");
+        let file = runs::RewriteFile {
+            path: dir.join("source.md"),
+            before: "old".into(),
+            after: "new".into(),
+            bom: false,
+        };
+        let fr = FileReview {
+            path: file.path.clone(),
+            index: 0,
+            window: 0,
+            bom: false,
+            eol: "\n".into(),
+            instruction: "Edit".into(),
+            sent: Sent::default(),
+            back: false,
+        };
+        let mut app = super::super::files_tests::app();
+        assert!(app.task_rewrite_alone(&library, &fr, &file).is_err());
+        let records = runs::list(&library);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].record.originals.is_empty());
+    }
+
+    #[test]
+    fn gap_equal_sent_still_reserves_the_close_signature() {
+        let dir = super::super::files_tests::scratch("gap-equal-sent");
+        let library = dir.join("library");
+        let sent = Sent {
+            model: "test".into(),
+            ..Sent::default()
+        };
+        let mut file = runs::RewriteFile {
+            path: dir.join("note.md"),
+            before: String::new(),
+            after: "done".into(),
+            bom: false,
+        };
+        let (_, record) =
+            runs::start_rewrite(&library, "Test", Some(sent.clone()), &file.path).unwrap();
+        // Locate the actual format boundary without assuming a particular path or seal length.
+        let mut low = 0;
+        let mut high = super::super::notes_write::RECORD_MAX;
+        while low + 1 < high {
+            let n = low + (high - low) / 2;
+            file.before = "x".repeat(n);
+            if runs::rewrite_fits(&record, &library, &file) {
+                low = n;
+            } else {
+                high = n;
+            }
+        }
+        file.before = "x".repeat(low);
         assert!(runs::rewrite_fits(&record, &library, &file));
         assert!(!rewrite_fits_with_sent(&record, &library, &file, &sent));
     }
@@ -3343,13 +3416,14 @@ impl App {
         };
         // Never more than the window takes: the file may have grown since it was added
         // (release review 1.8.0, High 4).
-        let bytes = match mdshared_app::files::read_bounded(&path, task_ui::ADD_MAX as usize) {
-            Ok(b) => b,
-            Err(e) => {
-                self.task_say(&format!("{} could not be read: {e}", path.display()));
-                return;
-            }
-        };
+        let bytes =
+            match crate::library_pane::read_regular_bounded(&path, task_ui::ADD_MAX as usize) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.task_say(&format!("{} could not be read: {e}", path.display()));
+                    return;
+                }
+            };
         let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
         if loaded.info.lossy || loaded.info.has_nul {
             let said = crate::commands::strings::split_lossy(&s.files[index].name);
@@ -4040,8 +4114,11 @@ impl App {
             let retry = self.task_rewrite_retry.take()?;
             if self.ai_panel_open()
                 && self.ui.settings.is_none()
-                && self.ai.tick == retry.tick
-                && self.ai.review().and_then(|r| r.file.as_ref()) == Some(&retry.review)
+                && self.ai.review().is_some_and(|r| {
+                    r.file.as_ref() == Some(&retry.review)
+                        && r.original == retry.original
+                        && r.hunks.compose() == retry.approved
+                })
             {
                 self.task_review_apply_until(retry.until);
             }
@@ -4070,6 +4147,14 @@ impl App {
         let Some(library) = self.library_dir() else {
             return;
         };
+        if std::fs::metadata(&fr.path).is_ok_and(|m| m.permissions().readonly()) {
+            if let Some(rv) = self.ai.review() {
+                rv.blocked = Some("The file is read-only.".into());
+            }
+            self.ai.tick += 1;
+            self.redraw();
+            return;
+        }
         let file = runs::RewriteFile {
             path: fr.path.clone(),
             before: original,
@@ -4121,7 +4206,8 @@ impl App {
                         due: (now + Duration::from_millis(2)).min(until),
                         until,
                         review: fr,
-                        tick: self.ai.tick,
+                        original: file.before,
+                        approved: file.after,
                     });
                 } else {
                     self.docs
@@ -4234,10 +4320,10 @@ impl App {
         let (path, mut record) =
             runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
                 .map_err(|e| format!("The run's record could not be made: {e}"))?;
-        if let Err(why) = write_rewrite_record(&path, &mut record, library, file) {
-            let _ = std::fs::remove_file(&path);
-            return Err(why);
+        if !rewrite_fits_with_sent(&record, library, file, &fr.sent) {
+            return Err(runs::RECORD_FULL.into());
         }
+        write_rewrite_record(&path, &mut record, library, file)?;
         Ok(self.task_close_rewrite_record(
             path,
             record,
@@ -4398,13 +4484,12 @@ impl App {
         self.redraw();
     }
 
-    /// Closes the active rewrite record on completion or Cancel. An empty record goes away.
+    /// Closes the active rewrite record on completion or Cancel. The pathname of an empty record may now belong to another writer.
     fn task_finish_record(&mut self) -> io::Result<()> {
         let Some((path, record)) = self.task_record.take() else {
             return Ok(());
         };
         if record.originals.is_empty() {
-            let _ = std::fs::remove_file(path);
             return Ok(());
         }
         let Some(library) = self.library_dir() else {
@@ -4747,9 +4832,10 @@ impl App {
                 let mut requests = 0;
                 for &i in &ids {
                     let f = &s.files[i];
-                    let Ok(bytes) =
-                        mdshared_app::files::read_bounded(&f.path, task_ui::ADD_MAX as usize)
-                    else {
+                    let Ok(bytes) = crate::library_pane::read_regular_bounded(
+                        &f.path,
+                        task_ui::ADD_MAX as usize,
+                    ) else {
                         continue;
                     };
                     let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
@@ -5665,7 +5751,8 @@ impl Probe {
             ));
             return out;
         }
-        let bytes = match mdshared_app::files::read_bounded(path, task_ui::ADD_MAX as usize) {
+        let bytes = match crate::library_pane::read_regular_bounded(path, task_ui::ADD_MAX as usize)
+        {
             Ok(b) => b,
             Err(e) => {
                 out.why = Some(format!("could not be read: {e}"));

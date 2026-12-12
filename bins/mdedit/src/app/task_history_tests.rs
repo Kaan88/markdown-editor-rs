@@ -821,3 +821,91 @@ fn ctrl_z_in_the_task_windows_instruction_box_undoes_its_text() {
     a.mods = Default::default();
     assert_eq!(said(&a), "by dish and season");
 }
+
+#[test]
+fn gap_bomless_utf16_history_survives_update_and_clear() {
+    let (mut a, dir) = open("gap-utf16-history", TaskKind::Parts, false);
+    for be in [false, true] {
+        let bytes: Vec<u8> = "parts\t1\tkeep me\n"
+            .encode_utf16()
+            .flat_map(|u| if be { u.to_be_bytes() } else { u.to_le_bytes() })
+            .collect();
+        std::fs::write(file(&dir), &bytes).unwrap();
+        a.task_history_record(TaskKind::Parts, "new instruction");
+        alt_down(&mut a);
+        assert!(
+            a.task
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("UTF-16")
+        );
+        a.task_act(Hit::HistoryClear);
+        assert_eq!(std::fs::read(file(&dir)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn gap_split_refuses_a_stream_at_the_source() {
+    let (mut a, dir) = open("gap-split-fifo", TaskKind::Split, false);
+    let path = trip(&dir);
+    a.task_add_paths(vec![path.clone()]);
+    crate::library_pane::test_read::with_fifo(&path, || {
+        a.task_split_start();
+        assert!(
+            a.task
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("could not be read")
+        );
+        assert!(a.plan.is_none());
+    });
+}
+#[test]
+fn gap_split_request_preview_omits_a_stream() {
+    let (mut a, dir) = open("gap-split-sent-fifo", TaskKind::Split, true);
+    let path = trip(&dir);
+    a.task_add_paths(vec![path.clone()]);
+    a.task
+        .as_mut()
+        .unwrap()
+        .instruction
+        .set_text("Cut by place");
+    let preview = a.task_request_text().unwrap();
+    assert!(preview.contains("=== REQUEST"), "{preview}");
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert!(!a.task_request_text().unwrap().contains("=== REQUEST"));
+    });
+}
+#[test]
+fn gap_saved_prompts_load_refuses_a_stream() {
+    let (mut a, dir) = open("gap-prompts-load", TaskKind::Parts, false);
+    let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    std::fs::write(&path, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+    a.ai_load_prompts();
+    assert!(!a.docs.ai_prompts.is_empty());
+    a.ai.prompts_stamp = None;
+    crate::library_pane::test_read::with_fifo(&path, || {
+        a.ai_load_prompts();
+        assert!(a.docs.ai_prompts.is_empty());
+    });
+}
+#[test]
+fn gap_saved_prompt_append_refuses_a_stream() {
+    let (mut a, dir) = open("gap-prompts-append", TaskKind::Parts, false);
+    let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    std::fs::write(&path, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+    a.ai_load_prompts();
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert!(
+            a.ai_save_prompt_of("one new instruction", PromptKind::Parts)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
+    });
+}

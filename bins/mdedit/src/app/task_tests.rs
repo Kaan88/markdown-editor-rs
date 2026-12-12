@@ -556,7 +556,7 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
 }
 
 #[test]
-fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
+fn gap_a_busy_rewrite_schedules_a_retry_and_keeps_it_across_hover() {
     let (mut a, dir) = ai_open("task-retry-apply", TaskKind::Rewrite, Vec::new());
     let file = pasta(&dir);
     a.task_add_paths(vec![file.clone()]);
@@ -585,6 +585,15 @@ fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
         .as_ref()
         .expect("an event loop retry")
         .due;
+    a.compose();
+    let button =
+        a.ai.hits
+            .iter()
+            .find(|(h, _)| *h == crate::ai::Hit::Apply)
+            .unwrap()
+            .1;
+    a.ai_pointer(button.cx(), button.cy());
+    assert_eq!(a.ai.hover, Some(crate::ai::Hit::Apply));
     lock.unlock().unwrap();
     a.timers(due);
     assert!(a.task_rewrite_retry.is_none());
@@ -5657,4 +5666,59 @@ fn parts_with_only_the_source_shows_that_every_part_goes_to_a_new_note() {
         rows.contains(&crate::task_ui::ListRow::Heading(FileKind::Text)),
         "{rows:?}"
     );
+}
+
+#[test]
+fn gap_empty_rewrite_cleanup_keeps_a_replacement_record() {
+    let dir = scratch("gap-empty-record");
+    let library = dir.join("library");
+    let file = pasta(&dir);
+    let (path, record) = runs::start_rewrite(&library, "First", None, &file).unwrap();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_record = Some((path.clone(), record));
+    std::fs::write(&path, b"another writer's bytes").unwrap();
+    a.task_rewrite_finish();
+    assert_eq!(std::fs::read(path).unwrap(), b"another writer's bytes");
+}
+#[test]
+fn gap_restart_finishes_queued_checkpoint() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-restart");
+    a.activate(crate::ui::Hit::UpdateRestart);
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+#[test]
+fn gap_timed_exit_finishes_queued_checkpoint_without_a_session() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-timed-exit");
+    a.session_path = None;
+    a.timed_exit();
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+#[test]
+fn gap_failed_queued_checkpoint_vetoes_close_once() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-close-veto");
+    super::task::CHECKPOINT_REFUSAL.set(Some("changed meanwhile"));
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(!a.exit);
+    assert!(
+        a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("changed meanwhile")
+    );
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(a.exit);
 }

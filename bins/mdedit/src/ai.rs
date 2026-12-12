@@ -1018,8 +1018,10 @@ pub fn conn_json(conn: Connection, prefs: &mdedit_core::prefs::Prefs) -> Value {
 }
 
 /// Reads the saved prompts at `path`; none when the file is missing.
-pub fn read_prompts(path: &Path) -> Vec<SavedPrompt> {
-    std::fs::read_to_string(path)
+pub fn read_prompts(path: &Path, max: usize) -> Vec<SavedPrompt> {
+    crate::library_pane::read_regular_bounded(path, max)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .map(|t| mdedit_core::ai::parse_prompts(&t))
         .unwrap_or_default()
 }
@@ -1032,7 +1034,10 @@ pub fn ensure_prompts_file(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, mdedit_core::ai::PROMPTS_TEMPLATE)
+    match mdshared_app::files::create_new(path, mdedit_core::ai::PROMPTS_TEMPLATE.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]

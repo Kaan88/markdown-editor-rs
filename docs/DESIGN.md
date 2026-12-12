@@ -2887,7 +2887,7 @@ the layout's numbers, what a row says, the shots' plan), `move_draw.rs` (drawing
 `app/moving.rs` (the window's part: the gate, the disk, opening, the write, undo, `--move-demo`).
 
 - **Where it is offered.** "Move the notes…" on a group row's menu (`LibAct::MoveNotes`) runs
-  `moves::plan_group` and then `moves::carry` (D-091). A plan with no row opens nothing: its `blocked` reason, or "Every note of
+  `moves::plan_group` and mdedit's carry planner. Both use the checked listings. The carry planner reads link users through regular-file descriptors (D-091, D-369). A plan with no row opens nothing: its `blocked` reason, or "Every note of
   Work is already where it belongs", is a toast. The library move is not offered: the Settings row
   for the library folder is a text field and a picker, with no place for a second step.
 - **The card** is the plan card's family made small: 880 x 620 through `dialog_card`, a 92 px
@@ -3468,12 +3468,14 @@ task action (D-360).
 
 The task gives its add, destination and Options popovers the first press. An outside press
 dismisses the popover without arming the control under it. Edit each retries a busy lock from an
-event-loop deadline. Apply retries only while its review is current. Final checkpoints can retry
+event-loop deadline. Apply retries only while its review, original text and approved output still match. Pointer hover can repaint the review during that wait. Final checkpoints can retry
 after the window closes, comparing their previous record on each attempt. The fit check uses the
 new request totals and leaves room for the signature and Undo. A refused checkpoint leaves the
 previous record and its warning stays visible after the file result. Exit drains final
 checkpoints within their existing retry windows and reports a refusal separately from the opens
-log (D-362, D-363, D-368). Apply reads the reviewed file through the regular-file reader (D-367).
+log (D-362, D-363, D-368). Empty records are retained if a rewrite fails after record creation.
+The fit check reserves room even with unchanged totals. Cut into notes, plan preflight,
+Write the note and saved prompts all use bounded regular-file reads (D-370, D-371). Apply reads the reviewed file through the regular-file reader (D-367).
 
 **File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
 dropdown, and the source gets its own marked row instead of a tick. The other ticked,
@@ -4863,7 +4865,7 @@ and a `--no-session` build without one keeps none (no ▾). It is read when the 
 again before each change (a run, Delete, Clear), never at launch, and written whole with
 `settings::write_atomic`. A file over `MAX_BYTES` (512 KiB), or one that is there and cannot be
 read, including invalid UTF-8, lists nothing, is said in the window and is never written over: a run, Delete and Clear
-leave it as it is (D-358). The reader strips one UTF-8 BOM before parsing (D-367). The limit is above the most
+leave it as it is (D-358). The reader strips one UTF-8 BOM before parsing and refuses NUL-containing history, including BOM-less UTF-16 (D-367, D-371). The limit is above the most
 a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
 builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
 always reads back. `task_run` records the instruction after dispatching a task only when the
@@ -5267,6 +5269,8 @@ for the age.
   check the descriptor. The library uses the filename when it cannot read a title (D-364, D-367).
   A cross-group move verifies the exact source row and the destination it wrote before removing
   the old listing. A refusal preserves the destination and reports the partial move (D-366).
+  Delete requires a complete current scan at both the question and its answer. Rename uses
+  filesystem identity and an exclusive rename, including for case-only changes (D-369).
   Go to section bounds its heading lookup and still opens the file as an ordinary document.
   Add open file uses `put_note`, which also bounds the result and creates a missing group
   exclusively. A refusal names the group and gives the reason. A drop

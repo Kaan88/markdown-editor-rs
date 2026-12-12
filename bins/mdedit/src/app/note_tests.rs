@@ -694,3 +694,43 @@ fn bounds_make_a_markdown_note_refuses_a_group_that_grew_too_large() {
     assert_eq!(read(&p.group), large);
     let _ = std::fs::remove_dir_all(&p.dir);
 }
+
+#[test]
+fn gap_note_release_after_focus_loss_does_nothing() {
+    let (mut a, p) = lib("gap-note-focus");
+    open_card(&mut a, &p);
+    answer(&mut a, "# Saved\n");
+    let path = target(&a);
+    a.compose();
+    let button = a
+        .note
+        .as_ref()
+        .unwrap()
+        .spots
+        .iter()
+        .find(|(h, _)| *h == crate::note_ui::Hit::Primary)
+        .unwrap()
+        .1;
+    a.ui.mouse = (button.cx(), button.cy());
+    a.plan_press();
+    assert_eq!(
+        a.note.as_ref().unwrap().pressed,
+        Some(crate::note_ui::Hit::Primary)
+    );
+    a.on_window_event(WindowEvent::Focused(false));
+    a.plan_release();
+    assert!(a.note.is_some() && !path.exists());
+}
+
+#[test]
+fn gap_write_the_note_refuses_a_stream_at_the_source() {
+    let (mut a, p) = lib("gap-note-fifo");
+    open_card(&mut a, &p);
+    answer(&mut a, "# Result\n");
+    let destination = target(&a);
+    crate::library_pane::test_read::with_fifo(&p.source, || {
+        press(&mut a, KeyName::Enter);
+        assert!(!destination.exists());
+        assert!(toast(&a).contains("not a regular file"));
+    });
+}

@@ -114,26 +114,29 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
-        self.library_load();
-        let Some(group) = self
-            .docs
-            .library
+        let mut snapshot = match crate::library_pane::checked_groups(&library) {
+            Ok(read) => read,
+            Err(e) => {
+                self.docs
+                    .fail_toast(&format!("The library could not be checked in full: {e}."));
+                return;
+            }
+        };
+        let Some(group) = snapshot
             .groups
-            .iter()
+            .iter_mut()
             .find(|g| same_path(&g.file, file))
-            .cloned()
         else {
             return;
         };
-        let mut plan = moves::plan_group(&library, &group);
+        crate::library_pane::resolve_entries(&mut group.entries);
+        let name = group.name.clone();
+        let mut plan = moves::plan_group(&library, group);
         // A note takes the pictures only it links to, and its other links are rewritten (D-091).
-        moves::carry(&mut plan);
+        crate::move_carry::carry(&mut plan, &snapshot);
         if plan.rows.is_empty() {
             let why = plan.blocked.clone().unwrap_or_else(|| {
-                format!(
-                    "Every note of {} is already where it belongs: nothing to move.",
-                    group.name
-                )
+                format!("Every note of {name} is already where it belongs: nothing to move.")
             });
             self.docs.set_toast(&why);
             self.redraw();

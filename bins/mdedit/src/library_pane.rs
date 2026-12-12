@@ -67,6 +67,13 @@ fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadat
     }
     let file = options.open(path)?;
     let meta = file.metadata()?;
+    #[cfg(all(test, windows))]
+    if test_read::refused(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a regular file",
+        ));
+    }
     if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -109,6 +116,80 @@ pub fn read_order(dir: &Path) -> Order {
         Ok(bytes) => Order::parse(&mdshared_app::files::decode(&bytes).0),
         Err(_) => Order::default(),
     }
+}
+
+/// Read every group for operations that depend on knowing all the listed paths.
+pub(crate) fn checked_groups(dir: &Path) -> std::io::Result<Library> {
+    use mdshared_app::{files, library};
+    use std::io::{Error, ErrorKind};
+    let mut result = Library {
+        dir: dir.to_owned(),
+        ..Library::default()
+    };
+    for entry in std::fs::read_dir(dir)? {
+        let file = entry?.path();
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            continue;
+        }
+        let meta = std::fs::metadata(&file)?;
+        if meta.is_dir() {
+            continue;
+        }
+        if result.groups.len() >= library::MAX_FILES {
+            return Err(Error::other("the library has too many group files"));
+        }
+        let bytes = read_regular_bounded(&file, library::MAX_FILE_BYTES).map_err(|e| {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let reason = if e.kind() == ErrorKind::FileTooLarge {
+                format!("{name} exceeds the group size limit")
+            } else {
+                format!("{name}: {e}")
+            };
+            Error::new(e.kind(), reason)
+        })?;
+        let (text, invalid) = files::decode(&bytes);
+        if invalid || text.contains('\0') {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!("{} contains unreadable text", file.display()),
+            ));
+        }
+        let parsed = library::parse(&text, dir);
+        if parsed.entries.len() == library::MAX_ENTRIES
+            && let Some(last) = parsed.entries.last()
+        {
+            // Entry lines are one-based and outside fences. Parse the remaining complete lines
+            // to distinguish an exactly full group from a silently truncated listing.
+            let tail_offset: usize = text
+                .split_inclusive('\n')
+                .take(last.line)
+                .map(str::len)
+                .sum();
+            if !library::parse(&text[tail_offset..], dir).entries.is_empty() {
+                return Err(Error::other(format!(
+                    "{} has too many note entries",
+                    file.display()
+                )));
+            }
+        }
+        result.groups.push(library::Group {
+            name: parsed.name.unwrap_or_else(|| {
+                file.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+            stamp: files::stamp(&file),
+            file,
+            home: parsed.home,
+            sections: parsed.sections,
+            entries: parsed.entries,
+        });
+    }
+    Ok(result)
 }
 
 /// The stamp of the library folder's `library.ini`.
@@ -179,12 +260,7 @@ pub(crate) fn read_groups(dir: &Path) -> Library {
         let mut parsed = read_regular_bounded(&file, library::MAX_FILE_BYTES)
             .map(|bytes| library::parse(&files::decode(&bytes).0, dir))
             .unwrap_or_default();
-        for entry in &mut parsed.entries {
-            entry.missing = !entry.path.exists();
-            if entry.title.is_empty() {
-                entry.title = regular_note_title(&entry.path);
-            }
-        }
+        resolve_entries(&mut parsed.entries);
         result.groups.push(library::Group {
             name: parsed.name.unwrap_or_else(|| {
                 file.file_stem()
@@ -202,7 +278,15 @@ pub(crate) fn read_groups(dir: &Path) -> Library {
     result
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn resolve_entries(entries: &mut [mdshared_app::library::Entry]) {
+    for entry in entries {
+        entry.missing = !entry.path.exists();
+        if entry.title.is_empty() {
+            entry.title = regular_note_title(&entry.path);
+        }
+    }
+}
+
 fn regular_note_title(path: &Path) -> String {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -1683,5 +1767,60 @@ mod tests {
         pane.go(Go::Page(5));
         pane.go(Go::Page(-5));
         assert_eq!(pane.cur, Some(3));
+    }
+}
+
+/// Windows injects a descriptor refusal at open. Unix uses a real FIFO with no writer.
+#[cfg(test)]
+pub(crate) mod test_read {
+    use super::*;
+    #[cfg(windows)]
+    thread_local! { static REFUSE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
+    #[cfg(windows)]
+    pub(super) fn refused(path: &Path) -> bool {
+        REFUSE.with_borrow(|wanted| wanted.as_deref() == Some(path))
+    }
+    #[cfg(windows)]
+    pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
+        REFUSE.set(Some(path.to_owned()));
+        check();
+        REFUSE.set(None);
+    }
+    #[cfg(unix)]
+    pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::mpsc;
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (done, wait) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            // Supply EOF only if a regression blocks in open/read. The test then fails finitely.
+            let watchdog = scope.spawn(move || {
+                let mut timely = true;
+                let mut timeout = Duration::from_secs(2);
+                while wait.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    timely = false;
+                    timeout = Duration::from_millis(50);
+                    let _peer = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(path)
+                        .unwrap();
+                }
+                timely
+            });
+            check();
+            drop(done);
+            assert!(watchdog.join().unwrap(), "reader waited for a FIFO writer");
+        });
     }
 }

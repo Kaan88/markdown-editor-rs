@@ -447,3 +447,80 @@ fn a_move_undo_answered_after_its_files_changed_asks_again() {
     assert_ne!(record.state, mdedit_core::runs::State::Undone);
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+#[test]
+fn gap_mover_release_after_focus_loss_does_nothing() {
+    let (mut a, l) = lib("gap-move-focus");
+    open_card(&mut a);
+    a.compose();
+    let button = a
+        .mover
+        .as_ref()
+        .unwrap()
+        .spots
+        .iter()
+        .find(|(h, _)| *h == crate::move_ui::MHit::Move)
+        .unwrap()
+        .1;
+    a.ui.mouse = (button.cx(), button.cy());
+    a.plan_press();
+    assert_eq!(
+        a.mover.as_ref().unwrap().pressed,
+        Some(crate::move_ui::MHit::Move)
+    );
+    a.on_window_event(WindowEvent::Focused(false));
+    a.plan_release();
+    assert!(a.mover.is_some() && l.plan.is_file());
+}
+
+#[test]
+fn gap_move_checks_every_group_before_planning_carried_files() {
+    let (mut a, l) = lib("gap-carry-incomplete");
+    std::fs::write(
+        l.library.join("other.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    a.move_open_group(&l.file);
+    assert!(a.mover.is_none());
+    assert!(toast(&a).contains("checked in full"), "{}", toast(&a));
+}
+
+#[test]
+fn gap_move_preview_reads_the_checked_snapshot_for_picture_ownership() {
+    let (_a, l) = lib("gap-carry-snapshot");
+    let pic = l.plan.with_file_name("only.png");
+    std::fs::write(&pic, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![pic](only.png)\n").unwrap();
+    let elsewhere = l.dir.join("another");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let other = elsewhere.join("reader.md");
+    std::fs::write(&other, "![[only.png]]\n").unwrap();
+    let extra = l.library.join("extra.md");
+    std::fs::write(
+        &extra,
+        format!("# Extra\n- [Reader](<{}>)\n", slash(&other)),
+    )
+    .unwrap();
+    let snapshot = crate::library_pane::checked_groups(&l.library).unwrap();
+    let group = snapshot.groups.iter().find(|g| g.file == l.file).unwrap();
+    let mut plan = mdedit_core::moves::plan_group(&l.library, group);
+    std::fs::remove_file(extra).unwrap();
+    crate::move_carry::carry(&mut plan, &snapshot);
+    assert!(plan.rows[0].carry.as_ref().unwrap().files.is_empty());
+}
+#[cfg(unix)]
+#[test]
+fn gap_move_does_not_open_an_unrelated_untitled_fifo_for_its_title() {
+    let (mut a, l) = lib("gap-move-title-fifo");
+    let pipe = l.dir.join("unrelated.md");
+    std::fs::write(
+        l.library.join("other.md"),
+        format!("# Other\n- <{}>\n", slash(&pipe)),
+    )
+    .unwrap();
+    crate::library_pane::test_read::with_fifo(&pipe, || {
+        a.move_open_group(&l.file);
+        assert!(a.mover.is_some());
+    });
+}
