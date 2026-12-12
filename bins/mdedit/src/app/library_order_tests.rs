@@ -706,3 +706,54 @@ fn a_log_of_opens_that_is_not_the_librarys_is_left_alone_and_said_once() {
     a.library_read_take();
     assert!(a.docs.toast(Instant::now()).is_none());
 }
+
+#[test]
+fn bounds_sort_keeps_the_group_order_written_after_its_read() {
+    use mdshared_app::library::order::Order;
+    let (mut a, l) = Two::new("bounds-sort-keeps-groups");
+    let file = l.lib.join(FILE);
+    let other = Order::parse("[library]\nsort=manual\ngroup=b-personal.md\ngroup=a-work.md\n");
+    let written_by_other = other.clone();
+    super::library_write::between::set(move || {
+        std::fs::write(file, written_by_other.to_text()).unwrap();
+    });
+
+    a.act(Act::LibrarySort(Sort::Name));
+
+    let order = Order::read(&l.lib);
+    assert_eq!(order.sort, Sort::Name);
+    assert_eq!(order.groups(), other.groups());
+    assert_eq!(
+        a.docs.library_order, order,
+        "keep the merged order in the window"
+    );
+
+    a.act(Act::LibrarySort(Sort::Manual));
+    assert_eq!(Order::read(&l.lib).groups(), other.groups());
+    assert_eq!(labels(&a)[0], "Personal");
+}
+
+#[test]
+fn bounds_group_drop_keeps_the_sort_written_after_its_read() {
+    use mdshared_app::library::order::Order;
+    let (mut a, l) = Two::new("bounds-drag-keeps-sort");
+    a.compose();
+    let (x, y) = top_of(&a, 0);
+    hold_at(&mut a, "Personal", x, y);
+    assert_eq!(a.ui.library.gap, Some(0));
+    let file = l.lib.join(FILE);
+    super::library_write::between::set(move || {
+        std::fs::write(file, "[library]\nsort=name\n").unwrap();
+    });
+
+    a.left_release();
+
+    let written = Order::read(&l.lib);
+    assert_eq!(written.sort, Sort::Name);
+    assert_eq!(
+        written.groups(),
+        [PathBuf::from("b-personal.md"), PathBuf::from("a-work.md")]
+    );
+    assert_eq!(a.docs.library_order, written);
+    assert_eq!(&labels(&a)[..2], ["Personal", "apple"]);
+}

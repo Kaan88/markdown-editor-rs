@@ -285,29 +285,18 @@ impl App {
     /// that is no longer the manual one moves nothing (review of #53, F3).
     pub(super) fn library_move_group(&mut self, held: &Path, before: Option<&Path>) {
         let dir = self.docs.library.dir.clone();
-        let mut order = library_pane::read_order(&dir);
         let stamp = library_pane::order_stamp(&dir);
-        if order.sort != mdshared_app::library::order::Sort::Manual {
-            self.docs.library_order = order;
+        let read = library_pane::read_order(&dir);
+        let mut order = read.clone();
+        if read.sort != mdshared_app::library::order::Sort::Manual {
+            self.docs.library_order = read;
             self.docs.library_order_stamp = stamp;
             self.docs
                 .fail_toast(crate::commands::strings::LIBRARY_SORT_CHANGED);
         } else if order.move_group(&self.docs.library, held, before) {
-            match order.write(&dir) {
-                Ok(()) => {
-                    self.docs.library_order = order;
-                    self.docs.library_order_stamp = library_pane::order_stamp(&dir);
-                }
-                Err(e) => {
-                    // Not kept: the order shown is the one the folder has.
-                    self.docs.library_order = library_pane::read_order(&dir);
-                    self.docs.library_order_stamp = stamp;
-                    self.docs
-                        .fail_toast(&crate::commands::strings::library_failed(&e.to_string()));
-                }
-            }
+            self.library_commit_order(&dir, stamp, &read, &order);
         } else {
-            self.docs.library_order = order;
+            self.docs.library_order = read;
             self.docs.library_order_stamp = stamp;
         }
         self.docs.rearrange_library();

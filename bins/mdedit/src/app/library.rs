@@ -686,26 +686,14 @@ impl App {
     pub(super) fn library_set_sort(&mut self, sort: library::order::Sort) {
         let dir = self.docs.library_stamp.dir.clone();
         if !dir.as_os_str().is_empty() && dir.is_dir() {
-            let mut order = crate::library_pane::read_order(&dir);
             let stamp = crate::library_pane::order_stamp(&dir);
-            if order.sort == sort && self.docs.library_order == order {
+            let read = crate::library_pane::read_order(&dir);
+            if read.sort == sort && self.docs.library_order == read {
                 return;
             }
-            let was = order.sort;
+            let mut order = read.clone();
             order.sort = sort;
-            match order.write(&dir) {
-                Ok(()) => {
-                    self.docs.library_order = order;
-                    self.docs.library_order_stamp = crate::library_pane::order_stamp(&dir);
-                }
-                Err(e) => {
-                    order.sort = was;
-                    self.docs.library_order = order;
-                    self.docs.library_order_stamp = stamp;
-                    self.docs
-                        .fail_toast(&strings::library_failed(&e.to_string()));
-                }
-            }
+            self.library_commit_order(&dir, stamp, &read, &order);
         } else if self.docs.library_order.sort == sort {
             return;
         } else {
@@ -838,13 +826,23 @@ impl App {
         // library" (rule 8): the folder and, from its template, the file made when they are not
         // there; written only when it reads back as the notes there were and this one at its
         // place, through `files::replace`, a byte order mark kept. A file that is not UTF-8 text,
-        // or that changed while it was read, is left as it is (audit 4, RB3, D3, F17).
+        // is too large, or that changed while it was read, is left alone. A missing
+        // group is created exclusively (audit 4, RB3, D3, F17 and D-353).
         let dir = self.docs.library.dir.clone();
         let title = match library::put::put_note(file, section, &path, &dir) {
             Ok(title) => title,
             Err(e) => {
-                self.docs
-                    .fail_toast(&strings::library_failed(&e.to_string()));
+                let name = file
+                    .file_name()
+                    .unwrap_or(file.as_os_str())
+                    .to_string_lossy();
+                let why = match e {
+                    library::put::PutError::Changed => {
+                        format!("{name} changed while you were adding the note. Try again.")
+                    }
+                    e => format!("Could not add the note to {name} because {e}."),
+                };
+                self.docs.fail_toast(&why);
                 return;
             }
         };

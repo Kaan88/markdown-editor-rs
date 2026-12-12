@@ -1038,6 +1038,12 @@ shot library-open-log-refused-picture-light --light --preview-pane --preview-cli
 shot library-open-log-refused-picture-dark --dark --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
 shot library-move-target-refused-light --light --library-demo move-target-refused
 shot library-move-target-refused-dark --dark --library-demo move-target-refused
+shot library-add-group-too-large-light --light --library-demo add-group-too-large
+shot library-add-group-too-large-dark --dark --library-demo add-group-too-large
+shot library-add-link-too-large-light --light --library-demo add-link-too-large
+shot library-add-link-too-large-dark --dark --library-demo add-link-too-large
+shot library-note-group-too-large-light --light --library-demo note-group-too-large
+shot library-note-group-too-large-dark --dark --library-demo note-group-too-large
 shot parts-undo-bin-changed-new-light --light --task-demo parts-undo-bin-changed-new
 shot parts-undo-bin-changed-new-dark --dark --task-demo parts-undo-bin-changed-new
 shot runs-undo-many-permanent-light --light --dialog runs-undo-many-permanent

@@ -534,13 +534,14 @@ fn a_source_write_failure_keeps_both_copies_and_the_run_is_still_undoable() {
 #[test]
 fn pin_final_an_undo_during_the_parts_commit_is_refused_and_a_failed_close_keeps_digests() {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
     let mut c = Case::new("parts-run-locked-commit");
     // Keep the source replacement and the record's close busy long enough to observe
     // the atomic outcome replacement without relying on a hook inside the toolkit.
     let source = format!(
         "{SOURCE}{}",
-        "A kept line below the filed parts.\n".repeat(52_000)
+        "A kept line below the filed parts.\n".repeat(92_000)
     );
     c.open(
         Files {
@@ -563,17 +564,25 @@ fn pin_final_an_undo_during_the_parts_commit_is_refused_and_a_failed_close_keeps
                 let mut gate = crate::app::plan_write::PlanGate::new(&mut a, run.library.clone());
                 watcher_started.wait();
                 let until = Instant::now() + Duration::from_secs(5);
-                while !fs::metadata(&run.path).is_ok_and(|m| m.len() != original_len) {
+                // A rename can publish the new length before Windows lets another
+                // handle open the file. Share reads and writes, but keep the new record
+                // open without delete sharing so the final replacement must fail.
+                let mut options = fs::OpenOptions::new();
+                options.read(true).share_mode(1 | 2);
+                let held = loop {
+                    if fs::metadata(&run.path).is_ok_and(|m| m.len() != original_len) {
+                        match options.open(&run.path) {
+                            Ok(held) => break held,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::NotFound
+                                    || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                            }
+                            Err(e) => panic!("open the published outcome: {e}"),
+                        }
+                    }
                     assert!(Instant::now() < until, "the commit publishes an outcome");
                     std::thread::yield_now();
-                }
-                // Share reads and writes only. Keep this handle until the application
-                // finishes, so Windows refuses to replace the record in the final close.
-                let held = fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(1 | 2)
-                    .open(&run.path)
-                    .unwrap();
+                };
                 let undo = runs::undo(&run.path, &run.record, &run.library, &mut gate);
                 (held, undo)
             }));

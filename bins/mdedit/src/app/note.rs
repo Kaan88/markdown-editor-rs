@@ -320,10 +320,14 @@ impl App {
         if let Err(why) = self.library_file_free(&target.file) {
             return Some(why);
         }
-        let text = match std::fs::read_to_string(&target.file) {
-            Ok(text) => text,
+        let text = match library::read_text_bounded(&target.file) {
+            Ok((text, _)) => text,
             Err(e) => {
-                return Some(format!("{} could not be read: {e}", target.file.display()));
+                let name = target.file.file_name().unwrap_or(target.file.as_os_str());
+                return Some(format!(
+                    "{} could not be read because {e}.",
+                    name.to_string_lossy()
+                ));
             }
         };
         let parsed = library::parse(&text, root);

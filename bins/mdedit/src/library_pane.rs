@@ -52,7 +52,7 @@ impl LibraryRead {
 }
 
 /// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
-const ORDER_BYTES: u64 = 256 * 1024;
+const ORDER_BYTES: usize = 256 * 1024;
 
 /// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
 /// event loop, a file that is not UTF-8 text is not read again and again with a wait between
@@ -60,15 +60,10 @@ const ORDER_BYTES: u64 = 256 * 1024;
 /// F20). Its letters that are not are replaced; no file, one that cannot be read or one too
 /// large is the default order, as there.
 pub fn read_order(dir: &Path) -> Order {
-    use std::io::Read;
     let path = dir.join(mdshared_app::library::order::FILE);
-    let Ok(file) = std::fs::File::open(&path) else {
-        return Order::default();
-    };
-    let mut bytes = Vec::new();
-    match file.take(ORDER_BYTES + 1).read_to_end(&mut bytes) {
-        Ok(n) if n as u64 <= ORDER_BYTES => Order::parse(&mdshared_app::files::decode(&bytes).0),
-        _ => Order::default(),
+    match mdshared_app::files::read_bounded(&path, ORDER_BYTES) {
+        Ok(bytes) => Order::parse(&mdshared_app::files::decode(&bytes).0),
+        Err(_) => Order::default(),
     }
 }
 

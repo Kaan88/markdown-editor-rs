@@ -959,11 +959,13 @@ impl App {
                 let Some(file) = record.added.first().map(|entry| &entry.file) else {
                     return false;
                 };
-                let Ok(mut edited) = std::fs::read_to_string(file) else {
-                    return false;
-                };
-                edited.push_str("\n## Added after filing\n");
-                if std::fs::write(file, edited).is_err() {
+                use std::io::Write;
+                if std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(file)
+                    .and_then(|mut file| file.write_all(b"\n## Added after filing\n"))
+                    .is_err()
+                {
                     return false;
                 }
                 self.run_undo(path.clone());

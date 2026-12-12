@@ -165,7 +165,10 @@ impl App {
             | "search"
             | "head-160"
             | "open-log-refused"
-            | "move-target-refused" => Sort::Manual,
+            | "move-target-refused"
+            | "add-group-too-large"
+            | "add-link-too-large"
+            | "note-group-too-large" => Sort::Manual,
             _ => return false,
         };
         let now = SystemTime::now();
@@ -268,6 +271,46 @@ impl App {
                     .docs
                     .toast_line()
                     .filter(|line| line.text.contains("would not read back"))
+                {
+                    self.args.toasts.push(format!("!{}", line.text));
+                } else {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            "add-group-too-large" | "add-link-too-large" | "note-group-too-large" => {
+                let note = dir.join("work/draft.md");
+                let group = dir.join("work.md");
+                let size = mdshared_app::library::MAX_FILE_BYTES
+                    + usize::from(name != "add-link-too-large");
+                let text = format!("# Work\n{}\n", " ".repeat(size - "# Work\n\n".len()));
+                if std::fs::write(&note, "# Draft\n")
+                    .and_then(|()| std::fs::write(&group, text))
+                    .is_err()
+                {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                if name == "note-group-too-large" {
+                    self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
+                    self.docs.prefs.ai_connection = mdedit_core::ai::Connection::ClaudeApi;
+                    self.note_file_picked(group, Some(note));
+                    if !self
+                        .note
+                        .as_ref()
+                        .and_then(|card| card.blocked.as_ref())
+                        .is_some_and(|why| why.contains("larger than a library file"))
+                    {
+                        DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return true;
+                }
+                let tab = self.docs.open(&note);
+                self.docs.load_now(tab, None, false);
+                self.library_put(&group, &[]);
+                if let Some(line) = self
+                    .docs
+                    .toast_line()
+                    .filter(|line| line.text.starts_with("Could not add the note to work.md"))
                 {
                     self.args.toasts.push(format!("!{}", line.text));
                 } else {
