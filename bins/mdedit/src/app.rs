@@ -260,6 +260,8 @@ pub enum Wake {
     Update(crate::updater::Answer),
     /// The system's high contrast, read on its own thread when the window gained the focus.
     HighContrast(bool),
+    /// The AI task window's native picker answered or was cancelled.
+    TaskFiles(u64, Vec<PathBuf>),
     /// A file dialog (off Windows they run on a helper thread) was answered or cancelled.
     #[cfg(not(windows))]
     Dialog(Picked),
@@ -282,8 +284,6 @@ pub enum Picked {
     NoteFile(PathBuf, Vec<PathBuf>),
     /// The folder "Add a folder to the library…" was pointed at.
     ImportFolder(Option<PathBuf>),
-    /// The files "Add files." in the AI task window was pointed at.
-    TaskFiles(Vec<PathBuf>),
     /// The folder chosen for a group's notes, and the library file it is for.
     GroupHome(PathBuf, Option<PathBuf>),
     /// Save as for document `doc`; `after` is what waits for the save (`After::Nothing` for the
@@ -455,9 +455,7 @@ struct App {
     last_active: Option<PathBuf>,
     toast_until: Option<Instant>,
     size_save_due: Option<Instant>,
-    /// A file dialog is open on its helper thread: the window keeps drawing and a second request
-    /// is ignored.
-    #[cfg(not(windows))]
+    /// A file dialog owns input until its answer is dispatched.
     dialog_busy: bool,
     exit_due: Option<Instant>,
     /// Recovery copies of unsaved documents, and when the next one is due.
@@ -701,7 +699,6 @@ impl App {
             last_active: None,
             toast_until: None,
             size_save_due: None,
-            #[cfg(not(windows))]
             dialog_busy: false,
             exit_due: None,
             recovery: crate::recovery::Recovery::off(),

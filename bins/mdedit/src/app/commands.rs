@@ -1061,7 +1061,6 @@ impl App {
                     self.compare_with(path);
                 }
             }
-            Picked::TaskFiles(paths) => self.task_add_paths(paths),
             Picked::Save { doc, to, after } => {
                 let saved = match (to, self.docs.index_of_id(doc)) {
                     (Some(to), Some(i)) => self.save_to(i, &to),
@@ -2622,6 +2621,12 @@ impl App {
             }
             #[cfg(not(windows))]
             Wake::Dialog(picked) => self.dialog_done(picked),
+            Wake::TaskFiles(task, paths) => {
+                self.dialog_busy = false;
+                if self.task.as_ref().is_some_and(|s| s.id == task) {
+                    self.task_add_paths(paths);
+                }
+            }
         }
         self.redraw();
     }
