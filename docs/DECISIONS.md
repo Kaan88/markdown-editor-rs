@@ -4332,3 +4332,86 @@ a group order written by the other window. The same limit on the writer and read
 keeps a group from disappearing from the pane after a write.
 
 **From.** Toolkit #382, DESIGN 103.
+
+## D-354 — 2026-12-12 — A request that names no connection is refused where every request is sent
+
+**Decision.** `ai::conn_json` gives null for `Connection::Off`, and `Ai::ask` refuses a request
+whose `conn` is null with "AI is off…", before the engine is started. Before, `Off` was sent as
+an OpenAI-compatible request to the saved base URL, and only the commands that start a run
+looked at the setting: "Try it again" in Write them up, the filing requests of a folder sort
+after its scheme, and the retry of a split did not. Requests that name no connection at all (a
+key, a CLI check, the local measuring of pictures) are not this rule's business.
+**Why.** CLAUDE.md: the AI is off by default and nothing leaves the machine unless the owner
+turned it on. One place cannot be forgotten by the next path that is added.
+**Overturned by.** Nothing short of the owner changing that rule.
+**From.** The release review of 1.8.0 (PR #69), High 1.
+
+## D-355 — 2026-12-12 — Write them up stops when its record cannot be written again, and keeps the text its add read
+
+**Decision.** In `notes_write::write` the record is written again before each thing the run
+makes that the record must hold first (a folder, a copy whose bytes changed, a copy found
+there already, the notes' digests, the read-back before the links). When that write fails the
+run stops there, the report says "the record … could not be updated", and nothing more is
+made. The links go through `Gate::add_links_read`: the record keeps the group file's text as
+the window's one write read it, not a text read a moment before, and the headings the run
+wrote are judged by that text. The text is kept only when the record still fits with room for
+its signature and for what undo's checkpoints add (`record_fits`). The run's lock itself
+(`RunLock`) is private to the toolkit: each write of the record takes it, and a record another
+writer holds is exactly what now stops the run.
+**Why.** Undo acts only on what the record holds (D-072, D-310). A run that went on past a
+failed record write made files no record owned; a text read outside the write could give a
+library file back without what another program wrote in between; a record a few bytes under
+4 MiB lost its signature, and with it its undo.
+**Overturned by.** The toolkit handing an application the run's lock to hold across its steps:
+then the steps are written under it, as File its parts' are (D-351).
+**From.** The release review of 1.8.0, High 3. DESIGN 95.
+
+## D-356 — 2026-12-12 — A new note and a renamed library file never replace a file
+
+**Decision.** "New note" in the Notes pane makes its file with `files::create_new` and takes
+the next free name when the one it looked up was taken meanwhile; a note that could not be
+linked is removed only while it still holds what was put in it. "Rename the file" links the new
+name to the file (`std::fs::hard_link`, which refuses a taken name) and then removes the old
+one; where the disk has no hard links (FAT, some shares) it is the look and the rename it was.
+A name that differs only in case is renamed in place.
+**Why.** `exists()` and then `write` or `rename` replaces a file made between the two (a sync
+client, mdview, another window). Older than 1.8.0. The toolkit's no-replace rename
+(`files/no_replace.rs`) is private; a public `files::rename_new` there would replace the link
+and the fallback (to be asked of the toolkit, not built now).
+**From.** The release review of 1.8.0, High 5.
+
+## D-357 — 2026-12-12 — Undo's bin says what it takes can be taken back
+
+**Decision.** `recycle::ForUndo` answers `runs::Bin::recoverable` with true, and
+`SparingUnsaved` passes its bin's answer on. For a run with no signature (every run 1.7.1 and
+earlier recorded) undo then hands a note or a picture in the group's folder outside the library
+folder to the Recycle Bin, as 1.7.1 did, instead of keeping it "because the application's bin
+does not say that what it takes can be taken back". D-310 stands: what undo creates or replaces
+is still held inside the library folder, and a move with no signature is never undone.
+`run_standing::writes` now asks the library file of a run of File its parts that listed a new
+note in it, as the toolkit's `check_made` does, and `library_file_free` matches a tab by the file it holds, not by its path's letters.
+**Why.** The toolkit asks an application whose bin is the system's Recycle Bin to say so
+(`Bin::recoverable`); mdedit's never deletes (`ForUndo::recycle` recycles or refuses).
+**Overturned by.** The owner wanting such notes kept: remove `ForUndo::recoverable`.
+**From.** The release review of 1.8.0, 14. D-310, D-071.
+
+## D-358 — 2026-12-12 — The release review's smaller fixes; what was left as decided
+
+**Decision.** (1) Files from outside are read with `files::read_bounded`: a task window's file
+up to its 8 MB, a plan's or a note card's source up to the length it was made from, the saved
+prompts and the instruction history up to their limits. (2) An instruction history that is
+there and cannot be read, or is over its limit, is left as it is and said in the window;
+D-312's "reads as what it can" stands for a damaged file within the limit. (3) A dropped
+engine client closes the engine's input and kills it only after six seconds, on a thread. (4) A
+field's deadline is asked for only while its tick can reach the field. (5) File its parts reads
+the library again before it places new notes, and refuses a new note in the library folder
+itself. (6) A move's undo is run only when the record and what undo would do are what its
+question said; else it asks again. (7) Ctrl+Z in the task window's and Split by AI's boxes.
+(8) With no library folder on disk, a close starts no writer for the opens.
+Left as decided: the close held once when `opened.ini` cannot be written (D-335, the review of
+#63); an Edit each request ahead kept through Back and cancelled when Settings closes, not
+while it is open (D-326, D-333). Left for the owner: a lock shared by mdedit and mdview for
+library writes (`docs/STATE.md`).
+**Why.** Each is a finding of the release review, shown by a test that failed first, except
+(1)'s reads that only bound memory and change no answer.
+**From.** The release review of 1.8.0 (PR #69), High 4 and items 6 to 15.
