@@ -4289,11 +4289,26 @@ the reason.
 **From.** `docs/ai-tasks-next-plan.md` 4.1 ("Missed: Put in…"), `docs/ai-organize-plan.md` phase 7;
 toolkit `docs/features/parts-put-in.md`; DESIGN 107.
 
-## D-351 — 2026-12-12 — A filed part can keep its lines in the source
+## D-351 — 2026-12-12 — File its parts commits its source under the run lock
 
-**Decision.** K and the row menu toggle a per-part keep mark. The mark leaves the part's tick
-and destination alone and follows the part through “Put in…”. The run's source setting applies
-to every unmarked part. Destination proofs still check every filed line. The signed record
+**Decision.** On toolkit `2344308d`, File its parts uses `Record::write_parts_source` for
+every source cut. A run that leaves the source whole saves its outcome without replacing the
+source file. Undo uses the record and full plan shown in its question with
+`runs::undo_with_approved` and verifies link receipts against the text being replaced. If the
+plan grew, Undo refuses. If a group cannot prove its links, Undo keeps those lines and their
+notes and reports the next step. An interrupted undo offers to clear its recovery marker
+after the owner reviews the record, library files, and Recycle Bin.
+**Why.** An undo between the outcome save and the source cut could otherwise put back
+destinations and then lose the source's lines. The confirmation has to bound execution.
+**From.** Toolkit #376. Toolkit #377–#379's picture hit and viewport changes run inside the
+embedded preview server, with the existing picture-cap request.
+
+## D-352 — 2026-12-12 — A filed part can keep its lines in the source
+
+**Decision.** With toolkit `744f4b1e` (#380), K and the row menu toggle a per-part keep mark.
+The mark leaves the part's tick and destination alone and follows the part through “Put in…”.
+The run's source setting applies to every unmarked part. Destination proofs still check every
+filed line. The signed record
 and the report identify copied parts by their source line ranges. Undo restores only changes
 the run made, with the same file ownership and digest checks as other File its parts runs.
 

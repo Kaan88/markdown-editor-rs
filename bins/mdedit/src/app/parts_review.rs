@@ -662,6 +662,8 @@ impl App {
                 | "parts-undo-unread-later-new"
                 | "parts-undo-dirty-held-new"
                 | "parts-undo-lost-record-new"
+                | "parts-undo-recovery-new"
+                | "parts-undo-unverified-new"
                 | "parts-undone-new"
                 | "parts-undone-record-failed-new"
         ) {

@@ -195,13 +195,14 @@ fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_
                 assert!(text(&c.bread).contains("## Starter care\n\nA sourdough loaf."));
                 let rec = record(&c.library).record;
                 assert_eq!(rec.state, runs::State::Writing);
-                assert_ne!(rec.originals[0].sha256, rec.originals[0].written);
+                assert!(
+                    rec.originals[0].written.is_empty(),
+                    "the locked commit has not started"
+                );
             }
             _ => {}
         }
-        if step != Step::Close {
-            assert_eq!(text(&c.src), SOURCE);
-        }
+        assert_eq!(text(&c.src), SOURCE);
         Ok(())
     });
     assert_eq!(
@@ -211,8 +212,7 @@ fn notes_are_checked_and_written_in_order_then_the_source_and_all_originals_are_
             Step::Note(0),
             Step::Note(1),
             Step::SaveOutcome,
-            Step::Source,
-            Step::Close
+            Step::Source
         ]
     );
     // The final composer trims the blank line at the newly exposed end.
@@ -244,13 +244,19 @@ fn a_note_failure_keeps_its_part_and_the_report_names_each_file_and_the_reason()
             perms.set_readonly(true);
             fs::set_permissions(&c.pasta, perms).unwrap();
         }
-        if step == Step::Source {
-            let rec = record(&c.library).record;
-            assert_eq!(rec.notes.len(), 1, "outcome saved before the source");
-            assert_eq!(rec.originals.len(), 2);
-        }
         Ok(())
     });
+    let rec = record(&c.library).record;
+    assert_eq!(
+        rec.notes.len(),
+        1,
+        "the locked commit saved only the successful note"
+    );
+    assert_eq!(rec.originals.len(), 2);
+    assert_eq!(
+        rec.originals[0].written,
+        sha256_hex(text(&c.src).as_bytes())
+    );
     fs::set_permissions(&c.pasta, writable).unwrap();
     assert_eq!(text(&c.pasta), PASTA);
     assert!(text(&c.bread).contains("A sourdough loaf."));
@@ -467,7 +473,7 @@ fn a_failed_outcome_save_leaves_the_full_writing_record_and_source_whole() {
     c.a.parts_apply_with(|step| match step {
         Step::Note(1) => Err("note is busy".into()),
         Step::SaveOutcome => Err("record is busy".into()),
-        Step::Source | Step::Close => panic!("no source write or close after a record failure"),
+        Step::Source => panic!("no source commit after a record failure"),
         _ => Ok(()),
     });
     let run = record(&c.library);
@@ -524,37 +530,97 @@ fn a_source_write_failure_keeps_both_copies_and_the_run_is_still_undoable() {
     c.all_original();
 }
 
+#[cfg(windows)]
 #[test]
-fn a_failed_close_keeps_actual_digests_and_undo_still_works() {
-    let mut c = Case::new("parts-run-close-fails");
-    c.review(true, BREAD);
+fn pin_final_an_undo_during_the_parts_commit_is_refused_and_a_failed_close_keeps_digests() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut c = Case::new("parts-run-locked-commit");
+    // Keep the source replacement and the record's close busy long enough to observe
+    // the atomic outcome replacement without relying on a hook inside the toolkit.
+    let source = format!(
+        "{SOURCE}{}",
+        "A kept line below the filed parts.\n".repeat(52_000)
+    );
+    c.open(
+        Files {
+            source: snapshot(&c.src, &source),
+            notes: vec![snapshot(&c.pasta, PASTA), snapshot(&c.bread, BREAD)],
+            take: true,
+            instruction: "File the recipes.".into(),
+        },
+        ANSWER,
+    );
+    let mut watch = None;
     c.a.parts_apply_with(|step| {
-        if step == Step::Close {
-            Err("record is busy".into())
-        } else {
-            Ok(())
+        if step == Step::Source {
+            let run = record(&c.library);
+            let original_len = fs::metadata(&run.path).unwrap().len();
+            let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let watcher_started = started.clone();
+            watch = Some(std::thread::spawn(move || {
+                let mut a = app();
+                let mut gate = crate::app::plan_write::PlanGate::new(&mut a, run.library.clone());
+                watcher_started.wait();
+                let until = Instant::now() + Duration::from_secs(5);
+                while !fs::metadata(&run.path).is_ok_and(|m| m.len() != original_len) {
+                    assert!(Instant::now() < until, "the commit publishes an outcome");
+                    std::thread::yield_now();
+                }
+                // Share reads and writes only. Keep this handle until the application
+                // finishes, so Windows refuses to replace the record in the final close.
+                let held = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1 | 2)
+                    .open(&run.path)
+                    .unwrap();
+                let undo = runs::undo(&run.path, &run.record, &run.library, &mut gate);
+                (held, undo)
+            }));
+            started.wait();
         }
+        Ok(())
     });
+
+    let (held, undo) = watch.expect("source commit started").join().unwrap();
+    assert_eq!(
+        undo.refusal.as_deref(),
+        Some(
+            std::io::Error::from(fs::TryLockError::WouldBlock)
+                .to_string()
+                .as_str()
+        ),
+        "undo must encounter the writer's lock: {undo:?}"
+    );
+    drop(held);
     let run = record(&c.library);
     assert_eq!(run.record.state, runs::State::Writing);
     assert_eq!(
         run.record.originals[0].written,
         sha256_hex(text(&c.src).as_bytes())
     );
-    assert_ne!(text(&c.src), SOURCE);
+    assert_ne!(text(&c.src), source);
     assert!(c.report().warning.contains("could not be marked done"));
     c.a.run_undo_for_test(run.path);
-    c.all_original();
+    assert_eq!(text(&c.src), source);
+    assert_eq!(text(&c.pasta), PASTA);
+    assert_eq!(text(&c.bread), BREAD);
 }
 
 #[test]
 fn leave_it_whole_does_not_write_the_source_even_after_note_success() {
     let mut c = Case::new("parts-run-leave");
     c.review(false, BREAD);
+    let old = fs::metadata(&c.src).unwrap().permissions();
+    let mut read_only = old.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&c.src, read_only).unwrap();
     c.a.parts_apply_with(|step| {
         assert_ne!(step, Step::Source);
         Ok(())
     });
+    assert!(fs::metadata(&c.src).unwrap().permissions().readonly());
+    fs::set_permissions(&c.src, old).unwrap();
     assert_eq!(text(&c.src), SOURCE);
     assert!(text(&c.bread).contains("A sourdough loaf."));
     assert!(c.report().rows.last().unwrap().status == Status::Kept);
@@ -740,7 +806,6 @@ fn a_stale_record_refuses_sealing_before_any_source_write() {
                 .push_str(" Changed by another writer.");
             disk.record.close(&disk.path, &c.library).unwrap();
         }
-        assert!(!matches!(step, Step::Source | Step::Close));
         Ok(())
     });
     let disk = record(&c.library).record;
@@ -773,7 +838,6 @@ fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_wr
         if step == Step::Note(1) {
             fs::write(&c.bread, &replacement).unwrap();
         }
-        assert!(!matches!(step, Step::Source | Step::Close));
         Ok(())
     });
     assert_eq!(text(&c.src), SOURCE);
@@ -884,8 +948,7 @@ fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_
             Step::LinksWritten,
             Step::Note(0),
             Step::SaveOutcome,
-            Step::Source,
-            Step::Close
+            Step::Source
         ]
     ));
     assert_eq!(text(&note), NEW_NOTE);
@@ -1198,7 +1261,7 @@ fn a_made_note_changed_before_the_source_write_leaves_the_source_whole() {
     let row = c.report().rows.last().unwrap();
     assert!(row.status == Status::Failed, "{:?}", row.detail);
     assert!(
-        row.detail.contains("bread-baking.md changed since"),
+        row.detail.contains("bread-baking.md changed after"),
         "{}",
         row.detail
     );
@@ -1249,31 +1312,35 @@ fn undo_refuses_while_a_made_note_has_changes_not_saved_and_changes_nothing() {
     assert_eq!(text(&note), NEW_NOTE);
 }
 
-/// Review of #51, 12: the question said a note stays (another line lists it); that line is
-/// taken out while the question is open. Undo does not remove the note: it asks again.
+/// Review of #51, 12: the first approval cannot remove a note the dialog said would stay.
 #[test]
-fn undo_asks_again_when_a_note_it_said_it_keeps_would_now_go() {
-    let mut c = Case::new("parts-new-undo-asked");
-    c.list_source();
+fn pin_final_undo_refuses_when_a_listing_disappears_after_approval() {
+    let mut c = Case::new("parts-run-approved-hold");
+    let filed_group = c.list_source();
     c.review_new();
-    c.a.parts_apply();
+    c.click_report(Hit::Apply);
+    let note = c.new_note();
     let other = c.library.join("Other.md");
-    fs::write(&other, format!("# Other\n\n{}\n", c.new_note_line())).unwrap();
-    c.a.library_rows();
-    let run = c.report().run.clone();
-    c.a.run_undo_ask(run.clone());
-    let (_, asked, _) = c.a.ui.runs.undo.clone().unwrap();
-    assert!(!asked.contains("Removes the new note"), "{asked}");
-    fs::write(&other, "# Other\n").unwrap();
-    c.a.library_rows();
-    c.a.run_undo_for_test(run);
-    assert!(c.new_note().is_file(), "kept: the question said so");
-    let (_, again, can) = c.a.ui.runs.undo.clone().expect("asked again");
-    assert!(can && again.contains("Removes the new note"), "{again}");
-    assert_eq!(
-        c.a.ui.dialog.as_ref().map(|d| d.kind),
-        Some(DialogKind::RunUndo)
-    );
+    let link = mdshared_app::library::link_line("Also listed here", &note);
+    fs::write(&other, format!("# Other\n\n{link}\n")).unwrap();
+    let filed_source = text(&c.src);
+    let group = text(&filed_group);
+    c.click_report(Hit::Undo);
+    let approval = c.a.ui.runs.asked.as_ref().unwrap();
+    assert!(approval.plan.held.iter().any(|p| same_path(p, &note)));
+    assert!(!approval.plan.notes.iter().any(|p| same_path(p, &note)));
+    fs::remove_file(other).unwrap();
+
+    c.undo_enter();
+
+    let out = c.a.ui.results.replace.outcome.as_ref().unwrap();
+    assert!(out.title.contains("undo plan changed"), "{}", out.title);
+    assert_eq!(text(&c.src), filed_source);
+    assert_eq!(text(&filed_group), group);
+    assert!(note.is_file());
+    c.a.run_undo_ask(c.report().run.clone());
+    let (_, again, can) = c.a.ui.runs.undo.as_ref().expect("a fresh question");
+    assert!(*can && again.contains("Removes the new note"), "{again}");
 }
 
 /// Review of #51, 13: a source reached through `..` gets its new notes beside it, not refused
@@ -1911,6 +1978,145 @@ fn review63_a_record_that_becomes_unreadable_while_asking_reports_the_failure() 
     );
     assert!(c.new_note().exists());
     assert_eq!(text(&c.src), filed);
+}
+
+#[test]
+fn pin_final_unverified_lines_and_their_notes_stay_and_the_report_gives_the_way_out() {
+    let mut c = Case::new("parts-run-unverified-link");
+    let group = c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let run = c.report().run.clone();
+    c.click_report(Hit::Undo);
+    let edited = format!("{}\n## Added later\n", text(&group));
+    fs::write(&group, &edited).unwrap();
+
+    c.undo_enter();
+
+    assert!(c.new_note().is_file());
+    assert_eq!(text(&group), edited);
+    c.all_source_and_pasta();
+    assert_eq!(
+        runs::load(&run, &c.library).unwrap().state,
+        runs::State::UndoPending
+    );
+    let out = c.a.ui.results.replace.outcome.as_ref().unwrap();
+    assert!(out.title.contains("Undo incomplete"), "{}", out.title);
+    assert!(out.rows.iter().any(|row| matches!(row,
+        OutRow::Failed { name, why } if name == "Recipes.md" && why.contains("cannot be verified")
+    )), "{:?}", out.rows);
+    assert!(
+        out.rows.iter().any(|row| matches!(row,
+            OutRow::Skipped { name, why } if name == "To finish undo" && why.contains("by hand")
+        )),
+        "{:?}",
+        out.rows
+    );
+    let kept = out.rows.iter().position(|row| {
+        matches!(row,
+            OutRow::Skipped { why, .. } if why == "a line in the library still lists it"
+        )
+    });
+    let restored = out
+        .rows
+        .iter()
+        .position(|row| matches!(row, OutRow::Changed { .. }));
+    assert!(matches!((kept, restored), (Some(kept), Some(restored)) if kept < restored));
+}
+
+#[test]
+fn pin_final_interrupted_undo_requires_confirmation_and_only_clears_the_marker() {
+    let mut c = Case::new("parts-run-recovery");
+    let group = c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let run = c.report().run.clone();
+    let marker = run.with_extension("undo-intent");
+    let filed = text(&c.src);
+    let listed = text(&group);
+    let record_bytes = fs::read(&run).unwrap();
+    c.click_report(Hit::Undo);
+    fs::write(&marker, "Interrupted undo").unwrap();
+
+    c.undo_enter();
+
+    let status =
+        c.a.ui
+            .runs
+            .recovery
+            .as_ref()
+            .expect("the toolkit reported recovery");
+    assert_eq!(status.marker, marker);
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("stopped partway")
+    );
+    assert!(marker.is_file());
+    c.a.key_event(Key::Name(KeyName::Escape), None, false);
+    assert!(marker.is_file(), "Cancel keeps the recovery marker");
+
+    // Reopening the same question before the next frame still presents its own buttons.
+    c.a.run_undo_ask(run.clone());
+    c.undo_enter();
+    assert!(
+        !marker.exists(),
+        "dialog presented: {:?}; toast: {:?}",
+        c.a.ui.dialog.as_ref().map(|d| d.presented),
+        c.a.docs.toast_line().map(|line| line.text)
+    );
+    assert_eq!(fs::read(&run).unwrap(), record_bytes);
+    assert_eq!(text(&group), listed);
+    assert_eq!(text(&c.src), filed);
+    assert!(
+        c.new_note().is_file(),
+        "clearing the marker did not start undo"
+    );
+}
+
+#[test]
+fn pin_final_undo_refuses_a_rewritten_record_even_if_its_plan_is_the_same() {
+    let mut c = Case::new("parts-run-approved-record");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let filed_source = text(&c.src);
+    c.click_report(Hit::Undo);
+    let run = c.report().run.clone();
+    let mut changed = runs::load(&run, &c.library).unwrap();
+    changed.instruction.push_str(" Edited after the question.");
+    changed.close(&run, &c.library).unwrap();
+
+    c.undo_enter();
+
+    let out = c.a.ui.results.replace.outcome.as_ref().unwrap();
+    assert!(out.title.contains("undo plan changed"), "{}", out.title);
+    assert!(c.new_note().is_file());
+    assert_eq!(text(&c.src), filed_source);
+}
+
+#[test]
+fn pin_final_the_verified_gate_refuses_group_text_that_changed_after_the_proof() {
+    let mut c = Case::new("parts-run-verified-gate");
+    let group = c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let run = record(&c.library).record;
+    let plan = runs::prepare(&run, &c.library);
+    let (file, lines) = plan.links.first().unwrap();
+    let receipt = run.added.iter().find(|added| added.file == *file).unwrap();
+    let edited = format!("{}\n## Added after the proof\n", text(&group));
+    fs::write(&group, &edited).unwrap();
+
+    let mut gate = crate::app::plan_write::PlanGate::new(&mut c.a, c.library.clone());
+    let error = runs::Gate::remove_links_verified(&mut gate, file, lines, &[], receipt)
+        .expect_err("the verified gate rereads the actual group text");
+    assert!(error.contains("link receipt"), "{error}");
+    assert_eq!(text(&group), edited);
 }
 
 #[test]

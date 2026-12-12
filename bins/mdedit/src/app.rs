@@ -2117,7 +2117,10 @@ impl App {
             )
         });
         let parts_changed = parts_frame != self.parts_frame;
-        let other_overlay_changed = osig != self.overlay_sig || rows_due;
+        // A question can close and reopen before the next paint with the same signature.
+        // Its new buttons only take input after that question has actually been presented.
+        let new_dialog = self.ui.dialog.as_ref().is_some_and(|d| !d.drawn);
+        let other_overlay_changed = osig != self.overlay_sig || rows_due || new_dialog;
         // A review already on screen has an opaque interior. If nothing else changed, leave
         // the editor, dimming, title and shadow as painted. A rename's edit menu drawn last
         // time wholly inside that interior is wiped by repainting it, whether the menu now

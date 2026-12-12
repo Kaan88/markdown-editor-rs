@@ -517,13 +517,32 @@ fn an_undo_whose_library_file_has_unsaved_changes_keeps_the_notes_and_can_be_pre
         "{}",
         outcome.title
     );
-    // Saved, the same press finishes the job.
+    // Saving the owner's additions changes the group's receipt. Even a fresh approval
+    // keeps both lines and their notes until the owner takes out those lines by hand.
     a.command(C::Save);
     assert!(!a.docs.active_doc().is_some_and(|d| d.modified()));
+    let edited = read(&file);
+    assert!(edited.contains("mine"));
+    a.run_undo_for_test(record_path.clone());
+    assert_eq!(read(&file), edited);
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+    assert!(library.join("Trip/Tokyo/nara.md").is_file());
+    let outcome = a.ui.results.replace.outcome.as_ref().expect("the report");
+    assert!(
+        outcome.title.starts_with("Undo incomplete"),
+        "{}",
+        outcome.title
+    );
+
+    let without_run_links: String = edited
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("[Asakusa]") && !line.contains("[Nara]"))
+        .collect();
+    std::fs::write(&file, &without_run_links).unwrap();
     a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     assert!(!library.join("Trip/Tokyo/nara.md").exists());
-    assert!(!read(&file).contains("[Asakusa]"), "{}", read(&file));
+    assert_eq!(read(&file), without_run_links);
     let record = mdedit_core::runs::load(&record_path, &library).expect("the record");
     assert_eq!(record.state, mdedit_core::runs::State::Undone);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1323,4 +1342,37 @@ fn a_split_opens_its_first_note_and_leaves_the_preview_as_it_was() {
     let front = a.docs.active_doc().and_then(|d| d.path.clone());
     assert_eq!(front.as_deref(), Some(source2.as_path()), "nothing opened");
     let _ = (source, std::fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn pin_final_finish_shows_recovery_and_clear_does_not_finish_the_run() {
+    use mdedit_core::runs;
+
+    let (mut a, library, _, dir) = planned("run-finish-recovery");
+    press(&mut a, KeyName::Enter);
+    let mut run = runs::list(&library).pop().unwrap();
+    run.record.state = runs::State::LinksPending;
+    run.record.close(&run.path, &library).unwrap();
+    let bytes = std::fs::read(&run.path).unwrap();
+    let marker = run.path.with_extension("undo-intent");
+    std::fs::write(&marker, "Interrupted undo").unwrap();
+
+    a.open_runs();
+    a.compose();
+    let (_, rect) = *a
+        .overlay_hits
+        .iter()
+        .find(|(hit, _)| *hit == Hit::DlgRunFinish)
+        .unwrap();
+    a.pointer_moved(rect.cx(), rect.cy());
+    a.left_press();
+    a.left_release();
+
+    assert!(a.ui.runs.recovery.is_some());
+    assert!(marker.is_file());
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(!marker.exists());
+    assert_eq!(std::fs::read(&run.path).unwrap(), bytes);
+    let _ = std::fs::remove_dir_all(&dir);
 }

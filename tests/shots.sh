@@ -1042,5 +1042,9 @@ shot parts-undo-bin-changed-new-light --light --task-demo parts-undo-bin-changed
 shot parts-undo-bin-changed-new-dark --dark --task-demo parts-undo-bin-changed-new
 shot runs-undo-many-permanent-light --light --dialog runs-undo-many-permanent
 shot runs-undo-many-permanent-dark --dark --dialog runs-undo-many-permanent
+shot parts-undo-recovery-new-light --light --task-demo parts-undo-recovery-new
+shot parts-undo-recovery-new-dark --dark --task-demo parts-undo-recovery-new
+shot parts-undo-unverified-new-light --light --task-demo parts-undo-unverified-new
+shot parts-undo-unverified-new-dark --dark --task-demo parts-undo-unverified-new
 
 ls "$out" | wc -l

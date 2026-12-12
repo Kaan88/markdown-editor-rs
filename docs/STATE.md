@@ -40,8 +40,8 @@ The release notes so far: `docs/release-notes/1.8.0.md`.
 
 ## In hand
 
-- Phase 5 item 1, “Keep it in the source too”, is on `feat/p5-keep-source` (D-351, DESIGN
-  108). It depends on toolkit `feat/parts-keep` after the `feat/pin-final` update.
+- Phase 5 item 1, “Keep it in the source too”, is on `feat/p5-keep-source` (D-352, DESIGN
+  108) with the merged toolkit opt-in and main’s locked filing path (#66).
 
 Phase 1 of `docs/work-plan-2026-12.md`; the process is D-313 (one builder per change, Fable's
 review, Windows checks here, merged to `main`, CI looked at on `main` afterwards).
@@ -130,14 +130,13 @@ with Cancel and no headings per source; the Recycle Bin cannot restore an origin
 
 ## Pins, branches, worktrees
 
-- Shared crates and embedded preview: toolkit main at `9cbd5c57`
-  after the preview picture work (#373, D-345), the run-record fixes
-  (#374) and the copy-name review (#375), `2fe67cb`
-  (D-323) on main; 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Of the toolkit's new pieces
-  only the long-line colours (D-315), File its parts' new notes (D-324) and their review fixes
-  (D-342, D-344), the library's sorts, ages and manual order (D-327 to D-331) and #368's
-  opt-ins (D-343), pictures in lists (D-345) and title-based copy names (D-349) are taken.
-  Put in (#370) is used by the parts card (#61). The 1.0.6 updater test pin `49de4ec` serves
+- Shared crates and embedded preview: `feat/p5-keep-source` uses toolkit main `744f4b1e`
+  (#380, D-352), after `2344308d` on main (#66, D-351). An earlier pin was `2fe67cb`
+  (D-323); 1.7.1 shipped on `7613c96`, 1.7.0 on `e7342ff`. Shared opt-ins include
+  long-line colours (D-315), File its parts' new notes (D-324, D-342, D-344) and Put in
+  (D-350), the library's sorts, ages and manual order (D-327 to D-331), #368's opt-ins
+  (D-343), pictures in lists (D-345), title-based copy names (D-349), and approved undo
+  and locked parts filing (D-351). The 1.0.6 updater test pin `49de4ec` serves
   `tests/release_manifest.rs`, which reads the format-1 manifest the release still publishes.
   winit `62fa727`, softbuffer `dd18fec`. On Linux, mdedit finds a co-installed viewer off
   `PATH` (D-286).

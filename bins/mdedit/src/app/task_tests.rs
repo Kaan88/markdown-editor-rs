@@ -2150,7 +2150,7 @@ fn a_rewrite_that_could_not_be_written_leaves_no_record_when_the_run_ends() {
 
 /// Audit 4, RB3: "Add N to the library" writes the group's file through a temporary of its own.
 /// A file of the owner's called `Recipes.md.tmp` beside it is not truncated or renamed away, and
-/// nothing else is left in the library folder.
+/// only the toolkit's run metadata is left beside those two files.
 #[test]
 fn file_them_leaves_a_tmp_file_of_the_owners_beside_the_group_file_alone() {
     let (mut a, dir) = open("task-tmp", TaskKind::File, Vec::new());
@@ -2180,7 +2180,7 @@ fn file_them_leaves_a_tmp_file_of_the_owners_beside_the_group_file_alone() {
         .filter(|n| !n.ends_with(".json") && n != ".runs")
         .collect();
     names.sort();
-    assert_eq!(names, ["Recipes.md", "Recipes.md.tmp"]);
+    assert_eq!(names, [".run-locks", "Recipes.md", "Recipes.md.tmp"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
