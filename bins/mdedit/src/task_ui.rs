@@ -11,7 +11,7 @@ use mdedit_core::ai::PromptKind;
 use mdedit_core::moves::copy_in::NameFault;
 use mdedit_core::split::answer;
 use mdshared_ui::gfx::{Face, Rect};
-use mdshared_ui::scroll::scrollbar;
+use mdshared_ui::scroll::{BarPointer, scrollbar};
 use mdshared_ui::textfield::{EditLabels, FieldArea, FieldHit, FieldInput, TextField};
 use std::path::{Path, PathBuf};
 
@@ -957,7 +957,9 @@ pub struct ListState {
     pub view: f32,
     pub content: f32,
     pub area: Rect,
-    pub grab: Option<f32>,
+    /// The mouse on the list's scroll bar, the toolkit's `BarPointer`: a thumb taken, a track
+    /// that pages once and, held, repeats.
+    pub bar: BarPointer,
 }
 
 impl ListState {
@@ -2475,7 +2477,10 @@ pub fn rows(s: &TaskScreen) -> Vec<ListRow> {
         let of: Vec<usize> = (0..s.files.len())
             .filter(|&i| Some(i) != source && s.files[i].kind == kind)
             .collect();
-        if of.is_empty() {
+        // File its parts with only its source still says, under the text heading, that every
+        // part goes to a new note (review of #51, 18).
+        let source_alone = kind == FileKind::Text && source.is_some() && s.ai_on;
+        if of.is_empty() && !source_alone {
             continue;
         }
         out.push(ListRow::Heading(kind));

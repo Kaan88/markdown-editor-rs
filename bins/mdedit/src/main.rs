@@ -48,6 +48,7 @@ mod palette;
 mod panes;
 mod parts_draw;
 mod parts_ui;
+mod picture_view;
 mod places;
 mod plan_demo;
 mod plan_ui;

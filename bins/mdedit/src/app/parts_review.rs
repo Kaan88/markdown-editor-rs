@@ -3,10 +3,11 @@
 use super::*;
 use crate::hunks_ui;
 use crate::keys::{Key, KeyName};
-use crate::parts_ui::{self, Bar, FileId, Files, Hit, Review, RowId};
+use crate::parts_ui::{self, FileId, Files, Hit, Review, RowId};
 use mdshared_app::parts::Plan;
-use mdshared_ui::scroll::offset_for_thumb;
+use mdshared_ui::scroll::Bars;
 use mdshared_ui::textfield::{FieldOutcome, Preedit};
+use mdshared_ui::viewport::Viewport;
 
 #[path = "parts_write.rs"]
 mod write;
@@ -272,21 +273,36 @@ impl App {
             }
         }
         let hit = c.hit(at);
-        let changed = hit != c.hover || c.grab.is_some();
+        // A held bar keeps the move (the thumb follows it, or a held track's repeat learns
+        // where the pointer is), and the bump it asks for every frame, as the grab did.
+        let held = c.list.held().is_some() || c.diff.bar.held().is_some();
+        let changed = hit != c.hover || held;
         c.hover = hit;
-        if let Some((bar, grab)) = c.grab {
-            scroll_to(c, bar, y - grab);
-        } else if matches!(
-            hit,
-            Some(
-                Hit::UntickHeadings
-                    | Hit::UntickNewNotes
-                    | Hit::Changes
-                    | Hit::Parts
-                    | Hit::Rename(_)
-                    | Hit::RenameNote(_)
+        if c.list.held().is_some() {
+            let area = c.list_area;
+            let _ = c.list.pointer_move(area, at.0, at.1);
+        }
+        if c.diff.bar.held().is_some() {
+            let bars = diff_bars(c);
+            let mut vp = diff_vp(c);
+            let out = c.diff.bar.pointer_move(&mut vp, bars, at.0, at.1);
+            if out.scrolled {
+                c.diff.scroll = vp.at().1 as f32;
+            }
+        }
+        if !held
+            && matches!(
+                hit,
+                Some(
+                    Hit::UntickHeadings
+                        | Hit::UntickNewNotes
+                        | Hit::Changes
+                        | Hit::Parts
+                        | Hit::Rename(_)
+                        | Hit::RenameNote(_)
+                )
             )
-        ) {
+        {
             cursor = CursorIcon::Pointer;
         }
         self.set_cursor(cursor);
@@ -323,21 +339,30 @@ impl App {
         }
         let hit = c.hit(at);
         c.pressed = hit;
-        let bar = match hit {
-            Some(Hit::ListBar) => Some(Bar::List),
-            Some(Hit::Diff(hunks_ui::Hit::Track)) => Some(Bar::Diff),
-            _ => None,
-        };
-        if let Some(bar) = bar
-            && let Some((_, thumb)) = bar_of(c, bar)
-        {
-            let grab = if thumb.contains(at.0, at.1) {
-                at.1 - thumb.y
-            } else {
-                thumb.h / 2.0
-            };
-            c.grab = Some((bar, grab));
-            scroll_to(c, bar, at.1 - grab);
+        // A scroll bar: a press on the thumb takes it, one on the track pages towards it and
+        // holds it.
+        match hit {
+            Some(Hit::ListBar) => {
+                let area = c.list_area;
+                let out = c.list.pointer_press(area, at.0, at.1, Instant::now());
+                if out.taken() {
+                    c.pressed = None;
+                }
+            }
+            Some(Hit::Diff(hunks_ui::Hit::Track)) => {
+                // A page keeps a tenth of the view, as the main window's other scrollers; the
+                // list keeps the ScrollArea's own page, a line less.
+                c.diff.bar = c.diff.bar.overlap(f64::from(c.diff.area.h) * 0.1);
+                let (bars, mut vp) = (diff_bars(c), diff_vp(c));
+                let out = c.diff.bar.press(&mut vp, bars, at.0, at.1, Instant::now());
+                if out.scrolled {
+                    c.diff.scroll = vp.at().1 as f32;
+                }
+                if out.taken() {
+                    c.pressed = None;
+                }
+            }
+            _ => {}
         }
         self.parts_bump();
     }
@@ -359,10 +384,11 @@ impl App {
             }
         }
         let hit = c.pressed.take().filter(|h| Some(*h) == c.hit(at));
-        if c.grab.take().is_some() {
-            self.parts_bump();
-            return;
-        }
+        // Each release is forwarded even when the bar did not take the press, so its hover
+        // works.
+        let area = c.list_area;
+        let _ = c.list.pointer_release(area, at.0, at.1);
+        let _ = c.diff.bar.release(diff_bars(c), at.0, at.1);
         match hit {
             Some(Hit::Row(row)) => {
                 c.cancel_rename();
@@ -415,6 +441,48 @@ impl App {
         self.parts_bump();
     }
 
+    /// The repeat of a held track on either of the card's bars, when it is due; the deadline to
+    /// wake for next.
+    pub(super) fn parts_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut paged = false;
+        let next = {
+            let c = self.parts_review.as_mut()?;
+            let mut next = None;
+            // The rows list: the ScrollArea keeps its own viewport, its tick moves it itself.
+            if let Some(due) = c.list.deadline() {
+                if now < due {
+                    next = Some(due);
+                } else {
+                    let area = c.list_area;
+                    let out = c.list.tick(area, now);
+                    paged |= out.scrolled;
+                    next = c.list.deadline();
+                }
+            }
+            // The comparison, on the state the diff was drawn with.
+            if let Some(due) = c.diff.bar.deadline() {
+                if now < due {
+                    next = Some(next.map_or(due, |n: Instant| n.min(due)));
+                } else {
+                    let (bars, mut vp) = (diff_bars(c), diff_vp(c));
+                    let out = c.diff.bar.tick(&mut vp, bars, now);
+                    if out.scrolled {
+                        c.diff.scroll = vp.at().1 as f32;
+                        paged = true;
+                    }
+                    if let Some(after) = c.diff.bar.deadline() {
+                        next = Some(next.map_or(after, |n: Instant| n.min(after)));
+                    }
+                }
+            }
+            next
+        };
+        if paged {
+            self.parts_bump();
+        }
+        next
+    }
+
     pub(super) fn parts_wheel(&mut self, dy: f32) {
         let Some(c) = self.parts_review.as_mut() else {
             return;
@@ -450,8 +518,15 @@ impl App {
                 | "parts-undone"
                 | "parts-undo-refused"
                 | "parts-report-new"
+                | "parts-report-link-record-failed-new"
                 | "parts-undo-new"
+                | "parts-undo-permanent-new"
+                | "parts-undo-bin-changed-new"
+                | "parts-undo-unread-later-new"
+                | "parts-undo-dirty-held-new"
+                | "parts-undo-lost-record-new"
                 | "parts-undone-new"
+                | "parts-undone-record-failed-new"
         ) {
             return self.parts_report_demo(name);
         }
@@ -581,6 +656,11 @@ impl App {
     }
 }
 
+/// The diff list's bar pair, as it was last drawn.
+fn diff_bars(c: &Review) -> Bars {
+    (hunks_ui::bar(c.diff.area, &c.diff), None)
+}
+
 /// The demo's new-note row named `file`.
 fn demo_new_row(c: &Review, file: &str) -> Option<usize> {
     c.plan
@@ -588,28 +668,17 @@ fn demo_new_row(c: &Review, file: &str) -> Option<usize> {
         .find_map(|(k, n)| (n.file_name == file).then_some(k))
 }
 
-fn bar_of(c: &Review, bar: Bar) -> Option<(Rect, Rect)> {
-    match bar {
-        Bar::List => c.list_bar(),
-        Bar::Diff => hunks_ui::bar(c.diff.area, &c.diff),
-    }
-}
-
-fn scroll_to(c: &mut Review, bar: Bar, y: f32) {
-    let Some((track, thumb)) = bar_of(c, bar) else {
-        return;
-    };
-    match bar {
-        Bar::List => {
-            let to = offset_for_thumb(track, thumb.h, y, c.list.content().1 as f32, c.list_area.h);
-            c.list.set_offset((0., f64::from(to)));
-        }
-        Bar::Diff => {
-            c.diff.scroll = offset_for_thumb(track, thumb.h, y, c.diff.content, c.diff.view);
-        }
-    }
+/// The diff list as `BarPointer` sees it: the content and the view down, the scroll as the
+/// offset (the view as the bar draws it, the area's height).
+fn diff_vp(c: &Review) -> Viewport {
+    let mut vp = Viewport::new(
+        (0.0, f64::from(c.diff.content)),
+        (0.0, f64::from(c.diff.area.h)),
+    );
+    vp.offset = (0.0, f64::from(c.diff.scroll));
+    vp
 }
 
 #[cfg(test)]
 #[path = "parts_review_tests.rs"]
-mod tests;
+pub(crate) mod tests;

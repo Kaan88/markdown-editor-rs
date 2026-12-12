@@ -268,7 +268,7 @@ fn undo_from_ai_runs_puts_the_move_back() {
     assert!(can, "{sentence}");
     assert!(sentence.contains("1 file"), "{sentence}");
     assert!(to.is_file(), "nothing goes back before the answer");
-    a.run_undo(path.clone());
+    a.run_undo_for_test(path.clone());
     assert!(l.plan.is_file(), "the note is back");
     assert_eq!(read(&l.plan), "# Plan\n");
     assert!(!to.exists());
@@ -407,7 +407,7 @@ fn a_moved_note_takes_its_picture_rewrites_its_other_link_and_undo_puts_both_bac
     a.open_runs();
     let path = a.ui.runs.list[0].path.clone();
     a.run_undo_ask(path.clone());
-    a.run_undo(path);
+    a.run_undo_for_test(path);
     assert_eq!(read(&l.plan), note, "the links say what they said");
     assert_eq!(read(&inbox.join("img").join("p.png")), "only the plan's");
     assert!(!projects.join("img").exists());

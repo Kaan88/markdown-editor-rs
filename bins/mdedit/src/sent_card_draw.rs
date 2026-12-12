@@ -386,7 +386,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, c: &mut SentCard, files: &[FileEntry
             pal,
             track,
             thumb,
-            hover == Some(CardHit::Track) || c.grab.is_some(),
+            hover == Some(CardHit::Track) || c.bar.held().is_some(),
         );
         hits.push((CardHit::Track, track));
     }

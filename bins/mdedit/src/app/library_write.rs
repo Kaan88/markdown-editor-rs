@@ -51,6 +51,31 @@ pub(super) fn library_put_text(file: &Path, text: &str, bom: bool) -> std::io::R
     mdshared_app::files::replace(file, &bytes)
 }
 
+/// Why a write was refused when the file changed between its read and its write.
+pub(super) const LIBRARY_CHANGED_MEANWHILE: &str =
+    "the file was changed by another program while it was written; nothing was written";
+
+/// A test's stand-in for another program: what it runs between a library file's read and its
+/// write, once.
+#[cfg(test)]
+pub(super) mod between {
+    thread_local! {
+        static NEXT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` between the next write's read and its replace.
+    pub fn set(f: impl FnOnce() + 'static) {
+        NEXT.with(|n| *n.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn run() {
+        if let Some(f) = NEXT.with(|n| n.borrow_mut().take()) {
+            f();
+        }
+    }
+}
+
 /// How an attempt to write a library file ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Wrote {
@@ -67,6 +92,50 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .entries
         .iter()
         .any(|e| e.line == line && same_path(&e.path, path))
+}
+
+/// The note a drop between two rows goes just above, as the pane read it: its line in the
+/// library file, the file it names and the heading path it is under.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Before<'a> {
+    pub line: usize,
+    pub note: &'a Path,
+    pub section: &'a [String],
+}
+
+impl Before<'_> {
+    /// Whether the library file's `text` still has this note on this line under this heading:
+    /// a line number held from before another program changed the file can be another valid
+    /// note, or the same note under another heading (review of #53, F2).
+    fn holds(&self, text: &str, dir: &Path) -> bool {
+        library::parse(text, dir).entries.iter().any(|e| {
+            e.line == self.line
+                && same_path(&e.path, self.note)
+                && e.sections.len() == self.section.len()
+                && e.sections
+                    .iter()
+                    .zip(self.section)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    }
+}
+
+/// Whether a note line as written (`[Title](target)`, `<target>` or a bare path) links by a
+/// whole path: from a root, a drive letter or a `file:` address.
+fn whole_path(written: &str) -> bool {
+    // The writer returned the body without its list marker. Parse it as a note row so a
+    // path beginning with `#` still has the same meaning it had in the library file.
+    let parsed = library::parse(&format!("- {written}"), Path::new(""));
+    let Some(entry) = parsed.entries.first() else {
+        return true;
+    };
+    let path = entry.path.to_string_lossy();
+    entry.path.has_root()
+        || path.starts_with('\\')
+        || path
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
 /// A name as a file name, by the one rule of the shared crate
@@ -210,6 +279,21 @@ impl App {
             return Wrote::Refused(strings::library_failed(
                 "the file would not read back as its notes",
             ));
+        }
+        // A file grown past what the reader takes would be read as no group at all, its notes
+        // gone from the pane (review of #53, F18).
+        if new.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
+            return Wrote::Refused(strings::library_failed(&format!(
+                "the file would be larger than the {} KB the library reads",
+                library::MAX_FILE_BYTES / 1024
+            )));
+        }
+        #[cfg(test)]
+        between::run();
+        // Read again just before it is replaced: a file another program wrote since the read
+        // above would lose that write to this one (review of #53, F1).
+        if library_text(file).ok() != Some((text, bom)) {
+            return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
         }
         if let Err(e) = library_put_text(file, &new, bom) {
             return Wrote::Refused(strings::library_failed(&e.to_string()));
@@ -1040,9 +1124,26 @@ impl App {
         note: &Path,
         to: &Path,
         section: &[String],
-        before: Option<usize>,
+        before: Option<Before>,
     ) -> bool {
         let dir = self.docs.library.dir.clone();
+        // The place it goes is looked at before anything is written: the note the drop is
+        // above must still be on its line, under its heading (review of #53, F2).
+        if let Some(b) = before {
+            let gone = match library_text(to) {
+                Ok((text, _)) => (!b.holds(&text, &dir)).then(|| {
+                    format!(
+                        "the place in {} has changed since the pane read it",
+                        self.library_group_name(to)
+                    )
+                }),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = gone {
+                self.docs.fail_toast(&strings::library_failed(&why));
+                return false;
+            }
+        }
         if same_path(from, to) {
             let done = self.library_write(
                 from,
@@ -1050,8 +1151,11 @@ impl App {
                     if !note_at(t, &dir, line, note) {
                         return None;
                     }
-                    if let Some(before) = before {
-                        return library::move_note_before(t, line, before);
+                    if let Some(b) = before {
+                        if !b.holds(t, &dir) {
+                            return None;
+                        }
+                        return library::move_note_before(t, line, b.line);
                     }
                     // The group's own row has no section heading: the line goes in the group's
                     // own notes rather than at the end of the file, under its last section.
@@ -1083,13 +1187,29 @@ impl App {
         // And the note's line is looked at where it is before the new place is written: a line
         // number the pane holds from before the file changed would list the note in both, with
         // the "half" toast (audit 4, C12a). One read; the removal checks it again.
+        // The note as it is written there: it goes into the other file the same, its link as the
+        // owner wrote it, not rebuilt from its title and path (review of #53, F5). A note
+        // written with a whole path is linked by the library's rule as before: a path of the
+        // owner's disk is not carried into another file (the leak tests).
+        let mut written = None;
         let stale = match library_text(from) {
-            Ok((text, _)) => (!note_at(&text, &dir, line, note)).then(|| {
-                format!(
-                    "the note's line in {} has changed since the pane read it",
-                    self.library_group_name(from)
-                )
-            }),
+            Ok((text, _)) => {
+                written = library::written_note(&text, line)
+                    .filter(|w| !whole_path(w))
+                    .map(|w| {
+                        if w.starts_with('#') {
+                            format!("- {w}")
+                        } else {
+                            w
+                        }
+                    });
+                (!note_at(&text, &dir, line, note)).then(|| {
+                    format!(
+                        "the note's line in {} has changed since the pane read it",
+                        self.library_group_name(from)
+                    )
+                })
+            }
             Err(why) => Some(why),
         };
         if let Some(why) = stale {
@@ -1097,13 +1217,27 @@ impl App {
             return false;
         }
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
+        // A rendered target can be trimmed by the reader (e.g. a leading space of a relative
+        // path). Verify the added entry before committing either half of the move.
+        let matches_note = |parsed: &Parsed| {
+            parsed
+                .entries
+                .iter()
+                .filter(|e| same_path(&e.path, note))
+                .count()
+        };
         let added = self.library_write(
             to,
-            |t| match before {
-                Some(before) => library::add_note_before(t, before, title, &link),
-                None => Some(library::add_note_in_group(t, section, title, &link)),
+            |t| match (before, written.as_deref()) {
+                (Some(b), Some(w)) if b.holds(t, &dir) => library::add_written_before(t, b.line, w),
+                (Some(b), None) if b.holds(t, &dir) => {
+                    library::add_note_before(t, b.line, title, &link)
+                }
+                (Some(_), _) => None,
+                (None, Some(w)) => library::add_written_in_group(t, section, w),
+                (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
             },
-            |b, a| a.entries.len() == b.entries.len() + 1,
+            |b, a| a.entries.len() == b.entries.len() + 1 && matches_note(a) == matches_note(b) + 1,
         );
         if !added {
             return false;

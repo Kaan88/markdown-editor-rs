@@ -120,7 +120,8 @@ impl Case {
     }
 
     fn undo_enter(&mut self) {
-        self.a.key_pressed(Key::Name(KeyName::Enter), None);
+        self.a.compose();
+        self.a.key_event(Key::Name(KeyName::Enter), None, false);
     }
 }
 
@@ -396,6 +397,7 @@ fn undo_from_ai_runs_restores_every_byte() {
     );
     assert!(!crate::overlays::offers_finish(rec));
     c.a.activate(crate::ui::Hit::DlgRunUndo);
+    c.a.compose();
     c.a.activate(crate::ui::Hit::DlgButton(0));
     c.all_original();
     assert!(c.a.ui.dialog.is_none(), "the undo result is visible");
@@ -414,7 +416,7 @@ fn a_note_changed_since_is_kept_and_named_but_a_changed_source_blocks_undo() {
     c.a.run_undo_ask(run.clone());
     let (_, why, can) = c.a.ui.runs.undo.as_ref().unwrap();
     assert!(!can && why.contains("nothing is put back") && why.contains("uncategorized.md"));
-    c.a.run_undo(run.clone());
+    c.a.run_undo_for_test(run.clone());
     assert_eq!(text(&c.src), "A later source.");
     assert!(text(&c.bread).contains("A sourdough loaf."));
     fs::write(&c.src, filed_source).unwrap();
@@ -479,7 +481,7 @@ fn a_failed_outcome_save_leaves_the_full_writing_record_and_source_whole() {
     assert!(text(&c.pasta).contains("A tomato sauce."));
     assert_eq!(text(&c.bread), BREAD);
     assert!(c.report().warning.contains("record is busy"));
-    c.a.run_undo(run.path);
+    c.a.run_undo_for_test(run.path);
     c.all_original();
 }
 
@@ -541,7 +543,7 @@ fn a_failed_close_keeps_actual_digests_and_undo_still_works() {
     );
     assert_ne!(text(&c.src), SOURCE);
     assert!(c.report().warning.contains("could not be marked done"));
-    c.a.run_undo(run.path);
+    c.a.run_undo_for_test(run.path);
     c.all_original();
 }
 
@@ -687,10 +689,10 @@ fn undo_in_runs_never_drops_an_unrelated_parked_review() {
     c.a.parts_back();
     let tick = c.a.parts_review.as_ref().unwrap().tick;
     fs::write(&c.src, "Edited later.").unwrap();
-    c.a.run_undo(run.clone());
+    c.a.run_undo_for_test(run.clone());
     assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
     fs::write(&c.src, filed).unwrap();
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     c.all_original();
     assert_eq!(c.a.parts_review.as_ref().unwrap().tick, tick);
     assert!(!c.a.parts_review_open());
@@ -785,7 +787,7 @@ fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_wr
             .contains("The record could not be updated: bread.md holds the text")
     );
     assert!(!c.report().warning.contains(c.bread.to_str().unwrap()));
-    c.a.run_undo(disk.path);
+    c.a.run_undo_for_test(disk.path);
     c.all_original();
 }
 
@@ -858,6 +860,17 @@ fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_
                 assert!(rec.notes.iter().any(|n| n.path == note && n.created));
                 assert_eq!(text(&c.pasta), PASTA, "the new note comes first");
             }
+            Step::LinksWritten => {
+                assert!(text(&group).contains("bread-baking.md)"));
+                let rec = record(&c.library).record;
+                assert!(
+                    rec.notes
+                        .iter()
+                        .any(|n| n.path == note && n.created && n.line.is_empty())
+                );
+                assert_eq!(text(&c.pasta), PASTA, "the destination still waits");
+                assert_eq!(text(&c.src), SOURCE, "the source still waits");
+            }
             _ => {}
         }
         Ok(())
@@ -868,6 +881,7 @@ fn a_new_note_is_made_beside_the_source_and_listed_with_it_before_anything_else_
             Step::Start,
             Step::NewNote(_),
             Step::Links,
+            Step::LinksWritten,
             Step::Note(0),
             Step::SaveOutcome,
             Step::Source,
@@ -1001,7 +1015,7 @@ fn undo_keeps_a_made_note_changed_since_and_says_so() {
         )),
         "{words}"
     );
-    c.a.run_undo(run);
+    c.a.run_undo_for_test(run);
     assert_eq!(text(&c.new_note()), edited);
     c.all_source_and_pasta();
 }
@@ -1011,4 +1025,787 @@ impl Case {
         assert_eq!(text(&self.src), SOURCE);
         assert_eq!(text(&self.pasta), PASTA);
     }
+}
+
+/// D-341, the owner's word of 2026-12-11 (toolkit #367): items that were one tight list in the
+/// source stay one tight list in the new note they are filed into, with no blank line put
+/// between them, whether they were next to each other in the source or not.
+#[test]
+fn a_tight_source_list_stays_tight_in_the_new_note() {
+    let mut c = Case::new("parts-new-tight");
+    let source = "# Loose\n\n- Flour\n- Water\n- Salt\n- Pepper\n\nKeep this.\n";
+    // Flour and Water side by side, then Pepper after Salt, which stays.
+    let answer = r#"{"parts":[{"from":3,"to":3,"new":"Baking","confidence":1},{"from":4,"to":4,"new":"Baking","confidence":1},{"from":6,"to":6,"new":"Baking","confidence":1}]}"#;
+    let files = Files {
+        source: snapshot(&c.src, source),
+        notes: Vec::new(),
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, answer);
+    c.a.parts_apply();
+    let note = c.dir.join("baking.md");
+    assert_eq!(text(&note), "# Baking\n\n- Flour\n- Water\n- Pepper\n");
+    assert_eq!(text(&c.src), "# Loose\n\n- Salt\n\nKeep this.\n");
+}
+
+// ---- The review of #51: mdedit's items ----
+
+impl Case {
+    /// A group file `name` in the library that lists the source, with `extra` lines after it.
+    fn group_listing_source(&self, name: &str, extra: &str) -> PathBuf {
+        let group = self.library.join(name);
+        let line = mdshared_app::library::link_line("Loose", &self.src);
+        let title = name.trim_end_matches(".md");
+        fs::write(&group, format!("# {title}\n\n{line}\n{extra}")).unwrap();
+        group
+    }
+
+    /// The line the window writes for the new note of [`NEW_ANSWER`].
+    fn new_note_line(&self) -> String {
+        let link = crate::library_pane::link_path(&self.library, &self.new_note());
+        mdshared_app::library::link_line("Bread baking", &link)
+    }
+
+    fn undo_now(&mut self) {
+        let run = self.report().run.clone();
+        self.a.run_undo_ask(run.clone());
+        self.a.run_undo_for_test(run);
+    }
+}
+
+/// Review of #51, 6: a note this run made that changed after it was marked (a sync client put
+/// another copy there) leaves the source whole: its lines are not cut out to be in no file.
+#[test]
+fn a_made_note_changed_before_the_source_write_leaves_the_source_whole() {
+    let mut c = Case::new("parts-new-receipt");
+    c.review_new();
+    let note = c.new_note();
+    c.a.parts_apply_with(|step| {
+        if step == Step::Source {
+            fs::write(&note, "# Bread baking\r\n\r\nSomeone else's copy.\r\n").unwrap();
+        }
+        Ok(())
+    });
+    assert!(
+        text(&c.src).contains("A sourdough loaf."),
+        "the source stays whole"
+    );
+    assert!(text(&c.src).contains("A tomato sauce."));
+    let row = c.report().rows.last().unwrap();
+    assert!(row.status == Status::Failed, "{:?}", row.detail);
+    assert!(
+        row.detail.contains("bread-baking.md changed since"),
+        "{}",
+        row.detail
+    );
+}
+
+/// Review of #51, 7: when the gate refuses the made notes' lines, the record forgets them, so
+/// undo takes out no line of the owner's that reads the same.
+#[test]
+fn a_refused_link_leaves_the_owners_line_that_reads_the_same_at_undo() {
+    let mut c = Case::new("parts-new-refused-link");
+    let owners = c.new_note_line();
+    let group = c.group_listing_source("Recipes.md", &format!("{owners}\n"));
+    c.a.library_rows();
+    let listed = text(&group);
+    c.review_new();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(true));
+    c.a.parts_apply();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(false));
+    // Since toolkit #371 the line the library holds already is not the run's at all: it is not
+    // added again, and the refusal is never reached.
+    assert_eq!(text(&group), listed);
+    c.undo_now();
+    assert_eq!(text(&group), listed, "the owner's line stays");
+}
+
+/// Review of #51, 11: a made note a tab holds with changes not saved refuses the undo before
+/// anything changes: its line is not taken out of the library to leave it listed nowhere.
+#[test]
+fn undo_refuses_while_a_made_note_has_changes_not_saved_and_changes_nothing() {
+    let mut c = Case::new("parts-new-undo-dirty");
+    let group = c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let listed = text(&group);
+    let filed = text(&c.src);
+    let note = c.new_note();
+    let tab = open_now(&mut c.a, &note);
+    assert!(
+        c.a.docs
+            .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
+    );
+    let run = c.report().run.clone();
+    c.a.run_undo_ask(run.clone());
+    assert!(!c.a.ui.runs.undo.as_ref().unwrap().2, "refused");
+    c.a.run_undo_for_test(run);
+    assert_eq!(text(&group), listed, "its line stays");
+    assert_eq!(text(&c.src), filed);
+    assert_eq!(text(&note), NEW_NOTE);
+}
+
+/// Review of #51, 12: the question said a note stays (another line lists it); that line is
+/// taken out while the question is open. Undo does not remove the note: it asks again.
+#[test]
+fn undo_asks_again_when_a_note_it_said_it_keeps_would_now_go() {
+    let mut c = Case::new("parts-new-undo-asked");
+    c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let other = c.library.join("Other.md");
+    fs::write(&other, format!("# Other\n\n{}\n", c.new_note_line())).unwrap();
+    c.a.library_rows();
+    let run = c.report().run.clone();
+    c.a.run_undo_ask(run.clone());
+    let (_, asked, _) = c.a.ui.runs.undo.clone().unwrap();
+    assert!(!asked.contains("Removes the new note"), "{asked}");
+    fs::write(&other, "# Other\n").unwrap();
+    c.a.library_rows();
+    c.a.run_undo_for_test(run);
+    assert!(c.new_note().is_file(), "kept: the question said so");
+    let (_, again, can) = c.a.ui.runs.undo.clone().expect("asked again");
+    assert!(can && again.contains("Removes the new note"), "{again}");
+    assert_eq!(
+        c.a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::RunUndo)
+    );
+}
+
+/// Review of #51, 13: a source reached through `..` gets its new notes beside it, not refused
+/// after the request was paid for.
+#[test]
+fn a_source_reached_through_dot_dot_gets_its_new_notes() {
+    let mut c = Case::new("parts-new-dotdot");
+    let through = c.library.join("..").join("uncategorized.md");
+    let files = Files {
+        source: snapshot(&through, SOURCE),
+        notes: vec![snapshot(&c.pasta, PASTA)],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, NEW_ANSWER);
+    c.a.parts_apply();
+    assert!(c.a.parts_review.as_ref().unwrap().write_error.is_none());
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert!(!text(&c.src).contains("A sourdough loaf."));
+}
+
+/// Review of #51, 14: a source listed in two groups lists its new notes in the group the window
+/// was opened from; opened from neither, in none, and the report says so.
+#[test]
+fn a_source_in_two_groups_lists_its_notes_where_the_window_was_opened_from() {
+    for from in [Some("Recipes.md"), None] {
+        let mut c = Case::new(&format!("parts-new-two-groups-{}", from.is_some()));
+        let baking = c.group_listing_source("Baking.md", "");
+        let recipes = c.group_listing_source("Recipes.md", "");
+        c.a.library_rows();
+        c.review_new();
+        c.a.parts_review.as_mut().unwrap().group = from.map(|f| c.library.join(f));
+        c.a.parts_apply();
+        assert_eq!(text(&c.new_note()), NEW_NOTE);
+        assert!(!text(&baking).contains("bread-baking.md"), "{from:?}");
+        assert_eq!(
+            text(&recipes).contains("bread-baking.md"),
+            from.is_some(),
+            "{from:?}"
+        );
+        assert_eq!(
+            c.report().warning.contains("listed in more than one place"),
+            from.is_none(),
+            "{}",
+            c.report().warning
+        );
+    }
+}
+
+/// Review of #51, 15: the library file that lists the source is also a note the run files
+/// into: the link step does not write it, so the note's own write is not refused for it.
+#[test]
+fn a_library_file_that_is_a_sent_note_is_not_written_by_the_link_step() {
+    let mut c = Case::new("parts-new-group-is-note");
+    let group = c.group_listing_source("Recipes.md", "");
+    c.a.library_rows();
+    let listed = text(&group);
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![snapshot(&group, &listed)],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, NEW_ANSWER);
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    let written = text(&group);
+    assert!(written.contains("A tomato sauce."), "{written}");
+    assert!(!written.contains("bread-baking.md"), "{written}");
+    assert!(!text(&c.src).contains("A tomato sauce."));
+    assert!(
+        c.report().warning.contains("not listed"),
+        "{}",
+        c.report().warning
+    );
+}
+
+/// Review of #51, 16: a group file the made notes' lines would push past what the library's
+/// reader takes is not written: it would read as empty next time. The library's writer holds it
+/// for every write since the review of #53 (F18); this holds it for the link step.
+#[test]
+fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
+    let mut c = Case::new("parts-new-group-full");
+    let line = "Words the owner keeps under the notes, a long line of them.\n";
+    let group = c.group_listing_source("Recipes.md", "\n");
+    // Filled to 20 bytes short of the limit: the note's line is longer than that.
+    let head = text(&group);
+    let room = mdshared_app::library::MAX_FILE_BYTES - 20 - head.len();
+    let mut pad = line.repeat(room / line.len());
+    pad.push_str(&"x".repeat(room - pad.len() - 1));
+    pad.push('\n');
+    fs::write(&group, format!("{head}{pad}")).unwrap();
+    c.a.library_rows();
+    let listed = text(&group);
+    assert_eq!(listed.len(), mdshared_app::library::MAX_FILE_BYTES - 20);
+    assert!(c.new_note_line().len() > 20);
+    c.review_new();
+    c.a.parts_apply();
+    assert_eq!(text(&c.new_note()), NEW_NOTE);
+    assert_eq!(text(&group), listed, "not written past the limit");
+    assert!(c.report().warning.contains("KB"), "{}", c.report().warning);
+}
+
+/// Review of #51, 18: Apply says the number the report will: under "Leave it whole" a note
+/// that already holds its lines is not written and its part is not counted.
+#[test]
+fn apply_counts_what_the_report_counts_under_leave_it_whole() {
+    let mut c = Case::new("parts-run-leave-count");
+    c.review(false, "# Bread\n\nA sourdough loaf.\n");
+    assert_eq!(
+        c.a.parts_review.as_ref().unwrap().apply_label().as_deref(),
+        Some("File 1 part")
+    );
+    c.a.parts_apply();
+    assert_eq!(c.report().title, "1 part filed into 1 note");
+}
+
+/// Review of #51, 18: with every new note unticked, the footer says the ticked lines stay in
+/// the source, not that they are already filed.
+#[test]
+fn unticked_new_notes_say_their_lines_stay_in_the_source() {
+    let mut c = Case::new("parts-new-footer");
+    let answer = r#"{"parts":[{"from":7,"to":7,"new":"Bread baking","confidence":1}]}"#;
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: Vec::new(),
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(files, answer);
+    let card = c.a.parts_review.as_mut().unwrap();
+    card.untick_new_notes();
+    assert_eq!(card.apply_label(), None);
+    let (said, _) = card.footer_note();
+    assert!(said.contains("stay in the source"), "{said}");
+    assert!(!said.contains("already filed"), "{said}");
+}
+
+// ---- Toolkit #371, the review of toolkit #369: what mdedit does on it ----
+
+/// #371 (a): a library file whose last line has no line break is given back byte for byte by
+/// undo: the gate says what its add read and wrote (`add_links_read`).
+#[test]
+fn a_group_file_with_no_last_line_break_is_given_back_byte_for_byte() {
+    let mut c = Case::new("parts-new-unended-group");
+    let group = c.library.join("Recipes.md");
+    let line = mdshared_app::library::link_line("Loose", &c.src);
+    let listed = format!("# Recipes\r\n\r\n{line}");
+    fs::write(&group, &listed).unwrap();
+    c.a.library_rows();
+    c.review_new();
+    c.a.parts_apply();
+    assert!(text(&group).contains("bread-baking.md"), "{}", text(&group));
+    c.undo_now();
+    assert!(!c.new_note().exists());
+    assert_eq!(text(&group), listed);
+}
+
+/// #371 (b, c): when the made notes' lines cannot be added, the run stops there: no other note
+/// is written, the source is left whole, and the report says so.
+#[test]
+fn a_refused_link_stops_the_run_and_leaves_the_notes_and_source_whole() {
+    let mut c = Case::new("parts-new-link-stops");
+    let group = c.list_source();
+    let listed = text(&group);
+    c.review_new();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(true));
+    c.a.parts_apply();
+    crate::app::plan_write::REFUSE_LINKS.with(|r| r.set(false));
+    assert_eq!(text(&c.new_note()), NEW_NOTE, "the note made stays");
+    assert_eq!(text(&group), listed);
+    assert_eq!(text(&c.pasta), PASTA, "no other note is written");
+    assert_eq!(text(&c.src), SOURCE, "the source is left whole");
+    assert!(
+        c.report().warning.contains("stopped"),
+        "{}",
+        c.report().warning
+    );
+    let pasta = c
+        .report()
+        .rows
+        .iter()
+        .find(|r| r.name == "pasta.md")
+        .unwrap();
+    assert!(pasta.status == Status::Failed, "{}", pasta.detail);
+    // Undo takes the made note away and leaves the rest as it is.
+    c.undo_now();
+    assert!(!c.new_note().exists());
+    c.all_source_and_pasta();
+}
+
+/// #371 (d): a drive that cannot make a file without the risk of writing over one is said so in
+/// the report's words.
+#[test]
+fn a_drive_that_cannot_make_a_note_safely_says_so() {
+    let unsupported = std::io::Error::new(std::io::ErrorKind::Unsupported, "no way");
+    let said = why_not_made("bread-baking.md", &unsupported);
+    assert!(
+        said.contains("this drive cannot make bread-baking.md"),
+        "{said}"
+    );
+    let taken = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "taken");
+    assert_eq!(
+        why_not_made("bread-baking.md", &taken),
+        "there is now a bread-baking.md in the folder"
+    );
+}
+
+/// #371 (e): a record named as started in the same second or later that cannot be read may own
+/// what the run made: the question names it, and what it may own stays.
+#[test]
+fn review63_the_undo_question_names_a_record_that_may_belong_to_a_later_run() {
+    let mut c = Case::new("parts-new-unread-later");
+    c.list_source();
+    c.review_new();
+    c.a.parts_apply();
+    let run = c.report().run.clone();
+    let stem = run.file_stem().unwrap().to_string_lossy().into_owned();
+    let later = run.with_file_name(format!("{stem}-2.json"));
+    fs::write(&later, "{ not a record").unwrap();
+    c.a.run_undo_ask(run);
+    let (_, words, _) = c.a.ui.runs.undo.clone().unwrap();
+    assert!(words.contains("cannot be read"), "{words}");
+    assert!(words.contains("may belong to later runs"), "{words}");
+    assert!(words.contains("may claim"), "{words}");
+    assert!(
+        words.contains(&later.file_name().unwrap().to_string_lossy().into_owned()),
+        "{words}"
+    );
+}
+
+#[test]
+fn review63_a_held_made_note_with_unsaved_text_blocks_the_undo() {
+    let mut c = Case::new("review63-held-dirty-note");
+    let group = c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let other = c.library.join("Other.md");
+    fs::write(&other, format!("# Other\n\n{}\n", c.new_note_line())).unwrap();
+    let listed = text(&group);
+    let filed = text(&c.src);
+    let note = c.new_note();
+    let tab = open_now(&mut c.a, &note);
+    assert!(
+        c.a.docs
+            .edit_in(tab, crate::docs::EditOp::Insert("Unsaved"), None)
+    );
+    c.click_report(Hit::Undo);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("not saved"), "{words}");
+    c.undo_enter();
+    assert_eq!(text(&c.src), filed);
+    assert_eq!(text(&group), listed);
+    assert_eq!(text(&note), NEW_NOTE);
+}
+
+#[test]
+fn review63_the_report_keeps_credit_for_links_written_before_the_record_failed() {
+    let mut c = Case::new("review63-link-record-failed");
+    let group = c.list_source();
+    c.review_new();
+    let records = c.library.join(".runs");
+    let parked = c.library.join("parked-runs");
+    crate::app::plan_write::AFTER_LINKS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&records, &parked).unwrap();
+            fs::write(&records, "a file took the folder's place").unwrap();
+        }));
+    });
+    c.click_report(Hit::Apply);
+    assert!(text(&group).contains("bread-baking.md"));
+    assert_eq!(text(&c.src), SOURCE);
+    assert_eq!(text(&c.pasta), PASTA);
+    let warning = &c.report().warning;
+    assert!(
+        warning.contains("Added 1 link to Recipes")
+            && warning.contains("the run record could not track those links")
+            && warning.contains("stopped before filing into existing notes"),
+        "{warning}"
+    );
+}
+
+#[test]
+fn review63_second_mixed_filing_report_counts_only_the_links_actually_written() {
+    let mut c = Case::new("review63-second-mixed-filing");
+    let group = c.list_source();
+    c.open(
+        Files {
+            source: snapshot(&c.src, SOURCE),
+            notes: vec![],
+            take: true,
+            instruction: "File the recipes.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":3,"new":"Tomatoes","confidence":1},{"from":7,"to":7,"new":"Bread baking","confidence":1}]}"#,
+    );
+    let mut made = 0;
+    c.a.parts_apply_with(|step| {
+        if matches!(step, Step::NewNote(_)) {
+            made += 1;
+            if made == 2 {
+                return Err("the second note could not be written".into());
+            }
+        }
+        if step == Step::LinksWritten {
+            return Err("the record could not be written".into());
+        }
+        Ok(())
+    });
+    assert_eq!(
+        mdshared_app::library::parse(&text(&group), &c.library)
+            .entries
+            .len(),
+        2
+    );
+    let warning = &c.report().warning;
+    assert!(warning.contains("Added 1 link to Recipes"), "{warning}");
+    assert!(warning.contains("1 new note not made"), "{warning}");
+}
+
+#[test]
+fn review63_parts_undo_names_a_note_it_will_remove_permanently() {
+    let mut c = Case::new("review63-undo-no-bin");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.click_report(Hit::Undo);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(
+        *can && words.starts_with("Permanently removes bread-baking.md"),
+        "{words}"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_second_undo_asks_again_when_the_bin_becomes_permanent() {
+    let mut c = Case::new("review63-second-undo-no-bin");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::FolderBin::new(&c.dir.join("bin")));
+    c.click_report(Hit::Undo);
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+    let filed = text(&c.src);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+
+    c.undo_enter();
+
+    assert_eq!(text(&c.src), filed);
+    assert!(c.new_note().exists());
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().expect("a new question");
+    assert!(
+        *can && words.starts_with("Permanently removes bread-baking.md"),
+        "{words}"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+fn recycling_question(tag: &str) -> Case {
+    let mut c = Case::new(tag);
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(crate::recycle::FolderBin::new(&c.dir.join("bin")));
+    c.click_report(Hit::Undo);
+    c.a.compose();
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+    c
+}
+
+#[test]
+fn review63_third_a_held_enter_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-repeated-enter");
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.undo_enter();
+    c.a.compose();
+    c.a.key_event(Key::Name(KeyName::Enter), None, true);
+    assert!(
+        c.new_note().exists(),
+        "auto-repeat did not confirm permanent removal"
+    );
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .starts_with("Permanently removes")
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_fresh_key_before_presentation_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-early-enter");
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.undo_enter();
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    assert!(
+        c.new_note().exists(),
+        "the new question has yet to be shown"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_held_button_cannot_accept_the_renewed_question() {
+    let mut c = recycling_question("review63-third-held-button");
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    assert_eq!(c.a.ui.pressed, Some(crate::ui::Hit::DlgButton(0)));
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    c.a.compose();
+    c.a.left_release();
+    assert!(
+        c.new_note().exists(),
+        "the release belonged to the earlier question"
+    );
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    c.a.left_release();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_a_mouse_press_before_the_renewed_question_is_shown_does_not_arm_it() {
+    let mut c = recycling_question("review63-third-early-button");
+    let undo = c.a.hit_rect(crate::ui::Hit::DlgButton(0)).unwrap();
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    c.a.key_event(Key::Name(KeyName::Enter), None, false);
+    c.a.pointer_moved(undo.cx(), undo.cy());
+    c.a.left_press();
+    c.a.compose();
+    c.a.left_release();
+    assert!(
+        c.new_note().exists(),
+        "the press preceded the renewed question"
+    );
+    c.undo_enter();
+    assert!(!c.new_note().exists());
+}
+
+#[test]
+fn review63_third_failed_reread_disables_the_question_and_keeps_the_error() {
+    struct BinThatObscuresRecord(PathBuf);
+    impl crate::recycle::RecycleBin for BinThatObscuresRecord {
+        fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+            fs::write(&self.0, "unreadable").unwrap();
+            Some(crate::platform::BinRefusal::NoBin)
+        }
+        fn recycle(&mut self, _: &Path) -> Result<(), String> {
+            panic!("the bin cannot be reached")
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+
+    let mut c = recycling_question("review63-third-reread");
+    let run = c.report().run.clone();
+    let record = fs::read(&run).unwrap();
+    c.a.recycle = Box::new(BinThatObscuresRecord(run.clone()));
+    c.undo_enter();
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("cannot be read"), "{words}");
+    assert!(
+        c.a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("cannot be read")
+    );
+    fs::write(&run, record).unwrap();
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+    assert!(!c.a.run_undo(run));
+    assert!(c.new_note().exists());
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("cannot be read")
+    );
+}
+
+#[test]
+fn review63_third_undo_without_an_approval_refuses_permanent_removal() {
+    let mut c = Case::new("review63-third-missing-approval");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let run = c.report().run.clone();
+    let filed = text(&c.src);
+    c.a.recycle = Box::new(crate::recycle::NoBin);
+
+    assert!(!c.a.run_undo(run));
+    assert!(c.new_note().exists());
+    assert_eq!(text(&c.src), filed);
+    let (_, words, can) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(!can && words.contains("question again"), "{words}");
+}
+
+#[test]
+fn review63_second_undo_cannot_delete_permanently_if_the_bin_changes_during_execution() {
+    use crate::platform::BinRefusal;
+    use crate::recycle::RecycleBin;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct VanishingBin(Rc<Cell<bool>>);
+    impl RecycleBin for VanishingBin {
+        fn bin_refusal(&self, _: &Path) -> Option<BinRefusal> {
+            self.0.get().then_some(BinRefusal::NoBin)
+        }
+        fn recycle(&mut self, _: &Path) -> Result<(), String> {
+            Err("the bin went away".into())
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+
+    let mut c = Case::new("review63-second-bin-race");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let no_bin = Rc::new(Cell::new(false));
+    c.a.recycle = Box::new(VanishingBin(no_bin.clone()));
+    c.click_report(Hit::Undo);
+    assert!(
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("go to the Recycle Bin")
+    );
+
+    // The library write is inside toolkit undo, after preflight and before disposal.
+    let vanishes = no_bin.clone();
+    crate::app::library_write::between::set(move || vanishes.set(true));
+    c.undo_enter();
+
+    assert!(no_bin.get(), "the bin disappeared during toolkit undo");
+    assert!(
+        c.new_note().exists(),
+        "the question approved recycling only"
+    );
+    let rows = &c.a.ui.results.replace.outcome.as_ref().unwrap().rows;
+    assert!(
+        rows.iter().any(|r| matches!(r, OutRow::Failed { .. })),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn review63_parts_undo_shows_a_record_error_even_when_the_bin_refuses() {
+    let mut c = Case::new("review63-undo-mark-error");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    c.a.recycle = Box::new(BinThatLosesTheRecord(c.report().run.clone()));
+    c.click_report(Hit::Undo);
+    c.undo_enter();
+    let rows = &c.a.ui.results.replace.outcome.as_ref().unwrap().rows;
+    assert!(
+        rows.iter().any(
+            |row| matches!(row, OutRow::Failed { why, .. } if why.contains("the bin is busy"))
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(rows.first(), Some(OutRow::Failed { why, .. }) if why.contains("The record could not be updated")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn review63_a_record_that_becomes_unreadable_while_asking_reports_the_failure() {
+    let mut c = Case::new("review63-undo-missing-record");
+    c.list_source();
+    c.review_new();
+    c.click_report(Hit::Apply);
+    let filed = text(&c.src);
+    c.click_report(Hit::Undo);
+    fs::write(&c.report().run, "unreadable").unwrap();
+    c.undo_enter();
+    let (_, said, can) =
+        c.a.ui
+            .runs
+            .undo
+            .as_ref()
+            .expect("the refusal stays visible");
+    assert!(
+        !can && said.contains("record of that run cannot be read"),
+        "{said}"
+    );
+    assert_eq!(
+        c.a.ui.dialog.as_ref().map(|d| d.kind),
+        Some(DialogKind::RunUndo)
+    );
+    assert!(c.new_note().exists());
+    assert_eq!(text(&c.src), filed);
 }

@@ -87,12 +87,6 @@ pub struct Report {
     pub undo_refusal: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bar {
-    List,
-    Diff,
-}
-
 pub struct Rename {
     pub id: usize,
     /// The row renamed is a new note's (its title), not a new heading's.
@@ -148,12 +142,14 @@ pub struct Review {
     pub hits: Vec<(Hit, Rect)>,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
-    pub grab: Option<(Bar, f32)>,
     pub rename: Option<Rename>,
     pub notice: Option<&'static str>,
     pub write_error: Option<String>,
     pub report: Option<Report>,
     pub tick: u64,
+    /// The library file of the row the task window was opened from, when it was: the new
+    /// notes are listed there (review of #51, 14).
+    pub group: Option<PathBuf>,
     #[cfg(test)]
     composed_notes: std::cell::RefCell<Vec<usize>>,
 }
@@ -203,12 +199,12 @@ impl Review {
             hits: Vec::new(),
             hover: None,
             pressed: None,
-            grab: None,
             rename: None,
             notice: None,
             write_error: None,
             report: None,
             tick: 0,
+            group: None,
             #[cfg(test)]
             composed_notes: Default::default(),
         };
@@ -476,25 +472,82 @@ impl Review {
         )
     }
 
-    /// The parts that leave the source if every write succeeds: ticked, and going to a sent
-    /// note or to a new note that is ticked and free (`Plan::part_moves`).
-    pub fn moving(&self) -> usize {
-        (0..self.plan.parts().len())
+    /// The parts the run files, as its report counts them: each part that leaves the source if
+    /// every write succeeds (ticked, and going to a sent note or to a new note that is ticked
+    /// and free: `Plan::part_moves`), but under "Leave it whole" not one whose note already holds
+    /// its lines, which is not written (review of #51, 18). Apply says this number.
+    pub fn filing(&self) -> usize {
+        let parts = self.plan.parts();
+        (0..parts.len())
             .filter(|&i| self.plan.part_moves(i))
+            .filter(|&i| match parts[i].note {
+                Some(n) if !self.files.take => self
+                    .notes
+                    .get(n)
+                    .is_some_and(|r| r.as_ref().is_ok_and(|s| s.lines != 0)),
+                _ => true,
+            })
+            .count()
+    }
+
+    /// Ticked parts that stay in the source because their new note is unticked or its name
+    /// is taken.
+    pub fn held_for_new_notes(&self) -> usize {
+        let parts = self.plan.parts();
+        (0..parts.len())
+            .filter(|&i| {
+                parts[i].ticked && parts[i].new_note().is_some() && !self.plan.part_moves(i)
+            })
             .count()
     }
 
     pub fn apply_label(&self) -> Option<String> {
-        let moving = self.moving();
-        (moving > 0
-            && !self.proof_failed()
-            && (self.files.take
-                || self.new_note_counts().1 > 0
-                || self
-                    .notes
-                    .iter()
-                    .any(|r| r.as_ref().is_ok_and(|s| s.lines != 0))))
-        .then(|| format!("File {moving} {}", plural(moving, "part", "parts")))
+        let filing = self.filing();
+        (filing > 0 && !self.proof_failed())
+            .then(|| format!("File {filing} {}", plural(filing, "part", "parts")))
+    }
+
+    /// The footer's sentence under the counts, and whether it is a warning (the accent).
+    pub fn footer_note(&self) -> (&'static str, bool) {
+        let (_, ticked, headings) = self.totals();
+        let (_, made) = self.new_note_counts();
+        if let Some(notice) = self.notice {
+            (notice, true)
+        } else if self.proof_failed() {
+            (
+                "The proposed text did not pass its check. Nothing was written.",
+                true,
+            )
+        } else if ticked > 0 && self.apply_label().is_none() && self.held_for_new_notes() > 0 {
+            (
+                "The ticked lines stay in the source: their new notes are unticked or taken.",
+                false,
+            )
+        } else if ticked > 0 && self.apply_label().is_none() {
+            (
+                "The ticked lines are already filed and the source stays whole.",
+                false,
+            )
+        } else if made > 0 && headings > 0 {
+            (
+                "The added text is yours, except the headings and titles marked NEW.",
+                false,
+            )
+        } else if made > 0 {
+            (
+                "The added text is yours, except the titles marked NEW.",
+                false,
+            )
+        } else if headings > 0 {
+            (
+                "The added text is yours, except the headings marked NEW.",
+                false,
+            )
+        } else if ticked > 0 {
+            ("The added text comes from the source.", false)
+        } else {
+            ("Tick a part to see what will change.", false)
+        }
     }
 
     pub fn heading_count(&self) -> usize {
@@ -1047,7 +1100,9 @@ impl Review {
     }
 
     pub fn let_go(&mut self) {
-        self.grab = None;
+        // A held bar lets go, with its repeat; the offset stays where it was dragged to.
+        let _ = self.list.cancel();
+        let _ = self.diff.bar.cancel();
         self.pressed = None;
         self.hover = None;
         if let Some(edit) = &mut self.rename {

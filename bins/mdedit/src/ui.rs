@@ -83,6 +83,28 @@ pub enum Scroller {
     Page,
 }
 
+/// A scroll bar of the main window that a left press was taken on, from the press to its
+/// release (`app/bars.rs`): the scroller, and what the window showed when it was pressed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BarHold {
+    pub target: Scroller,
+    pub shown: Shown,
+}
+
+/// What the window shows where its bars scroll: the active tab, the second pane's tab, that
+/// pane's side, whether both panes show one document, and which list the left pane shows (the
+/// outline, the notes). A held bar whose window shows something else lets go rather than scroll
+/// it (review of #46, 1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shown {
+    pub active: Option<DocId>,
+    pub other: Option<DocId>,
+    pub other_left: bool,
+    pub same_file: bool,
+    pub outline: bool,
+    pub library: bool,
+}
+
 /// What the left pane shows, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PaneFace {
@@ -617,7 +639,7 @@ pub struct Popup {
     /// The Notes pane's row the keyboard was on when the click that opened this menu took the
     /// keyboard away: "AI task…" chosen here works on it. It goes with the menu, however the
     /// menu closes (Fable's second review of C1).
-    pub library_row: Option<usize>,
+    pub library_row: Option<crate::library_pane::RowId>,
     /// This popup's own number, new for every popup made: what names its fade as it opens.
     pub serial: u64,
     sub_serial: u64,
@@ -1071,6 +1093,8 @@ pub struct Pending {
 pub struct Dialog {
     pub kind: DialogKind,
     pub serial: u64,
+    pub drawn: bool,
+    pub presented: bool,
     /// Scroll of a long list, logical px.
     pub scroll: f32,
     /// The scrollable list's height and its content's, set when drawn.
@@ -1086,6 +1110,8 @@ impl Dialog {
         Dialog {
             kind,
             serial: overlay_serial(),
+            drawn: false,
+            presented: false,
             scroll: 0.0,
             view: 0.0,
             content: 0.0,
@@ -1140,10 +1166,9 @@ pub enum Drag {
         x: f32,
         y: f32,
     },
-    /// A scrollbar thumb, grabbed `grab` logical px from its start.
+    /// A press on a scroll bar of the main window, until its release (`app/bars.rs`).
     Thumb {
         target: Scroller,
-        grab: f32,
     },
     /// Selecting text: the unit and the range first pressed.
     Select {
@@ -1208,11 +1233,18 @@ pub struct RunsDialog {
     /// The run whose undo is being asked about: its record, the question's sentence, and whether
     /// the undo can run at all (a refusal says what to put back first).
     pub undo: Option<(PathBuf, String, bool)>,
-    /// A parts run can name up to 201 full paths in its question.
-    pub undo_parts: bool,
+    /// The removals displayed in the current question, checked again at confirmation.
+    pub asked: Option<UndoApproval>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
+}
+
+pub struct UndoApproval {
+    pub run: PathBuf,
+    pub kind: mdedit_core::runs::Kind,
+    pub removals: Vec<PathBuf>,
+    pub permanent: Vec<PathBuf>,
 }
 
 pub struct Ui {
@@ -1264,9 +1296,9 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub drag: Option<Drag>,
-    /// The toolkit's pointer for the main window's scroll bars, and the bar it holds.
+    /// The toolkit's pointer for the main window's scroll bars, and the bar a press is with.
     pub bars: mdshared_ui::scroll::BarPointer,
-    pub bar_target: Option<Scroller>,
+    pub bar_hold: Option<BarHold>,
     pub popup: Option<Popup>,
     pub dialog: Option<Dialog>,
     /// What the question dialog on screen is about.
@@ -1316,6 +1348,7 @@ impl Ui {
         self.outline.on = face == PaneFace::Functions;
         self.library.on = face == PaneFace::Notes;
         if face != PaneFace::Notes {
+            self.drop_library_press();
             self.library.cursor = None;
             self.library.focused = false;
             self.library.stop_edit();
@@ -1331,6 +1364,18 @@ impl Ui {
         }
     }
 
+    /// Lets go of a note or group pressed in the notes pane, whether it moved yet or not: the
+    /// release that comes after acts on nothing (review of #53, F9). True when one was held.
+    pub fn drop_library_press(&mut self) -> bool {
+        let held = matches!(self.drag, Some(Drag::LibraryNote { .. }));
+        if held {
+            self.drag = None;
+            self.autoscroll_due = None;
+            self.library.let_go();
+        }
+        held
+    }
+
     /// Shuts the left pane, whatever it shows.
     pub fn hide_pane(&mut self) {
         self.pane_focus.blur();
@@ -1338,6 +1383,7 @@ impl Ui {
         self.panes.files = false;
         self.outline.on = false;
         self.library.on = false;
+        self.drop_library_press();
         self.library.cursor = None;
         self.library.focused = false;
         self.library.stop_edit();
@@ -1384,7 +1430,7 @@ impl Ui {
             pressed: None,
             drag: None,
             bars: mdshared_ui::scroll::BarPointer::new(),
-            bar_target: None,
+            bar_hold: None,
             popup: None,
             dialog: None,
             pending: None,

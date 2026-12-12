@@ -11,6 +11,8 @@ use super::*;
 use crate::keys::KeyName;
 use crate::sent_card::{CardHit, LINE_H, SentCard};
 use crate::task_ui::{FileKind, TaskKind};
+use mdshared_ui::scroll::Bars;
+use mdshared_ui::viewport::Viewport;
 
 #[cfg(test)]
 thread_local! {
@@ -163,27 +165,30 @@ impl App {
     }
 
     pub(super) fn sent_card_pointer(&mut self, x: f32, y: f32) {
-        let Some(c) = self.task.as_ref().and_then(|s| s.sent.as_ref()) else {
-            return;
-        };
-        if let Some(grab) = c.grab {
-            if let Some((track, thumb)) =
-                mdshared_ui::scroll::scrollbar(c.body, c.content, c.body.h, c.scroll)
-            {
-                let to = mdshared_ui::scroll::offset_for_thumb(
-                    track,
-                    thumb.h,
-                    y - grab,
-                    c.content,
-                    c.body.h,
-                );
-                if let Some(c) = self.sent_card_mut() {
-                    c.scroll = to.clamp(0.0, c.max_scroll());
+        // A held bar takes the move: the thumb follows the pointer, or a held track's repeat
+        // learns where it is.
+        if self
+            .task
+            .as_ref()
+            .and_then(|s| s.sent.as_ref())
+            .is_some_and(|c| c.bar.held().is_some())
+        {
+            let Some(c) = self.task.as_ref().and_then(|s| s.sent.as_ref()) else {
+                return;
+            };
+            let (bars, mut vp) = (sent_bars(c), sent_vp(c));
+            if let Some(c) = self.sent_card_mut() {
+                let out = c.bar.pointer_move(&mut vp, bars, x, y);
+                if out.scrolled {
+                    c.scroll = vp.at().1 as f32;
                 }
             }
             self.redraw();
             return;
         }
+        let Some(c) = self.task.as_ref().and_then(|s| s.sent.as_ref()) else {
+            return;
+        };
         if c.selecting {
             if let Some(c) = self.sent_card_mut() {
                 // Past the body's edge the text scrolls under the pointer, a line at a time.
@@ -225,14 +230,12 @@ impl App {
         c.pressed = None;
         match hit {
             Some(CardHit::Track) => {
-                if let Some((_, thumb)) =
-                    mdshared_ui::scroll::scrollbar(c.body, c.content, c.body.h, c.scroll)
-                {
-                    c.grab = Some(if thumb.contains(x, y) {
-                        y - thumb.y
-                    } else {
-                        thumb.h / 2.0
-                    });
+                // A page keeps a tenth of the view, as the main window's other scrollers.
+                c.bar = c.bar.overlap(f64::from(c.body.h) * 0.1);
+                let (bars, mut vp) = (sent_bars(c), sent_vp(c));
+                let out = c.bar.press(&mut vp, bars, x, y, Instant::now());
+                if out.scrolled {
+                    c.scroll = vp.at().1 as f32;
                 }
             }
             Some(CardHit::Text) => {
@@ -247,10 +250,6 @@ impl App {
             Some(CardHit::Card) | None => {}
             Some(h) => c.pressed = Some(h),
         }
-        let grabbed = c.grab.is_some();
-        if grabbed {
-            self.sent_card_pointer(x, y);
-        }
         self.redraw();
     }
 
@@ -259,7 +258,8 @@ impl App {
         let Some(c) = self.sent_card_mut() else {
             return;
         };
-        c.grab = None;
+        // The release is forwarded even when the bar did not take the press, so its hover works.
+        let _ = c.bar.release(sent_bars(c), x, y);
         c.selecting = false;
         let Some(pressed) = c.pressed.take() else {
             self.redraw();
@@ -276,6 +276,30 @@ impl App {
             c.scroll_by(dy);
         }
         self.redraw();
+    }
+
+    /// The repeat of a held track on the card's bar, when it is due; the deadline to wake for
+    /// next.
+    pub(super) fn sent_card_bar_tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut paged = false;
+        let next = {
+            let c = self.sent_card_mut()?;
+            let due = c.bar.deadline()?;
+            if now < due {
+                return Some(due);
+            }
+            let (bars, mut vp) = (sent_bars(c), sent_vp(c));
+            let out = c.bar.tick(&mut vp, bars, now);
+            if out.scrolled {
+                c.scroll = vp.at().1 as f32;
+                paged = true;
+            }
+            c.bar.deadline()
+        };
+        if paged {
+            self.redraw();
+        }
+        next
     }
 
     /// The first window ever of Write notes with a picture and the AI on says, above its
@@ -299,4 +323,19 @@ impl App {
         self.set_prefs(p);
         self.redraw();
     }
+}
+
+/// The card's bar pair, as the card was last drawn.
+fn sent_bars(c: &SentCard) -> Bars {
+    (
+        mdshared_ui::scroll::scrollbar(c.body, c.content, c.body.h, c.scroll),
+        None,
+    )
+}
+
+/// The card as `BarPointer` sees it: the content and the view down, the scroll as the offset.
+fn sent_vp(c: &SentCard) -> Viewport {
+    let mut vp = Viewport::new((0.0, f64::from(c.content)), (0.0, f64::from(c.body.h)));
+    vp.offset = (0.0, f64::from(c.scroll));
+    vp
 }

@@ -1905,3 +1905,43 @@ fn a_move_across_files_by_a_stale_line_writes_neither_file() {
     assert!(!read(&l.file).contains("[Taxes 2026]"));
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+/// Review of #53, F5, and #368's opt-in: a note moved into another group's file is written
+/// there as it was written, its link kept (`%20`, brackets, angle brackets), not rebuilt from
+/// its title and path; at the end of a section and above a note alike.
+#[test]
+fn a_note_moved_between_groups_is_written_there_as_it_was_written() {
+    for above in [false, true] {
+        let (mut a, l) = lib(&format!("libw-move-written-{above}"));
+        let lib_dir = l.dir.join("library");
+        let notes = lib_dir.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("trip plan.md"), "# Trip plan\n").unwrap();
+        std::fs::write(notes.join("budget.md"), "# Budget\n").unwrap();
+        let written = "[Trip [draft] plan](notes/trip%20plan.md)";
+        std::fs::write(&l.file, format!("# Personal\n\n- {written}\n")).unwrap();
+        let work = lib_dir.join("work.md");
+        std::fs::write(&work, "# Work\n\n- [Budget](notes/budget.md)\n").unwrap();
+        a.library_rows();
+        let budget = notes.join("budget.md");
+        let before = above.then(|| super::library_write::Before {
+            line: 3,
+            note: &budget,
+            section: &[],
+        });
+        let moved = a.library_move_before(
+            &l.file,
+            3,
+            "Trip [draft] plan",
+            &notes.join("trip plan.md"),
+            &work,
+            &[],
+            before,
+        );
+        assert!(moved, "{}", toast(&a));
+        let text = read(&work);
+        assert!(text.contains(&format!("- {written}\n")), "{above}: {text}");
+        assert!(!read(&l.file).contains("trip"), "{}", read(&l.file));
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+}

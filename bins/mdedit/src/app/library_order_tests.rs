@@ -16,16 +16,16 @@ use std::time::{Duration, SystemTime};
 /// `a-work.md` is "Work" (Plan), `b-personal.md` is "Personal" (Banana, apple, Cherry, and
 /// Taxes under Money). Rows in the manual sort: Work, Plan, Personal, Banana, apple, Cherry,
 /// Money, Taxes.
-struct Two {
-    dir: PathBuf,
-    lib: PathBuf,
-    work: PathBuf,
-    personal: PathBuf,
-    note: std::collections::HashMap<&'static str, PathBuf>,
+pub(super) struct Two {
+    pub(super) dir: PathBuf,
+    pub(super) lib: PathBuf,
+    pub(super) work: PathBuf,
+    pub(super) personal: PathBuf,
+    pub(super) note: std::collections::HashMap<&'static str, PathBuf>,
 }
 
 impl Two {
-    fn new(tag: &str) -> (App, Two) {
+    pub(super) fn new(tag: &str) -> (App, Two) {
         let dir = scratch(tag);
         let lib = dir.join("library");
         std::fs::create_dir_all(&lib).unwrap();
@@ -70,7 +70,7 @@ impl Two {
     }
 
     /// Sets the note's file's change time `secs` before now.
-    fn changed_ago(&self, name: &str, secs: u64) {
+    pub(super) fn changed_ago(&self, name: &str, secs: u64) {
         let when = SystemTime::now() - Duration::from_secs(secs);
         std::fs::File::options()
             .write(true)
@@ -87,11 +87,11 @@ impl Drop for Two {
     }
 }
 
-fn labels(a: &App) -> Vec<String> {
+pub(super) fn labels(a: &App) -> Vec<String> {
     a.ui.library.rows.iter().map(|r| r.label.clone()).collect()
 }
 
-fn row_of(a: &App, label: &str) -> usize {
+pub(super) fn row_of(a: &App, label: &str) -> usize {
     a.ui.library
         .rows
         .iter()
@@ -113,7 +113,7 @@ pub(super) fn settle(a: &mut App) {
 
 /// The library read again, as the folder watch does once its interval is over, and the
 /// thread's read taken in.
-fn tick_and_wait(a: &mut App) {
+pub(super) fn tick_and_wait(a: &mut App) {
     a.library_tick(Instant::now() + crate::library_pane::RECHECK);
     let end = Instant::now() + Duration::from_secs(10);
     while a.library_job.is_some() {
@@ -302,7 +302,7 @@ fn the_age_is_drawn_at_the_right_of_a_note_row() {
 }
 
 /// The pixels of `r` as drawn now.
-fn region(a: &mut App, r: mdshared_ui::gfx::Rect) -> Vec<u8> {
+pub(super) fn region(a: &mut App, r: mdshared_ui::gfx::Rect) -> Vec<u8> {
     a.compose();
     let s = a.scale;
     let w = a.screen.width as usize;
@@ -404,6 +404,8 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
         "nothing for an unlisted file"
     );
     a.library_row(row_of(&a, "Cherry"));
+    // The log is written by its own thread: what it was handed is written before it is read.
+    a.library_opens_drain();
     let log = read(&l.lib.join(OPENED_FILE));
     assert!(log.contains("cherry.md"), "{log}");
     assert!(
@@ -428,7 +430,7 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
 // ---- the manual sort's drags ------------------------------------------------------------------
 
 /// Presses row `from` and carries it to `(x, y)`, moving, without letting go.
-fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
+pub(super) fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
     a.compose();
     let from = row_of(a, from);
     let source = a.hit_rect(Hit::LibraryRow(from)).expect("the row");
@@ -443,7 +445,7 @@ fn hold_at(a: &mut App, from: &str, x: f32, y: f32) {
 }
 
 /// The top edge of row `i`, inside it: the gap above it.
-fn top_of(a: &App, i: usize) -> (f32, f32) {
+pub(super) fn top_of(a: &App, i: usize) -> (f32, f32) {
     let r = a.hit_rect(Hit::LibraryRow(i)).unwrap();
     (r.cx(), r.y + 2.0)
 }
@@ -489,6 +491,66 @@ fn a_note_dropped_above_a_note_of_another_group_is_moved_there() {
         "taken out of Personal"
     );
     assert_eq!(labels(&a)[..3], ["Work", "apple", "Plan"]);
+}
+
+#[test]
+fn review63_moving_a_note_uses_the_library_parser_before_rewriting_an_absolute_link() {
+    let (mut a, l) = Two::new("review63-library-target");
+    let folder = l.lib.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let note = folder.join("Budget](today).md");
+    std::fs::write(&note, "# Budget\n").unwrap();
+    let absolute = slash(&note);
+    std::fs::write(
+        &l.personal,
+        format!("# Personal\n\n- [Budget](<{absolute}>)\n"),
+    )
+    .unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Budget", "Plan");
+    let work = read(&l.work);
+    assert!(
+        !work.contains(&absolute),
+        "the absolute target leaked: {work}"
+    );
+    let parsed = mdshared_app::library::parse(&work, &l.lib);
+    assert_eq!(parsed.entries[0].path, note);
+    assert!(!read(&l.personal).contains("[Budget]"));
+}
+
+#[test]
+fn review63_second_cross_group_move_refuses_a_rewrite_that_changes_the_target() {
+    let (mut a, l) = Two::new("review63-second-library-spaced-target");
+    let note = l.lib.join(" draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    let personal = format!("# Personal\n\n- [Draft](<{}>)\n", slash(&note));
+    std::fs::write(&l.personal, &personal).unwrap();
+    let work = read(&l.work);
+    a.library_rows();
+
+    drop_above(&mut a, "Draft", "Plan");
+
+    assert_eq!(read(&l.work), work, "the destination was left alone");
+    assert_eq!(read(&l.personal), personal, "the source was left alone");
+    assert!(super::library_write_tests::toast(&a).contains("would not read back"));
+}
+
+#[test]
+fn review63_second_cross_group_move_keeps_a_hash_path_as_a_list_item() {
+    let (mut a, l) = Two::new("review63-second-library-hash-target");
+    let note = l.lib.join("#draft.md");
+    std::fs::write(&note, "# Draft\n").unwrap();
+    std::fs::write(&l.personal, "# Personal\n\n- #draft.md\n").unwrap();
+    a.library_rows();
+    drop_above(&mut a, "Draft", "Plan");
+
+    let work = read(&l.work);
+    assert!(work.contains("- #draft.md"), "{work}");
+    assert_eq!(
+        mdshared_app::library::parse(&work, &l.lib).entries[0].path,
+        note
+    );
+    assert!(!read(&l.personal).contains("#draft.md"));
 }
 
 #[test]
@@ -618,4 +680,29 @@ fn a_drag_is_offered_on_a_group_row_only_in_the_manual_sort() {
     let work = row_of(&a, "Work");
     assert!(!a.library_drag_row(work));
     assert!(matches!(a.ui.library.rows[work].kind, Kind::Group));
+}
+
+/// Review of #53, F16, and #368's opt-in: an `opened.ini` that is not the library's own is left
+/// as it is, and the window says why, once.
+#[test]
+fn a_log_of_opens_that_is_not_the_librarys_is_left_alone_and_said_once() {
+    let (mut a, l) = Two::new("lord-open-foreign");
+    let foreign = "These are someone else's notes, not a log of opens.\n";
+    std::fs::write(l.lib.join(OPENED_FILE), foreign).unwrap();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    assert_eq!(read(&l.lib.join(OPENED_FILE)), foreign, "left as it is");
+    a.library_read_take();
+    let said = a
+        .docs
+        .toast(Instant::now())
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(said.contains("could not be kept"), "{said}");
+    // The same reason is not said again on the next open.
+    a.docs.clear_toast();
+    a.library_row(row_of(&a, "Cherry"));
+    a.library_opens_drain();
+    a.library_read_take();
+    assert!(a.docs.toast(Instant::now()).is_none());
 }

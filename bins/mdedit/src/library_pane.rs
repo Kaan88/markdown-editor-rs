@@ -37,12 +37,38 @@ pub struct LibraryRead {
     pub order: Order,
     pub order_stamp: FileStamp,
     pub times: Option<Times>,
+    /// The stamp of the library's `opened.ini`, taken before the times were read.
+    pub opened_stamp: FileStamp,
+    /// The serial of the window's changes to the times when the read began
+    /// (`Docs::library_times_change`): those made since are put back over these times.
+    pub since: u64,
 }
 
 impl LibraryRead {
     /// Whether a library file changed while it was read (see [`Library::changed`]).
     pub fn changed(&self) -> bool {
         self.library.changed()
+    }
+}
+
+/// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
+const ORDER_BYTES: u64 = 256 * 1024;
+
+/// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
+/// event loop, a file that is not UTF-8 text is not read again and again with a wait between
+/// (the toolkit's `Order::read` retries a file caught mid-write, 80 ms in all; review of #53,
+/// F20). Its letters that are not are replaced; no file, one that cannot be read or one too
+/// large is the default order, as there.
+pub fn read_order(dir: &Path) -> Order {
+    use std::io::Read;
+    let path = dir.join(mdshared_app::library::order::FILE);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return Order::default();
+    };
+    let mut bytes = Vec::new();
+    match file.take(ORDER_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(n) if n as u64 <= ORDER_BYTES => Order::parse(&mdshared_app::files::decode(&bytes).0),
+        _ => Order::default(),
     }
 }
 
@@ -55,21 +81,29 @@ pub fn order_stamp(dir: &Path) -> FileStamp {
 /// thread: the times are a look at every note's file.
 pub fn read_library(dir: &Path) -> LibraryRead {
     let mut read = read_library_now(dir);
+    read.opened_stamp = opened_stamp(dir);
     read.times = Some(Times::read(&read.library));
     read
+}
+
+/// The stamp of the library folder's `opened.ini`, the log of opens.
+pub fn opened_stamp(dir: &Path) -> FileStamp {
+    mdshared_app::files::stamp(&dir.join(mdshared_app::library::times::OPENED_FILE))
 }
 
 /// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
 /// event loop makes (the first list, after a write), as fast as the library's read alone.
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
-    let order = Order::read(dir);
+    let order = read_order(dir);
     let library = mdshared_app::library::read(dir);
     LibraryRead {
         library,
         order,
         order_stamp,
         times: None,
+        opened_stamp: FileStamp::Missing,
+        since: 0,
     }
 }
 
@@ -178,15 +212,22 @@ pub struct Removal {
 pub enum RowId {
     /// A group or a section, by its folding key.
     Fold(String),
-    /// A note, by the folding key of the heading (or group) it is under, and its file.
-    Note(String, PathBuf),
+    /// A note, by the folding key of the heading (or group) it is under, its file, and which
+    /// listing of that file under that heading it is (0 for the first): a heading can list one
+    /// file twice, and each is a line of its own (review of #53, F4).
+    Note(String, PathBuf, usize),
 }
 
 impl RowId {
+    /// The first listing of the note `path` under the heading or group whose key is `under`.
+    pub fn note(under: String, path: PathBuf) -> RowId {
+        RowId::Note(under, path, 0)
+    }
+
     /// The heading or group this row is under.
     fn parent(&self) -> Option<RowId> {
         match self {
-            RowId::Note(under, _) => Some(RowId::Fold(under.clone())),
+            RowId::Note(under, _, _) => Some(RowId::Fold(under.clone())),
             RowId::Fold(key) => key
                 .rfind('\u{1}')
                 .map(|at| RowId::Fold(key[..at].to_string())),
@@ -209,8 +250,9 @@ pub struct LibraryPane {
     pub focused: bool,
     /// The row the keyboard was on when a press on AI edit or the main menu took the keyboard
     /// away (pictures plan 4.2), until the release opens that menu and it moves into the menu
-    /// (`Popup::library_row`).
-    pub menu_row: Option<usize>,
+    /// (`Popup::library_row`). Kept by what the row is, not where: the rows can be made again
+    /// while that menu is open (review of #53, F25).
+    pub menu_row: Option<RowId>,
     /// The cursor's row, and what the row is (see [`RowId`]) so that it stays on the same note
     /// or heading when the rows are made again.
     pub cur: Option<usize>,
@@ -258,6 +300,10 @@ pub struct LibraryPane {
     /// The note rows whose title another note of the same group has: they show their folder,
     /// which tells them apart, in place of their age (D-327).
     twins: HashSet<usize>,
+    /// The list as the last frame painted it: below the head and above the foot rows ("Plan
+    /// ready", the count of groups left out). A drag aims only inside it, so a foot row drawn over
+    /// a row under it takes no drop (review of #53, F7).
+    pub painted: Option<Rect>,
 }
 
 /// Where a drop lands in the manual sort: into a heading, or between two rows.
@@ -421,14 +467,29 @@ impl LibraryPane {
         };
         match (id, &row.kind) {
             (RowId::Fold(key), Kind::Group | Kind::Section) => row.key == *key,
-            (RowId::Note(under, path), Kind::Note { path: p, .. }) => {
+            (RowId::Note(under, path, n), Kind::Note { path: p, .. }) => {
                 p == path
-                    && self
-                        .parent_of(i)
-                        .is_some_and(|at| self.rows[at].key == *under)
+                    && self.parent_of(i).is_some_and(|at| {
+                        self.rows[at].key == *under && self.listing_of(at, i) == *n
+                    })
             }
             _ => false,
         }
+    }
+
+    /// Which listing of its file note row `i` is among the notes right under row `parent`: how
+    /// many rows before it under that heading name the same file.
+    fn listing_of(&self, parent: usize, i: usize) -> usize {
+        let Some(Kind::Note { path, .. }) = self.rows.get(i).map(|r| &r.kind) else {
+            return 0;
+        };
+        let depth = self.rows[i].depth;
+        self.rows[parent + 1..i]
+            .iter()
+            .filter(|r| {
+                r.depth == depth && matches!(&r.kind, Kind::Note { path: p, .. } if p == path)
+            })
+            .count()
     }
 
     /// What row `i` is, or `None` for the row a name is typed in.
@@ -436,10 +497,14 @@ impl LibraryPane {
         let row = self.rows.get(i)?;
         match &row.kind {
             Kind::Group | Kind::Section => Some(RowId::Fold(row.key.clone())),
-            Kind::Note { path, .. } => Some(RowId::Note(
-                self.rows[self.parent_of(i)?].key.clone(),
-                path.clone(),
-            )),
+            Kind::Note { path, .. } => {
+                let parent = self.parent_of(i)?;
+                Some(RowId::Note(
+                    self.rows[parent].key.clone(),
+                    path.clone(),
+                    self.listing_of(parent, i),
+                ))
+            }
             Kind::Editing => None,
         }
     }
@@ -585,7 +650,7 @@ impl LibraryPane {
     }
 
     /// The row that is what `id` names, if the rows have it.
-    fn find(&self, id: &RowId) -> Option<usize> {
+    pub fn find(&self, id: &RowId) -> Option<usize> {
         (0..self.rows.len()).find(|&i| self.is(i, id))
     }
 
@@ -930,6 +995,7 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
         Rect::new(r.x, bottom, r.w, ROW_H)
     });
     area.h = (bottom - area.y).max(0.0);
+    ui.library.painted = Some(area);
     let active = docs.active_doc().and_then(|d| d.path.clone());
     let focused = ui.find_focused && ui.field == BarField::Library;
     let caret_on = ui.caret_on;

@@ -476,7 +476,7 @@ impl App {
         self.library_build();
         self.ui
             .library
-            .follow(RowId::Note(key_of(file, sections), note.to_path_buf()));
+            .follow(RowId::note(key_of(file, sections), note.to_path_buf()));
     }
 
     /// A scheme name being typed takes the input method's composing text, like the plan's.
