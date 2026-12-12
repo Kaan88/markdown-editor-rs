@@ -1249,6 +1249,17 @@ impl App {
             self.redraw();
             return;
         }
+        if matches!(after, After::Exit | After::Restart)
+            && let Some(error) = self.task_rewrite_closing()
+        {
+            self.cancel_pending();
+            self.preview_cancel_picture();
+            self.picture_close();
+            self.docs
+                .fail_toast(&format!("The run record could not be updated: {error}"));
+            self.redraw();
+            return;
+        }
         let service = self.service.as_ref();
         let index = |docs: &Docs, id: DocId| docs.index_of_id(id);
         match after {

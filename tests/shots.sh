@@ -601,7 +601,8 @@ for t in "" "-dark"; do
     shot "task-history-too-large$t" "$th" --size 1280x800 --task-demo parts-history-too-large
     shot "edit-checkpoint-warning$t" "$th" --size 1280x800 --toast '!pasta.md rewritten, but the run record could not be updated: the record is busy' "$fx/sample.rs"
     shot "edit-rewrite-busy$t" "$th" --size 1280x800 --toast '!The run record is busy. Apply again to retry.' "$fx/sample.rs"
-    shot "library-move-rolled-back$t" "$th" --size 1280x800 --toast '!Could not move Taxes 2026 from Personal: its line there had changed. Its new listing was taken back.' "$fx/sample.rs"
+    shot "library-move-partial$t" "$th" --size 1280x800 --toast '!The move of “Taxes 2026” from Personal to Work is incomplete (the original listing changed). Check both groups.' "$fx/sample.rs"
+    shot "edit-close-checkpoint-warning$t" "$th" --size 1280x800 --toast '!The run record could not be updated: the run record changed before it could be updated.' "$fx/sample.rs"
     shot "undo-recovery-changed$t" "$th" --size 1280x800 --toast '!The recovery marker or run record changed. Open AI runs and review it again.' "$fx/sample.rs"
     shot "parts-review-whitespace-match$t" "$th" --size 1280x800 --task-demo parts-review-whitespace-match
     shot "parts-report-copy-source-changed$t" "$th" --size 1280x800 --task-demo parts-report-copy-source-changed

@@ -784,7 +784,7 @@ fn a_note_moved_into_another_file_stacks_its_toast() {
 }
 
 #[test]
-fn a_read_only_source_takes_back_the_new_listing_and_explains_why() {
+fn a_read_only_source_keeps_both_listings_and_explains_why() {
     let (mut a, l) = lib("libw-move-half");
     let work = l.dir.join("library").join("work.md");
     std::fs::write(&work, "# Work\n\n## Projects\n").unwrap();
@@ -809,15 +809,18 @@ fn a_read_only_source_takes_back_the_new_listing_and_explains_why() {
     assert!(!moved);
     assert_eq!(
         read(&work),
-        "# Work\n\n## Projects\n",
-        "the target listing was rolled back"
+        format!(
+            "# Work\n\n## Projects\n- [Taxes 2026]({})\n",
+            slash(&l.taxes)
+        ),
+        "the destination keeps the inserted listing"
     );
     assert_eq!(read(&l.file), l.text(), "the old place is as it was");
     let said = toast(&a);
     assert!(
-        said.contains("Could not move Taxes 2026")
+        said.contains("is incomplete")
             && said.contains("read-only")
-            && said.contains("taken back"),
+            && said.contains("Check both groups"),
         "{said}"
     );
     let _ = std::fs::remove_dir_all(&l.dir);
@@ -1903,7 +1906,7 @@ fn a_move_across_files_by_a_stale_line_writes_neither_file() {
 }
 
 #[test]
-fn a_move_that_cannot_remove_the_old_listing_takes_back_its_own_add() {
+fn a_move_that_cannot_remove_the_old_listing_refuses_rollback() {
     let (mut a, l) = lib("libw-move-rollback");
     let work = l.dir.join("library").join("work.md");
     let destination = "# Work\r\n\r\n## Projects\r\n";
@@ -1914,8 +1917,48 @@ fn a_move_that_cannot_remove_the_old_listing_takes_back_its_own_add() {
     super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
 
     assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
-    assert_eq!(read(&work), destination);
+    assert_eq!(
+        read(&work),
+        format!(
+            "# Work\r\n\r\n- [Taxes 2026]({})\r\n\r\n## Projects\r\n",
+            slash(&l.taxes)
+        )
+    );
     assert_eq!(read(&l.file), changed_source);
+    assert!(toast(&a).contains("original listing changed"));
+}
+
+#[test]
+fn a_move_does_not_discard_a_concurrent_title_edit_on_the_source_row() {
+    let (mut a, l) = lib("libw-move-concurrent-title");
+    let work = l.dir.join("library").join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let changed_source = read(&l.file).replace("[Taxes 2026]", "[Tax records]");
+    let file = l.file.clone();
+    let changed = changed_source.clone();
+    super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
+
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&l.file), changed_source);
+    assert!(read(&work).contains("[Taxes 2026]"));
+    assert!(toast(&a).contains("original listing changed"));
+}
+
+#[test]
+fn a_move_leaves_the_source_if_the_destination_changes_before_removal() {
+    let (mut a, l) = lib("libw-move-concurrent-destination");
+    let work = l.dir.join("library").join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let edited = work.clone();
+    super::library_write::between::set(move || {
+        super::library_write::between::set(move || {
+            std::fs::write(edited, "# Updated Work\n").unwrap();
+        });
+    });
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&l.file), l.text());
+    assert_eq!(read(&work), "# Updated Work\n");
+    assert!(toast(&a).contains("destination changed"));
 }
 
 /// Review of #53, F5, and #368's opt-in: a note moved into another group's file is written

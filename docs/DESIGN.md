@@ -3471,7 +3471,9 @@ dismisses the popover without arming the control under it. Edit each retries a b
 event-loop deadline. Apply retries only while its review is current. Final checkpoints can retry
 after the window closes, comparing their previous record on each attempt. The fit check uses the
 new request totals and leaves room for the signature and Undo. A refused checkpoint leaves the
-previous record and its warning stays visible after the file result (D-362, D-363).
+previous record and its warning stays visible after the file result. Exit drains final
+checkpoints within their existing retry windows and reports a refusal separately from the opens
+log (D-362, D-363, D-368). Apply reads the reviewed file through the regular-file reader (D-367).
 
 **File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
 dropdown, and the source gets its own marked row instead of a tick. The other ticked,
@@ -4861,7 +4863,7 @@ and a `--no-session` build without one keeps none (no ▾). It is read when the 
 again before each change (a run, Delete, Clear), never at launch, and written whole with
 `settings::write_atomic`. A file over `MAX_BYTES` (512 KiB), or one that is there and cannot be
 read, including invalid UTF-8, lists nothing, is said in the window and is never written over: a run, Delete and Clear
-leave it as it is (D-358). The limit is above the most
+leave it as it is (D-358). The reader strips one UTF-8 BOM before parsing (D-367). The limit is above the most
 a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
 builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
 always reads back. `task_run` records the instruction after dispatching a task only when the
@@ -5261,9 +5263,10 @@ for the age.
   when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a
   group already past `library::MAX_FILE_BYTES` or a write that would take it past that limit
   (F18, D-353). The group writer and the Markdown note card use the regular-file bounded read.
-  `library.ini` uses it too. On Unix it opens without waiting and checks the opened descriptor
-  (D-364). If a cross-group move fails on removal, it restores the destination text only while
-  the original listing is still present and the destination still contains exactly its add (D-365).
+  `library.ini` uses it too. On Unix library group and title reads open without waiting and
+  check the descriptor. The library uses the filename when it cannot read a title (D-364, D-367).
+  A cross-group move verifies the exact source row and the destination it wrote before removing
+  the old listing. A refusal preserves the destination and reports the partial move (D-366).
   Go to section bounds its heading lookup and still opens the file as an ordinary document.
   Add open file uses `put_note`, which also bounds the result and creates a missing group
   exclusively. A refusal names the group and gives the reason. A drop
@@ -5725,8 +5728,8 @@ wrote.
 Toolkit `744f4b1e` supplies the opt-ins (#380, D-352). Mixed runs use
 `Record::write_parts_source` for the cut and its outcome under one lock (D-351).
 Copy-only runs verify the current source before saving their outcome and leave its bytes in place.
-If a duplicate proof ignored trailing whitespace, Apply asks the user to keep that part in the
-source before cutting (D-365). The filing report lists
+Apply verifies that every whitespace-folded duplicate occurrence has exact line content before
+cutting. For an ambiguous match it asks the user to keep the part in the source (D-366). The filing report lists
 the copied ranges. The toolkit can clear the signed record’s keep tags when undo removes
 the links it added for new notes.
 

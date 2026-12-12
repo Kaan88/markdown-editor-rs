@@ -565,6 +565,29 @@ fn review63_a_refused_open_log_write_is_said_before_the_window_closes() {
 }
 
 #[test]
+fn closing_the_editor_bounds_its_opens_log_wait_to_two_seconds() {
+    let mut a = super::files_tests::app();
+    let done = a.library_opens.hold_shutdown();
+    // Keep the writer blocked beyond the product deadline, even if the close path regresses
+    // to the much longer watchdog used by tests that need to read the completed log.
+    let (stop, watchdog) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _ = watchdog.recv_timeout(std::time::Duration::from_secs(5));
+        drop(done);
+    });
+    let start = Instant::now();
+    a.on_window_event(winit::event::WindowEvent::CloseRequested);
+    let elapsed = start.elapsed();
+    let _ = stop.send(());
+    worker.join().unwrap();
+    assert!(a.exit);
+    assert!(
+        (std::time::Duration::from_secs(2)..std::time::Duration::from_secs(4)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
 fn review63_second_exit_veto_restores_the_discarded_tabs_unsaved_prompt() {
     let (a, l) = Two::new("review63-second-discard-after-veto");
     let log = l.lib.join(mdshared_app::library::times::OPENED_FILE);

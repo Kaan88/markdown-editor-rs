@@ -38,7 +38,7 @@ impl App {
         };
         match crate::library_pane::read_regular_bounded(&path, history::MAX_BYTES as usize) {
             Ok(bytes) => std::str::from_utf8(&bytes)
-                .map(History::parse)
+                .map(|text| History::parse(text.strip_prefix('\u{FEFF}').unwrap_or(text)))
                 .map_err(|_| history_unreadable("the file is not UTF-8")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
             Err(e) => Err(history_unreadable(e)),

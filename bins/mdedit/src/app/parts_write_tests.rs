@@ -870,6 +870,53 @@ fn a_whitespace_insensitive_duplicate_cannot_cut_a_hard_break() {
 }
 
 #[test]
+fn extra_trailing_space_in_the_visible_destination_cannot_prove_a_cut() {
+    let mut c = Case::new("parts-destination-whitespace");
+    let source = "# Loose\n\nFirst line\nSecond line.\n";
+    // The exact copy is inside a fence. Only the whitespace-folded copy is visible to the proof.
+    let destination =
+        "# Destination\n\n```\nFirst line\nSecond line.\n```\n\nFirst line  \nSecond line.\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, source),
+            notes: vec![snapshot(&c.pasta, destination)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    assert!(
+        c.a.parts_review.as_ref().unwrap().plan.parts()[0]
+            .checks
+            .contains(&Check::AlreadyThere)
+    );
+    c.a.parts_apply();
+    c.refused("ignores trailing whitespace");
+    assert_eq!(text(&c.src), source);
+    assert_eq!(text(&c.pasta), destination);
+}
+
+#[test]
+fn an_exact_duplicate_with_trailing_space_can_be_cut() {
+    let mut c = Case::new("parts-exact-whitespace");
+    let source = "# Loose\n\nFirst line  \nSecond line.\n";
+    let destination = "# Destination\r\n\r\nFirst line  \r\nSecond line.\r\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, source),
+            notes: vec![snapshot(&c.pasta, destination)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    c.a.parts_apply();
+    assert!(c.a.parts_review.as_ref().unwrap().report.is_some());
+    assert!(!text(&c.src).contains("First line"));
+    assert_eq!(text(&c.pasta), destination);
+}
+
+#[test]
 fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_write() {
     let mut c = Case::new("parts-run-failed-note-with-output");
     c.review(true, BREAD);

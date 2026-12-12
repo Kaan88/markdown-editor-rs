@@ -99,6 +99,20 @@ fn note_at(text: &str, dir: &Path, line: usize, path: &Path) -> bool {
         .any(|e| e.line == line && same_path(&e.path, path))
 }
 
+fn move_source_row(
+    text: &str,
+    dir: &Path,
+    line: usize,
+    note: &Path,
+) -> Option<(String, library::Entry)> {
+    let content = text.split_inclusive('\n').nth(line.checked_sub(1)?)?;
+    let entry = library::parse(text, dir)
+        .entries
+        .into_iter()
+        .find(|entry| entry.line == line && same_path(&entry.path, note))?;
+    Some((content.to_owned(), entry))
+}
+
 /// The note a drop between two rows goes just above, as the pane read it: its line in the
 /// library file, the file it names and the heading path it is under.
 #[derive(Clone, Copy, Debug)]
@@ -331,6 +345,17 @@ impl App {
         change: impl FnOnce(&str) -> Option<String>,
         ok: impl Fn(&Parsed, &Parsed) -> bool,
     ) -> Wrote {
+        self.library_attempt_checked(file, dir, change, ok, || Ok(()))
+    }
+
+    fn library_attempt_checked(
+        &mut self,
+        file: &Path,
+        dir: &Path,
+        change: impl FnOnce(&str) -> Option<String>,
+        ok: impl Fn(&Parsed, &Parsed) -> bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Wrote {
         if let Err(why) = self.library_file_free(file) {
             return Wrote::Refused(why);
         }
@@ -356,6 +381,9 @@ impl App {
         }
         #[cfg(test)]
         between::run();
+        if let Err(why) = check() {
+            return Wrote::Refused(why);
+        }
         // Read again just before it is replaced: a file another program wrote since the read
         // above would lose that write to this one (review of #53, F1).
         if library_text(file).ok() != Some((text, bom)) {
@@ -1095,7 +1123,7 @@ impl App {
         let Some(dir) = self.library_dir() else {
             return false;
         };
-        let read = library::read(&dir);
+        let read = crate::library_pane::read_groups(&dir);
         let Some((group, entry)) = crate::library_pane::listing(&read, file) else {
             return false;
         };
@@ -1235,7 +1263,9 @@ impl App {
             let done = self.library_write(
                 from,
                 |t| {
-                    if !note_at(t, &dir, line, note) {
+                    if !move_source_row(t, &dir, line, note)
+                        .is_some_and(|(_, row)| row.title.is_empty() || row.title == title)
+                    {
                         return None;
                     }
                     if let Some(b) = before {
@@ -1278,31 +1308,31 @@ impl App {
         // owner wrote it, not rebuilt from its title and path (review of #53, F5). A note
         // written with a whole path is linked by the library's rule as before: a path of the
         // owner's disk is not carried into another file (the leak tests).
-        let mut written = None;
-        let stale = match library_text(from) {
-            Ok((text, _)) => {
-                written = library::written_note(&text, line)
-                    .filter(|w| !whole_path(w))
-                    .map(|w| {
-                        if w.starts_with('#') {
-                            format!("- {w}")
-                        } else {
-                            w
-                        }
-                    });
-                (!note_at(&text, &dir, line, note)).then(|| {
+        let original = library_text(from).and_then(|(text, _)| {
+            move_source_row(&text, &dir, line, note)
+                .filter(|(_, row)| row.title.is_empty() || row.title == title)
+                .map(|row| (library::written_note(&text, line), row))
+                .ok_or_else(|| {
                     format!(
                         "the note's line in {} has changed since the pane read it",
                         self.library_group_name(from)
                     )
                 })
+        });
+        let (written, source_row) = match original {
+            Ok(original) => original,
+            Err(why) => {
+                self.docs.fail_toast(&strings::library_failed(&why));
+                return false;
             }
-            Err(why) => Some(why),
         };
-        if let Some(why) = stale {
-            self.docs.fail_toast(&strings::library_failed(&why));
-            return false;
-        }
+        let written = written.filter(|w| !whole_path(w)).map(|w| {
+            if w.starts_with('#') {
+                format!("- {w}")
+            } else {
+                w
+            }
+        });
         let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
         // A rendered target can be trimmed by the reader (e.g. a leading space of a relative
         // path). Verify the added entry before committing either half of the move.
@@ -1313,7 +1343,7 @@ impl App {
                 .filter(|e| same_path(&e.path, note))
                 .count()
         };
-        let mut receipt = None;
+        let mut written_destination = None;
         let added = self.library_write(
             to,
             |t| {
@@ -1328,7 +1358,7 @@ impl App {
                     (None, Some(w)) => library::add_written_in_group(t, section, w),
                     (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
                 }?;
-                receipt = Some((t.to_owned(), after.clone()));
+                written_destination = Some(after.clone());
                 Some(after)
             },
             |b, a| a.entries.len() == b.entries.len() + 1 && matches_note(a) == matches_note(b) + 1,
@@ -1336,15 +1366,23 @@ impl App {
         if !added {
             return false;
         }
-        let removed = self.library_attempt(
+        let removed = self.library_attempt_checked(
             from,
+            &dir,
             |t| {
-                if !note_at(t, &dir, line, note) {
+                if move_source_row(t, &dir, line, note).as_ref() != Some(&source_row) {
                     return None;
                 }
                 library::remove_note(t, line)
             },
             |b, a| a.entries.len() + 1 == b.entries.len(),
+            || {
+                if library_text(to).is_ok_and(|(text, _)| Some(text) == written_destination) {
+                    Ok(())
+                } else {
+                    Err("the destination changed after the new listing was written".into())
+                }
+            },
         );
         let there = self.library_group_name(to);
         let here = self.library_group_name(from);
@@ -1354,29 +1392,13 @@ impl App {
                     .confirm_toast(&strings::library_moved(title, &there));
                 return true;
             }
-            Wrote::Nothing => "its line there had changed".into(),
+            Wrote::Nothing => "the original listing changed".into(),
             Wrote::Refused(why) => why,
         };
-        // Only take back our exact add, and keep it if we cannot prove the old listing still
-        // exists. A later edit to either group must not cost the note its last link.
-        if let Some((before, after)) = receipt
-            && library_text(from)
-                .is_ok_and(|(text, _)| matches_note(&library::parse(&text, &dir)) > 0)
-            && self.library_attempt(
-                to,
-                |t| (t == after).then_some(before),
-                |b, a| {
-                    b.entries.len() == a.entries.len() + 1 && matches_note(b) == matches_note(a) + 1
-                },
-            ) == Wrote::Done
-        {
-            self.docs.fail_toast(&format!(
-                "Could not move {title} from {here}: {why}. Its new listing was taken back."
-            ));
-        } else {
-            self.docs
-                .fail_toast(&strings::library_move_half(title, &there, &here, &why));
-        }
+        // The replace API cannot bind a rollback to both files' current contents. Leave the
+        // destination alone so a later edit cannot cost the note its last listing.
+        self.docs
+            .fail_toast(&strings::library_move_half(title, &there, &here, &why));
         false
     }
 

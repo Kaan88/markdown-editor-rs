@@ -219,4 +219,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Gap review | History unavailable or too large, busy rewrite and checkpoint warning | `task-history-unreadable`, `task-history-too-large`, `edit-rewrite-busy`, `edit-checkpoint-warning` (each also `-dark`) |
 | Gap review | Refused AI base URL and redirect, and a loopback server unavailable | `ai-base-url-refused`, `ai-redirect-refused`, `settings-ai-loopback-unavailable` (each also `-dark`) |
 | Gap review | Joined menu at fractional scale | `menu-main-joined-125`, `menu-main-joined-150` (each also `-dark`) |
-| Gap review | Filing guards, cross-group rollback and a changed recovery marker | `parts-review-whitespace-match`, `parts-report-copy-source-changed`, `library-move-rolled-back`, `undo-recovery-changed` (each also `-dark`) |
+| Gap review | Filing guards, an incomplete cross-group move, a close checkpoint warning and a changed recovery marker | `parts-review-whitespace-match`, `parts-report-copy-source-changed`, `library-move-partial`, `edit-close-checkpoint-warning`, `undo-recovery-changed` (each also `-dark`) |

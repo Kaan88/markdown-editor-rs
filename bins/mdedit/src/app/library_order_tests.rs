@@ -31,10 +31,8 @@ fn library_order_refuses_a_fifo_instead_of_reading_from_it() {
         .write(true)
         .open(&path)
         .unwrap();
-    let order = Order {
-        sort: Sort::Title,
-        ..Order::default()
-    };
+    let mut order = Order::default();
+    order.sort = Sort::Name;
     let fake_order = order.to_text();
     assert_ne!(order.sort, Order::default().sort);
     pipe.write_all(fake_order.as_bytes()).unwrap();
@@ -46,6 +44,35 @@ fn library_order_refuses_a_fifo_instead_of_reading_from_it() {
     let actual = crate::library_pane::read_order(&dir);
     writer.join().unwrap();
     assert_eq!(actual.sort, Order::default().sort);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_untitled_library_fifo_uses_its_file_name_without_reading_the_pipe() {
+    use std::io::Write;
+    let dir = scratch("library-untitled-fifo");
+    let path = dir.join("pipe.md");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(dir.join("group.md"), "# Group\n\n- <pipe.md>\n").unwrap();
+    let mut pipe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    pipe.write_all(b"# A title from the pipe\n").unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(pipe);
+    });
+    let l = crate::library_pane::read_library_now(&dir);
+    writer.join().unwrap();
+    assert_eq!(l.library.groups[0].entries[0].title, "pipe.md");
 }
 
 /// A library of two groups whose file names and titles sort differently, and five notes:

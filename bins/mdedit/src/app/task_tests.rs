@@ -578,7 +578,7 @@ fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
     a.task_record = Some((path, record));
     let before = std::fs::read(&file).unwrap();
 
-    a.task_review_apply();
+    a.ai_review_action(crate::ai::Hit::Apply);
     assert_eq!(std::fs::read(&file).unwrap(), before);
     let due = a
         .task_rewrite_retry
@@ -586,8 +586,125 @@ fn a_busy_rewrite_schedules_a_retry_and_leaves_the_file_alone_until_then() {
         .expect("an event loop retry")
         .due;
     lock.unlock().unwrap();
-    assert!(a.task_rewrite_retry(due).is_none());
+    a.timers(due);
+    assert!(a.task_rewrite_retry.is_none());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Done\n");
+}
+
+fn queued_final_checkpoint(tag: &str) -> (App, PathBuf, PathBuf) {
+    let dir = scratch(tag);
+    let library = dir.join("library");
+    let file = pasta(&dir);
+    let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+    runs::rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &runs::RewriteFile {
+            path: file.clone(),
+            before: std::fs::read_to_string(&file).unwrap(),
+            after: "# Done\n".into(),
+            bom: false,
+        },
+    )
+    .unwrap();
+    let lock = library
+        .join(".run-locks")
+        .join(path.file_name().unwrap())
+        .with_extension("lock");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    lock.lock().unwrap();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_record = Some((path.clone(), record));
+    a.task_rewrite_finish();
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+    lock.unlock().unwrap();
+    (a, path, library)
+}
+
+#[test]
+fn the_event_loop_retries_a_busy_final_checkpoint_to_done() {
+    let (mut a, path, library) = queued_final_checkpoint("task-final-retry");
+    a.timers(Instant::now() + Duration::from_millis(10));
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+
+#[test]
+fn closing_the_editor_drains_its_queued_final_checkpoint() {
+    let (mut a, path, library) = queued_final_checkpoint("task-final-close-window");
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+
+#[test]
+fn apply_starts_a_new_record_when_only_its_new_totals_would_overflow() {
+    let (mut a, dir) = ai_open("task-rewrite-sent-size", TaskKind::Rewrite, Vec::new());
+    let library = dir.join("library");
+    let filler = dir.join("earlier.md");
+    let before = "x".repeat(super::notes_write::RECORD_MAX - 4096);
+    std::fs::write(&filler, &before).unwrap();
+    let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &filler).unwrap();
+    runs::rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &runs::RewriteFile {
+            path: filler,
+            before,
+            after: "# Earlier\n".into(),
+            bom: false,
+        },
+    )
+    .unwrap();
+    let file = pasta(&dir);
+    assert!(runs::rewrite_fits(
+        &record,
+        &library,
+        &runs::RewriteFile {
+            path: file.clone(),
+            before: std::fs::read_to_string(&file).unwrap(),
+            after: "# Done\n".into(),
+            bom: false,
+        }
+    ));
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    a.task_record = Some((path.clone(), record));
+    a.task_sent.connection = "claude-api".into();
+    a.task_sent.model = "M".repeat(4096);
+    a.ai_review_action(crate::ai::Hit::Apply);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
+    let records = runs::list(&library);
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|r| r.record.state == runs::State::Done && r.record.originals.len() == 1)
+    );
+    assert!(records.iter().any(|r| {
+        r.path != path
+            && r.record
+                .sent
+                .as_ref()
+                .is_some_and(|s| s.model.len() == 4096)
+    }));
 }
 
 #[test]

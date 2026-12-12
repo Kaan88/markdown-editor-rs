@@ -54,10 +54,10 @@ impl LibraryRead {
 /// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
 const ORDER_BYTES: usize = 256 * 1024;
 
-/// Limit a read from a user-editable pathname. On Unix even opening a FIFO for reading can
-/// wait for a writer, so open without waiting and check the kind on the opened descriptor.
-pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::{self, Read};
+/// On Unix opening a FIFO for reading can wait for a writer, so open without waiting and
+/// check the kind on the opened descriptor.
+fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::io;
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -73,6 +73,13 @@ pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<V
             "the path is not a regular file",
         ));
     }
+    Ok((file, meta))
+}
+
+/// Read a whole regular file with a byte limit, even if it grows during the read.
+pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+    let (file, meta) = open_regular(path)?;
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -128,7 +135,7 @@ pub fn opened_stamp(dir: &Path) -> FileStamp {
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
     let order = read_order(dir);
-    let library = mdshared_app::library::read(dir);
+    let library = read_groups(dir);
     LibraryRead {
         library,
         order,
@@ -137,6 +144,105 @@ pub fn read_library_now(dir: &Path) -> LibraryRead {
         opened_stamp: FileStamp::Missing,
         since: 0,
     }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn read_groups(dir: &Path) -> Library {
+    mdshared_app::library::read(dir)
+}
+
+/// The pinned toolkit opens untitled notes by path inside `library::read`. On Unix use its
+/// parser with descriptor-checked reads for groups and titles until it offers that reader.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn read_groups(dir: &Path) -> Library {
+    use mdshared_app::{files, library};
+    let mut result = Library {
+        dir: dir.to_path_buf(),
+        ..Library::default()
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return result;
+    };
+    let mut files = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+                && path.is_file()
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    result.omitted = files.len().saturating_sub(library::MAX_FILES);
+    for file in files.into_iter().take(library::MAX_FILES) {
+        let stamp = files::stamp(&file);
+        let mut parsed = read_regular_bounded(&file, library::MAX_FILE_BYTES)
+            .map(|bytes| library::parse(&files::decode(&bytes).0, dir))
+            .unwrap_or_default();
+        for entry in &mut parsed.entries {
+            entry.missing = !entry.path.exists();
+            if entry.title.is_empty() {
+                entry.title = regular_note_title(&entry.path);
+            }
+        }
+        result.groups.push(library::Group {
+            name: parsed.name.unwrap_or_else(|| {
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+            home: parsed.home,
+            file,
+            stamp,
+            sections: parsed.sections,
+            entries: parsed.entries,
+        });
+    }
+    result
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn regular_note_title(path: &Path) -> String {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = open_regular(path).and_then(|(file, _)| {
+        file.take(mdshared_app::library::TITLE_BYTES as u64)
+            .read_to_end(&mut bytes)
+    });
+    if read.is_ok() {
+        let text = mdshared_app::files::decode(&bytes).0;
+        let mut fence = None;
+        for line in text.lines().map(str::trim_start) {
+            if let Some(marker @ (b'`' | b'~')) = line.bytes().next() {
+                let len = line.bytes().take_while(|&b| b == marker).count();
+                if len >= 3 {
+                    match fence {
+                        Some((open, width)) if open == marker && len >= width => fence = None,
+                        None => fence = Some((marker, len)),
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+            if fence.is_none()
+                && let Some(rest) = line.strip_prefix('#')
+            {
+                let title = rest
+                    .trim_start_matches('#')
+                    .trim()
+                    .trim_end_matches('#')
+                    .trim();
+                if !title.is_empty() {
+                    return title.to_owned();
+                }
+            }
+        }
+    }
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// `library` in the order `order` chooses ([`mdshared_app::library::order::arranged`]). It may

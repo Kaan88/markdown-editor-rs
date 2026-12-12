@@ -86,6 +86,13 @@ impl OpenLog {
         self.failed.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn hold_shutdown(&mut self) -> mpsc::Sender<()> {
+        let (done, wait) = mpsc::channel();
+        self.done = Some(wait);
+        done
+    }
+
     fn send(&mut self, job: Job) {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::channel::<Job>();
@@ -144,7 +151,7 @@ fn write(job: Job, failed: &mpsc::Sender<String>) {
             }
         }
         Job::Resolve(dir, files) => {
-            let read = library::read(&dir);
+            let read = crate::library_pane::read_groups(&dir);
             for (file, when) in files {
                 if let Some((_, entry)) = library::tree::listing(&read, &file)
                     && let Err(why) = library::times::record_open(&dir, &entry.path, when)

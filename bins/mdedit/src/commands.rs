@@ -608,7 +608,7 @@ pub mod strings {
     }
     pub fn library_move_half(title: &str, there: &str, here: &str, why: &str) -> String {
         format!(
-            "\u{201c}{title}\u{201d} is in {there} now, but it could not be taken out of {here} ({why}). It is listed in both."
+            "The move of \u{201c}{title}\u{201d} from {here} to {there} is incomplete ({why}). Check both groups."
         )
     }
     pub fn library_busy_file(name: &str) -> String {

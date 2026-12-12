@@ -4507,3 +4507,38 @@ present and the destination still holds the text the move wrote. The existing pa
 message applies when either proof fails.
 
 From the 1.8.0 gap review, items 7, 9, 15 and 17. DESIGN 103 and 108.
+
+## D-366 — 2026-12-13 — A partial library move preserves the destination
+
+This replaces the rollback in D-365. A cross-group move captures the source row's exact
+line text and parsed entry before adding the destination. Before removing the old listing,
+it checks that row again and verifies the destination text it wrote. A refusal leaves the
+destination alone and names both groups. The pinned replace API cannot prove that a rollback
+still owns its insertion while the original listing survives. Shared coordination would
+need to cover both group files and every participating writer.
+
+For filing, amends D-365. A duplicate can supply a cut only if every whitespace-folded match
+in the destination has exact line content. The toolkit proves a non-hidden folded match but
+does not identify its location. Checking every candidate keeps a hidden exact copy from
+vouching for a non-exact visible one. The owner can mark the ambiguous part to stay in source.
+
+From the second gap review, items 1 and 2. DESIGN 103 and 108.
+
+## D-367 — 2026-12-13 — Read external text through a regular-file descriptor
+
+Instruction history strips one UTF-8 BOM before parsing. On Unix the mdedit library reader
+uses the toolkit parser over checked descriptors and reads an untitled note's first heading
+from a bounded prefix. A special file uses its filename. Edit each uses the same regular-file
+check before Apply. In the toolkit, use a nonblocking open and check its descriptor in the
+stable and bounded readers, the library title fallback, and the reopen inside `rewrite_into`.
+
+From the second gap review, items 3 and 4. DESIGN 83, 101 and 103.
+
+## D-368 — 2026-12-13 — Exit finishes pending rewrite checkpoints
+
+Extends D-363. Interactive exit or restart drains queued checkpoints within their existing
+100 ms retry windows. A refusal keeps the window open once so the warning can be read.
+Timed exit drains the same queue and reports a refusal on stderr. The opens log retains its
+separate two-second close budget. This concerns record saves already queued after a rewrite.
+
+From the second gap review, items 5 and 6. DESIGN 83.

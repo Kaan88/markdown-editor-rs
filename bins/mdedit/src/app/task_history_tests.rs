@@ -763,6 +763,22 @@ fn non_utf8_history_is_reported_and_never_reencoded() {
     assert_eq!(std::fs::read(file(&dir)).unwrap(), bytes);
 }
 
+#[test]
+fn updating_bom_marked_history_keeps_its_first_instruction() {
+    let (mut a, dir) = open("hist-bom", TaskKind::Parts, false);
+    std::fs::write(
+        file(&dir),
+        "\u{FEFF}parts\t1\tfirst instruction\nparts\t2\tsecond instruction\n",
+    )
+    .unwrap();
+    a.task_history_record(TaskKind::Parts, "new instruction");
+    alt_down(&mut a);
+    assert_eq!(
+        shown(&a),
+        ["new instruction", "first instruction", "second instruction"]
+    );
+}
+
 /// Release review 1.8.0, High 4: a file that grew past what the window takes after it was
 /// added is not read whole when its plan is asked for: the window says it could not be read.
 #[test]

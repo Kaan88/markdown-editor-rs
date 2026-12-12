@@ -1,6 +1,6 @@
 # State of the work
 
-Last rewritten 2026-12-13 for the 1.8.0 gap review.
+Last rewritten 2026-12-13 for the second 1.8.0 gap review.
 
 ## Released
 
@@ -53,10 +53,13 @@ event loop. It checks the room for new request totals before a rewrite and prese
 record when a checkpoint is refused. It also bounds local library reads to regular files,
 refuses lossy prompt history, consumes outside presses on task popovers, and cancels a pending
 picture when the keyboard palette opens. The AI shutdown watchdog can still stop a child after
-its stdout closes. Filing rechecks an unchanged source before closing the record, and a failed
-cross-group move takes back its own add when the original listing and destination still prove it.
+its stdout closes. Filing rechecks a copy-only source and protects duplicate cuts with exact
+line content. A cross-group move verifies the source row and destination before removing the
+old listing, and reports a partial move if that fails. History accepts one UTF-8 BOM. Unix title
+reads and Edit each Apply check the opened file before reading. Editor close drains pending
+rewrite checkpoints within their retry windows.
 
-The remaining toolkit work is in D-364 and D-365. The shared revision stays at `9d016e82`.
+The remaining toolkit work is in D-364 through D-367. The shared revision stays at `9d016e82`.
 
 ## For the owner's look at the end
 
@@ -67,7 +70,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - the last line: `nowrap-*`; the crash-copy notice, cut to "…" at 520 px with a crowded strip;
 - `settings-field-focus` (the toolkit's accent outline on a focused box, #32);
 - the library: `library-sort-*`, `library-manual-drag`, `library-group-drag`, `library-search`;
-- gap review: `preview-switch-waiting-*`, history read refusals, rewrite checkpoint warnings,
+- gap review: `preview-switch-waiting-*`, history read refusals, `library-move-partial`, rewrite checkpoint warnings,
   AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
@@ -132,8 +135,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - **The move**: a crash between the library rewrites and the digest update gives a half-undo;
   folders emptied in a home outside the library stay.
 - **File its parts duplicate check**: the pinned toolkit's `parts/compose.rs` ignores trailing
-  spaces. The gap review makes mdedit refuse a cut on that proof when the source has trailing
-  whitespace. The toolkit still needs to compare the actual line content.
+  spaces. mdedit refuses to cut if the destination's folded matches differ in exact line content.
+  The toolkit still needs an exact duplicate proof.
 - A debug-profile `cargo test` failed `closed_stderr` (ICU4X warns on stderr); release is fine.
 - `the_preview_page_is_made_again_150_ms_after_a_tick` (`preview-test.yml`, by hand) fails on
   this PC, whose CPU logs WHEA errors on one core; timing tests here are suspect.

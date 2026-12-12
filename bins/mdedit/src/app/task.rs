@@ -146,6 +146,36 @@ fn rewrite_fits_with_sent(
 mod record_tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_edit_each_source_replaced_by_a_fifo_is_not_the_reviewed_file() {
+        use std::io::Write;
+        let dir = super::super::files_tests::scratch("rewrite-fifo");
+        let path = dir.join("pipe.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut pipe = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let original = "# Reviewed\n";
+        pipe.write_all(original.as_bytes()).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(pipe);
+        });
+        let app = super::super::files_tests::app();
+        let refusal = app.task_file_changed(&path, original, false);
+        writer.join().unwrap();
+        assert_eq!(refusal.as_deref(), Some(core_ai::BLOCKED_CHANGED));
+    }
+
     #[test]
     fn a_rewrite_retries_when_the_record_lock_is_released() {
         let dir = super::super::files_tests::scratch("rewrite-lock");
@@ -260,19 +290,37 @@ mod record_tests {
     fn a_checkpoint_that_would_outgrow_undo_keeps_the_previous_record() {
         let dir = super::super::files_tests::scratch("rewrite-checkpoint-size");
         let library = dir.join("library");
-        let (path, mut record) =
-            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let file = dir.join("note.md");
+        std::fs::write(&file, "Before").unwrap();
+        let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+        runs::rewrite_into(
+            &path,
+            &mut record,
+            &library,
+            &runs::RewriteFile {
+                path: file,
+                before: "Before".into(),
+                after: "After".into(),
+                bom: false,
+            },
+        )
+        .unwrap();
         let before = std::fs::read(&path).unwrap();
-        let sent = Sent {
-            model: "M".repeat(super::super::notes_write::RECORD_MAX),
-            ..Sent::default()
-        };
+        let mut app = super::super::files_tests::app();
+        app.session_path = Some(dir.join("settings.ini"));
+        app.task_record = Some((path.clone(), record));
+        app.task_sent.connection = "claude-api".into();
+        app.task_sent.model = "M".repeat(super::super::notes_write::RECORD_MAX);
+        app.task_rewrite_finish();
         assert!(
-            save_rewrite_checkpoint(&path, &mut record, &library, runs::State::Done, Some(sent))
-                .is_err()
+            app.docs
+                .toast_line()
+                .unwrap()
+                .text
+                .contains("too large to keep its undo")
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(record.sent.is_none());
+        assert!(runs::load(&path, &library).unwrap().sent.is_none());
     }
 }
 
@@ -3963,7 +4011,7 @@ impl App {
         // A file that still holds the original is no longer than it (and its mark): one that
         // grew is changed, and is not read to find that out. A folder there now is not opened.
         let most = original.len().saturating_add(3);
-        let Ok(bytes) = mdshared_app::files::read_bounded(path, most) else {
+        let Ok(bytes) = crate::library_pane::read_regular_bounded(path, most) else {
             return changed();
         };
         let (has, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -4392,6 +4440,15 @@ impl App {
     }
 
     pub(super) fn task_rewrite_closes(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(error) = self.retry_rewrite_closes(now) {
+            self.docs
+                .fail_toast(&format!("The run record could not be updated: {error}"));
+            self.redraw();
+        }
+        self.task_rewrite_closes.iter().map(|close| close.due).min()
+    }
+
+    fn retry_rewrite_closes(&mut self, now: Instant) -> Option<io::Error> {
         let mut failure = None;
         self.task_rewrite_closes.retain_mut(|close| {
             if now < close.due {
@@ -4409,12 +4466,20 @@ impl App {
                 }
             }
         });
-        if let Some(error) = failure {
-            self.docs
-                .fail_toast(&format!("The run record could not be updated: {error}"));
-            self.redraw();
+        failure
+    }
+
+    /// Leaving the editor stops its deadlines. Finish any queued checkpoint within the same
+    /// retry window it already had, including one last attempt for an expired deadline.
+    pub(super) fn task_rewrite_closing(&mut self) -> Option<io::Error> {
+        let mut failure = None;
+        while let Some(due) = self.task_rewrite_closes.iter().map(|close| close.due).min() {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            if let Some(error) = self.retry_rewrite_closes(Instant::now()) {
+                failure = Some(error);
+            }
         }
-        self.task_rewrite_closes.iter().map(|close| close.due).min()
+        failure
     }
 
     /// What the window has sent: its bytes and requests, and the connection and model the last

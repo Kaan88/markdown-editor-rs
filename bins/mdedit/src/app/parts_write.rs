@@ -106,17 +106,17 @@ impl App {
             self.parts_file_free(&file.path)?;
         }
         if input.take {
-            use mdshared_app::split::{Lines, Text};
-            let text = Text::new(body(&source.text));
+            let source_text = mdshared_app::split::Text::new(body(&source.text));
             if let Some(part) = plan.parts().iter().find(|part| {
                 part.ticked
                     && !part.keep_in_source()
                     && part.checks.contains(&Check::AlreadyThere)
-                    && part.range.clone().any(|line| {
-                        text.as_str()
-                            .get(text.line_range(line))
-                            .is_some_and(|line| line.ends_with([' ', '\t']))
-                    })
+                    && part
+                        .note
+                        .and_then(|i| input.notes.get(i))
+                        .is_none_or(|note| {
+                            !exact_duplicate(&source_text, part.range.clone(), &note.text)
+                        })
             }) {
                 return Err(format!("The match for source line {} ignores trailing whitespace. Mark the part to keep in the source before applying", part.range.start + 1).into());
             }
@@ -655,6 +655,67 @@ impl App {
 
 fn body(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// The toolkit proves at least one whitespace-folded occurrence outside an opaque block.
+/// Its receipt cannot identify that occurrence. Require every folded occurrence to be exact,
+/// so a verbatim copy in a hidden block cannot vouch for a different visible copy.
+fn exact_duplicate(
+    source: &mdshared_app::split::Text,
+    range: std::ops::Range<usize>,
+    destination: &str,
+) -> bool {
+    use mdshared_app::split::{Lines, Text, line_count};
+    let destination = Text::new(body(destination));
+    let Some(source_lines) = range
+        .map(|i| source.as_str().get(source.line_range(i)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let target_lines = (0..line_count(&destination))
+        .filter_map(|i| destination.as_str().get(destination.line_range(i)))
+        .collect::<Vec<_>>();
+    let exact = line_matches(&source_lines, &target_lines);
+    if exact == 0 {
+        return false;
+    }
+    let folded_source = source_lines
+        .iter()
+        .map(|s| s.trim_end_matches([' ', '\t']))
+        .collect::<Vec<_>>();
+    let folded_target = target_lines
+        .iter()
+        .map(|s| s.trim_end_matches([' ', '\t']))
+        .collect::<Vec<_>>();
+    exact == line_matches(&folded_source, &folded_target)
+}
+
+/// Count overlapping occurrences in linear time, using the pattern's prefix lengths.
+fn line_matches(pattern: &[&str], text: &[&str]) -> usize {
+    if pattern.is_empty() || pattern.len() > text.len() {
+        return 0;
+    }
+    let mut prefixes = vec![0; pattern.len()];
+    let advance = |mut matched: usize, line: &str, prefixes: &[usize]| {
+        while matched > 0 && pattern[matched] != line {
+            matched = prefixes[matched - 1];
+        }
+        matched + usize::from(pattern[matched] == line)
+    };
+    for i in 1..pattern.len() {
+        prefixes[i] = advance(prefixes[i - 1], pattern[i], &prefixes);
+    }
+    let mut matched = 0;
+    let mut count = 0;
+    for line in text {
+        matched = advance(matched, line, &prefixes);
+        if matched == pattern.len() {
+            count += 1;
+            matched = prefixes[matched - 1];
+        }
+    }
+    count
 }
 
 fn record_body(text: &str, original_had_bom: bool) -> &str {

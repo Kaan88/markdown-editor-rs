@@ -4090,6 +4090,9 @@ impl ApplicationHandler<Wake> for App {
                 // A timed run can exit without going through the interactive close command.
                 eprintln!("mdedit: the last note opens could not be kept: {why}");
             }
+            if first && let Some(why) = self.task_rewrite_closing() {
+                eprintln!("mdedit: the run record could not be updated: {why}");
+            }
             self.trace.cpu("exit");
             event_loop.exit();
             if first {
