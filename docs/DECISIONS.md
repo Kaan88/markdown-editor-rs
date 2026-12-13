@@ -4791,3 +4791,12 @@ initial group enumeration and each link lookup in the ownership scan.
 D-390's read-only Undo preparation has its own worker slot. Escape or Close drops its result
 without waiting for disk. Confirmation runs Split Undo on the write worker, with the window's
 unsaved paths, the approved record revision and separate consent for permanent removal.
+
+## D-392 — 2026-12-13 — Check filing and recovery away from the window
+
+Split Undo names a group file it may remove permanently and refuses before the writer if a
+modified tab holds it. Finish hands the checked marker back to the window. Clearing it verifies
+the record and marker again under the run lock on the write worker. Dismissing an Undo question
+drops its worker's result and lets a new worker start if disk is still holding the old one.
+A retained directory whose parent did not flush carries its identity on the Split write worker
+until the next attempt flushes it.

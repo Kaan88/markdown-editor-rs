@@ -218,7 +218,7 @@ impl App {
                 // A click leaves the keyboard in the panel, for Up and Down from that row.
                 self.ui.results.set_focus(true);
             }
-            Hit::ResultsClose => self.ui.results.close(),
+            Hit::ResultsClose => self.close_results(),
             Hit::ResultsReplaceAll => self.replace_all_in_files(),
             Hit::ResultsUndo => self.replace_undo(),
             Hit::LibraryPlanShow => {
@@ -303,7 +303,7 @@ impl App {
             Hit::DlgOpen(i)
                 if self.ui.dialog.as_ref().map(|d| d.kind) == Some(DialogKind::Runs) =>
             {
-                self.ui.runs.sel = i;
+                self.select_run(i);
             }
             Hit::DlgOpen(i)
                 if self.ui.dialog.as_ref().map(|d| d.kind) == Some(DialogKind::ReplaceFiles) =>
@@ -1811,6 +1811,18 @@ impl App {
         self.act(act);
     }
 
+    fn close_results(&mut self) {
+        self.dismiss_undo_check();
+        self.ui.results.close();
+    }
+
+    pub(super) fn select_run(&mut self, index: usize) {
+        if self.ui.runs.sel != index {
+            self.dismiss_undo_check();
+            self.ui.runs.sel = index;
+        }
+    }
+
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
         self.dismiss_undo_check();
         self.end_held();
@@ -1827,6 +1839,7 @@ impl App {
     }
 
     pub(super) fn close_dialog(&mut self) {
+        self.workflow_read = None;
         self.dismiss_undo_check();
         // Closed without an answer (Escape, a click beside it): the question is cancelled.
         if self.ui.pending.is_some() {
@@ -2267,7 +2280,7 @@ impl App {
                 Some(row) => self.go_to_result(row),
                 None => self.docs.set_toast(strings::NO_RESULTS),
             },
-            C::CloseResults => self.ui.results.close(),
+            C::CloseResults => self.close_results(),
             C::FindNext | C::FindPrevious => {
                 let empty = self
                     .docs
@@ -2712,6 +2725,8 @@ impl App {
             Wake::LibraryDeleteChecked => self.library_take_delete(),
             Wake::SplitWritten => self.split_take_written(),
             Wake::UndoChecked => self.take_undo_check(),
+            Wake::WorkflowRead => self.take_workflow_read(),
+            Wake::WorkflowTabs => self.take_workflow_tabs(),
             Wake::SplitPrepared => self.take_split_preview(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.

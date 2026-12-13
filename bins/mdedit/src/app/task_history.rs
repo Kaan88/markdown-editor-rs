@@ -105,6 +105,19 @@ impl App {
         if text.trim().is_empty() || !self.task_history_kept() {
             return;
         }
+        if matches!(kind, TaskKind::Parts | TaskKind::Split)
+            && !self.split_runs_inline()
+            && self.args.shot.is_none()
+            && !self.disk_busy()
+            && let Some(path) = self.prompt_history_path()
+        {
+            let text = text.to_owned();
+            let now = unix_now();
+            self.start_split_work(move || {
+                super::plan_write::SplitWork::HistorySaved(record_history(&path, kind, &text, now))
+            });
+            return;
+        }
         // A history that cannot be read is not added to: the file stays as it is.
         let Ok(mut h) = self.prompt_history_read() else {
             return;
@@ -384,4 +397,23 @@ fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn record_history(path: &Path, kind: TaskKind, text: &str, now: i64) -> Result<(), String> {
+    let bytes = match crate::library_pane::read_regular_bounded(path, history::MAX_BYTES as usize) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Ok(()),
+    };
+    let Ok(mut entries) = parse_history(&bytes) else {
+        return Ok(());
+    };
+    if entries.record(kind.prompt_kind(), text, now) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        mdshared_app::settings::write_atomic(path, &entries.to_text())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }

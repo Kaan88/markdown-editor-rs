@@ -5879,3 +5879,19 @@ fn task_split_drops_ai_if_its_instruction_or_connection_changes_while_loading() 
         );
     }
 }
+
+#[test]
+fn file_its_parts_reads_the_request_on_the_worker_before_sending() {
+    let (mut a, dir) = ai_open("parts-request-worker", TaskKind::Parts, Vec::new());
+    let (source, _) = parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    std::fs::write(&source, "# Fresh source\n\nSend this worker snapshot.\n").unwrap();
+    a.split_background_in_test = true;
+    a.task_run();
+    assert!(a.workflow_read.is_some() && a.task.as_ref().unwrap().asking.is_none());
+    let apply = a.workflow_read.take().unwrap().wait().unwrap();
+    apply(&mut a);
+    let sent = a.task.as_ref().unwrap().asking.as_ref().unwrap();
+    assert!(sent.prompt.contains("Send this worker snapshot."));
+}

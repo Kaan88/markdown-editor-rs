@@ -73,8 +73,9 @@ cover preview preflight, destination changes, task source reads and recycling. S
 changed home or a buffer that does not match its decoded source, and keeps the source if it is
 also one of the outputs. Automatic opening loads the verified file identity and bytes on the
 worker. Finish also checks the approved home. Undo's read-only worker can be dismissed.
-Confirmed Split Undo runs on the write worker and rechecks the record revision and consent for
-permanent removals.
+Confirmed Undo and filing run on the write worker. Split Undo checks its record revision and
+consent, names permanent group removal and refuses if its group tab has unsaved edits.
+Recovery marker comparisons and removal run under the run lock on the write worker.
 A task carries its submitted AI instruction, accepts the report first and keeps partial
 files selected. Undo keeps notes from older Splits that have no identity receipt. File its parts checks its
 descriptor after the metadata guard. See D-383 and D-386.

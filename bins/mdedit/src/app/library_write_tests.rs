@@ -2377,3 +2377,25 @@ fn moving_a_listing_between_case_distinct_groups_uses_both_files() {
     assert!(!read(&upper).contains("note.md"));
     assert!(read(&lower).contains("[Note](note.md)"));
 }
+
+#[test]
+fn a_listing_move_checks_and_writes_on_the_worker() {
+    let (mut a, l) = lib("libw-move-worker");
+    a.split_background_in_test = true;
+    a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &l.file, &[]);
+    assert!(a.split_job.is_some());
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    let parsed = mdshared_app::library::parse(&read(&l.file), &l.dir.join("library"));
+    assert!(
+        parsed
+            .entries
+            .iter()
+            .any(|e| e.title == "Taxes 2026" && e.sections.is_empty())
+    );
+    let _ = std::fs::remove_dir_all(&l.dir);
+}

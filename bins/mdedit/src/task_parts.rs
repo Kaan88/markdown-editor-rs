@@ -3,7 +3,7 @@
 
 use super::{FileEntry, FileKind, TaskScreen};
 use mdedit_core::{buffer::Buffer, split::Heading};
-use mdshared_app::{files, parts};
+use mdshared_app::parts;
 use mdshared_ui::dropdown::Dropdown;
 use std::path::PathBuf;
 
@@ -177,23 +177,26 @@ impl Snapshot {
         }
     }
 
-    fn read(file: &FileEntry, limit: usize) -> Result<Self, String> {
-        let fail = |why: &str| format!("{}: {why}. Nothing was sent.", file.name);
-        let meta = std::fs::symlink_metadata(&file.path)
+    fn read(path: &std::path::Path, name: &str, limit: usize) -> Result<Self, String> {
+        let fail = |why: &str| format!("{name}: {why}. Nothing was sent.");
+        let meta = std::fs::symlink_metadata(path)
             .map_err(|e| fail(&format!("could not be read: {e}")))?;
         if !meta.is_file() {
             return Err(fail("not a file"));
         }
-        let loaded = files::read_stable(&file.path, limit).map_err(|e| match e {
-            files::LoadError::TooLarge => fail(&format!(
-                "too long for one request: {} KB of {} KB",
-                meta.len().div_ceil(1000),
-                limit / 1000
-            )),
-            _ => fail(&e.to_string()),
+        let bytes = crate::library_pane::read_regular_own_path(path, limit).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                fail(&format!(
+                    "too long for one request: {} KB of {} KB",
+                    meta.len().div_ceil(1000),
+                    limit / 1000
+                ))
+            } else {
+                fail(&e.to_string())
+            }
         })?;
-        let text = String::from_utf8(loaded.bytes)
-            .map_err(|_| fail("not UTF-8: save it as UTF-8 first"))?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| fail("not UTF-8: save it as UTF-8 first"))?;
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if body.is_empty() || body.contains('\0') {
             return Err(fail(if body.is_empty() {
@@ -202,7 +205,7 @@ impl Snapshot {
                 "not a text file"
             }));
         }
-        Ok(Self::new(file.path.clone(), file.name.clone(), text))
+        Ok(Self::new(path.to_owned(), name.to_owned(), text))
     }
 
     fn note(&self) -> parts::Note<'_> {
@@ -214,23 +217,42 @@ impl Snapshot {
     }
 }
 
-impl PartsInput {
-    pub fn read(s: &TaskScreen) -> Result<Self, String> {
+pub(crate) struct PartsRead {
+    source: (PathBuf, String),
+    notes: Vec<(PathBuf, String)>,
+    limit: usize,
+    take: bool,
+    instruction: String,
+}
+
+impl PartsRead {
+    pub(crate) fn capture(s: &TaskScreen) -> Result<Self, String> {
         let source = s
             .parts
             .source()
             .and_then(|i| s.files.get(i))
             .ok_or(CHOOSE_SOURCE)?;
-        // No note ticked is a run too: only the source is sent, and every part goes to a new
-        // note (D-308's plan, 3.1).
-        let ids = s.taking_part();
-        let limit = s.limits.rewrite_bytes;
-        let source = Snapshot::read(source, limit)?;
-        let notes: Vec<_> = ids
+        let notes = s
+            .taking_part()
             .into_iter()
             .take(parts::MAX_NOTES)
-            .filter_map(|i| s.files.get(i))
-            .map(|f| Snapshot::read(f, limit))
+            .filter_map(|i| s.files.get(i).map(|f| (f.path.clone(), f.name.clone())))
+            .collect();
+        Ok(Self {
+            source: (source.path.clone(), source.name.clone()),
+            notes,
+            limit: s.limits.rewrite_bytes,
+            take: s.parts.take,
+            instruction: s.instruction.text().trim().into(),
+        })
+    }
+
+    pub(crate) fn read(self) -> Result<PartsInput, String> {
+        let source = Snapshot::read(&self.source.0, &self.source.1, self.limit)?;
+        let notes: Vec<_> = self
+            .notes
+            .iter()
+            .map(|(path, name)| Snapshot::read(path, name, self.limit))
             .collect::<Result<_, _>>()?;
         // A second spelling of the source must never be numbered as a destination.
         let source_path = mdshared_app::paths::canonical_or_absolute(&source.path);
@@ -242,12 +264,18 @@ impl PartsInput {
         }) {
             return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
         }
-        Ok(Self {
+        Ok(PartsInput {
             source,
             notes,
-            take: s.parts.take,
-            instruction: s.instruction.text().trim().into(),
+            take: self.take,
+            instruction: self.instruction,
         })
+    }
+}
+
+impl PartsInput {
+    pub fn read(s: &TaskScreen) -> Result<Self, String> {
+        PartsRead::capture(s)?.read()
     }
 
     pub fn request(&self, instruction: &str) -> Result<parts::Request, String> {

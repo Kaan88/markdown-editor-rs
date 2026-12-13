@@ -543,7 +543,42 @@ impl App {
     /// A window parked by "Show what is sent" comes back as it was, its task with it: `kind` is
     /// for a new window only (audit 4, B7).
     pub(super) fn task_open(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
-        self.library_load();
+        if matches!(kind, TaskKind::Parts | TaskKind::Split)
+            && !self.split_runs_inline()
+            && self.args.shot.is_none()
+        {
+            let Some(library) = self.library_dir() else {
+                self.docs
+                    .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
+                return;
+            };
+            let prompts = self.ai_prompts_path();
+            let revision = self.library_read_revision;
+            self.read_for_workflow(
+                move || {
+                    (
+                        crate::library_pane::read_library_now(&library),
+                        super::ai_events::read_workflow_prompts(prompts),
+                    )
+                },
+                move |app, (read, prompts)| {
+                    if app.library_read_revision == revision
+                        && app.library_dir().as_deref() == Some(&read.library.dir)
+                    {
+                        app.library_hold_read(read);
+                        app.apply_workflow_prompts(prompts);
+                        app.task_open_loaded(kind, add);
+                    }
+                },
+            );
+        } else {
+            self.library_load();
+            self.ai_load_prompts();
+            self.task_open_loaded(kind, add);
+        }
+    }
+
+    fn task_open_loaded(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
         if let Some(mut t) = self.task_parked.take() {
             t.sent_tab = None;
             let before = t.limits.rewrite_bytes;
@@ -594,7 +629,6 @@ impl App {
         // The saved prompts as the file holds them now: only the AI menu and the palette read
         // it otherwise, and a window opened first from a tab's menu would show the examples
         // over prompts the file has (review of #47, 3). Read again only when it changed.
-        self.ai_load_prompts();
         let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
@@ -632,13 +666,44 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let probed: Vec<(usize, FileEntry)> = again
-            .into_iter()
-            .map(|(i, p)| (i, self.task_probe(&p)))
-            .collect();
+        if again.is_empty() {
+            return;
+        }
+        if let Some(task) = self
+            .task
+            .as_ref()
+            .filter(|s| matches!(s.task, TaskKind::Parts | TaskKind::Split))
+        {
+            let id = task.id;
+            let probe = self.probe();
+            self.read_for_workflow(
+                move || {
+                    again
+                        .into_iter()
+                        .map(|(i, path)| (i, probe.file(&path)))
+                        .collect::<Vec<_>>()
+                },
+                move |app, probed| {
+                    if app.task.as_ref().is_some_and(|s| s.id == id) {
+                        app.task_reprobed(probed);
+                        app.redraw();
+                    }
+                },
+            );
+            return;
+        }
+        self.task_reprobed(
+            again
+                .into_iter()
+                .map(|(i, p)| (i, self.task_probe(&p)))
+                .collect(),
+        );
+    }
+
+    fn task_reprobed(&mut self, probed: Vec<(usize, FileEntry)>) {
         if let Some(s) = self.task.as_mut() {
             for (i, new) in probed {
-                if let Some(f) = s.files.get_mut(i) {
+                if let Some(f) = s.files.get_mut(i).filter(|file| file.path == new.path) {
                     f.text = new.text;
                     f.why = new.why;
                     f.size = new.size;
@@ -690,6 +755,17 @@ impl App {
                 s.from = None;
                 s.close_history();
             }
+        }
+        if !self.split_runs_inline()
+            && self.args.shot.is_none()
+            && self
+                .task
+                .as_ref()
+                .is_some_and(|s| matches!(s.task, TaskKind::Split | TaskKind::Parts))
+        {
+            self.task_batch.extend(paths);
+            self.task_flush_drops();
+            return;
         }
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.is_dir());
@@ -824,8 +900,7 @@ impl App {
         let fold = self.task_fold;
         let reading = self
             .task_queue
-            .iter()
-            .find(|p| p.is_dir())
+            .first()
             .map(|p| folder_name(p))
             .unwrap_or_else(|| "the folder".to_string());
         let probe = self.probe();
@@ -834,9 +909,6 @@ impl App {
             .filter(|d| !d.as_os_str().is_empty() && d.is_absolute());
         let wake = self.docs.waker();
         let paths = std::mem::take(&mut self.task_queue);
-        let inline = paths.clone();
-        let inline_known = known.clone();
-        let inline_library = library.clone();
         let job = mdshared_app::job::Job::start(
             move || wake(Wake::Task),
             move |cancel, _progress| {
@@ -863,23 +935,7 @@ impl App {
                 }
                 self.redraw();
             }
-            Err(_) => {
-                // A thread could not be made: read it here rather than add nothing.
-                let probe = self.probe();
-                let add = task_read(
-                    inline,
-                    window,
-                    probe,
-                    inline_library,
-                    inline_known,
-                    room,
-                    held_len,
-                    probe_now,
-                    fold,
-                    &|| false,
-                );
-                self.task_add_result(add);
-            }
+            Err(why) => self.task_say(&format!("Could not read the files: {why}")),
         }
     }
 
@@ -1159,9 +1215,7 @@ impl App {
         let window = s.id;
         let count = held.paths.len();
         let reading = format!("{} files", import::group_digits(count));
-        let path = held.paths.clone();
         let notes = held.notes.clone();
-        let inline = notes.clone();
         let probe = self.probe();
         let wake = self.docs.waker();
         let job = mdshared_app::job::Job::start(
@@ -1181,13 +1235,7 @@ impl App {
                 }
                 self.redraw();
             }
-            Err(_) => {
-                // A thread could not be made: read them here, with what the walk said (D-251),
-                // and go on with what the window holds (D-252).
-                let add = task_probe_paths(path, window, inline, self.probe(), &|| false);
-                self.task_add_apply(add, true);
-                self.task_read_more();
-            }
+            Err(why) => self.task_say(&format!("Could not read the files: {why}")),
         }
     }
 
@@ -1266,6 +1314,13 @@ impl App {
             s.reading = None;
         }
         s.tick += 1;
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.task == TaskKind::Parts)
+        {
+            self.task_parts_origin();
+        }
         self.notes_prepare(false);
         self.sent_whole_once();
         self.redraw();
@@ -1411,69 +1466,46 @@ impl App {
             self.redraw();
             return;
         }
-        // The report may be old: the note is checked now, and refused plainly when it is gone.
-        if let Err(why) = self.parts_from_check(&path) {
-            self.docs.fail_toast(&why);
-            self.redraw();
+        let Some(library) = self.library_dir() else {
             return;
-        }
-        self.task_open(TaskKind::Parts, vec![path.clone()]);
-        let Some(s) = self.task.as_mut() else { return };
-        let parts = s.task == TaskKind::Parts;
-        s.parts.origin = Some((path, None));
-        if parts {
-            self.task_parts_origin();
-        } else {
-            self.task_act(Hit::Kind(TaskKind::Parts));
-        }
-    }
-
-    /// Whether the note a report names may still be File its parts' source: a file that reads,
-    /// that the library as it is now lists (wherever its group keeps it, inside the library's
-    /// folder or not). Deleted, moved, a folder in its place, unreadable, or a library switched
-    /// since: why not, in words (review of #47, 5).
-    fn parts_from_check(&mut self, path: &Path) -> Result<(), String> {
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
+        };
+        let path = path.to_owned();
+        let revision = self.library_read_revision;
+        self.read_for_workflow(
+            move || check_parts_source(&path, &library).map(|read| (path, read)),
+            move |app, result| {
+                match result {
+                    Ok((path, read)) if revision == app.library_read_revision => {
+                        app.library_hold_read(read);
+                        app.task_open_loaded(TaskKind::Parts, Vec::new());
+                        if let Some(s) = app.task.as_mut() {
+                            s.parts.origin = Some((path.clone(), None));
+                        }
+                        app.task_add_paths(vec![path]);
+                        app.task_parts_origin();
+                    }
+                    Ok(_) => app
+                        .docs
+                        .fail_toast("The library changed. Open File its parts again."),
+                    Err(why) => app.docs.fail_toast(&why),
+                }
+                app.redraw();
+            },
         );
-        let gone = || format!("\u{201c}{name}\u{201d} is not there any more.");
-        let meta = std::fs::metadata(path).map_err(|_| gone())?;
-        if meta.is_dir() {
-            return Err(format!(
-                "\u{201c}{name}\u{201d} is a folder now, not the note the run wrote."
-            ));
-        }
-        if !meta.is_file() {
-            return Err(gone());
-        }
-        std::fs::File::open(path)
-            .map_err(|e| format!("\u{201c}{name}\u{201d} could not be read: {e}"))?;
-        self.library_load();
-        let listed = self
-            .docs
-            .library
-            .entries()
-            .any(|(_, e)| crate::library_pane::same_note(&e.path, path));
-        if !listed {
-            return Err(format!(
-                "\u{201c}{name}\u{201d} is not a note of the library any more."
-            ));
-        }
-        Ok(())
     }
 
     /// A one-note window keeps its original task until File its parts is chosen.
     fn task_parts_origin(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        let Some((source, group)) = s.parts.origin.take() else {
+        let Some((source, group)) = s.parts.origin.clone() else {
             return;
         };
-        s.parts.group = group.clone().map(|g| (source.clone(), g));
-        let same = |p: &Path| crate::library_pane::same_note(&source, p);
+        let same = |p: &Path| mdshared_app::paths::same_path(&source, p);
         let Some(i) = s.files.iter().position(|f| same(&f.path)) else {
             return;
         };
+        s.parts.origin = None;
+        s.parts.group = group.clone().map(|g| (source.clone(), g));
         s.parts.select_source(i);
         s.recount_limit();
         if s.parts.source() != Some(i) {
@@ -2611,7 +2643,6 @@ impl App {
                     return;
                 }
                 self.task_parts_start();
-                self.task_history_after_run(task, &instruction);
             } else {
                 self.ai_open_settings();
             }
@@ -2719,24 +2750,57 @@ impl App {
         true
     }
 
+    fn parts_connection(&self) -> (serde_json::Value, String, String) {
+        let prefs = &self.docs.prefs;
+        let conn = prefs.ai_connection;
+        (
+            crate::ai::conn_json(conn, prefs),
+            prefs.ai_model(conn).into(),
+            prefs.ai_effort(conn).into(),
+        )
+    }
+
     fn task_parts_start(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
-        let prep = PartsInput::read(s).and_then(|input| {
-            let request = input.request(&input.instruction)?;
-            Ok(Pending {
-                input,
-                request,
-                retried: false,
-                sent: Sent::default(),
-            })
-        });
-        match prep {
-            Ok(pending) => {
-                let text = pending.request.prompt.clone();
-                self.task_parts_send(Box::new(pending), text);
-            }
-            Err(why) => self.task_parts_error(why),
-        }
+        let input = match crate::task_ui::parts_state::PartsRead::capture(s) {
+            Ok(input) => input,
+            Err(why) => return self.task_parts_error(why),
+        };
+        let window = s.id;
+        let instruction = s.instruction.text().trim().to_owned();
+        let connection = self.parts_connection();
+        self.read_for_workflow(
+            move || {
+                let input = input.read()?;
+                let request = input.request(&input.instruction)?;
+                Ok(Pending {
+                    input,
+                    request,
+                    retried: false,
+                    sent: Sent::default(),
+                })
+            },
+            move |app, prep| {
+                if app.parts_connection() != connection
+                    || !app.task.as_ref().is_some_and(|s| {
+                        s.id == window
+                            && s.task == TaskKind::Parts
+                            && s.asking.is_none()
+                            && s.instruction.text().trim() == instruction
+                    })
+                {
+                    return;
+                }
+                match prep {
+                    Ok(pending) => {
+                        let text = pending.request.prompt.clone();
+                        app.task_parts_send(Box::new(pending), text);
+                        app.task_history_after_run(TaskKind::Parts, &instruction);
+                    }
+                    Err(why) => app.task_parts_error(why),
+                }
+            },
+        );
     }
 
     fn task_parts_send(&mut self, mut pending: Box<Pending>, prompt: String) {
@@ -2801,7 +2865,34 @@ impl App {
         }) else {
             return;
         };
-        match pending.input.parse(text) {
+        let Some(window) = self.task.as_ref().map(|s| s.id) else {
+            return;
+        };
+        let text = text.to_owned();
+        self.read_for_workflow(
+            move || {
+                let answer = pending.input.parse(&text);
+                (pending, answer)
+            },
+            move |app, (pending, answer)| {
+                if app.task.as_ref().is_some_and(|s| {
+                    s.id == window
+                        && s.task == TaskKind::Parts
+                        && s.asking.is_none()
+                        && s.instruction.text().trim() == pending.input.instruction
+                }) {
+                    app.task_parts_parsed(pending, answer);
+                }
+            },
+        );
+    }
+
+    fn task_parts_parsed(
+        &mut self,
+        pending: Box<Pending>,
+        answer: Result<parts::Plan, parts::Fault>,
+    ) {
+        match answer {
             Ok(plan) => self.parts_plan_ready(plan, pending.input, Some(pending.sent)),
             Err(fault) => {
                 if !pending.retried
@@ -2844,7 +2935,7 @@ impl App {
             .parts
             .group
             .as_ref()
-            .filter(|(source, _)| crate::library_pane::same_note(source, &input.source.path))
+            .filter(|(source, _)| mdshared_app::paths::same_path(source, &input.source.path))
             .map(|(_, group)| group.clone());
         self.parts_open_review(plan, input);
         if let Some(card) = self.parts_review.as_mut() {
@@ -4823,9 +4914,40 @@ impl App {
     /// The literal request text in a read-only tab. The window is parked behind it, and "AI
     /// task…" brings it back.
     pub(super) fn task_sent_tab(&mut self) {
+        if let Some(s) = self
+            .task
+            .as_ref()
+            .filter(|s| s.task == TaskKind::Parts && s.ai_on && s.asking.is_none())
+        {
+            let window = s.id;
+            let input = crate::task_ui::parts_state::PartsRead::capture(s);
+            let instruction = s.instruction.text().trim().to_owned();
+            self.read_for_workflow(
+                move || {
+                    parts_request_preview(
+                        input.and_then(crate::task_ui::parts_state::PartsRead::read),
+                    )
+                },
+                move |app, text| {
+                    if app.task.as_ref().is_some_and(|s| {
+                        s.id == window
+                            && s.task == TaskKind::Parts
+                            && s.asking.is_none()
+                            && s.instruction.text().trim() == instruction
+                    }) {
+                        app.task_show_request_text(text);
+                    }
+                },
+            );
+            return;
+        }
         let Some(text) = self.task_request_text() else {
             return;
         };
+        self.task_show_request_text(text);
+    }
+
+    fn task_show_request_text(&mut self, text: String) {
         // The window is parked behind the tab: a folder being read and a question waiting are
         // stopped with it (D-250).
         self.task_add_forget();
@@ -5003,6 +5125,7 @@ impl App {
     }
 
     pub(super) fn task_close(&mut self) {
+        self.workflow_read = None;
         self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
@@ -5064,6 +5187,7 @@ impl App {
             "parts"
                 | "parts-pick"
                 | "parts-asking"
+                | "parts-filing"
                 | "parts-sent-retry"
                 | "parts-off"
                 | "parts-too-big"
@@ -5245,6 +5369,7 @@ impl App {
                 s.notice = Some(super::task_history::history_unreadable(why));
             }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
+            "parts-filing" => s.notice = Some("Filing the parts…".into()),
             "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),
             _ => {}
         }
@@ -6076,6 +6201,44 @@ pub(super) fn added_wait(count: usize, first: &str, label: &str) -> String {
 
 /// A row takes what was read again for its file's rewrite request: its text and what is told
 /// from it. Its tick, its place and the window's limits stay the row's.
+fn parts_request_preview(input: Result<PartsInput, String>) -> String {
+    match input.and_then(|input| input.request(&input.instruction)) {
+        Ok(request) => format!(
+            "SYSTEM:\n{}\n\nPROMPT:\n{}",
+            parts::SYSTEM_NEW,
+            request.prompt
+        ),
+        Err(why) => why,
+    }
+}
+
+fn check_parts_source(
+    path: &Path,
+    library: &Path,
+) -> Result<crate::library_pane::LibraryRead, String> {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let meta = std::fs::metadata(path).map_err(|_| format!("“{name}” is not there any more."))?;
+    if meta.is_dir() {
+        return Err(format!(
+            "“{name}” is a folder now, not the note the run wrote."
+        ));
+    }
+    crate::library_pane::open_regular(path)
+        .map_err(|e| format!("“{name}” could not be read: {e}"))?;
+    let read = crate::library_pane::read_library_now(library);
+    if !read
+        .library
+        .entries()
+        .any(|(_, entry)| crate::library_pane::same_note(&entry.path, path))
+    {
+        return Err(format!("“{name}” is not a note of the library any more."));
+    }
+    Ok(read)
+}
+
 fn take_fresh(f: &mut FileEntry, fresh: &FileEntry) {
     f.size = fresh.size;
     f.kind = fresh.kind;

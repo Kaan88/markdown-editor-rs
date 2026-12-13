@@ -5838,3 +5838,20 @@ joins its stdin pump on wrapper exit even when a helper retains the read handle.
 engine creates a synchronous stdin pipe so it can cancel the writer's blocked operation.
 On startup the native
 window's focus decides whether the first caret deadline exists.
+
+
+### Filesystem checks for filing and recovery
+
+Split prepares the source and destination and publishes files on its workers. Its write worker
+retains a failed parent flush by directory identity and retries before using that folder.
+File its parts reads request inputs and destination names on a worker. The write worker checks
+the submitted bytes, dirty-tab snapshot, link writes and receipts. The result carries the report,
+tab paths and library refresh. AI runs reads its list and the file to show away from the window.
+Finish and Undo return their recovery-marker snapshots, and the write worker verifies the record
+and marker under the lock before clearing it. A pending Undo question is dropped on selection
+change, Results close or dismissal. Confirmed Undo reports its permanent group removal explicitly.
+
+Delete checks listing and target identity on its worker. Move shares the allowance across
+ownership lookups, carried-file and destination-row comparisons, and commit checks. Notes-pane
+listing moves and manual group order changes run their existing write checks on the write worker.
+The window applies the returned rows, notices and tab changes.

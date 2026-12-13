@@ -48,28 +48,6 @@ impl RecycleBin for SystemBin {
     }
 }
 
-/// What the window holds while its bin is lent out (undo holds the window and the bin at once):
-/// a bin that takes nothing.
-pub struct Taken;
-
-impl RecycleBin for Taken {
-    fn bin_refusal(&self, _path: &Path) -> Option<BinRefusal> {
-        Some(BinRefusal::Unavailable("it is in use".to_string()))
-    }
-
-    fn recycle(&mut self, _path: &Path) -> Result<(), String> {
-        Err("it is in use".to_string())
-    }
-
-    fn open(&self) -> bool {
-        false
-    }
-
-    fn can_open(&self) -> bool {
-        false
-    }
-}
-
 /// The bin a test window has: none at all, as on a drive with no Recycle Bin, so no test can
 /// reach the system's.
 pub struct NoBin;

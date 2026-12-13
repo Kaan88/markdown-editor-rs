@@ -255,6 +255,8 @@ pub enum Wake {
     LibraryDeleteChecked,
     SplitWritten,
     UndoChecked,
+    WorkflowRead,
+    WorkflowTabs,
     SplitPrepared,
     /// The function list of a document is made.
     Outline,
@@ -566,6 +568,10 @@ struct App {
     delete_busy: bool,
     split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
     split_worker: disk_scan::Worker,
+    workflow_read: Option<disk_scan::Scan<disk_scan::WindowRead>>,
+    workflow_worker: disk_scan::Worker,
+    workflow_tabs: Option<disk_scan::Scan<Vec<crate::docs::DiskStamp>>>,
+    workflow_tab_worker: disk_scan::Worker,
     undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
     undo_check_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
@@ -820,6 +826,10 @@ impl App {
             delete_busy: false,
             split_job: None,
             split_worker: disk_scan::Worker::default(),
+            workflow_read: None,
+            workflow_worker: Default::default(),
+            workflow_tabs: None,
+            workflow_tab_worker: Default::default(),
             undo_check: None,
             undo_check_worker: disk_scan::Worker::default(),
             split_preview: None,
@@ -4938,6 +4948,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             | ShotDialog::RunUndoPartsKept
             | ShotDialog::RunUndoManyPermanent
             | ShotDialog::RunUndo
+            | ShotDialog::RunUndoGroup
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer
             | ShotDialog::RunsStanding

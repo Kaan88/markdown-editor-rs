@@ -75,6 +75,20 @@ fn find_carried<'a>(
     Ok(None)
 }
 
+fn place_of_row<'a>(
+    rows: &'a [(PathBuf, PathBuf)],
+    path: &'a Path,
+    budget: &mut usize,
+) -> std::io::Result<&'a Path> {
+    for (from, to) in rows {
+        charge(budget)?;
+        if same_file(from, path) {
+            return Ok(to);
+        }
+    }
+    Ok(path)
+}
+
 struct Link {
     target: PathBuf,
     relative: String,
@@ -387,11 +401,11 @@ pub fn carry_checked(
         // How many of its links change: those to what stays, and to notes that move too.
         for link in &found {
             let now = match find_carried(&carry.files, &link.target, budget) {
-                Ok(Some(picture)) => &picture.to,
-                Ok(None) => place_of_rows
-                    .iter()
-                    .find(|(from, _)| same_file(from, &link.target))
-                    .map_or(&link.target, |(_, to)| to),
+                Ok(Some(picture)) => picture.to.as_path(),
+                Ok(None) => match place_of_row(&place_of_rows, &link.target, budget) {
+                    Ok(path) => path,
+                    Err(_) => return,
+                },
                 Err(_) => return,
             };
             let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
@@ -428,4 +442,18 @@ fn ownership_scan_names_the_size_limit_when_it_can_no_longer_read_a_note() {
     );
     assert!(!index.complete);
     assert!(revisions.ownership_limit_hit);
+}
+
+#[test]
+fn every_row_search_comparison_spends_the_move_allowance() {
+    let rows: Vec<_> = (0..3)
+        .map(|i| {
+            (
+                PathBuf::from(format!("from-{i}")),
+                PathBuf::from(format!("to-{i}")),
+            )
+        })
+        .collect();
+    assert!(place_of_row(&rows, &rows[2].0, &mut 2).is_err());
+    assert_eq!(place_of_row(&rows, &rows[2].0, &mut 3).unwrap(), &rows[2].1);
 }

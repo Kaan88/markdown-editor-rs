@@ -2434,3 +2434,51 @@ fn parts_undo_recovery_shot_requires_the_marker_dialog() {
     );
     assert!(app.ui.runs.recovery.is_some());
 }
+
+#[test]
+fn parts_undo_keeps_the_missing_paths_read_by_the_preparation_worker() {
+    let mut c = Case::new("parts-undo-worker-gone");
+    c.review(false, BREAD);
+    c.a.parts_apply();
+    let path = c.report().run.clone();
+    fs::write(&c.pasta, PASTA).unwrap();
+    fs::remove_file(&c.bread).unwrap();
+    c.a.split_background_in_test = true;
+    c.a.run_undo_ask(path);
+    let answer = c.a.undo_check.as_ref().unwrap().wait().unwrap();
+    fs::write(&c.bread, BREAD).unwrap();
+    c.a.deliver_undo_check(answer);
+    let (_, sentence, _) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(
+        sentence.contains(&format!("Gone or unreadable: {}.", c.bread.display())),
+        "{sentence}"
+    );
+}
+
+#[test]
+fn parts_apply_and_confirmed_undo_use_the_write_worker() {
+    let mut c = Case::new("parts-apply-and-undo-worker");
+    c.review(true, BREAD);
+    c.a.split_background_in_test = true;
+    c.a.parts_apply();
+    let done = c.a.split_job.as_ref().unwrap().wait();
+    let work = done.expect("the Parts write finished");
+    c.a.split_job = None;
+    let super::super::super::plan_write::SplitWork::Filed(result) = work else {
+        panic!("the worker must file the parts");
+    };
+    c.a.parts_written(*result);
+    let path = c.report().run.clone();
+    c.a.run_undo_ask(path.clone());
+    let answer = c.a.undo_check.as_ref().unwrap().wait().unwrap();
+    c.a.deliver_undo_check(answer);
+    assert!(!c.a.run_undo(path));
+    assert!(c.a.split_job.is_some());
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while c.a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        c.a.split_take_written();
+        std::thread::yield_now();
+    }
+    c.all_original();
+}

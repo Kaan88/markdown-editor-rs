@@ -39,38 +39,44 @@ struct Queue {
 }
 
 impl Worker {
+    pub(super) fn ensure(&mut self, name: &str) -> io::Result<()> {
+        if self.0.is_none() {
+            let state = Arc::new(WorkerState::default());
+            let worker = state.clone();
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    loop {
+                        let mut queue = worker.queue.lock().unwrap();
+                        while !queue.closed && queue.pending.is_none() {
+                            queue = worker.ready.wait(queue).unwrap();
+                        }
+                        if queue.closed {
+                            return;
+                        }
+                        let task = queue.pending.take();
+                        drop(queue);
+                        if let Some(task) = task {
+                            task();
+                        }
+                    }
+                })?;
+            self.0 = Some(state);
+        }
+        Ok(())
+    }
+
     pub(super) fn start<T: Send + 'static>(
         &mut self,
         name: &str,
         wake: impl FnOnce() + Send + 'static,
         work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
     ) -> io::Result<Scan<T>> {
-        let state = match &self.0 {
-            Some(state) => state,
-            None => {
-                let state = Arc::new(WorkerState::default());
-                let worker = state.clone();
-                std::thread::Builder::new()
-                    .name(name.into())
-                    .spawn(move || {
-                        loop {
-                            let mut queue = worker.queue.lock().unwrap();
-                            while !queue.closed && queue.pending.is_none() {
-                                queue = worker.ready.wait(queue).unwrap();
-                            }
-                            if queue.closed {
-                                return;
-                            }
-                            let task = queue.pending.take();
-                            drop(queue);
-                            if let Some(task) = task {
-                                task();
-                            }
-                        }
-                    })?;
-                self.0.insert(state)
-            }
-        };
+        self.ensure(name)?;
+        let state = self
+            .0
+            .as_ref()
+            .ok_or_else(|| io::Error::other("worker did not start"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (send, result) = mpsc::channel();
@@ -114,6 +120,69 @@ impl<T> Scan<T> {
 impl<T> Drop for Scan<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+    }
+}
+
+pub(super) type WindowRead = Box<dyn FnOnce(&mut super::App) + Send>;
+
+impl super::App {
+    pub(super) fn read_for_workflow<T: Send + 'static>(
+        &mut self,
+        read: impl FnOnce() -> T + Send + 'static,
+        apply: impl FnOnce(&mut Self, T) + Send + 'static,
+    ) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            apply(self, read());
+            return;
+        }
+        self.workflow_read = None;
+        let wake = self.docs.waker();
+        match self.workflow_worker.start(
+            "read-workflow",
+            move || wake(super::Wake::WorkflowRead),
+            move |_| {
+                let result = read();
+                let deliver: WindowRead = Box::new(move |app| apply(app, result));
+                deliver
+            },
+        ) {
+            Ok(job) => self.workflow_read = Some(job),
+            Err(why) => self
+                .docs
+                .fail_toast(&format!("Could not start the file check: {why}")),
+        }
+    }
+
+    pub(super) fn take_workflow_read(&mut self) {
+        if let Some(apply) = self.workflow_read.as_ref().and_then(Scan::take) {
+            self.workflow_read = None;
+            apply(self);
+        }
+    }
+
+    pub(super) fn workflow_refresh_tabs(&mut self) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.docs.check_changed();
+            self.ui.tree.refresh();
+            return;
+        }
+        let tracked = self.docs.tracked_paths();
+        let wake = self.docs.waker();
+        self.workflow_tabs = None;
+        if let Ok(job) = self.workflow_tab_worker.start(
+            "refresh-written-tabs",
+            move || wake(super::Wake::WorkflowTabs),
+            move |_| crate::docs::read_disk_stamps(tracked),
+        ) {
+            self.workflow_tabs = Some(job);
+        }
+    }
+
+    pub(super) fn take_workflow_tabs(&mut self) {
+        if let Some(stamps) = self.workflow_tabs.as_ref().and_then(Scan::take) {
+            self.workflow_tabs = None;
+            self.docs.apply_disk_stamps(stamps);
+        }
     }
 }
 

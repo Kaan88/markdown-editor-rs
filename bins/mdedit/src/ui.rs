@@ -1248,7 +1248,7 @@ pub struct UndoRecoveryApproval {
         crate::docs::FileIdentity,
         mdshared_app::files::FileStamp,
         Vec<u8>,
-        mdedit_core::runs::Record,
+        RunRevision,
     )>,
 }
 

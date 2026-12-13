@@ -1561,6 +1561,19 @@ pub struct Applied {
     pub active_ready: bool,
 }
 
+pub(crate) type TrackedPath = (DocId, u64, PathBuf);
+pub(crate) type DiskStamp = (TrackedPath, FileStamp);
+
+pub(crate) fn read_disk_stamps(tracked: Vec<TrackedPath>) -> Vec<DiskStamp> {
+    tracked
+        .into_iter()
+        .map(|item| {
+            let current = stamp(&item.2);
+            (item, current)
+        })
+        .collect()
+}
+
 pub struct Docs {
     /// The update on offer, downloading or installed, as the bar and About show it.
     pub updates: crate::updater::Updates,
@@ -1978,7 +1991,7 @@ impl Docs {
         self.add_pending_resolved(canonical_or_absolute(path))
     }
 
-    fn add_pending_resolved(&mut self, path: PathBuf) -> usize {
+    pub(crate) fn add_pending_resolved(&mut self, path: PathBuf) -> usize {
         if let Some(i) = self.index_of(&path) {
             return i;
         }
@@ -2931,12 +2944,25 @@ impl Docs {
 
     /// The file watcher saw a change: reload changed files, mark gone ones.
     pub fn check_changed(&mut self) {
-        for i in 0..self.tabs.len() {
-            let doc = &self.tabs[i];
-            let Some(path) = &doc.path else {
+        self.apply_disk_stamps(read_disk_stamps(self.tracked_paths()));
+    }
+
+    pub(crate) fn tracked_paths(&self) -> Vec<TrackedPath> {
+        self.tabs
+            .iter()
+            .filter_map(|doc| Some((doc.id, doc.revision, doc.path.clone()?)))
+            .collect()
+    }
+
+    pub(crate) fn apply_disk_stamps(&mut self, stamps: Vec<DiskStamp>) {
+        for ((id, revision, path), now) in stamps {
+            let Some(i) = self.index_of_id(id) else {
                 continue;
             };
-            let now = stamp(path);
+            let doc = &self.tabs[i];
+            if doc.revision != revision || doc.path.as_ref() != Some(&path) {
+                continue;
+            }
             match (&doc.state, now) {
                 (DocState::Ready(_), FileStamp::Missing) => self.tabs[i].missing = true,
                 (DocState::Ready(r), s) if s != r.info.stamp || doc.missing => {

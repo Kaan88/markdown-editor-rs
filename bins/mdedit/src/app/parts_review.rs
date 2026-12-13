@@ -12,6 +12,7 @@ use mdshared_ui::viewport::Viewport;
 
 #[path = "parts_write.rs"]
 mod write;
+pub(super) use write::{WrittenParts, parts_reload_paths};
 
 impl App {
     /// Phase 4 calls this when a checked answer is ready. `files` is the exact source and

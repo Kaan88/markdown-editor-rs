@@ -143,7 +143,21 @@ impl App {
             self.redraw();
             return;
         }
-        self.ai_load_prompts();
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+        } else {
+            let path = self.ai_prompts_path();
+            self.read_for_workflow(
+                move || super::ai_events::read_workflow_prompts(path),
+                |app, prompts| {
+                    if app.plan_behind.is_some() {
+                        app.apply_workflow_prompts(prompts);
+                        app.ai.tick += 1;
+                        app.redraw();
+                    }
+                },
+            );
+        }
         self.plan_behind = self.plan.take();
         let via = self.ai_via();
         self.ai.panel = Some(Panel::Instruction(Instruction {

@@ -121,15 +121,15 @@ pub(super) fn directory_identity(path: &Path) -> io::Result<crate::docs::FileIde
 
 pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow().as_deref() == Some(path)) {
-        return Err(io::Error::other("test directory sync failure"));
-    }
-    #[cfg(test)]
     SYNC_DIRECTORY.with(|hook| {
         if let Some(check) = hook.borrow().as_ref() {
             check(path);
         }
     });
+    #[cfg(test)]
+    if SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow().as_deref() == Some(path)) {
+        return Err(io::Error::other("test directory sync failure"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

@@ -1747,11 +1747,12 @@ impl App {
                 Some(KeyName::Up | KeyName::Down) if kind == DialogKind::Runs => {
                     let down = name == Some(KeyName::Down);
                     let last = self.ui.runs.list.len().saturating_sub(1);
-                    self.ui.runs.sel = if down {
+                    let selected = if down {
                         (self.ui.runs.sel + 1).min(last)
                     } else {
                         self.ui.runs.sel.saturating_sub(1)
                     };
+                    self.select_run(selected);
                 }
                 Some(KeyName::Enter) => self.close_dialog(),
                 Some(KeyName::Up) => self.set_scroll(Scroller::Dialog, scroll - 40.0),

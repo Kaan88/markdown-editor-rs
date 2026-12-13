@@ -604,23 +604,10 @@ impl App {
         read: &library::order::Order,
         order: &library::order::Order,
     ) {
-        #[cfg(test)]
-        between::run();
-        let path = dir.join(library::order::FILE);
-        let regular = match path.metadata() {
-            Ok(meta) if meta.is_file() => Ok(()),
-            Ok(_) => Err(std::io::Error::other("library.ini is not a regular file")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        };
-        let order = match regular.and_then(|()| order.write_merged(dir, read)) {
-            Ok(written) => written,
-            Err(e) => {
-                self.docs
-                    .fail_toast(&strings::library_failed(&e.to_string()));
-                crate::library_pane::read_order(dir)
-            }
-        };
+        let (order, warning) = commit_order_on_disk(dir, read, order);
+        if let Some(why) = warning {
+            self.docs.fail_toast(&why);
+        }
         // A write after ours still has to be noticed at the next poll.
         self.library_accept_order(order, stamp);
     }
@@ -1617,7 +1604,263 @@ impl App {
         section: &[String],
         before: Option<Before>,
     ) -> bool {
+        if self.disk_busy() {
+            return false;
+        }
+        let mut disk = ListingMove {
+            dir: self.docs.library.dir.clone(),
+            groups: [self.library_group_name(from), self.library_group_name(to)],
+            files: [from.to_owned(), to.to_owned()],
+            unsaved: self.undo_unsaved_paths(),
+            notice: None,
+            changed: false,
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            let moved = disk.commit(from, line, title, note, to, section, before);
+            if disk.changed {
+                self.library_changed();
+            }
+            self.listing_move_notice(disk.notice);
+            return moved;
+        }
+        let from = from.to_owned();
+        let to = to.to_owned();
+        let note = note.to_owned();
+        let title = title.to_owned();
+        let section = section.to_vec();
+        let before = before.map(|row| (row.line, row.note.to_owned(), row.section.to_vec()));
+        let revision = self.library_read_revision;
+        self.start_split_work(move || {
+            let moved = disk.commit(
+                &from,
+                line,
+                &title,
+                &note,
+                &to,
+                &section,
+                before.as_ref().map(|(line, note, section)| Before {
+                    line: *line,
+                    note,
+                    section,
+                }),
+            );
+            let read = disk
+                .changed
+                .then(|| crate::library_pane::read_library_for_commit(&disk.dir))
+                .flatten();
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app| {
+                if disk.changed {
+                    app.library_after_disk_change(read, revision);
+                }
+                if moved {
+                    app.ui.library.unfold_to(&to, &section);
+                    app.library_build();
+                    app.ui.library.follow(crate::library_pane::RowId::note(
+                        crate::library_pane::key_of(&to, &section),
+                        note,
+                    ));
+                }
+                app.listing_move_notice(disk.notice);
+                app.redraw();
+            }))
+        });
+        false
+    }
+
+    fn listing_move_notice(&mut self, notice: Option<(String, bool)>) {
+        if let Some((message, success)) = notice {
+            if success {
+                self.docs.confirm_toast(&message);
+            } else {
+                self.docs.fail_toast(&message);
+            }
+        }
+    }
+
+    /// "Find the file…": a picker, then the link's target is the file chosen. A note moved in
+    /// the file manager is put right this way. The note the picker is for goes with its answer:
+    /// off Windows the window stays live while a picker is open, and another "Find the file…"
+    /// must not take this one's answer (audit 4, F12).
+    pub(super) fn library_find_file(&mut self, file: &Path, line: usize, title: &str, note: &Path) {
+        let target = Moving {
+            file: file.to_path_buf(),
+            line,
+            title: title.to_string(),
+            note: note.to_path_buf(),
+        };
+        #[cfg(windows)]
+        {
+            let start = note
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| self.start_dir());
+            let picked = platform::pick_files(start.as_deref()).into_iter().next();
+            self.library_found(target, picked);
+        }
+        #[cfg(not(windows))]
+        if !self.dialog_busy {
+            self.dialog_busy = true;
+            let wake = self.docs.waker();
+            let start = note
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| self.start_dir());
+            platform::pick_files_async(start.as_deref(), move |files| {
+                wake(Wake::Dialog(Picked::LibraryFile(target, files)));
+            });
+        }
+    }
+
+    /// The picker for "Find the file…" answered, for the note `m`.
+    pub(super) fn library_found(&mut self, m: Moving, picked: Option<PathBuf>) {
+        if let Some(path) = picked {
+            self.library_set_note_path(&m.file, m.line, &m.note, &path);
+        }
+    }
+
+    /// Writes `path` as the target of the link on `line`, keeping its title.
+    pub(super) fn library_set_note_path(
+        &mut self,
+        file: &Path,
+        line: usize,
+        old: &Path,
+        path: &Path,
+    ) {
         let dir = self.docs.library.dir.clone();
+        let link = crate::library_pane::link_path(file.parent().unwrap_or(Path::new("")), path);
+        self.library_write(
+            file,
+            |t| {
+                if !note_at(t, &dir, line, old) {
+                    return None;
+                }
+                library::set_note_path(t, line, &link)
+            },
+            |b, a| {
+                a.entries.len() == b.entries.len()
+                    && a.entries
+                        .iter()
+                        .find(|e| e.line == line)
+                        .is_some_and(|e| crate::library_pane::same_note(&e.path, path))
+            },
+        );
+    }
+}
+
+pub(super) fn commit_order_on_disk(
+    dir: &Path,
+    read: &library::order::Order,
+    order: &library::order::Order,
+) -> (library::order::Order, Option<String>) {
+    #[cfg(test)]
+    between::run();
+    let path = dir.join(library::order::FILE);
+    let regular = match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(std::io::Error::other("library.ini is not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    match regular.and_then(|()| order.write_merged(dir, read)) {
+        Ok(written) => (written, None),
+        Err(e) => (
+            crate::library_pane::read_order(dir),
+            Some(strings::library_failed(&e.to_string())),
+        ),
+    }
+}
+
+struct ListingMove {
+    dir: PathBuf,
+    groups: [String; 2],
+    files: [PathBuf; 2],
+    unsaved: Vec<PathBuf>,
+    notice: Option<(String, bool)>,
+    changed: bool,
+}
+
+impl ListingMove {
+    fn failure(&mut self, message: &str) {
+        self.notice = Some((message.into(), false));
+    }
+
+    fn success(&mut self, message: &str) {
+        self.notice = Some((message.into(), true));
+    }
+
+    fn library_group_name(&self, path: &Path) -> String {
+        self.groups[usize::from(path != self.files[0])].clone()
+    }
+
+    fn library_file_free(&self, file: &Path) -> Result<(), String> {
+        if self
+            .unsaved
+            .iter()
+            .any(|path| crate::recycle::same_file(path, file))
+        {
+            return Err(strings::library_unsaved(&file.display().to_string()));
+        }
+        Ok(())
+    }
+
+    fn library_write(
+        &mut self,
+        file: &Path,
+        change: impl FnOnce(&str) -> Option<String>,
+        ok: impl Fn(&Parsed, &Parsed) -> bool,
+    ) -> bool {
+        let dir = self.dir.clone();
+        match self.library_attempt_checked(file, &dir, change, ok, || Ok(())) {
+            Wrote::Done => true,
+            Wrote::Nothing => false,
+            Wrote::Refused(why) => {
+                self.failure(&why);
+                false
+            }
+        }
+    }
+
+    fn library_attempt_checked<G>(
+        &mut self,
+        file: &Path,
+        dir: &Path,
+        change: impl FnOnce(&str) -> Option<String>,
+        ok: impl Fn(&Parsed, &Parsed) -> bool,
+        check: impl FnOnce() -> Result<G, String>,
+    ) -> Wrote {
+        if let Err(why) = self.library_file_free(file) {
+            return Wrote::Refused(why);
+        }
+        let result = library_attempt_on_disk(file, dir, change, ok, check);
+        self.changed |= result == Wrote::Done;
+        result
+    }
+
+    #[cfg(not(windows))]
+    fn library_attempt_at(
+        &mut self,
+        file: &Path,
+        dir: &Path,
+        change: impl FnOnce(&str) -> Option<String>,
+        ok: impl Fn(&Parsed, &Parsed) -> bool,
+    ) -> Wrote {
+        self.library_attempt_checked(file, dir, change, ok, || Ok(()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit(
+        &mut self,
+        from: &Path,
+        line: usize,
+        title: &str,
+        note: &Path,
+        to: &Path,
+        section: &[String],
+        before: Option<Before>,
+    ) -> bool {
+        let dir = self.dir.clone();
         // The place it goes is looked at before anything is written: the note the drop is
         // above must still be on its line, under its heading (review of #53, F2).
         if let Some(b) = before {
@@ -1631,7 +1874,7 @@ impl App {
                 Err(why) => Some(why),
             };
             if let Some(why) = gone {
-                self.docs.fail_toast(&strings::library_failed(&why));
+                self.failure(&strings::library_failed(&why));
                 return false;
             }
         }
@@ -1665,15 +1908,14 @@ impl App {
             );
             if done {
                 let group = self.library_group_name(to);
-                self.docs
-                    .confirm_toast(&strings::library_moved(title, &group));
+                self.success(&strings::library_moved(title, &group));
             }
             return done;
         }
         // Both files are checked before either is written, so a refusal leaves both alone.
         for file in [from, to] {
             if let Err(why) = self.library_file_free(file) {
-                self.docs.set_toast(&why);
+                self.failure(&why);
                 return false;
             }
         }
@@ -1698,7 +1940,7 @@ impl App {
         let (written, source_row) = match original {
             Ok(original) => original,
             Err(why) => {
-                self.docs.fail_toast(&strings::library_failed(&why));
+                self.failure(&strings::library_failed(&why));
                 return false;
             }
         };
@@ -1783,7 +2025,7 @@ impl App {
                         } else {
                             Wrote::Nothing
                         };
-                        self.docs.fail_toast(&strings::library_move_half(
+                        self.failure(&strings::library_move_half(
                         title, &there, &here,
                         if restored == Wrote::Done {
                             "the destination changed and the original listing was restored"
@@ -1793,8 +2035,7 @@ impl App {
                     ));
                         return false;
                     }
-                    self.docs
-                        .confirm_toast(&strings::library_moved(title, &there));
+                    self.success(&strings::library_moved(title, &there));
                     return true;
                 }
                 Wrote::Nothing => "the original listing changed".into(),
@@ -1802,80 +2043,8 @@ impl App {
             };
         // The replace API cannot bind a rollback to both files' current contents. Leave the
         // destination alone so a later edit cannot cost the note its last listing.
-        self.docs
-            .fail_toast(&strings::library_move_half(title, &there, &here, &why));
+        self.failure(&strings::library_move_half(title, &there, &here, &why));
         false
-    }
-
-    /// "Find the file…": a picker, then the link's target is the file chosen. A note moved in
-    /// the file manager is put right this way. The note the picker is for goes with its answer:
-    /// off Windows the window stays live while a picker is open, and another "Find the file…"
-    /// must not take this one's answer (audit 4, F12).
-    pub(super) fn library_find_file(&mut self, file: &Path, line: usize, title: &str, note: &Path) {
-        let target = Moving {
-            file: file.to_path_buf(),
-            line,
-            title: title.to_string(),
-            note: note.to_path_buf(),
-        };
-        #[cfg(windows)]
-        {
-            let start = note
-                .parent()
-                .filter(|p| p.is_dir())
-                .map(Path::to_path_buf)
-                .or_else(|| self.start_dir());
-            let picked = platform::pick_files(start.as_deref()).into_iter().next();
-            self.library_found(target, picked);
-        }
-        #[cfg(not(windows))]
-        if !self.dialog_busy {
-            self.dialog_busy = true;
-            let wake = self.docs.waker();
-            let start = note
-                .parent()
-                .filter(|p| p.is_dir())
-                .map(Path::to_path_buf)
-                .or_else(|| self.start_dir());
-            platform::pick_files_async(start.as_deref(), move |files| {
-                wake(Wake::Dialog(Picked::LibraryFile(target, files)));
-            });
-        }
-    }
-
-    /// The picker for "Find the file…" answered, for the note `m`.
-    pub(super) fn library_found(&mut self, m: Moving, picked: Option<PathBuf>) {
-        if let Some(path) = picked {
-            self.library_set_note_path(&m.file, m.line, &m.note, &path);
-        }
-    }
-
-    /// Writes `path` as the target of the link on `line`, keeping its title.
-    pub(super) fn library_set_note_path(
-        &mut self,
-        file: &Path,
-        line: usize,
-        old: &Path,
-        path: &Path,
-    ) {
-        let dir = self.docs.library.dir.clone();
-        let link = crate::library_pane::link_path(file.parent().unwrap_or(Path::new("")), path);
-        self.library_write(
-            file,
-            |t| {
-                if !note_at(t, &dir, line, old) {
-                    return None;
-                }
-                library::set_note_path(t, line, &link)
-            },
-            |b, a| {
-                a.entries.len() == b.entries.len()
-                    && a.entries
-                        .iter()
-                        .find(|e| e.line == line)
-                        .is_some_and(|e| crate::library_pane::same_note(&e.path, path))
-            },
-        );
     }
 }
 

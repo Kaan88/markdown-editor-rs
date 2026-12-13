@@ -147,17 +147,9 @@ impl App {
         );
         match started {
             Ok(job) => self.library_times_job = Some(job),
-            Err(_) => {
-                let dir = self.docs.library.dir.clone();
-                let stamp = crate::library_pane::opened_stamp(&dir);
-                let times = library::times::Times::read(&self.docs.library);
-                self.library_times_accept(TimesRead {
-                    dir,
-                    times,
-                    since,
-                    stamp,
-                });
-            }
+            Err(why) => self
+                .docs
+                .fail_toast(&format!("The library times could not be read: {why}")),
         }
     }
 
@@ -216,13 +208,10 @@ impl App {
         );
         match started {
             Ok(job) => self.library_job = Some(job),
-            Err(_) => {
-                // A thread could not be made: read here rather than leave the pane stale.
-                self.library_load();
-                self.ui.library.stop_edit();
-                self.ui.drop_library_field_focus();
-                self.library_build();
-                self.redraw();
+            Err(why) => {
+                self.ui.library.checked = Some(Instant::now());
+                self.docs
+                    .fail_toast(&format!("The library could not be read: {why}"));
             }
         }
     }
@@ -438,6 +427,36 @@ impl App {
                 false
             }
         }
+    }
+
+    pub(super) fn open_checked_note(&mut self, path: PathBuf, open: NoteOpen) {
+        if matches!(open, NoteOpen::Tab) {
+            self.library_opened_known_path(&path);
+            let index = self.docs.add_pending_resolved(path);
+            self.docs.activate(index);
+            self.caret_reset();
+            return;
+        }
+        self.read_for_workflow(
+            move || match open {
+                NoteOpen::System(ext) => {
+                    if system::open(&path, ext) {
+                        strings::LIBRARY_OPENED_OUTSIDE.to_string()
+                    } else {
+                        strings::library_not_opened_outside(&path.display().to_string())
+                    }
+                }
+                NoteOpen::Folder(why) => {
+                    system::reveal(&path);
+                    why.to_string()
+                }
+                NoteOpen::Tab => String::new(),
+            },
+            |app, message| {
+                app.docs.set_toast(&message);
+                app.redraw();
+            },
+        );
     }
 
     /// Gives the keyboard to the pane when it shows the notes and does not have it: the cursor
@@ -775,6 +794,18 @@ impl App {
         self.library_opened_at(path, now);
     }
 
+    pub(super) fn library_opened_known_path(&mut self, path: &Path) {
+        let note = self
+            .docs
+            .library
+            .entries()
+            .find(|(_, entry)| crate::library_pane::same_note(&entry.path, path))
+            .map(|(_, entry)| entry.path.clone());
+        if let Some(note) = note {
+            self.library_record_open(note, std::time::SystemTime::now());
+        }
+    }
+
     /// The open of `path` at `when`, in a library that has been read.
     fn library_opened_at(&mut self, path: &Path, when: std::time::SystemTime) {
         let Some(note) = crate::library_pane::listing(&self.docs.library, path)
@@ -782,6 +813,10 @@ impl App {
         else {
             return;
         };
+        self.library_record_open(note, when);
+    }
+
+    fn library_record_open(&mut self, note: PathBuf, when: std::time::SystemTime) {
         let dir = self.docs.library.dir.clone();
         self.docs
             .library_times_change(crate::docs::TimesChange::Opened(note.clone(), when));
@@ -1057,7 +1092,7 @@ pub(super) fn note_opener(path: &Path) -> NoteOpen {
         return NoteOpen::Tab;
     }
     let mut head = [0u8; 8192];
-    let read = std::fs::File::open(path).and_then(|mut f| {
+    let read = crate::library_pane::open_regular(path).and_then(|(mut f, _)| {
         use std::io::Read;
         f.read(&mut head)
     });

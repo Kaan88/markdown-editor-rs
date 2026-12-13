@@ -242,3 +242,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | Unix reports the path of the recoverable group file and explains it stays there until removed. | `library-delete-recovered-light`, `library-delete-recovered-dark` |
 | Release review | A clipboard image that cannot be converted or whose editing target changed reports the reason. | `paste-image-convert-*`, `paste-image-position-*`, `paste-image-task-*` |
 | Release review | Delete explains where a group can be recovered on Unix, or refuses when the checked listing changed. | `library-delete-recovered`, `library-delete-listing-changed` (each `-light` and `-dark`) |
+| Release review | Split Undo names the group file it will permanently remove. File its parts reports the write in progress. | `runs-undo-group`, `parts-filing` (both themes) |

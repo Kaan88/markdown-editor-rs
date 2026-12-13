@@ -610,19 +610,12 @@ fn an_undo_whose_library_file_has_unsaved_changes_keeps_the_notes_and_can_be_pre
     assert!(library.join("Trip/Tokyo/nara.md").is_file());
     assert_eq!(read(&file), on_disk, "the library file was not written");
     assert!(read(&file).contains("[Asakusa]"));
-    // The undo began and could not do it all: the record says so, and offers Undo again but not
-    // Finish, since the owner asked for the run to go (audit 4, A F2 and F3; before, it went back
-    // to "links pending", which offered Finish).
+    // A group named for permanent removal is refused before the pinned writer runs.
     let record = mdedit_core::runs::load(&record_path, &library).expect("the record");
-    assert_eq!(record.state, mdedit_core::runs::State::UndoPending);
+    assert_eq!(record.state, mdedit_core::runs::State::Done);
     assert!(!record.state.finishable() && record.state.live());
     // The report says what happened, and why, and that it can be tried again.
     let outcome = a.ui.results.replace.outcome.as_ref().expect("the report");
-    assert!(
-        outcome.title.starts_with("The run is not undone"),
-        "{}",
-        outcome.title
-    );
     assert!(
         outcome.title.contains("Save or close Trip.md first"),
         "{}",
@@ -2630,4 +2623,147 @@ fn split_activates_the_verified_bytes_even_if_the_path_changes_before_delivery()
     buffer.text(0..buffer.len_bytes(), &mut text);
     assert_eq!(text, approved);
     assert_eq!(read(&first), "unrelated replacement");
+}
+
+#[test]
+fn split_undo_names_the_only_removal_and_keeps_a_dirty_group() {
+    let (mut a, library, _, _) = planned("split-undo-created-group");
+    super::plan_write::REFUSE_LINKS.set(true);
+    a.plan_write();
+    super::plan_write::REFUSE_LINKS.set(false);
+    let saved = mdedit_core::runs::list(&library).pop().unwrap();
+    let group = saved.record.group.file.clone();
+    for note in &saved.record.notes {
+        if note.path.is_file() {
+            std::fs::remove_file(&note.path).unwrap();
+        }
+    }
+    assert_eq!(
+        mdedit_core::runs::prepare(&saved.record, &library)
+            .group_file
+            .as_ref(),
+        Some(&group)
+    );
+    a.run_undo_ask(saved.path.clone());
+    let words = &a.ui.runs.undo.as_ref().unwrap().1;
+    assert!(
+        words.contains("Permanently removes the group file") && words.contains("Trip.md"),
+        "{words}"
+    );
+    assert!(!words.contains("Nothing of this run"), "{words}");
+
+    let tab = open_now(&mut a, &group);
+    a.docs
+        .edit_in(tab, crate::docs::EditOp::Insert("unsaved"), None);
+    assert!(a.docs.tabs[tab].has_changes());
+    a.split_background_in_test = true;
+    assert!(!a.run_undo(saved.path));
+    assert!(a.split_job.is_some());
+    finish_recovery(&mut a);
+    assert!(group.is_file());
+    let report = a.ui.results.replace.outcome.as_ref().unwrap();
+    assert!(report.title.contains("not saved"), "{}", report.title);
+}
+
+#[test]
+fn a_failed_parent_flush_is_retried_when_another_file_prevents_rollback() {
+    let (mut a, library, _, dir) = planned("split-retry-retained-root");
+    let parent = dir.canonicalize().unwrap();
+    let root = library.clone();
+    let expected = parent.clone();
+    super::split_write::SYNC_DIRECTORY.set(Some(Box::new(move |path| {
+        if path == expected && !root.join("keep.txt").exists() {
+            std::fs::write(root.join("keep.txt"), "kept").unwrap();
+        }
+    })));
+    super::split_write::SYNC_DIRECTORY_ERROR.set(Some(parent));
+    a.plan_write();
+    super::split_write::SYNC_DIRECTORY.take();
+    assert!(library.join("keep.txt").is_file());
+    assert!(toast(&a).contains("The folder was kept"));
+    a.plan_write();
+    assert!(!library.join("Trip.md").exists());
+    assert!(toast(&a).contains("directory sync failure"));
+    super::split_write::SYNC_DIRECTORY_ERROR.take();
+    a.plan_write();
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+    assert_eq!(read(&library.join("keep.txt")), "kept");
+}
+
+#[test]
+fn a_new_undo_check_can_finish_while_a_dismissed_worker_is_stuck() {
+    let (mut a, library, _, _) = planned("split-undo-stuck-worker");
+    a.plan_write();
+    let saved = mdedit_core::runs::list(&library).pop().unwrap();
+    let (started, ready) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let blocker = a
+        .undo_check_worker
+        .start(
+            "blocked-test",
+            || {},
+            move |_| {
+                started.send(()).unwrap();
+                let _ = held.recv_timeout(std::time::Duration::from_secs(12));
+            },
+        )
+        .unwrap();
+    ready
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    a.split_background_in_test = true;
+    a.run_undo_ask(saved.path.clone());
+    press(&mut a, KeyName::Escape);
+    a.run_undo_ask(saved.path);
+    finish_recovery(&mut a);
+    assert!(a.ui.runs.asked.is_some());
+    release.send(()).unwrap();
+    drop(blocker);
+}
+
+#[test]
+fn undo_check_is_discarded_when_runs_selection_changes_or_results_close() {
+    let (mut a, library, _, _) = planned("undo-check-context");
+    a.plan_write();
+    let saved = mdedit_core::runs::list(&library).pop().unwrap();
+    a.open_runs();
+    a.ui.runs.list.push(saved.clone());
+    a.split_background_in_test = true;
+    a.run_undo_ask(saved.path.clone());
+    a.select_run(1);
+    a.woken(Wake::UndoChecked);
+    assert!(a.undo_check.is_none() && a.ui.runs.asked.is_none());
+    a.close_dialog();
+    a.ui.results.open = true;
+    a.run_undo_ask(saved.path);
+    a.command(C::CloseResults);
+    a.woken(Wake::UndoChecked);
+    assert!(a.undo_check.is_none() && a.ui.runs.asked.is_none());
+}
+
+#[test]
+fn finish_returns_the_checked_marker_and_clear_rechecks_it_on_the_writer() {
+    let (mut a, library, _, _) = planned("split-finish-marker-worker");
+    super::plan_write::REFUSE_LINKS.set(true);
+    a.plan_write();
+    super::plan_write::REFUSE_LINKS.set(false);
+    let saved = mdedit_core::runs::list(&library).pop().unwrap();
+    let marker = saved.path.with_extension("undo-intent");
+    std::fs::write(&marker, "interrupted").unwrap();
+    a.split_background_in_test = true;
+    a.run_finish(saved.path);
+    // Finish has checked the marker but the window has not taken the result.
+    let work = a.split_job.take().unwrap().wait().unwrap();
+    let super::plan_write::SplitWork::Finished(finished) = work else {
+        panic!("expected Finish");
+    };
+    std::fs::write(&marker, "newer recovery").unwrap();
+    a.run_finished(*finished);
+    assert!(a.ui.runs.recovery.is_some());
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(a.split_job.is_some());
+    finish_recovery(&mut a);
+    assert_eq!(read(&marker), "newer recovery");
+    assert!(toast(&a).contains("record changed"));
 }

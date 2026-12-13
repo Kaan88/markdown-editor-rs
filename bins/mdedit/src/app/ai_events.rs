@@ -33,10 +33,16 @@ struct Scope {
     label: String,
 }
 
+pub(super) fn read_workflow_prompts(path: Option<PathBuf>) -> Vec<SavedPrompt> {
+    path.map_or_else(Vec::new, |path| {
+        crate::ai::read_prompts(&path, PROMPTS_BYTES as usize)
+    })
+}
+
 impl App {
     // ---- saved prompts -------------------------------------------------------------------------
 
-    fn ai_prompts_path(&self) -> Option<PathBuf> {
+    pub(super) fn ai_prompts_path(&self) -> Option<PathBuf> {
         self.snippets_path()
             .map(|p| p.with_file_name(core_ai::PROMPTS_FILE))
     }
@@ -58,6 +64,10 @@ impl App {
             }
             _ => Vec::new(),
         };
+        self.apply_workflow_prompts(all);
+    }
+
+    pub(super) fn apply_workflow_prompts(&mut self, all: Vec<SavedPrompt>) {
         let of = |kind: PromptKind| -> Vec<SavedPrompt> {
             all.iter().filter(|p| p.kind == kind).cloned().collect()
         };

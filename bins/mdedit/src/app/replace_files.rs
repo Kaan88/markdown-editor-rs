@@ -78,6 +78,17 @@ impl App {
 
     /// Shows a report in the panel and brings the open tabs up to date with the files.
     pub(super) fn show_outcome(&mut self, outcome: Outcome) {
+        self.install_outcome(outcome);
+        self.docs.check_changed();
+        self.ui.tree.refresh();
+    }
+
+    pub(super) fn show_workflow_outcome(&mut self, outcome: Outcome) {
+        self.install_outcome(outcome);
+        self.workflow_refresh_tabs();
+    }
+
+    fn install_outcome(&mut self, outcome: Outcome) {
         let res = &mut self.ui.results;
         res.replace.outcome = Some(outcome);
         res.replace.generation += 1;
@@ -85,8 +96,6 @@ impl App {
         res.scroll = 0.0;
         res.selected = None;
         res.generation += 1;
-        self.docs.check_changed();
-        self.ui.tree.refresh();
     }
 
     /// Undo replace: puts back the files the last replacement changed.

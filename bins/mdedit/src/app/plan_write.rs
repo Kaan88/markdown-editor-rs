@@ -143,7 +143,7 @@ impl Gate for PlanGate<'_> {
     }
 }
 
-fn add_links_on_disk(
+pub(super) fn add_links_on_disk(
     file: &Path,
     links: &[runs::Link],
     base: &Path,
@@ -204,10 +204,10 @@ fn verified_link_removal(
     runs::with_removals_verified(text, links, headings, base, added)
 }
 
-struct SplitGate<'a> {
-    library: &'a Path,
-    approved_group: Option<&'a Group>,
-    unsaved: &'a [PathBuf],
+pub(super) struct SplitGate<'a> {
+    pub(super) library: &'a Path,
+    pub(super) approved_group: Option<&'a Group>,
+    pub(super) unsaved: &'a [PathBuf],
 }
 
 impl Gate for SplitGate<'_> {
@@ -307,12 +307,22 @@ pub(super) enum SplitWork {
     Written(Box<(Result<WrittenSplit, String>, u64)>),
     Finished(Box<FinishedRun>),
     Undone(Box<FinishedUndo>),
+    RecoveryCleared(Result<Box<crate::ui::RunsDialog>, String>),
+    HistorySaved(Result<(), String>),
+    ListingEdited(super::disk_scan::WindowRead),
+    Filed(
+        Box<(
+            Box<crate::parts_ui::Review>,
+            Result<super::parts_review::WrittenParts, String>,
+        )>,
+    ),
 }
 
 pub(super) struct FinishedRun {
     path: PathBuf,
     library: PathBuf,
     report: runs::FinishReport,
+    recovery: Option<crate::ui::UndoRecoveryApproval>,
     read: Option<crate::library_pane::LibraryRead>,
     list: Option<crate::ui::RunsDialog>,
     revision: u64,
@@ -333,23 +343,26 @@ pub(super) struct FinishedUndo {
 
 enum UndoResult {
     Changed,
+    Unreadable,
     NeedsConsent(UndoQuestion),
     Recovery(Box<crate::ui::UndoRecoveryApproval>),
     Undone(Box<CompletedUndo>),
 }
 
 struct CompletedUndo {
+    parts: bool,
     report: runs::UndoReport,
     read: Option<crate::library_pane::LibraryRead>,
     list: Option<crate::ui::RunsDialog>,
     revision: u64,
+    reload: Vec<PathBuf>,
 }
 
 pub(super) enum UndoQuestion {
     Refused(String),
     Recovery(Box<crate::ui::UndoRecoveryApproval>),
     Move(Box<runs::Record>),
-    Ready(Box<crate::ui::UndoApproval>, usize, bool),
+    Ready(Box<crate::ui::UndoApproval>, usize, bool, Vec<PathBuf>),
 }
 
 fn read_run(path: &Path, library: &Path) -> Option<(runs::Record, crate::ui::RunRevision)> {
@@ -404,40 +417,73 @@ fn finish_run(
         report.error = Some("The record of that run cannot be read.".into());
         None
     };
-    let list = (read_list && report.recovery.is_none()).then(|| read_runs(&library));
+    let recovery = report
+        .recovery
+        .take()
+        .map(|r| recovery_approval(&path, Some(&library), r));
+    let list = (read_list && recovery.is_none()).then(|| read_runs(&library));
     FinishedRun {
         path,
         library,
         report,
+        recovery,
         read,
         list,
         revision,
     }
 }
 
-fn prepare_undo(path: &Path, library: &Path, bin: &dyn crate::recycle::RecycleBin) -> UndoQuestion {
+fn prepare_undo(
+    path: &Path,
+    library: &Path,
+    bin: &dyn crate::recycle::RecycleBin,
+    unsaved: &[PathBuf],
+    stop: &std::sync::atomic::AtomicBool,
+) -> UndoQuestion {
+    let cancelled = || super::disk_scan::cancelled(stop).is_err();
+    let stopped = || UndoQuestion::Refused("Undo check cancelled.".into());
     let Some((record, revision)) = read_run(path, library) else {
         return UndoQuestion::Refused(
             "Undo stopped because the record of that run cannot be read.".into(),
         );
     };
+    if cancelled() {
+        return stopped();
+    }
     if let Some(recovery) = pending_undo_recovery(path) {
         return UndoQuestion::Recovery(Box::new(recovery_approval(path, Some(library), recovery)));
     }
     if record.kind == runs::Kind::Move {
         return UndoQuestion::Move(Box::new(record));
     }
-    let plan = runs::prepare(&record, library);
+    let mut plan = runs::prepare(&record, library);
+    if cancelled() {
+        return stopped();
+    }
+    if record.kind == runs::Kind::Parts && plan.refusal.is_none() {
+        plan.refusal = undo_unsaved(&record, &plan, unsaved);
+    }
     let mut permanent = Vec::new();
     let mut recycled = 0;
     if plan.refusal.is_none() {
         for file in removals(&plan) {
+            if cancelled() {
+                return stopped();
+            }
             match bin.bin_refusal(&file) {
                 None => recycled += 1,
                 Some(crate::platform::BinRefusal::NoBin) => permanent.push(file),
                 _ => {}
             }
         }
+    }
+    let gone = if record.kind == runs::Kind::Parts {
+        parts_undo_gone(&record, &plan, stop)
+    } else {
+        Vec::new()
+    };
+    if cancelled() {
+        return stopped();
     }
     if !super::split_write::record_bytes(path).is_ok_and(|now| now == revision) {
         return UndoQuestion::Refused(
@@ -455,6 +501,7 @@ fn prepare_undo(path: &Path, library: &Path, bin: &dyn crate::recycle::RecycleBi
         }),
         recycled,
         bin.can_open(),
+        gone,
     )
 }
 
@@ -472,15 +519,25 @@ fn undo_split(
     path: PathBuf,
     library: PathBuf,
     approval: crate::ui::UndoApproval,
-    unsaved: &[PathBuf],
+    open: &(Vec<PathBuf>, Vec<PathBuf>),
     bin: &mut dyn crate::recycle::RecycleBin,
     read_list: bool,
     revision: u64,
 ) -> FinishedUndo {
-    let result = if undo_needs_consent(&approval, bin) {
-        UndoResult::NeedsConsent(prepare_undo(&path, &library, bin))
-    } else if !approval.revision.as_ref().is_some_and(|expected| {
-        super::split_write::record_bytes(&path).is_ok_and(|current| &current == expected)
+    let (unsaved, tabs) = open;
+    let parts = approval.record.kind == runs::Kind::Parts;
+    let result = if approval.revision.is_none() && read_run(&path, &library).is_none() {
+        UndoResult::Unreadable
+    } else if undo_needs_consent(&approval, bin) {
+        UndoResult::NeedsConsent(prepare_undo(
+            &path,
+            &library,
+            bin,
+            unsaved,
+            &Default::default(),
+        ))
+    } else if approval.revision.as_ref().is_some_and(|expected| {
+        !super::split_write::record_bytes(&path).is_ok_and(|current| &current == expected)
     }) {
         UndoResult::Changed
     } else {
@@ -489,20 +546,28 @@ fn undo_split(
             approved_group: None,
             unsaved,
         };
-        let mut report = runs::undo_with_approved(
-            &path,
-            &approval.record,
-            &library,
-            &mut gate,
-            &mut super::split_write::OwnedNotes {
-                record: &approval.record,
-                bin: crate::recycle::SparingUnsaved {
-                    unsaved,
-                    bin: &mut crate::recycle::ForUndo::with_approval(bin, &approval.permanent),
+        let mut report = if let Some(why) = undo_unsaved(&approval.record, &approval.plan, unsaved)
+        {
+            runs::UndoReport {
+                refusal: Some(why),
+                ..Default::default()
+            }
+        } else {
+            runs::undo_with_approved(
+                &path,
+                &approval.record,
+                &library,
+                &mut gate,
+                &mut super::split_write::OwnedNotes {
+                    record: &approval.record,
+                    bin: crate::recycle::SparingUnsaved {
+                        unsaved,
+                        bin: &mut crate::recycle::ForUndo::with_approval(bin, &approval.permanent),
+                    },
                 },
-            },
-            &approval.plan,
-        );
+                &approval.plan,
+            )
+        };
         if let Some(recovery) = report.recovery.take() {
             let recovery = recovery_approval(&path, Some(&library), recovery);
             return FinishedUndo {
@@ -518,8 +583,11 @@ fn undo_split(
         let read = changed
             .then(|| crate::library_pane::read_library_for_commit(&library))
             .flatten();
-        let list = (read_list && undo_complete(&report)).then(|| read_runs(&library));
+        let list = (read_list && !parts && undo_complete(&report)).then(|| read_runs(&library));
+        let reload = super::parts_review::parts_reload_paths(&report.restored, tabs);
         UndoResult::Undone(Box::new(CompletedUndo {
+            parts,
+            reload,
             report,
             read,
             list,
@@ -541,15 +609,46 @@ fn undo_complete(report: &runs::UndoReport) -> bool {
         && report.mark_error.is_none()
 }
 
+thread_local! {
+    static SPLIT_UNFLUSHED: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<crate::docs::FileIdentity>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn retry_split_sync(dir: &Path) -> std::io::Result<()> {
+    let Some(expected) = SPLIT_UNFLUSHED.with(|pending| pending.borrow().get(dir).copied()) else {
+        return Ok(());
+    };
+    if expected.is_none() || super::split_write::directory_identity(dir).ok() != expected {
+        return Err(std::io::Error::other(format!(
+            "Could not verify the folder left after a failed sync at {}",
+            dir.display()
+        )));
+    }
+    if let Some(parent) = dir.parent() {
+        parent
+            .canonicalize()
+            .and_then(|p| super::split_write::sync_dir(&p))?;
+    }
+    SPLIT_UNFLUSHED.with(|pending| pending.borrow_mut().remove(dir));
+    Ok(())
+}
+
 /// Make only the missing directories and flush each new entry in its parent.
 fn make_split_library(root: &Path) -> std::io::Result<()> {
     let mut missing = Vec::new();
     for dir in root.ancestors() {
         match dir.symlink_metadata() {
             Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                SPLIT_UNFLUSHED.with(|pending| pending.borrow_mut().remove(dir));
+                missing.push(dir);
+            }
+
             Err(e) => return Err(e),
         }
+    }
+    for dir in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        retry_split_sync(dir)?;
     }
     for dir in missing.into_iter().rev() {
         match std::fs::create_dir(dir) {
@@ -571,6 +670,8 @@ fn make_split_library(root: &Path) -> std::io::Result<()> {
                 {
                     return Err(error);
                 }
+                SPLIT_UNFLUSHED
+                    .with(|pending| pending.borrow_mut().insert(dir.to_owned(), created));
                 return Err(std::io::Error::other(format!(
                     "{error}. The folder was kept at {}",
                     dir.display()
@@ -791,7 +892,10 @@ impl App {
         self.redraw();
     }
 
-    fn start_split_work(&mut self, work: impl FnOnce() -> SplitWork + Send + 'static) -> bool {
+    pub(super) fn start_split_work(
+        &mut self,
+        work: impl FnOnce() -> SplitWork + Send + 'static,
+    ) -> bool {
         self.dismiss_undo_check();
         let wake = self.docs.waker();
         match self.split_worker.start(
@@ -827,6 +931,13 @@ impl App {
                 SplitWork::Undone(undone) => {
                     self.run_split_undone(*undone);
                 }
+                SplitWork::RecoveryCleared(result) => self.recovery_cleared(result),
+                SplitWork::Filed(result) => self.parts_written(*result),
+                SplitWork::HistorySaved(Err(why)) => {
+                    self.task_say(&format!("The instruction history was not saved: {why}"))
+                }
+                SplitWork::HistorySaved(Ok(())) => {}
+                SplitWork::ListingEdited(deliver) => deliver(self),
             }
             self.resume_disk_exit();
         }
@@ -894,8 +1005,6 @@ impl App {
                 shown(&request.source)
             ));
         }
-        self.docs.check_changed();
-        self.ui.tree.refresh();
         // The report can open the Notes pane at the first written note.
         if !self.ui.library.on {
             if revision == self.library_read_revision
@@ -933,7 +1042,7 @@ impl App {
                         .docs
                         .open_split_note(path.clone(), loaded, self.service.as_ref(), dark)
                     {
-                        self.library_opened(&path);
+                        self.library_opened_known_path(&path);
                         self.caret_reset();
                         if self.task_plan.is_some()
                             && let Some(task) = self.task_parked.as_mut()
@@ -954,7 +1063,7 @@ impl App {
             self.docs.fail_toast(&why);
             split_open_skipped(&mut outcome, why);
         }
-        self.show_outcome(outcome);
+        self.show_workflow_outcome(outcome);
         // Starting the next preview must see this run's accepted library and tab state.
         self.task_plan_done(complete);
         self.redraw();
@@ -1392,6 +1501,11 @@ fn lock_undo_recovery(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(lock)?;
     if !file.metadata()?.is_file() {
         return Err(Error::other("the run lock is not a regular file"));
@@ -1471,7 +1585,20 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
-        self.show_runs(read_runs(&library));
+        self.open_dialog(DialogKind::Runs);
+        self.read_for_workflow(
+            move || read_runs(&library),
+            |app, list| {
+                if app
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.kind == DialogKind::Runs)
+                {
+                    app.show_runs(list);
+                }
+            },
+        );
     }
 
     fn show_runs(&mut self, runs: crate::ui::RunsDialog) {
@@ -1519,11 +1646,12 @@ impl App {
         }
     }
 
-    fn run_finished(&mut self, result: FinishedRun) {
+    pub(super) fn run_finished(&mut self, result: FinishedRun) {
         let FinishedRun {
             path,
             library,
             report,
+            recovery,
             read,
             list,
             revision,
@@ -1532,8 +1660,8 @@ impl App {
             return;
         }
         self.library_after_disk_change(read, revision);
-        if let Some(recovery) = report.recovery {
-            self.show_undo_recovery(path, recovery);
+        if let Some(recovery) = recovery {
+            self.show_approved_undo_recovery(path, recovery);
             return;
         }
         if let Some(why) = report.error {
@@ -1747,7 +1875,11 @@ impl App {
                     };
                     self.ui.runs.undo = Some((
                         run.path,
-                        parts_undo_sentence(&run.record, &plan),
+                        parts_undo_sentence(
+                            &run.record,
+                            &plan,
+                            &parts_undo_gone(&run.record, &plan, &Default::default()),
+                        ),
                         plan.acts(),
                     ));
                     self.open_dialog(DialogKind::RunUndo);
@@ -1895,6 +2027,19 @@ impl App {
                 self.ui.runs.undo = Some((run.path.clone(), sentence, true));
                 self.open_dialog(DialogKind::RunUndo);
             }
+            Some(ShotDialog::RunUndoGroup) => {
+                let run = &self.ui.runs.list[0];
+                let plan = runs::UndoPlan {
+                    group_file: Some(PathBuf::from("C:/Workspace/Notes/Trip.md")),
+                    ..Default::default()
+                };
+                self.ui.runs.undo = Some((
+                    run.path.clone(),
+                    undo_question_sentence(&run.record, &plan),
+                    true,
+                ));
+                self.open_dialog(DialogKind::RunUndo);
+            }
             Some(ShotDialog::RunUndoPictures) => self.notes_undo_demo(&root),
             Some(ShotDialog::RunUndonePictures) => self.notes_undone_demo(&root),
             Some(ShotDialog::RunUndoneMoved) => {
@@ -1916,7 +2061,7 @@ impl App {
                     led_to: vec![copy],
                     ..Default::default()
                 };
-                self.show_outcome(Outcome::undone(&report, &root));
+                self.show_workflow_outcome(Outcome::undone(&report, &root));
                 // Scrolled to its end, where the rows kept and why are; the draw clamps it.
                 self.ui.results.scroll = f32::MAX;
             }
@@ -1930,7 +2075,7 @@ impl App {
                     later: vec![home.join("Note 5.md"), home.join("Note 6.md")],
                     ..Default::default()
                 };
-                self.show_outcome(Outcome::undone(&report, &root));
+                self.show_workflow_outcome(Outcome::undone(&report, &root));
             }
             _ => self.open_dialog(DialogKind::Runs),
         }
@@ -1949,8 +2094,15 @@ impl App {
             return;
         };
         self.dismiss_undo_check();
+        let unsaved = self.undo_unsaved_paths();
         if self.split_runs_inline() || self.args.shot.is_some() {
-            let question = prepare_undo(&path, &library, &*self.recycle);
+            let question = prepare_undo(
+                &path,
+                &library,
+                &*self.recycle,
+                &unsaved,
+                &Default::default(),
+            );
             self.undo_prepared(path, &library, question);
         } else {
             let dialog = self.ui.dialog.as_ref().map(|d| d.kind);
@@ -1958,12 +2110,12 @@ impl App {
             match self.undo_check_worker.start(
                 "check-undo",
                 move || wake(Wake::UndoChecked),
-                move |_| {
+                move |stop| {
                     #[cfg(not(test))]
                     let bin = crate::recycle::SystemBin;
                     #[cfg(test)]
                     let bin = crate::recycle::NoBin;
-                    let question = prepare_undo(&path, &library, &bin);
+                    let question = prepare_undo(&path, &library, &bin, &unsaved, stop);
                     PreparedUndo {
                         path,
                         library,
@@ -1988,6 +2140,9 @@ impl App {
         if self.undo_check.take().is_none() {
             return false;
         }
+        // A kernel call can outlast cancellation. The old worker exits after
+        // that call returns, and the next question gets a fresh worker now.
+        self.undo_check_worker = Default::default();
         if self
             .docs
             .toast_line()
@@ -1999,20 +2154,25 @@ impl App {
     }
 
     pub(super) fn take_undo_check(&mut self) {
-        if let Some(PreparedUndo {
-            path,
-            library,
-            dialog,
-            question,
-        }) = self
+        if let Some(prepared) = self
             .undo_check
             .as_ref()
             .and_then(super::disk_scan::Scan::take)
         {
-            self.dismiss_undo_check();
-            if self.ui.dialog.as_ref().map(|d| d.kind) == dialog {
-                self.undo_prepared(path, &library, question);
-            }
+            self.deliver_undo_check(prepared);
+        }
+    }
+
+    pub(super) fn deliver_undo_check(&mut self, prepared: PreparedUndo) {
+        let PreparedUndo {
+            path,
+            library,
+            dialog,
+            question,
+        } = prepared;
+        self.dismiss_undo_check();
+        if self.ui.settings.is_none() && self.ui.dialog.as_ref().map(|d| d.kind) == dialog {
+            self.undo_prepared(path, &library, question);
         }
     }
 
@@ -2021,20 +2181,17 @@ impl App {
             return;
         }
         self.ui.runs.bin = false;
-        let (mut approval, recycled, can_open_bin) = match question {
+        let (approval, recycled, can_open_bin, gone) = match question {
             UndoQuestion::Refused(why) => return self.refuse_undo_question(path, &why),
             UndoQuestion::Recovery(recovery) => {
                 return self.show_approved_undo_recovery(path, *recovery);
             }
             UndoQuestion::Move(record) => return self.move_undo_ask(path, &record, library),
-            UndoQuestion::Ready(approval, recycled, can_open_bin) => {
-                (*approval, recycled, can_open_bin)
+            UndoQuestion::Ready(approval, recycled, can_open_bin, gone) => {
+                (*approval, recycled, can_open_bin, gone)
             }
         };
         let parts = approval.record.kind == runs::Kind::Parts;
-        if parts && approval.plan.refusal.is_none() {
-            approval.plan.refusal = self.parts_undo_blocked(&approval.record);
-        }
         let plan = &approval.plan;
         let record = &approval.record;
         if !parts && let Some(why) = &plan.refusal {
@@ -2047,9 +2204,9 @@ impl App {
             self.docs.clear_toast();
         }
         let mut sentence = if parts {
-            parts_undo_sentence(record, plan)
+            parts_undo_sentence(record, plan, &gone)
         } else {
-            plan.sentence(&record.group_name())
+            undo_question_sentence(record, plan)
         };
         if plan.refusal.is_none() {
             let count = plan.notes.len() + plan.pictures.len();
@@ -2101,9 +2258,22 @@ impl App {
 
     /// "Open the Recycle Bin" on the undo question.
     pub(super) fn open_bin(&mut self) {
-        if !self.recycle.open() {
-            self.docs
-                .fail_toast("The Recycle Bin could not be opened here.");
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if !self.recycle.open() {
+                self.docs
+                    .fail_toast("The Recycle Bin could not be opened here.");
+            }
+        } else {
+            self.read_for_workflow(
+                || crate::recycle::RecycleBin::open(&crate::recycle::SystemBin),
+                |app, opened| {
+                    if !opened {
+                        app.docs
+                            .fail_toast("The Recycle Bin could not be opened here.");
+                        app.redraw();
+                    }
+                },
+            );
         }
     }
 
@@ -2151,40 +2321,47 @@ impl App {
     }
 
     fn clear_undo_recovery(&mut self, path: &Path) {
-        // At this pin the toolkit's clear takes its own lock and cannot receive the expected
-        // marker. Use the same lock file until it offers a conditional clear.
-        let _lock = match lock_undo_recovery(path) {
-            Ok(lock) => lock,
-            Err(why) => {
-                self.docs
-                    .fail_toast(&format!("The recovery marker could not be cleared: {why}"));
-                self.redraw();
-                return;
-            }
+        if self.disk_busy() {
+            return;
+        }
+        let (Some(library), Some(approval)) = (self.library_dir(), self.ui.runs.recovery.take())
+        else {
+            return;
         };
-        #[cfg(test)]
-        super::library_write::between::run();
-        let approved = self.ui.runs.recovery.as_ref().is_some_and(|recovery| {
-            recovery.snapshot.is_some()
-                && recovery.snapshot
-                    == self.library_dir().and_then(|library| {
-                        undo_recovery_snapshot(path, &recovery.marker, &library)
-                    })
-        });
-        if !approved {
-            self.docs.fail_toast(
-                "The recovery marker or run record changed. Open AI runs and review it again.",
-            );
-        } else if let Err(why) = std::fs::remove_file(path.with_extension("undo-intent")) {
-            self.docs
-                .fail_toast(&format!("The recovery marker could not be cleared: {why}"));
+        let path = path.to_owned();
+        let work = move || clear_recovery_on_disk(&path, &library, &approval);
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.recovery_cleared(work());
         } else {
-            self.close_dialog();
-            self.open_runs();
-            self.docs
-                .confirm_toast("Recovery marker cleared. You can try Undo again.");
+            self.start_split_work(move || SplitWork::RecoveryCleared(work()));
+        }
+    }
+
+    fn recovery_cleared(&mut self, result: Result<Box<crate::ui::RunsDialog>, String>) {
+        match result {
+            Ok(list) => {
+                self.close_dialog();
+                self.show_runs(*list);
+                self.docs
+                    .confirm_toast("Recovery marker cleared. You can try Undo again.");
+            }
+            Err(why) => {
+                if let Some(question) = self.ui.runs.undo.as_mut() {
+                    question.2 = false;
+                }
+                self.docs.fail_toast(&why);
+            }
         }
         self.redraw();
+    }
+
+    pub(super) fn undo_unsaved_paths(&self) -> Vec<PathBuf> {
+        self.docs
+            .tabs
+            .iter()
+            .filter(|doc| doc.has_changes())
+            .filter_map(|doc| doc.path.clone())
+            .collect()
     }
 
     fn refuse_undo_question(&mut self, path: PathBuf, why: &str) {
@@ -2241,7 +2418,7 @@ impl App {
             }
             return false;
         };
-        if approval.record.kind == runs::Kind::Split {
+        if approval.record.kind != runs::Kind::Move {
             return self.start_split_undo(path, library, approval);
         }
         let Some(record) = runs::load(&path, &library) else {
@@ -2251,7 +2428,7 @@ impl App {
             );
             return false;
         };
-        if record.kind != approval.record.kind {
+        if record.kind != runs::Kind::Move {
             self.refuse_run_undo(path, "The run record changed. Open it again to confirm.");
             return false;
         }
@@ -2276,94 +2453,7 @@ impl App {
             return true;
         }
 
-        // Disposal permission is separate from the toolkit's approved set. Ask again if
-        // even a file already on that list now requires permanent removal.
-        if undo_needs_consent(&approval, &*self.recycle) {
-            self.run_undo_ask(path);
-            if self.ui.runs.asked.is_some() || self.undo_check.is_some() {
-                self.docs.set_toast(
-                    "The Recycle Bin changed while the question was open. Check what undo now removes permanently.",
-                );
-            }
-            return false;
-        }
-
-        let parts = record.kind == runs::Kind::Parts;
-        let blocked = parts.then(|| self.parts_undo_blocked(&record)).flatten();
-        let mut undone = if let Some(why) = blocked {
-            runs::UndoReport {
-                refusal: Some(why),
-                ..Default::default()
-            }
-        } else {
-            let mut bin = std::mem::replace(&mut self.recycle, Box::new(crate::recycle::Taken));
-            let unsaved: Vec<PathBuf> = self
-                .docs
-                .tabs
-                .iter()
-                .filter(|d| d.modified())
-                .filter_map(|d| d.path.clone())
-                .collect();
-            let report = {
-                let mut gate = PlanGate::new(self, library.clone());
-                runs::undo_with_approved(
-                    &path,
-                    &approval.record,
-                    &library,
-                    &mut gate,
-                    &mut super::split_write::OwnedNotes {
-                        record: &approval.record,
-                        bin: crate::recycle::SparingUnsaved {
-                            unsaved: &unsaved,
-                            bin: &mut crate::recycle::ForUndo::with_approval(
-                                &mut *bin,
-                                &approval.permanent,
-                            ),
-                        },
-                    },
-                    &approval.plan,
-                )
-            };
-            self.recycle = bin;
-            report
-        };
-        if let Some(recovery) = undone.recovery.take() {
-            self.show_undo_recovery(path, recovery);
-            return false;
-        }
-        if parts {
-            self.ui.dialog = None;
-            self.ui.runs.undo = None;
-            self.ui.runs.bin = false;
-            if let Some(card) = self.parts_review.as_mut()
-                && let Some(report) = card.report.as_mut()
-                && same_path(&report.run, &path)
-            {
-                if let Some(why) = &undone.refusal {
-                    report.undo_refusal = Some(why.clone());
-                    card.layout_key = None;
-                    card.list.set_offset((0., 0.));
-                    card.tick = card.tick.wrapping_add(1);
-                } else {
-                    self.parts_drop_review();
-                }
-            }
-            self.parts_refresh_tabs(&undone.restored);
-            if undone.removed_links > 0 || !undone.removed_notes.is_empty() {
-                self.library_rows();
-            }
-            self.show_outcome(Outcome::parts_undone(&undone, &library));
-            self.redraw();
-            return false;
-        }
-        self.ui.dialog = None;
-        self.ui.runs.undo = None;
-        self.ui.runs.bin = false;
-        self.library_rows();
-        let finished = undo_complete(&undone);
-        self.show_outcome(Outcome::undone(&undone, &library));
-        self.redraw();
-        finished
+        false
     }
 
     fn start_split_undo(
@@ -2372,20 +2462,22 @@ impl App {
         library: PathBuf,
         approval: crate::ui::UndoApproval,
     ) -> bool {
-        let unsaved: Vec<_> = self
-            .docs
-            .tabs
-            .iter()
-            .filter(|doc| doc.modified())
-            .filter_map(|doc| doc.path.clone())
-            .collect();
+        let open = (
+            self.undo_unsaved_paths(),
+            self.docs
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.path.clone())
+                .collect(),
+        );
+
         let revision = self.library_read_revision;
-        if self.split_runs_inline() {
+        if self.split_runs_inline() || self.args.shot.is_some() {
             let undone = undo_split(
                 path,
                 library,
                 approval,
-                &unsaved,
+                &open,
                 &mut *self.recycle,
                 false,
                 revision,
@@ -2398,7 +2490,7 @@ impl App {
             #[cfg(test)]
             let mut bin = crate::recycle::NoBin;
             SplitWork::Undone(Box::new(undo_split(
-                path, library, approval, &unsaved, &mut bin, true, revision,
+                path, library, approval, &open, &mut bin, true, revision,
             )))
         }) {
             self.docs.set_toast("Undoing the run…");
@@ -2431,11 +2523,20 @@ impl App {
                 );
                 false
             }
+            UndoResult::Unreadable => {
+                self.refuse_run_undo(
+                    path,
+                    "Undo stopped because the record of that run cannot be read.",
+                );
+                false
+            }
             UndoResult::NeedsConsent(question) => {
                 self.undo_prepared(path, &library, question);
-                self.docs.set_toast(
+                if self.ui.runs.asked.is_some() {
+                    self.docs.set_toast(
                     "The Recycle Bin changed while the question was open. Check what undo now removes permanently.",
-                );
+                    );
+                }
                 false
             }
             UndoResult::Recovery(approval) => {
@@ -2444,6 +2545,8 @@ impl App {
             }
             UndoResult::Undone(completed) => {
                 let CompletedUndo {
+                    parts,
+                    reload,
                     report,
                     read,
                     list,
@@ -2453,8 +2556,27 @@ impl App {
                 self.ui.runs.undo = None;
                 self.ui.runs.bin = false;
                 self.library_after_disk_change(read, revision);
+                if parts {
+                    if let Some(card) = self.parts_review.as_mut()
+                        && let Some(shown) = card.report.as_mut()
+                        && same_path(&shown.run, &path)
+                    {
+                        if let Some(why) = &report.refusal {
+                            shown.undo_refusal = Some(why.clone());
+                            card.layout_key = None;
+                            card.list.set_offset((0., 0.));
+                            card.tick = card.tick.wrapping_add(1);
+                        } else {
+                            self.parts_drop_review();
+                        }
+                    }
+                    self.parts_refresh_tabs(&reload);
+                    self.show_workflow_outcome(Outcome::parts_undone(&report, &library));
+                    self.redraw();
+                    return false;
+                }
                 let complete = undo_complete(&report);
-                self.show_outcome(Outcome::undone(&report, &library));
+                self.show_workflow_outcome(Outcome::undone(&report, &library));
                 if let Some(list) = list {
                     self.show_runs(list);
                 }
@@ -2478,87 +2600,178 @@ impl App {
         self.run_undo(path)
     }
 
-    fn parts_undo_blocked(&self, record: &runs::Record) -> Option<String> {
-        // A made note with unsaved edits would lose its listing, and a tab holding an
-        // original could save over the restored file. Refuse before changing anything.
-        record
-            .notes
-            .iter()
-            .filter(|note| note.created)
-            .map(|note| &note.path)
-            .chain(record.originals.iter().map(|original| &original.path))
-            // The library file a new note's line is taken out of: its tab's next save would
-            // put the line back (release review 1.8.0, a Low).
-            .chain(
-                record
-                    .notes
-                    .iter()
-                    .any(|note| !note.line.is_empty())
-                    .then_some(&record.group.file)
-                    .filter(|file| !file.as_os_str().is_empty()),
-            )
-            .find_map(|path| self.parts_file_free(path).err())
-            .map(|why| format!("{why} Nothing was put back."))
-    }
-
     /// "Show the notes" in "AI runs…": the first note of the run, in a tab, and the pane on it.
     pub(super) fn run_show(&mut self, record_path: &Path) {
         let Some(library) = self.library_dir() else {
             return;
         };
-        let Some(record) = runs::load(record_path, &library) else {
-            return;
-        };
-        if record.kind == runs::Kind::Move {
-            return self.move_show(&record);
-        }
-        if matches!(record.kind, runs::Kind::Rewrite | runs::Kind::Parts) {
-            // A rewrite has no notes: its record names the files it wrote, and the first that is
-            // still there opens in a tab. For parts prefer one of the recipient notes.
-            let first = if record.kind == runs::Kind::Parts {
-                record.notes.iter().map(|n| &n.path).find(|p| p.is_file())
-            } else {
-                None
-            };
-            let Some(first) = first.or_else(|| {
-                record
-                    .originals
-                    .iter()
-                    .map(|o| &o.path)
-                    .find(|p| p.is_file())
-            }) else {
-                self.docs.set_toast("None of that run's files is there.");
-                return;
-            };
-            let path = first.clone();
-            self.ui.dialog = None;
-            self.open(&path);
-            self.redraw();
-            return;
-        }
-        let Some(note) = record.notes.iter().find(|n| n.path.is_file()) else {
-            self.docs.set_toast("None of that run's notes is there.");
-            return;
-        };
-        let path = note.path.clone();
-        let sections = note.sections.clone();
-        let file = record.group.file.clone();
-        self.ui.dialog = None;
-        // A run of links or copies names files of any kind: each opens as a click on its line
-        // in the Notes pane opens it, a PDF or a picture with its own program, not as text.
-        self.open_note(&path);
-        self.ui.panes.files = true;
-        self.ui.set_pane_face(PaneFace::Notes);
-        self.ui.library.unfold_to(&file, &sections);
-        self.library_build();
-        self.ui
-            .library
-            .follow(RowId::note(key_of(&file, &sections), path));
-        self.redraw();
+        let record = record_path.to_owned();
+        let dialog = self.ui.dialog.as_ref().map(|d| d.kind);
+        self.read_for_workflow(
+            move || pick_run_file(&record, &library),
+            move |app, picked| {
+                if app.ui.dialog.as_ref().map(|d| d.kind) != dialog {
+                    return;
+                }
+                let (path, row, open) = match picked {
+                    Ok(picked) => picked,
+                    Err(why) => {
+                        app.docs.set_toast(why);
+                        app.redraw();
+                        return;
+                    }
+                };
+                app.close_dialog();
+                app.open_checked_note(path.clone(), open);
+                if let Some((file, sections)) = row {
+                    app.ui.panes.files = true;
+                    app.ui.set_pane_face(PaneFace::Notes);
+                    app.ui.library.unfold_to(&file, &sections);
+                    app.library_build();
+                    app.ui
+                        .library
+                        .follow(RowId::note(key_of(&file, &sections), path));
+                }
+                app.redraw();
+            },
+        );
     }
 }
 
-fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
+type RunFile = (
+    PathBuf,
+    Option<(PathBuf, Vec<String>)>,
+    super::library::NoteOpen,
+);
+
+fn pick_run_file(path: &Path, library: &Path) -> Result<RunFile, &'static str> {
+    use super::library::NoteOpen;
+    let record = runs::load(path, library).ok_or("The record of that run cannot be read.")?;
+    let canonical = mdshared_app::paths::canonical_or_absolute;
+    if record.kind == runs::Kind::Move {
+        let undone = record.state == runs::State::Undone;
+        let path = record
+            .moved
+            .iter()
+            .flat_map(|m| &m.files)
+            .filter(|f| f.done && f.kind == mdedit_core::moves::FileKind::Note)
+            .map(|f| if undone { &f.from } else { &f.to })
+            .find(|p| p.is_file())
+            .ok_or("None of the files that move carried is there.")?;
+        return Ok((canonical(path), None, NoteOpen::Tab));
+    }
+    if matches!(record.kind, runs::Kind::Rewrite | runs::Kind::Parts) {
+        let notes = record
+            .notes
+            .iter()
+            .filter(|_| record.kind == runs::Kind::Parts);
+        let path = notes
+            .map(|n| &n.path)
+            .chain(record.originals.iter().map(|o| &o.path))
+            .find(|p| p.is_file())
+            .ok_or("None of that run's files is there.")?;
+        return Ok((canonical(path), None, NoteOpen::Tab));
+    }
+    let note = record
+        .notes
+        .iter()
+        .find(|n| n.path.is_file())
+        .ok_or("None of that run's notes is there.")?;
+    Ok((
+        canonical(&note.path),
+        Some((record.group.file, note.sections.clone())),
+        super::library::note_opener(&note.path),
+    ))
+}
+
+fn parts_undo_gone(
+    record: &runs::Record,
+    plan: &runs::UndoPlan,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Vec<PathBuf> {
+    if plan.restore_gone == 0 || plan.refusal.is_some() {
+        return Vec::new();
+    }
+    record
+        .originals
+        .iter()
+        .skip(1)
+        .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
+        .filter(|o| {
+            !plan
+                .restore
+                .iter()
+                .chain(&plan.restore_kept)
+                .chain(&plan.notes_kept)
+                .any(|path| same_path(path, &o.path))
+        })
+        .filter(|o| {
+            !usize::try_from(o.len)
+                .ok()
+                .and_then(|len| crate::library_pane::read_regular_own_path(&o.path, len).ok())
+                .is_some_and(|bytes| {
+                    mdshared_app::update::sha256_hex(&bytes).eq_ignore_ascii_case(&o.sha256)
+                })
+        })
+        .map(|o| o.path.clone())
+        .collect()
+}
+
+fn undo_unsaved(
+    record: &runs::Record,
+    plan: &runs::UndoPlan,
+    unsaved: &[PathBuf],
+) -> Option<String> {
+    let group = plan.group_file.iter().chain(
+        (record.kind == runs::Kind::Parts
+            && record.notes.iter().any(|note| !note.line.is_empty())
+            && !record.group.file.as_os_str().is_empty())
+        .then_some(&record.group.file),
+    );
+    let files = group
+        .chain(
+            record
+                .notes
+                .iter()
+                .filter(|note| record.kind == runs::Kind::Parts && note.created)
+                .map(|note| &note.path),
+        )
+        .chain(
+            record
+                .originals
+                .iter()
+                .filter(|_| record.kind == runs::Kind::Parts)
+                .map(|original| &original.path),
+        );
+    for path in files {
+        if unsaved.iter().any(|tab| {
+            crate::recycle::same_file(tab, path)
+                || crate::docs::same_file_identity(tab, path).unwrap_or(false)
+        }) {
+            return Some(format!(
+                "{} Nothing was put back.",
+                strings::library_unsaved(&shown(path))
+            ));
+        }
+    }
+    None
+}
+
+fn undo_question_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
+    let mut sentence = plan.sentence(&record.group_name());
+    if plan.refusal.is_none()
+        && let Some(group) = &plan.group_file
+    {
+        let warning = format!("Permanently removes the group file {}.", group.display());
+        if sentence == "Nothing of this run is left to remove." {
+            return warning;
+        }
+        sentence.insert_str(0, &format!("{warning}\n"));
+    }
+    sentence
+}
+
+fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan, gone: &[PathBuf]) -> String {
     if let Some(why) = &plan.refusal {
         return why.clone();
     }
@@ -2612,34 +2825,8 @@ fn parts_undo_sentence(record: &runs::Record, plan: &runs::UndoPlan) -> String {
         n => words.push(format!("{n} other files already hold their original text.")),
     }
     if plan.restore_gone > 0 {
-        // The toolkit counts unreadable originals without returning paths. Among
-        // destinations it did not classify by path, only originals and gone files remain.
-        let gone: Vec<_> = record
-            .originals
-            .iter()
-            .skip(1)
-            .filter(|o| {
-                !plan
-                    .restore
-                    .iter()
-                    .chain(&plan.restore_kept)
-                    .chain(&plan.notes_kept)
-                    .any(|path| same_path(path, &o.path))
-            })
-            .filter(|o| {
-                !std::fs::symlink_metadata(&o.path).is_ok_and(|m| m.is_file())
-                    || !usize::try_from(o.len)
-                        .ok()
-                        .and_then(|len| mdshared_app::files::read_stable(&o.path, len).ok())
-                        .is_some_and(|loaded| {
-                            mdshared_app::update::sha256_hex(&loaded.bytes)
-                                .eq_ignore_ascii_case(&o.sha256)
-                        })
-            })
-            .map(|o| o.path.clone())
-            .collect();
         if gone.len() == plan.restore_gone {
-            words.push(format!("Gone or unreadable: {}.", paths(&gone)));
+            words.push(format!("Gone or unreadable: {}.", paths(gone)));
         } else {
             words.push(format!(
                 "{} gone or unreadable; check the files again.",
@@ -2752,6 +2939,30 @@ fn permanent_names(files: &[PathBuf]) -> Vec<std::borrow::Cow<'_, str>> {
         .collect()
 }
 
+fn clear_recovery_on_disk(
+    path: &Path,
+    library: &Path,
+    approval: &crate::ui::UndoRecoveryApproval,
+) -> Result<Box<crate::ui::RunsDialog>, String> {
+    {
+        let _lock = lock_undo_recovery(path)
+            .map_err(|why| format!("The recovery marker could not be cleared: {why}"))?;
+        #[cfg(test)]
+        super::library_write::between::run();
+        if approval.snapshot.is_none()
+            || approval.snapshot != undo_recovery_snapshot(path, &approval.marker, library)
+        {
+            return Err(
+                "The recovery marker or run record changed. Open AI runs and review it again."
+                    .into(),
+            );
+        }
+        std::fs::remove_file(&approval.marker)
+            .map_err(|why| format!("The recovery marker could not be cleared: {why}"))?;
+    }
+    Ok(Box::new(read_runs(library)))
+}
+
 fn recovery_approval(
     path: &Path,
     library: Option<&Path>,
@@ -2770,14 +2981,14 @@ fn undo_recovery_snapshot(
     crate::docs::FileIdentity,
     mdshared_app::files::FileStamp,
     Vec<u8>,
-    runs::Record,
+    crate::ui::RunRevision,
 )> {
-    let (record, _) = read_run(path, library)?;
+    let (_, revision) = read_run(path, library)?;
     let stamp = mdshared_app::files::stamp(marker);
-    let (file, meta) = crate::library_pane::open_regular(marker).ok()?;
+    let (file, meta) = crate::library_pane::open_regular_own(marker).ok()?;
     let identity = crate::docs::file_identity(&file).ok()?;
     let bytes = crate::library_pane::read_open_regular(&file, &meta, 4096).ok()?;
-    (stamp == mdshared_app::files::stamp(marker)).then_some((identity, stamp, bytes, record))
+    (stamp == mdshared_app::files::stamp(marker)).then_some((identity, stamp, bytes, revision))
 }
 
 fn pending_undo_recovery(path: &Path) -> Option<runs::UndoRecovery> {
@@ -2806,6 +3017,7 @@ fn finish_requests_a_fresh_library_read_when_the_worker_has_none() {
     app.run_finished(FinishedRun {
         path: library.join(".runs/trip.json"),
         library,
+        recovery: None,
         report: runs::FinishReport {
             added: 1,
             ..Default::default()

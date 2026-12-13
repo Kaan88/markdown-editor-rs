@@ -729,7 +729,7 @@ impl App {
         if card.ownership_limit_hit {
             picture_size_notice(&mut outcome);
         }
-        self.show_outcome(outcome);
+        self.show_workflow_outcome(outcome);
         self.redraw();
     }
 
@@ -797,29 +797,6 @@ impl App {
         }
         bases.push(library);
         self.show_outcome(Outcome::move_undone(&report, &bases));
-        self.redraw();
-    }
-
-    /// "Show the notes" on a move: the first note it moved, where it is now.
-    pub(super) fn move_show(&mut self, record: &Record) {
-        let Some(m) = record.moved.as_ref() else {
-            return;
-        };
-        let undone = record.state == runs::State::Undone;
-        let found = m
-            .files
-            .iter()
-            .filter(|f| f.done && f.kind == moves::FileKind::Note)
-            .map(|f| if undone { &f.from } else { &f.to })
-            .find(|p| p.is_file())
-            .cloned();
-        let Some(path) = found else {
-            self.docs
-                .set_toast("None of the files that move carried is there.");
-            return;
-        };
-        self.ui.dialog = None;
-        self.open(&path);
         self.redraw();
     }
 
