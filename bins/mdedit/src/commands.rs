@@ -659,8 +659,9 @@ pub mod strings {
     pub fn library_failed(e: &str) -> String {
         format!("The library file could not be written: {e}")
     }
-    pub const LIBRARY_WRITE_BUSY: &str = "Another window is writing the library. Try again shortly. / Başka bir pencere kitaplığa yazıyor. Biraz sonra yeniden deneyin.";
-    pub const RUN_WRITE_BUSY: &str = "Another window is writing this run or its files. Try again shortly. / Başka bir pencere bu çalıştırmaya veya dosyalarına yazıyor. Biraz sonra yeniden deneyin.";
+    pub const LIBRARY_WRITE_BUSY: &str =
+        "Library busy. Try again. / Kitaplık meşgul. Tekrar deneyin.";
+    pub const RUN_WRITE_BUSY: &str = "Run busy. Try again. / Çalıştırma meşgul. Tekrar deneyin.";
     pub fn toolkit_write_busy(reason: &str) -> Option<&'static str> {
         if reason.contains("The library is busy") {
             Some(LIBRARY_WRITE_BUSY)

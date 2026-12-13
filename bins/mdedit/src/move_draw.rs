@@ -326,21 +326,47 @@ impl MoveCard {
             .or(problem.as_deref())
             .or(self.refusal.as_deref())
         {
-            let room = (limit - left - 200.0).max(0.0);
-            let w = p.measure(Face::Ui, 12.5, reason).min(room);
-            p.text(
-                Face::Ui,
-                12.5,
-                limit - w,
-                footer.y + 36.0,
-                reason,
-                if self.progress.is_some() {
+            let halves = reason.split_once(" / ").filter(|_| {
+                use crate::commands::strings::{LIBRARY_WRITE_BUSY, RUN_WRITE_BUSY};
+                reason == LIBRARY_WRITE_BUSY || reason == RUN_WRITE_BUSY
+            });
+            let w = if let Some((english, turkish)) = halves {
+                let room = (limit - left - 80.0).max(0.0);
+                let w = p
+                    .measure(Face::Ui, 12.5, english)
+                    .max(p.measure(Face::Ui, 12.5, turkish))
+                    .min(room);
+                for (line, y) in [(english, 24.0), (turkish, 46.0)] {
+                    p.text(
+                        Face::Ui,
+                        12.5,
+                        limit - w,
+                        footer.y + y,
+                        line,
+                        pal.warn,
+                        w + 2.0,
+                    );
+                }
+                w
+            } else {
+                let room = (limit - left - 200.0).max(0.0);
+                let w = p.measure(Face::Ui, 12.5, reason).min(room);
+                let ink = if self.progress.is_some() {
                     pal.text
                 } else {
                     pal.warn
-                },
-                w + 2.0,
-            );
+                };
+                p.text(
+                    Face::Ui,
+                    12.5,
+                    limit - w,
+                    footer.y + 36.0,
+                    reason,
+                    ink,
+                    w + 2.0,
+                );
+                w
+            };
             limit -= w + 16.0;
         }
         let total = self.plan.rows.len();

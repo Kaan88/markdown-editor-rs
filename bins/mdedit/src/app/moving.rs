@@ -899,7 +899,13 @@ impl App {
                     destinations,
                 }))
             })()
-            .map_err(|why: String| format!("The move could not start: {why}"));
+            .map_err(|why: String| {
+                if why == strings::LIBRARY_WRITE_BUSY || why == strings::RUN_WRITE_BUSY {
+                    why
+                } else {
+                    format!("The move could not start: {why}")
+                }
+            });
             MoveWork::Apply(origin, result)
         });
         if self.move_busy && self.move_job.is_none() {
