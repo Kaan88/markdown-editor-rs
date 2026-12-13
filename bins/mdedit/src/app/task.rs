@@ -3457,7 +3457,7 @@ impl App {
             dest,
             groups,
             root: root.clone(),
-            reader: crate::plan_ui::fs_reader(),
+            reader: crate::plan_ui::split_reader(),
         });
         crate::plan_ui::relink_new_group(&mut screen);
         screen.source.len = bytes.len() as u64;

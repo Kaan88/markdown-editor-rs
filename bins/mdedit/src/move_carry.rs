@@ -1,15 +1,17 @@
 //! Group move preview using the checked group listings. Adapted from toolkit 9d016e82.
 //! The toolkit still validates and writes the approved move.
+use crate::app::disk_scan::Revisions;
 use crate::library_pane::read_regular_bounded;
 use mdshared_app::{
     library::Library,
     moves::{Carried, Carry, FileKind, PATH_MAX_CHARS, Plan, Verdict},
-    paths::{canonical_or_absolute as canon, same_path},
+    paths::canonical_or_absolute as canon,
     runs::{self, DIGEST_MAX_BYTES},
     wikilink::{self, LinkSyntax},
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 const USERS_MAX: usize = 10_000;
 const TEXT_MAX: usize = 8 * 1024 * 1024;
 fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
@@ -92,7 +94,7 @@ struct Users {
 
 impl Users {
     /// Reads `files` (each once, a missing one passed over) for their links.
-    pub fn read(files: &[PathBuf]) -> Users {
+    pub fn read(files: &[PathBuf], stop: &AtomicBool, revisions: &mut Revisions) -> Users {
         let mut users = Users {
             links: HashMap::new(),
             names: HashMap::new(),
@@ -101,6 +103,14 @@ impl Users {
         let mut seen = HashSet::new();
         let mut targets = HashMap::new();
         for file in files {
+            if stop.load(Ordering::Acquire) {
+                users.complete = false;
+                break;
+            }
+            if revisions.watch(file).is_err() {
+                users.complete = false;
+                continue;
+            }
             let canonical = canon(file);
             // Relative links depend on the directory the note is opened through.
             if !seen.insert((canonical.clone(), file.parent().map(canon))) {
@@ -181,7 +191,22 @@ impl Users {
                 .map_or(true, |id| self.links.get(&id).is_some_and(other))
     }
 }
+#[cfg(test)]
 pub fn carry(plan: &mut Plan, library: &Library) {
+    carry_checked(
+        plan,
+        library,
+        &AtomicBool::new(false),
+        &mut Revisions::default(),
+    );
+}
+
+pub fn carry_checked(
+    plan: &mut Plan,
+    library: &Library,
+    stop: &AtomicBool,
+    revisions: &mut Revisions,
+) {
     if plan.blocked.is_some() {
         return;
     }
@@ -189,6 +214,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
     let mut notes: Vec<(usize, Vec<Link>)> = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     for (i, row) in plan.rows.iter().enumerate() {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
         if row.kind != FileKind::Note || row.verdict.blocked() {
             continue;
         }
@@ -196,6 +224,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
             continue;
         };
         // A note that is not UTF-8 is not rewritten: its links stay as they are.
+        if revisions.watch(&row.from).is_err() {
+            continue;
+        }
         let Some(text) = note_text(&row.from) else {
             continue;
         };
@@ -217,6 +248,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
     // Who else links to what.
     let mut users = Vec::new();
     for group in &library.groups {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
         users.push(group.file.clone());
         users.extend(group.entries.iter().map(|entry| entry.path.clone()));
     }
@@ -224,9 +258,15 @@ pub fn carry(plan: &mut Plan, library: &Library) {
     folders.dedup();
     let mut complete = true;
     for dir in &folders {
+        if revisions.watch(dir).is_err() {
+            complete = false;
+        }
         match std::fs::read_dir(dir) {
             Ok(entries) => {
                 for (i, entry) in entries.enumerate() {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
                     if i >= 20_000 {
                         complete = false;
                         break;
@@ -243,11 +283,11 @@ pub fn carry(plan: &mut Plan, library: &Library) {
             Err(_) => complete = false,
         }
     }
-    let mut index = Users::read(&users);
+    let mut index = Users::read(&users, stop, revisions);
     index.complete &= complete;
     let runs_dir = canon(&plan.library.join(runs::RUNS_DIR));
     // Every name the plan already takes, so two files never go to one.
-    let mut taken: Vec<PathBuf> = plan.rows.iter().map(|r| r.to.clone()).collect();
+    let mut taken: HashSet<PathBuf> = plan.rows.iter().map(|r| r.to.clone()).collect();
     let place_of_rows: Vec<(PathBuf, PathBuf)> = plan
         .rows
         .iter()
@@ -255,6 +295,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
         .map(|r| (r.from.clone(), r.to.clone()))
         .collect();
     for (i, found) in notes {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
         let (from, to) = (plan.rows[i].from.clone(), plan.rows[i].to.clone());
         let (Some(from_dir), Some(to_dir)) = (from.parent(), to.parent()) else {
             continue;
@@ -262,8 +305,11 @@ pub fn carry(plan: &mut Plan, library: &Library) {
         let mut carry = Carry::default();
         let mut verdict: Option<Verdict> = None;
         for link in &found {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             let t = &link.target;
-            if carry.files.iter().any(|c| same_path(&c.from, t)) {
+            if carry.files.iter().any(|c| same_file(&c.from, t)) {
                 continue;
             }
             let plain = std::fs::symlink_metadata(t).is_ok_and(|m| {
@@ -281,6 +327,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
             if !sole {
                 continue;
             }
+            if revisions.watch(t).is_err() {
+                continue;
+            }
             let Ok(bytes) = read_regular_bounded(t, DIGEST_MAX_BYTES as usize) else {
                 continue;
             };
@@ -291,9 +340,7 @@ pub fn carry(plan: &mut Plan, library: &Library) {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                if std::fs::symlink_metadata(&dest).is_ok()
-                    || taken.iter().any(|p| same_path(p, &dest))
-                {
+                if std::fs::symlink_metadata(&dest).is_ok() || taken.contains(&dest) {
                     verdict = Some(Verdict::CarriedTaken(name));
                 } else if dest.to_string_lossy().chars().count() > PATH_MAX_CHARS {
                     verdict = Some(Verdict::TooLong(dest.to_string_lossy().chars().count()));
@@ -301,7 +348,7 @@ pub fn carry(plan: &mut Plan, library: &Library) {
                     verdict = Some(Verdict::InTheWay(blocker));
                 }
             }
-            taken.push(dest.clone());
+            taken.insert(dest.clone());
             carry.files.push(Carried {
                 from: t.clone(),
                 to: dest,
@@ -311,10 +358,10 @@ pub fn carry(plan: &mut Plan, library: &Library) {
         }
         // How many of its links change: those to what stays, and to notes that move too.
         let place = |p: &Path| -> PathBuf {
-            if let Some(c) = carry.files.iter().find(|c| same_path(&c.from, p)) {
+            if let Some(c) = carry.files.iter().find(|c| same_file(&c.from, p)) {
                 return c.to.clone();
             }
-            match place_of_rows.iter().find(|(f, _)| same_path(f, p)) {
+            match place_of_rows.iter().find(|(f, _)| same_file(f, p)) {
                 Some((_, t)) => t.clone(),
                 None => p.to_path_buf(),
             }

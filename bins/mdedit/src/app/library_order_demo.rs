@@ -166,6 +166,8 @@ impl App {
             | "head-160"
             | "group-limit"
             | "delete-replaced"
+            | "delete-recovered"
+            | "delete-listing-changed"
             | "open-log-refused"
             | "move-target-refused"
             | "delete-scan-refused"
@@ -268,6 +270,19 @@ impl App {
         self.library_build();
         self.compose();
         match name {
+            "delete-recovered" => {
+                self.args
+                    .toasts
+                    .push(super::library_write::deletion_recovery_notice(
+                        "Work",
+                        Path::new("Library/.mdedit-deleted-6100-0/Work.md"),
+                    ));
+            }
+            "delete-listing-changed" => {
+                self.args
+                    .toasts
+                    .push(format!("!{}", super::library_write::DELETE_LISTING_CHANGED));
+            }
             "delete-replaced" => {
                 self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
                 self.settings_override = Some(dir.join("settings.ini"));

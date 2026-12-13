@@ -9,31 +9,46 @@
 //! the file is read again, the new text is checked and written at once. The record it writes is
 //! listed in "AI runs…", whose undo is the core's `undo` through the same gate.
 
+use super::disk_scan::{self, Revisions, Scan};
 use super::library_write::Wrote;
 use super::*;
 use crate::commands::strings;
 use crate::move_ui::{Act as MAct, MoveCard};
 use crate::replace_ui::Outcome;
-use mdedit_core::moves::{self, Disk, Edit, Expected, MoveGate, Plan, Request as MoveRequest};
+use mdedit_core::moves::{
+    self, Disk, Edit, Expected, Files, MoveGate, Plan, Request as MoveRequest,
+};
 use mdedit_core::runs::{self, Record};
 use mdshared_app::paths::same_path;
+use std::sync::{Mutex, atomic::AtomicBool};
 
 const CARRY_CHANGED: &str = "Open the move plan again. Picture links changed.";
 
+const PLAN_CHANGED: &str = "Open the move plan again. The library or selected notes changed.";
+
 pub(super) enum MoveWork {
-    Plan(PathBuf, Result<Plan, String>),
-    Apply(MoveRequest, Result<(), String>),
+    Plan(PathBuf, Result<(Plan, Revisions), String>),
+    Apply(MoveRequest, Result<Revisions, String>),
 }
 
-fn move_plan_on_disk(library: &Path, file: &Path) -> Result<Plan, String> {
-    let mut snapshot = crate::library_pane::checked_groups(library)
+fn move_plan_on_disk(
+    library: &Path,
+    file: &Path,
+    stop: &AtomicBool,
+    revisions: &mut Revisions,
+) -> Result<Plan, String> {
+    let mut snapshot = crate::library_pane::checked_groups_with(library, stop, revisions)
         .map_err(|e| format!("The library could not be checked in full: {e}."))?;
-    let at = (snapshot.groups.iter().position(|g| g.file == file)).or_else(|| {
-        snapshot
-            .groups
-            .iter()
-            .position(|g| crate::docs::same_file_identity(&g.file, file).unwrap_or(false))
-    });
+    let at = snapshot
+        .groups
+        .iter()
+        .position(|g| g.file == file)
+        .or_else(|| {
+            snapshot.groups.iter().position(|g| {
+                disk_scan::cancelled(stop).is_ok()
+                    && crate::docs::same_file_identity(&g.file, file).unwrap_or(false)
+            })
+        });
     let Some(group) = at.and_then(|i| snapshot.groups.get_mut(i)) else {
         return Err("The library file is no longer in the library.".into());
     };
@@ -45,35 +60,47 @@ fn move_plan_on_disk(library: &Path, file: &Path) -> Result<Plan, String> {
             format!("Every note of {name} is already where it belongs: nothing to move.")
         }));
     }
-    crate::move_carry::carry(&mut plan, &snapshot);
+    crate::move_carry::carry_checked(&mut plan, &snapshot, stop, revisions);
+    disk_scan::cancelled(stop).map_err(|e| e.to_string())?;
     Ok(plan)
 }
 
-fn revalidate_carries(req: &MoveRequest) -> Result<(), String> {
-    let rows = req
-        .rows
-        .iter()
-        .filter(|r| r.carry.as_ref().is_some_and(|c| !c.files.is_empty()));
-    let Some(group) = req.group.as_ref() else {
-        return Ok(());
-    };
-    let current = move_plan_on_disk(&req.library, &group.file)?;
-    for row in rows {
-        let approved = row
-            .carry
-            .as_ref()
-            .map(|c| c.files.as_slice())
-            .unwrap_or_default();
-        let available = current
-            .rows
-            .iter()
-            .find(|r| r.from == row.from && r.to == row.to && !r.verdict.blocked())
-            .and_then(|r| r.carry.as_ref());
-        if !available.is_some_and(|c| approved.iter().all(|file| c.files.contains(file))) {
-            return Err(CARRY_CHANGED.into());
+fn same_request(a: &MoveRequest, b: &MoveRequest) -> bool {
+    a.start == b.start
+        && a.library == b.library
+        && a.from_library == b.from_library
+        && a.group == b.group
+        && a.rows == b.rows
+}
+
+pub(super) fn revalidate_move(req: &MoveRequest, stop: &AtomicBool) -> Result<Revisions, String> {
+    let mut revisions = Revisions::default();
+    if let Some(group) = &req.group {
+        let current = move_plan_on_disk(&req.library, &group.file, stop, &mut revisions)?;
+        if current.group != req.group || current.start != req.start {
+            return Err(PLAN_CHANGED.into());
         }
+        for row in &req.rows {
+            let Some(now) = current.rows.iter().find(|r| {
+                r.from == row.from
+                    && r.to == row.to
+                    && r.sections == row.sections
+                    && r.title == row.title
+                    && r.sha256 == row.sha256
+                    && r.len == row.len
+                    && !r.verdict.blocked()
+            }) else {
+                return Err(PLAN_CHANGED.into());
+            };
+            if now.carry != row.carry {
+                return Err(CARRY_CHANGED.into());
+            }
+        }
+    } else {
+        crate::library_pane::checked_groups_with(&req.library, stop, &mut revisions)
+            .map_err(|e| format!("the library could not be checked in full: {e}."))?;
     }
-    Ok(())
+    Ok(revisions)
 }
 
 /// The window's half of [`MoveGate`]: the library writer every other command uses.
@@ -150,6 +177,98 @@ pub(super) fn disk() -> Disk {
     }
 }
 
+/// Recheck the worker's proof at the first disk mutation and at every carried file. Update the
+/// revisions of paths the disk operation itself changes so that they remain usable for later rows.
+struct CheckedDisk {
+    inner: Disk,
+    revisions: Revisions,
+    carried: std::collections::HashSet<PathBuf>,
+    copying: Option<PathBuf>,
+    checked: bool,
+}
+
+impl CheckedDisk {
+    fn check(&mut self, from: Option<&Path>) -> std::io::Result<()> {
+        let picture = from.is_some_and(|p| self.carried.contains(p));
+        if (!self.checked || picture) && !self.revisions.current() {
+            return Err(std::io::Error::other(if picture {
+                CARRY_CHANGED
+            } else {
+                PLAN_CHANGED
+            }));
+        }
+        self.checked = true;
+        Ok(())
+    }
+
+    fn changed(&mut self, path: &Path) {
+        let _ = self.revisions.refresh(path);
+        if let Some(parent) = path.parent() {
+            let _ = self.revisions.refresh(parent);
+        }
+    }
+}
+
+impl Files for CheckedDisk {
+    fn rename_new(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.check(Some(from))?;
+        let result = self.inner.rename_new(from, to);
+        match &result {
+            Ok(()) => {
+                self.changed(from);
+                self.changed(to);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                self.copying = self.carried.contains(from).then(|| from.to_owned());
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn create_new(&mut self, to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let copying = self.copying.take();
+        self.check(copying.as_deref())?;
+        self.inner.create_new(to, bytes)?;
+        self.changed(to);
+        Ok(())
+    }
+
+    fn read(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+        crate::library_pane::read_regular_own_path(
+            path,
+            mdedit_core::runs::DIGEST_MAX_BYTES as usize,
+        )
+    }
+
+    fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)?;
+        self.changed(path);
+        Ok(())
+    }
+
+    fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()> {
+        if !self.checked && !self.revisions.current() {
+            return Err(std::io::Error::other(PLAN_CHANGED));
+        }
+        let missing: Vec<_> = path
+            .ancestors()
+            .take_while(|p| p.symlink_metadata().is_err())
+            .collect();
+        self.inner.create_dir_all(path)?;
+        for folder in missing {
+            self.changed(folder);
+        }
+        Ok(())
+    }
+
+    fn remove_dir(&mut self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_dir(path)?;
+        self.changed(path);
+        Ok(())
+    }
+}
+
 impl App {
     pub(super) fn move_is_open(&self) -> bool {
         self.mover.is_some()
@@ -166,6 +285,7 @@ impl App {
         self.ui.find_focused = false;
         let (w, h) = self.logical();
         card.resize(w, h);
+        self.move_revision = None;
         self.mover = Some(card);
         self.redraw();
     }
@@ -181,35 +301,32 @@ impl App {
             return;
         };
         let file = file.to_owned();
-        self.move_work(move || {
-            let result = move_plan_on_disk(&library, &file);
+        self.move_work(move |stop| {
+            let mut revisions = Revisions::default();
+            let result = move_plan_on_disk(&library, &file, stop, &mut revisions)
+                .map(|plan| (plan, revisions));
             MoveWork::Plan(library, result)
         });
     }
 
-    fn move_work(&mut self, work: impl FnOnce() -> MoveWork + Send + 'static) {
-        // Headless command tests have no event loop.
-        if self.window.is_none() {
-            self.move_answer(work());
-            return;
-        }
-        let (send, receive) = std::sync::mpsc::channel();
+    fn move_work(&mut self, work: impl FnOnce(&AtomicBool) -> MoveWork + Send + 'static) {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        self.move_job = None;
         let wake = self.docs.waker();
-        match std::thread::Builder::new()
-            .name("move-notes".into())
-            .spawn(move || {
-                let _ = send.send(work());
-                wake(Wake::MoveNotes);
-            }) {
-            Ok(_) => self.move_job = Some(receive),
+        match Scan::start("move-notes", &SERIAL, move || wake(Wake::MoveNotes), work) {
+            Ok(job) => self.move_job = Some(job),
             Err(e) => self
                 .docs
                 .fail_toast(&format!("Could not check the move: {e}")),
         }
+        #[cfg(test)]
+        if let Some(answer) = self.move_job.take().and_then(|job| job.wait()) {
+            self.move_answer(answer);
+        }
     }
 
     pub(super) fn move_take(&mut self) {
-        if let Some(answer) = self.move_job.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(answer) = self.move_job.as_ref().and_then(Scan::take) {
             self.move_job = None;
             self.move_answer(answer);
         }
@@ -228,7 +345,10 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(plan) => self.move_open(MoveCard::new(plan)),
+                    Ok((plan, revisions)) => {
+                        self.move_open(MoveCard::new(plan));
+                        self.move_revision = Some(revisions);
+                    }
                     Err(why) => self.docs.fail_toast(&why),
                 }
             }
@@ -236,7 +356,8 @@ impl App {
                 if !self
                     .mover
                     .as_ref()
-                    .is_some_and(|card| card.plan.request().rows == approved.rows)
+                    .is_some_and(|card| same_request(&card.plan.request(), &approved))
+                    || self.library_dir().as_ref() != Some(&approved.library)
                     || self.ui.settings.is_some()
                 {
                     return;
@@ -249,6 +370,7 @@ impl App {
 
     pub(super) fn move_close(&mut self) {
         self.move_job = None;
+        self.move_revision = None;
         self.mover = None;
         self.set_cursor(CursorIcon::Default);
         self.redraw();
@@ -314,22 +436,17 @@ impl App {
             return;
         };
         let req = card.plan.request();
-        if !card.demo
-            && req
-                .rows
-                .iter()
-                .any(|r| r.carry.as_ref().is_some_and(|c| !c.files.is_empty()))
-        {
-            self.move_work(move || {
-                let result = revalidate_carries(&req);
-                MoveWork::Apply(req, result)
-            });
-        } else {
-            self.move_write_checked(Ok(()));
+        if card.demo {
+            self.move_write_checked(Ok(Revisions::default()));
+            return;
         }
+        self.move_work(move |stop| {
+            let result = revalidate_move(&req, stop);
+            MoveWork::Apply(req, result)
+        });
     }
 
-    fn move_write_checked(&mut self, carries: Result<(), String>) {
+    pub(super) fn move_write_checked(&mut self, checked: Result<Revisions, String>) {
         let Some(mut card) = self.mover.take() else {
             return;
         };
@@ -340,21 +457,50 @@ impl App {
             return;
         }
         let req = card.plan.request();
-        let pre = carries.and_then(|()| {
-            crate::library_pane::checked_groups(&req.library)
-                .map_err(|e| format!("the library could not be checked in full: {e}."))
-                .and_then(|_| {
-                    let mut gate = MovesGate { app: self };
-                    moves::preflight(&req, &mut gate)
-                })
+        let pre = checked.and_then(|revisions| {
+            if !revisions.current() {
+                return Err(if req.rows.iter().any(|r| r.carry.is_some()) {
+                    CARRY_CHANGED
+                } else {
+                    PLAN_CHANGED
+                }
+                .into());
+            }
+            if self
+                .move_revision
+                .as_ref()
+                .is_some_and(|original| !original.current())
+            {
+                return Err(PLAN_CHANGED.into());
+            }
+            // The pinned writer runs its own preflight. Its replacement can accept these revisions.
+            Ok(revisions)
         });
         let report = match pre {
             Err(why) => Err(format!("The move could not start: {why}")),
-            Ok(()) => {
+            Ok(revisions) => {
+                let carried = req
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.carry.iter())
+                    .flat_map(|carry| &carry.files)
+                    .map(|file| file.from.clone())
+                    .collect();
+                let mut files = CheckedDisk {
+                    inner: disk(),
+                    revisions,
+                    carried,
+                    copying: None,
+                    checked: false,
+                };
                 let mut gate = MovesGate { app: self };
-                let report = moves::write(&req, &mut gate, &mut disk());
+                let report = moves::write(&req, &mut gate, &mut files);
                 match report.start_error.clone() {
-                    Some(why) => Err(why),
+                    Some(why) => Err(format!(
+                        "The move could not start: {}",
+                        why.strip_prefix("The run could not start: ")
+                            .unwrap_or(&why)
+                    )),
                     None => Ok(report),
                 }
             }
@@ -485,9 +631,14 @@ impl App {
     /// `--move-demo NAME`: the card over a plan made in the program, or the results panel after
     /// a move. Nothing is read or written: the folders are made up, and the card refuses to move.
     pub(super) fn move_demo(&mut self, name: &str) -> bool {
-        if name == "ownership-changed" {
+        if matches!(name, "ownership-changed" | "listing-changed") {
             if let Some(mut card) = crate::move_ui::demo("move") {
-                card.refusal = Some(format!("The move could not start: {CARRY_CHANGED}"));
+                let why = if name == "ownership-changed" {
+                    CARRY_CHANGED
+                } else {
+                    PLAN_CHANGED
+                };
+                card.refusal = Some(format!("The move could not start: {why}"));
                 self.move_open(card);
                 return true;
             }

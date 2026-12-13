@@ -608,3 +608,81 @@ fn gap_move_does_not_open_an_unrelated_untitled_fifo_for_its_title() {
         assert!(a.mover.is_some());
     });
 }
+
+#[test]
+fn changing_home_or_removing_a_listing_refuses_even_a_picture_free_move() {
+    for home_changed in [true, false] {
+        let (mut a, l) = lib("move-stale-group");
+        open_card(&mut a);
+        let changed = if home_changed {
+            l.text.replace(
+                &format!("home: {}", slash(&l.dir.join("Work"))),
+                &format!("home: {}", slash(&l.dir.join("Elsewhere"))),
+            )
+        } else {
+            l.text
+                .lines()
+                .filter(|line| !line.contains("[Plan]"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        std::fs::write(&l.file, &changed).unwrap();
+        a.move_write();
+        assert!(a.mover.is_some());
+        assert!(l.plan.is_file());
+        assert_eq!(read(&l.file), changed);
+    }
+}
+
+#[test]
+fn the_commit_checks_the_ownership_input_after_the_worker_returns() {
+    let (mut a, l) = lib("move-user-after-worker");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&reader, "# Reader\n").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let result = std::thread::spawn(move || {
+        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false))
+    })
+    .join()
+    .unwrap()
+    .expect("the worker proved the picture could move");
+    std::fs::write(&reader, "# Reader\n![still used](only.png)\n").unwrap();
+    a.move_write_checked(Ok(result));
+    assert!(a.mover.is_some());
+    assert!(l.plan.is_file() && picture.is_file());
+}
+
+#[test]
+fn case_distinct_pictures_are_both_in_the_approved_request_on_a_case_sensitive_volume() {
+    let (mut a, l) = lib("move-picture-case");
+    let upper = l.plan.with_file_name("A.png");
+    let lower = l.plan.with_file_name("a.png");
+    std::fs::write(&upper, b"A").unwrap();
+    let Ok(mut file) = std::fs::File::create_new(&lower) else {
+        return;
+    };
+    use std::io::Write;
+    file.write_all(b"a").unwrap();
+    drop(file);
+    std::fs::write(&l.plan, "# Plan\n![upper](A.png)\n![lower](a.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    let carried = &req.rows[0].carry.as_ref().unwrap().files;
+    assert_eq!(carried.len(), 2);
+    assert_eq!(carried[0].from, upper);
+    assert_eq!(carried[1].from, lower);
+    // At this pin the toolkit's macOS preflight folds destinations. Both remain safe until
+    // the toolkit accepts the two distinct identities.
+    a.move_write();
+    #[cfg(target_os = "macos")]
+    assert!(a.mover.is_some() && upper.exists() && lower.exists());
+    #[cfg(not(target_os = "macos"))]
+    if a.mover.is_none() {
+        assert!(carried[0].to.is_file() && carried[1].to.is_file());
+    }
+}

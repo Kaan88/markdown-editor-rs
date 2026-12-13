@@ -255,7 +255,7 @@ impl App {
         let library = request.library.clone();
         let mut report = {
             let mut gate = PlanGate::new(self, library.clone());
-            runs::write(&request, &mut gate)
+            super::split_write::write(&request, &screen.source, group_text.is_some(), &mut gate)
         };
         // The gate's borrow ends here: the window is the window's again.
         if let Some(why) = &report.start_error {
@@ -273,15 +273,6 @@ impl App {
             self.docs.set_toast(&why);
             self.redraw();
             return;
-        }
-        if group_text.is_some()
-            && let (Some(record), Some(path)) =
-                (report.record.as_mut(), report.record_path.as_ref())
-        {
-            // The record says the run made the group's file, so undo takes it away when the run
-            // is undone, and a run left "links pending" still owns it.
-            record.group.created = true;
-            let _ = record.close(path, &library);
         }
         // 8. The original in the Recycle Bin, when the box was ticked (5.4): last, and only when
         //    every note was written, read back and listed, the record is closed, and the source is
@@ -585,6 +576,14 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
     }
     // No library file involved has unsaved changes, at the destination the plan names now (C2).
     app.library_file_free(&req.group.file)?;
+    for note in req.notes.iter().filter(|note| note.already) {
+        super::split_write::verify(&note.path, &note.text).map_err(|why| {
+            format!(
+                "{} changed after the split was planned: {why}",
+                note.path.display()
+            )
+        })?;
+    }
     // The source is still the file the plan was made from (A8).
     // Read no further than the length the plan was made from: a longer file has changed.
     let most = usize::try_from(screen.source.len).unwrap_or(usize::MAX);
@@ -781,7 +780,7 @@ pub(super) fn free_or_same(
         // Read no further than the text it is compared with. Only a name with nothing at it
         // is free: one that cannot be read (a folder, a file with no access, one too large to
         // be this text) is taken, not written over (release review 1.8.0, a Low).
-        match crate::library_pane::read_regular_bounded(&path, text.len()) {
+        match crate::library_pane::read_regular_own_path(&path, text.len()) {
             Ok(bytes) if bytes == text.as_bytes() => return Ok((path, true)),
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((path, false)),

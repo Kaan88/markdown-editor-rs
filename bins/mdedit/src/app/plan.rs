@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::keys::Key as PlanKey;
-use crate::plan_ui::{Act, Dest, Init, PlanScreen, fs_reader, headings_of};
+use crate::plan_ui::{Act, Dest, Init, PlanScreen, headings_of, split_reader};
 use mdedit_core::encoding::Encoding;
 use mdshared_app::library::folder_name;
 
@@ -157,7 +157,7 @@ impl App {
             dest,
             groups,
             root,
-            reader: fs_reader(),
+            reader: split_reader(),
         });
         crate::plan_ui::relink_new_group(&mut screen);
         screen.source.len = len;

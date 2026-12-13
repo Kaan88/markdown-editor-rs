@@ -739,6 +739,8 @@ fn verify_bytes(file: &File) -> Result<(), String> {
     if !meta.is_file() || meta.len() != file.text.len() as u64 {
         return Err(changed());
     }
+    #[cfg(test)]
+    descriptor_tests::after_metadata();
     let loaded = crate::library_pane::read_regular_own_path(&file.path, file.text.len())
         .map_err(|_| changed())?;
     if loaded != file.text.as_bytes() {
@@ -1133,5 +1135,18 @@ impl App {
         self.settings_override = settings;
         self.docs.prefs.library_dir = library_pref;
         true
+    }
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    pub(super) fn after_metadata() {
+        if let Some(hook) = AFTER_METADATA.with(|slot| slot.take()) {
+            hook();
+        }
+    }
+
+    thread_local! {
+        pub(super) static AFTER_METADATA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 }

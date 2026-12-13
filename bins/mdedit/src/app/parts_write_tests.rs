@@ -18,9 +18,31 @@ const ANSWER: &str = r#"{"parts":[{"from":3,"to":3,"note":0,"confidence":1},{"fr
 fn release_gate_parts_checks_the_opened_note_before_writing_it() {
     let c = Case::new("parts-descriptor");
     let file = snapshot(&c.pasta, PASTA);
-    crate::library_pane::test_read::with_fifo(&c.pasta, || {
+    #[cfg(windows)]
+    {
+        let path = c.pasta.clone();
+        descriptor_tests::AFTER_METADATA.set(Some(Box::new(move || {
+            crate::library_pane::test_read::refuse_next(path);
+        })));
         assert!(checked_write(&file, "# Updated\n").is_err());
-    });
+    }
+    #[cfg(unix)]
+    {
+        let path = c.pasta.clone();
+        descriptor_tests::AFTER_METADATA.set(Some(Box::new(move || {
+            fs::remove_file(&path).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        })));
+        crate::library_pane::test_read::while_fifo(&c.pasta, || {
+            assert!(checked_write(&file, "# Updated\n").is_err());
+        });
+    }
     #[cfg(windows)]
     assert_eq!(text(&c.pasta), PASTA);
 }
@@ -1536,8 +1558,8 @@ fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
     // Filled to 20 bytes short of the limit: the note's line is longer than that.
     let head = text(&group);
     let room = mdshared_app::library::MAX_FILE_BYTES - 20 - head.len();
-    let mut pad = line.repeat(room / line.len());
-    pad.push_str(&"x".repeat(room - pad.len() - 1));
+    let mut pad = line.repeat((room - 1) / line.len());
+    pad.push_str(&"x".repeat(room - 1 - pad.len()));
     pad.push('\n');
     fs::write(&group, format!("{head}{pad}")).unwrap();
     c.a.library_rows();

@@ -167,6 +167,7 @@ mod toolkit_routes_tests;
 mod visual;
 mod window_restore;
 pub(crate) use preview::previewable;
+pub(crate) mod disk_scan;
 #[cfg(test)]
 mod issues_tests;
 #[cfg(test)]
@@ -180,6 +181,7 @@ mod settings_review_tests;
 mod split_ai;
 #[cfg(test)]
 mod split_ai_tests;
+mod split_write;
 mod task;
 #[cfg(test)]
 mod task_ahead_tests;
@@ -248,6 +250,7 @@ pub enum Wake {
     Library,
     /// A group's move plan or its picture ownership check is ready.
     MoveNotes,
+    LibraryDeleteChecked,
     /// The function list of a document is made.
     Outline,
     /// The system's wish for less motion changed.
@@ -536,7 +539,9 @@ struct App {
     picture_eats_left_release: bool,
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
-    move_job: Option<std::sync::mpsc::Receiver<moving::MoveWork>>,
+    move_job: Option<disk_scan::Scan<moving::MoveWork>>,
+    move_revision: Option<disk_scan::Revisions>,
+    delete_job: Option<disk_scan::Scan<library_write::DeleteWork>>,
     /// "A Markdown note from a file…": the card while it is open (5.8).
     note: Option<crate::note_ui::NoteCard>,
     /// "Add a folder to the library…" (5.7): the card of an import, and the folder a walk is
@@ -750,6 +755,8 @@ impl App {
             picture_eats_left_release: false,
             mover: None,
             move_job: None,
+            move_revision: None,
+            delete_job: None,
             note: None,
             importer: None,
             import_job: None,

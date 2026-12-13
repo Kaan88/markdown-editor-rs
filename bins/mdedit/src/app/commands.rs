@@ -2586,6 +2586,7 @@ impl App {
             // The import's walk is done: its plan opens, unless the folder was let go of.
             Wake::Import => self.import_take(),
             Wake::MoveNotes => self.move_take(),
+            Wake::LibraryDeleteChecked => self.library_take_delete(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.
             Wake::Task => self.task_add_take(),

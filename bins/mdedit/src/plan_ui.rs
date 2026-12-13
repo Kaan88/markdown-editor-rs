@@ -11,6 +11,30 @@ use mdedit_core::split::Heading;
 
 pub use mdshared_ui::plan::*;
 
+/// A split's preview probes the same bounded, regular-file input as its writer.
+pub fn split_reader() -> Reader {
+    Box::new(
+        |path| match crate::library_pane::read_regular_own_path(path, 8 * 1024 * 1024) {
+            Ok(bytes) => Some(Found {
+                len: bytes.len() as u64,
+                hash: fingerprint(&bytes),
+            }),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(_) => Some(Found {
+                len: u64::MAX,
+                hash: 0,
+            }),
+        },
+    )
+}
+
 /// Same-byte files at a new group's destination still need their first listings. The shared
 /// plan defaults to leaving these unticked even if the group file was deleted.
 pub fn relink_new_group(screen: &mut PlanScreen) {

@@ -2353,3 +2353,27 @@ fn gap_delete_refuses_a_group_with_a_hidden_entry() {
     assert_eq!(read(&l.file), l.text());
     assert!(toast(&a).contains("checked in full"));
 }
+
+#[test]
+fn moving_a_listing_between_case_distinct_groups_uses_both_files() {
+    use std::io::Write;
+    let (mut a, l) = lib("libw-case-groups");
+    let library = l.dir.join("library");
+    let upper = library.join("Work.md");
+    let lower = library.join("work.md");
+    let note = library.join("note.md");
+    std::fs::write(&note, "# Note\n").unwrap();
+    std::fs::write(&upper, "# Upper\n- [Note](note.md)\n").unwrap();
+    let Ok(mut file) = std::fs::File::create_new(&lower) else {
+        return;
+    };
+    file.write_all(b"# Lower\n").unwrap();
+    drop(file);
+    assert!(
+        a.library_move_before(&upper, 2, "Note", &note, &lower, &[], None),
+        "{}",
+        toast(&a)
+    );
+    assert!(!read(&upper).contains("note.md"));
+    assert!(read(&lower).contains("[Note](note.md)"));
+}

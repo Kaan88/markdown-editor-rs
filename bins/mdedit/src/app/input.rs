@@ -1624,6 +1624,11 @@ impl App {
             return;
         }
 
+        if name == Some(KeyName::Escape) && self.move_job.is_some() && !self.plan_is_open() {
+            self.move_close();
+            return;
+        }
+
         // The plan screen, an AI panel, then the task window, take the keyboard before the
         // rest. A review over the task window is a panel, and gets the keys first.
         if self.plan_is_open() {

@@ -63,7 +63,7 @@ fn release_known_splitting_after_group_deletion_relists_the_original_notes() {
     let group = library.join("Trip.md");
     let note = library.join("Trip/Tokyo/asakusa.md");
     let original = std::fs::read(&note).unwrap();
-    assert!(a.library_delete_file(&group));
+    assert!(a.library_delete_file(&group), "{}", toast(&a));
     assert!(note.is_file());
     open_now(&mut a, &source);
     assert!(a.plan_open_active());
@@ -81,6 +81,59 @@ fn release_known_splitting_after_group_deletion_relists_the_original_notes() {
     assert!(mdedit_core::runs::list(&library).iter().any(
         |run| run.record.notes.len() == 2 && run.record.notes.iter().all(|note| !note.created)
     ));
+}
+
+#[test]
+fn relink_refuses_a_large_replacement_between_preview_and_write() {
+    let (mut a, library, source, _) = planned("split-relink-large");
+    press(&mut a, KeyName::Enter);
+    let group = library.join("Trip.md");
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    assert!(a.library_delete_file(&group), "{}", toast(&a));
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    assert!(a.plan.as_ref().unwrap().targets[0].already);
+    let replacement = std::fs::File::create(&note).unwrap();
+    replacement.set_len(32 * 1024 * 1024).unwrap();
+    drop(replacement);
+    a.plan_write();
+    assert!(a.plan.is_some(), "refused before creating the group");
+    assert!(!group.exists());
+    assert_eq!(note.metadata().unwrap().len(), 32 * 1024 * 1024);
+}
+
+#[test]
+fn relink_final_verification_rejects_a_replacement_after_matching_bytes() {
+    let (mut a, library, source, _) = planned("split-relink-final");
+    press(&mut a, KeyName::Enter);
+    let group = library.join("Trip.md");
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    assert!(a.library_delete_file(&group), "{}", toast(&a));
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    let replace = note.clone();
+    super::split_write::BEFORE_VERIFY.set(Some(Box::new(move || {
+        #[cfg(windows)]
+        crate::library_pane::test_read::refuse_next(replace);
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&replace).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(replace)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    })));
+    #[cfg(windows)]
+    a.plan_write();
+    #[cfg(unix)]
+    crate::library_pane::test_read::while_fifo(&note, || a.plan_write());
+    let listing = read(&group);
+    assert!(!listing.contains("asakusa.md"));
+    assert!(listing.contains("nara.md"));
 }
 
 #[test]

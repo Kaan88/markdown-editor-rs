@@ -146,14 +146,35 @@ pub fn read_order(dir: &Path) -> Order {
 }
 
 /// Read every group for operations that depend on knowing all the listed paths.
+#[cfg(test)]
 pub(crate) fn checked_groups(dir: &Path) -> std::io::Result<Library> {
+    let mut revisions = crate::app::disk_scan::Revisions::default();
+    checked_groups_with(
+        dir,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut revisions,
+    )
+}
+
+pub(crate) fn checked_groups_with(
+    dir: &Path,
+    stop: &std::sync::atomic::AtomicBool,
+    revisions: &mut crate::app::disk_scan::Revisions,
+) -> std::io::Result<Library> {
     use mdshared_app::{files, library};
     use std::io::{Error, ErrorKind};
+    revisions.watch_group_dir(dir)?;
     let mut result = Library {
         dir: dir.to_owned(),
         ..Library::default()
     };
     for entry in std::fs::read_dir(dir)? {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::new(
+                ErrorKind::Interrupted,
+                "the check was cancelled",
+            ));
+        }
         let file = entry?.path();
         if !file
             .extension()
@@ -161,6 +182,8 @@ pub(crate) fn checked_groups(dir: &Path) -> std::io::Result<Library> {
         {
             continue;
         }
+        revisions.group_entry(&file);
+        revisions.watch(&file)?;
         let meta = std::fs::metadata(&file)?;
         if meta.is_dir() {
             continue;
@@ -1865,8 +1888,15 @@ pub(crate) mod test_read {
     #[cfg(windows)]
     thread_local! { static REFUSE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
     #[cfg(windows)]
+    thread_local! { static REFUSE_ONCE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
+    #[cfg(windows)]
+    pub(crate) fn refuse_next(path: PathBuf) {
+        REFUSE_ONCE.set(Some(path));
+    }
+    #[cfg(windows)]
     pub(super) fn refused(path: &Path) -> bool {
         REFUSE.with_borrow(|wanted| wanted.as_deref() == Some(path))
+            || REFUSE_ONCE.with_borrow_mut(|wanted| wanted.take_if(|p| p == path).is_some())
     }
     #[cfg(windows)]
     pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
@@ -1876,8 +1906,6 @@ pub(crate) mod test_read {
     }
     #[cfg(unix)]
     pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::sync::mpsc;
         if path.exists() {
             std::fs::remove_file(path).unwrap();
         }
@@ -1888,8 +1916,15 @@ pub(crate) mod test_read {
                 .unwrap()
                 .success()
         );
-        let (done, wait) = mpsc::channel::<()>();
+        while_fifo(path, check);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn while_fifo(path: &Path, check: impl FnOnce()) {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        use std::sync::mpsc;
         std::thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
             // Supply EOF only if a regression blocks in open/read. The test then fails finitely.
             let watchdog = scope.spawn(move || {
                 let mut timely = true;
@@ -1897,12 +1932,17 @@ pub(crate) mod test_read {
                 while wait.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
                     timely = false;
                     timeout = Duration::from_millis(50);
+                    if !path
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_fifo())
+                    {
+                        continue;
+                    }
                     let _peer = std::fs::File::options()
                         .read(true)
                         .write(true)
                         .custom_flags(libc::O_NONBLOCK)
-                        .open(path)
-                        .unwrap();
+                        .open(path);
                 }
                 timely
             });
