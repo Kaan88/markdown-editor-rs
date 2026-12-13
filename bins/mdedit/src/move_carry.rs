@@ -210,11 +210,13 @@ impl Users {
 }
 #[cfg(test)]
 pub fn carry(plan: &mut Plan, library: &Library) {
+    let mut budget = usize::MAX;
     carry_checked(
         plan,
         library,
         &AtomicBool::new(false),
         &mut Revisions::default(),
+        &mut budget,
     );
 }
 
@@ -223,6 +225,7 @@ pub fn carry_checked(
     library: &Library,
     stop: &AtomicBool,
     revisions: &mut Revisions,
+    budget: &mut usize,
 ) {
     if plan.blocked.is_some() {
         return;
@@ -275,11 +278,11 @@ pub fn carry_checked(
     folders.dedup();
     let mut complete = true;
     for dir in &folders {
-        match revisions.watch_directory(dir) {
+        match revisions.watch_directory(dir, budget) {
             Ok(paths) => users.extend(paths),
             Err(_) => complete = false,
         }
-        if stop.load(Ordering::Acquire) {
+        if *budget == 0 || stop.load(Ordering::Acquire) {
             return;
         }
     }

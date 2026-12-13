@@ -354,9 +354,12 @@ impl Revisions {
         })
     }
 
-    pub(crate) fn watch_directory(&mut self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        let mut budget = usize::MAX;
-        let names = markdown_members(path, &mut budget)?;
+    pub(crate) fn watch_directory(
+        &mut self,
+        path: &Path,
+        budget: &mut usize,
+    ) -> io::Result<Vec<PathBuf>> {
+        let names = markdown_members(path, budget)?;
         let mut paths: Vec<_> = names.iter().cloned().collect();
         paths.sort();
         self.directories.insert(path.to_owned(), names);
@@ -407,8 +410,8 @@ impl Revisions {
         true
     }
 
-    pub(super) fn move_listings_current(&self) -> bool {
-        Self::bytes_current(&self.listings) && self.bindings_current()
+    pub(super) fn move_listings_current(&self, budget: &mut usize) -> bool {
+        Self::bytes_current(&self.listings) && self.bindings_with_budget(budget)
     }
 
     pub(super) fn picture_inputs_within_limit(&self) -> bool {
@@ -489,7 +492,10 @@ mod tests {
         let after = dir.path().join("to.md");
         std::fs::write(&before, "# Moved").unwrap();
         let mut revisions = Revisions::default();
-        revisions.watch_directory(dir.path()).unwrap();
+        let mut setup_budget = usize::MAX;
+        revisions
+            .watch_directory(dir.path(), &mut setup_budget)
+            .unwrap();
         std::fs::rename(&before, &after).unwrap();
         std::fs::write(dir.path().join("new-reader.md"), "![](picture.png)").unwrap();
         let mut budget = usize::MAX;

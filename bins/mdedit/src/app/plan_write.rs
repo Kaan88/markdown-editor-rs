@@ -62,7 +62,7 @@ impl Gate for PlanGate<'_> {
         links: &[mdedit_core::runs::Link],
     ) -> Result<Option<runs::LinksAdded>, String> {
         self.app.library_file_free(file)?;
-        let seen = add_links_on_disk(file, links, &self.library)?;
+        let seen = add_links_on_disk(file, links, &self.library, None)?;
         self.app.library_changed();
         self.links_written = links.len();
         if let Some(after) = self.after_links.as_mut() {
@@ -152,20 +152,30 @@ fn add_links_on_disk(
     file: &Path,
     links: &[runs::Link],
     base: &Path,
+    split: Option<&Request>,
 ) -> Result<Option<runs::LinksAdded>, String> {
     #[cfg(test)]
     if REFUSE_LINKS.with(|flag| flag.get()) {
         return Err("a test refused the write".into());
     }
     let mut seen = None;
-    let mut over_limit = false;
+    let mut refusal = None;
     let written = super::library_write::library_attempt_on_disk(
         file,
         base,
         |text| {
             let before = library::parse(text, base);
+            if let Some(split) = split
+                && let Err(why) = check_split_home(split, &before)
+            {
+                refusal = Some(why);
+                return None;
+            }
             if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
-                over_limit = true;
+                refusal = Some(format!(
+                    "the group would have more than {} notes",
+                    library::MAX_ENTRIES
+                ));
                 return None;
             }
             let after = runs::with_links_added(text, links);
@@ -180,16 +190,12 @@ fn add_links_on_disk(
     );
     match written {
         Wrote::Done => Ok(seen),
-        Wrote::Nothing if over_limit => Err(format!(
-            "the group would have more than {} notes",
-            library::MAX_ENTRIES
-        )),
-        Wrote::Nothing => Err("the file was not changed".into()),
+        Wrote::Nothing => Err(refusal.unwrap_or_else(|| "the file was not changed".into())),
         Wrote::Refused(why) => Err(why),
     }
 }
 
-struct SplitGate<'a>(&'a Path);
+struct SplitGate<'a>(&'a Request);
 
 impl Gate for SplitGate<'_> {
     fn add_links(&mut self, file: &Path, links: &[runs::Link]) -> Result<(), String> {
@@ -201,7 +207,7 @@ impl Gate for SplitGate<'_> {
         file: &Path,
         links: &[runs::Link],
     ) -> Result<Option<runs::LinksAdded>, String> {
-        add_links_on_disk(file, links, self.0)
+        add_links_on_disk(file, links, &self.0.library, Some(self.0))
     }
 
     fn remove_links(
@@ -217,10 +223,34 @@ impl Gate for SplitGate<'_> {
 pub(super) struct WrittenSplit {
     request: Request,
     pub(super) report: runs::Report,
-    openable: Vec<PathBuf>,
+    first_verified: Option<PathBuf>,
+    open_note: Option<Result<(PathBuf, mdedit_core::load::Loaded), String>>,
     read: Option<crate::library_pane::LibraryRead>,
     pub(super) recycled: Option<Result<Vec<String>, String>>,
     log_warning: Option<String>,
+}
+
+/// Make only the missing directories and flush each new entry in its parent.
+fn make_split_library(root: &Path) -> std::io::Result<()> {
+    let mut missing = Vec::new();
+    for dir in root.ancestors() {
+        match dir.symlink_metadata() {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
+            Err(e) => return Err(e),
+        }
+    }
+    for dir in missing.into_iter().rev() {
+        match std::fs::create_dir(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        if let Some(parent) = dir.parent() {
+            super::split_write::sync_dir(&parent.canonicalize()?)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn split_on_disk(
@@ -228,19 +258,20 @@ pub(super) fn split_on_disk(
     source: crate::plan_ui::Source,
     rest: Option<String>,
     bin: Option<&mut (dyn crate::recycle::RecycleBin + 'static)>,
+    open: Option<mdedit_core::load::LoadOptions>,
 ) -> Result<WrittenSplit, String> {
     let result = (|| {
         plan_check_on_disk(&source, &mut request, rest)?;
         let group_created = request.group.created;
         if group_created {
             let text = new_group_text(&request)?;
-            std::fs::create_dir_all(&request.library)
+            make_split_library(&request.library)
                 .map_err(|e| format!("{} could not be made: {e}", request.library.display()))?;
             create_new(&request.group.file, text.as_bytes())
                 .map_err(|e| format!("{} could not be made: {e}", shown(&request.group.file)))?;
             request.group.created = false;
         }
-        let mut gate = SplitGate(&request.library);
+        let mut gate = SplitGate(&request);
         let mut openable = Vec::new();
         let mut report =
             super::split_write::write(&request, &source, group_created, &mut gate, &mut openable);
@@ -279,6 +310,20 @@ pub(super) fn split_on_disk(
             })
         });
         let read = crate::library_pane::read_library_for_commit(&request.library);
+        let verified = |path: &Path| openable.iter().find(|note| note.path == path);
+        let first_verified = report
+            .notes_written
+            .iter()
+            .chain(&report.notes_present)
+            .find(|path| verified(path).is_some())
+            .cloned();
+        let open_note = open.and_then(|opts| {
+            report
+                .notes_written
+                .iter()
+                .find_map(|path| verified(path))
+                .map(|note| note.load(&opts))
+        });
         let recycled = binned.map(|result| {
             result.map(|()| {
                 read.as_ref().map_or_else(Vec::new, |read| {
@@ -299,13 +344,24 @@ pub(super) fn split_on_disk(
         Ok(WrittenSplit {
             request,
             report,
-            openable,
+            first_verified,
+            open_note,
             read,
             recycled,
             log_warning,
         })
     })();
     result.map_err(|why: String| format!("The run could not start: {why}"))
+}
+
+pub(super) fn split_open_skipped(outcome: &mut Outcome, why: String) {
+    outcome.rows.insert(
+        0,
+        crate::replace_ui::OutRow::Skipped {
+            name: "Open first note".into(),
+            why,
+        },
+    );
 }
 
 pub(super) fn split_log_skipped(outcome: &mut Outcome, why: String) {
@@ -356,6 +412,10 @@ impl App {
             }
         };
         let source = screen.source.clone();
+        let open = (self.docs.prefs.ai_after_run != mdedit_core::prefs::AfterRun::Nothing
+            && !(self.task_plan.is_some()
+                && self.task_parked.as_ref().is_some_and(|t| t.split_opened)))
+        .then(|| self.docs.load_options());
         let recycle = screen.recycle_on();
         if self.ai.split.is_some() {
             self.ai.cancel_split();
@@ -367,7 +427,7 @@ impl App {
         if !self.split_background_in_test {
             let revision = self.library_read_revision;
             let bin = recycle.then_some(&mut *self.recycle);
-            let result = split_on_disk(request, source, rest, bin);
+            let result = split_on_disk(request, source, rest, bin, open);
             self.split_written(result, revision);
             return;
         }
@@ -387,6 +447,7 @@ impl App {
                         source,
                         rest,
                         recycle.then_some(&mut bin as &mut dyn crate::recycle::RecycleBin),
+                        open,
                     ),
                     revision,
                 )
@@ -421,7 +482,8 @@ impl App {
         let WrittenSplit {
             request,
             report,
-            openable,
+            first_verified,
+            open_note,
             read,
             recycled,
             log_warning,
@@ -444,12 +506,17 @@ impl App {
             return;
         }
         let library = request.library.clone();
-        let of_window = self.task_plan.is_some();
-        let later_of_window =
-            of_window && self.task_parked.as_ref().is_some_and(|t| t.split_opened);
-        self.plan = None;
         self.plan_parked = None;
-        self.task_plan_done(true);
+        self.plan_clear_cache();
+        let complete = report.closed
+            && report.close_error.is_none()
+            && report.group_failure.is_none()
+            && report.folder_failures.is_empty()
+            && report.note_failures.is_empty()
+            && report.check_failures.is_empty()
+            && report.link_failures.is_empty()
+            && report.notes() == request.notes.len()
+            && report.linked.contains(&request.group.file);
         let link_failure = report
             .link_failures
             .first()
@@ -481,7 +548,7 @@ impl App {
                 && let Some(read) = read
                 && self.library_dir().as_deref() == Some(read.library.dir.as_path())
             {
-                self.docs.hold_library_read(read);
+                self.library_hold_read(read);
             }
         } else {
             self.library_after_disk_change(read, revision);
@@ -498,30 +565,44 @@ impl App {
                 listed,
             );
         }
-        self.show_outcome(outcome);
-        if let Some(first) = report
-            .notes_written
-            .iter()
-            .chain(&report.notes_present)
-            .find(|path| openable.contains(path))
-        {
-            self.open_note_row(&request, first);
+        if let Some(first) = first_verified {
+            self.open_note_row(&request, &first);
         }
-        // The first note in a tab (pictures plan 4.4); the preview is left as it was. Split them
-        // over several files in the task window is one run per file: only the first run's
-        // note opens, not one tab per file.
-        if let Some(first) = report
-            .notes_written
-            .iter()
-            .find(|path| openable.contains(path))
-            .cloned()
-            && !later_of_window
+        let mut open_warning = None;
+        if let Some(result) = open_note
+            && self.docs.prefs.ai_after_run != mdedit_core::prefs::AfterRun::Nothing
         {
-            self.open_after_run(&first, false);
-            if of_window && let Some(t) = self.task_parked.as_mut() {
-                t.split_opened = true;
+            match result {
+                Ok((path, loaded)) => {
+                    let dark = self.dark();
+                    if self
+                        .docs
+                        .open_split_note(path.clone(), loaded, self.service.as_ref(), dark)
+                    {
+                        self.library_opened(&path);
+                        self.caret_reset();
+                        if self.task_plan.is_some()
+                            && let Some(task) = self.task_parked.as_mut()
+                        {
+                            task.split_opened = true;
+                        }
+                    } else {
+                        open_warning = Some(format!(
+                            "Split did not open {}. Its tab has other work.",
+                            path.display()
+                        ));
+                    }
+                }
+                Err(why) => open_warning = Some(why),
             }
         }
+        if let Some(why) = open_warning {
+            self.docs.fail_toast(&why);
+            split_open_skipped(&mut outcome, why);
+        }
+        self.show_outcome(outcome);
+        // Starting the next preview must see this run's accepted library and tab state.
+        self.task_plan_done(complete);
         self.redraw();
     }
 }

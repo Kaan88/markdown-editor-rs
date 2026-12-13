@@ -2873,14 +2873,15 @@ impl App {
                     || self.task_is_open()
             };
         if blinking {
-            if let Some(period) = platform::caret_blink_time() {
-                let due = *self.ui.caret_due.get_or_insert(now + period);
-                if now >= due {
+            if self.ui.caret_due.is_none_or(|due| now >= due) {
+                if self.ui.caret_due.is_some() {
                     self.ui.caret_on = !self.ui.caret_on;
-                    self.ui.caret_due = Some(now + period);
                     self.wants_frame = true;
                 }
-                at(self.ui.caret_due.unwrap_or(now + period));
+                self.ui.caret_due = platform::caret_blink_time().map(|period| now + period);
+            }
+            if let Some(due) = self.ui.caret_due {
+                at(due);
             }
         } else {
             self.ui.caret_due = None;

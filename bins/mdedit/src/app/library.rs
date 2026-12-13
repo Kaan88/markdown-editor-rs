@@ -93,8 +93,8 @@ impl App {
     /// file has been saved, added or removed since. Nothing is read at the start: the first
     /// list pays for it.
     pub(super) fn library_load(&mut self) {
-        self.library_read_revision = self.library_read_revision.wrapping_add(1);
         let Some(dir) = self.library_dir() else {
+            self.library_read_abandon();
             self.docs.forget_library();
             return;
         };
@@ -103,8 +103,7 @@ impl App {
         }
         // The library and its sort only: the times are a look at every note's file, read on a
         // thread after this (the first list is on the launch path when the pane comes back).
-        self.docs
-            .hold_library_read(crate::library_pane::read_library_now(&dir));
+        self.library_hold_read(crate::library_pane::read_library_now(&dir));
         self.library_times_start();
         self.library_opens_resolve();
     }
@@ -309,8 +308,7 @@ impl App {
         {
             return false;
         }
-        self.library_read_revision = self.library_read_revision.wrapping_add(1);
-        self.docs.hold_library_read(read);
+        self.library_hold_read(read);
         // The rows moved under a name being typed: it is dropped rather than put on the wrong
         // row.
         self.ui.library.stop_edit();
@@ -703,11 +701,25 @@ impl App {
         if order == self.docs.library_order {
             return;
         }
-        self.library_read_abandon();
-        self.docs.library_order = order;
+        self.library_accept_order(order, stamp);
         self.docs.rearrange_library();
         self.library_build();
         self.redraw();
+    }
+
+    pub(super) fn library_hold_read(&mut self, read: crate::library_pane::LibraryRead) {
+        self.library_read_abandon();
+        self.docs.hold_library_read(read);
+    }
+
+    pub(super) fn library_accept_order(
+        &mut self,
+        order: library::order::Order,
+        stamp: mdshared_app::files::FileStamp,
+    ) {
+        self.library_read_abandon();
+        self.docs.library_order = order;
+        self.docs.library_order_stamp = stamp;
     }
 
     /// The sort the pane's menu chose: kept in the library's `library.ini`, so the folder carries
@@ -731,7 +743,9 @@ impl App {
         } else if self.docs.library_order.sort == sort {
             return;
         } else {
-            self.docs.library_order.sort = sort;
+            let mut order = self.docs.library_order.clone();
+            order.sort = sort;
+            self.library_accept_order(order, self.docs.library_order_stamp);
         }
         self.docs.rearrange_library();
         self.library_build();

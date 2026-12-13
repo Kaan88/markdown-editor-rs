@@ -230,6 +230,8 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | Split reports that its worker is writing the approved notes. | `plan-split-writing`, `plan-split-writing-dark` |
 | Release review | Split reports a skipped activity log and a source kept after its listing changed. | `plan-split-verification-report`, `plan-split-verification-report-dark` |
 | Release review | The Move report names a picture kept when verification reached its work limit. | `move-picture-check-limit`, `move-picture-check-limit-dark` |
+| Release review | Split reports that the first note changed before it could be opened. | `plan-split-open-skipped`, `plan-split-open-skipped-dark` |
+| Release review | Move leaves the selection on the card when Apply exceeds its verification allowance. | `move-apply-check-limit`, `move-apply-check-limit-dark` |
 | Release review | Split disables Write while its worker checks candidate names and the destination. | `plan-split-checking`, `plan-split-checking-dark` |
 | Release review | The Move card and report explain that the scan hit its size limit and pictures stay where they are with their links updated. | `move-picture-size-limit`, `move-picture-size-limit-dark`, `move-picture-size-report`, `move-picture-size-report-dark` |
 | Release review | The AI bar reports an unconfirmed provider termination. | `ai-provider-termination`, `ai-provider-termination-dark` |

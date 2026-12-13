@@ -2027,6 +2027,7 @@ fn split_keeps_a_source_that_is_its_own_verified_output() {
         },
         None,
         Some(&mut bin),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -2276,4 +2277,116 @@ fn split_resolves_group_link_paths_in_disk_preflight() {
             .iter()
             .all(|note| { note.link_path == crate::library_pane::link_path(&library, &note.path) })
     );
+}
+
+#[test]
+fn split_refuses_to_open_a_same_byte_replacement_after_verifying_it() {
+    let (mut a, library, source, _) = planned("split-open-replaced-identity");
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    let replaced = note.clone();
+    super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
+        let bytes = std::fs::read(&replaced).unwrap();
+        std::fs::rename(&replaced, replaced.with_extension("previous")).unwrap();
+        std::fs::write(replaced, bytes).unwrap();
+    })));
+    a.plan_write();
+    assert!(note.is_file());
+    assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&source));
+    assert!(toast(&a).contains("file identity changed"), "{}", toast(&a));
+}
+
+#[test]
+fn split_refuses_to_open_changed_bytes_from_the_original_note_handle() {
+    let (mut a, library, source, _) = planned("split-open-changed-bytes");
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
+        let text = std::fs::read_to_string(&note).unwrap();
+        let replacement = text.replace("river", "shore");
+        assert_ne!(text, replacement);
+        std::fs::write(note, replacement).unwrap();
+    })));
+    a.plan_write();
+    assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&source));
+    assert!(toast(&a).contains("contents changed"), "{}", toast(&a));
+}
+
+#[test]
+fn split_preview_installs_the_workers_bin_availability() {
+    use crate::recycle::RecycleBin;
+    let (mut a, _, source, dir) = planned("split-preview-bin-worker");
+    a.plan_close();
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    assert!(a.recycle.refusal(&source).is_none());
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    finish_split_preview(&mut a);
+    let bin = a.plan.as_ref().unwrap().recycle.as_ref().unwrap();
+    assert!(!bin.wanted);
+    assert_eq!(bin.refused, crate::recycle::NoBin.refusal(&source));
+    assert!(bin.refused.is_some());
+}
+
+#[test]
+fn split_checks_the_home_of_the_group_used_to_write_links() {
+    let (mut a, library, _, _) = planned("split-home-changed-at-link");
+    let group = library.join("Trip.md");
+    let changed = "# Trip\n\nhome: Somewhere else\n";
+    let file = group.clone();
+    super::split_write::BEFORE_VERIFY.set(Some(Box::new(move || {
+        std::fs::write(file, changed).unwrap();
+    })));
+    a.plan_write();
+    assert_eq!(std::fs::read_to_string(group).unwrap(), changed);
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+    assert!(
+        toast(&a).contains("changed its home folder"),
+        "{}",
+        toast(&a)
+    );
+    let runs = mdedit_core::runs::list(&library);
+    assert_eq!(runs[0].record.state, mdedit_core::runs::State::LinksPending);
+}
+
+#[test]
+fn split_syncs_the_parent_of_a_new_library_root() {
+    let (mut a, library, _, dir) = planned("split-sync-library-parent");
+    assert!(!library.exists());
+    let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let sync = observed.clone();
+    let parent = dir.canonicalize().unwrap();
+    super::split_write::SYNC_DIRECTORY.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path| {
+            if path.canonicalize().unwrap() == parent {
+                sync.set(true);
+            }
+        }));
+    });
+    a.plan_write();
+    super::split_write::SYNC_DIRECTORY.with(|hook| hook.borrow_mut().take());
+    assert!(observed.get());
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+}
+
+#[test]
+fn a_split_card_owns_its_cache_until_closed_or_dropped() {
+    let (mut a, _, _, _) = planned("split-cache-life");
+    a.plan_close();
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    finish_split_preview(&mut a);
+    let cache = a.split_found.clone().unwrap();
+    assert!(cache.upgrade().is_some());
+    a.plan_close();
+    assert!(cache.upgrade().is_none() && a.split_found.is_none() && a.split_edit.is_none());
+    assert!(a.plan_open_active());
+    finish_split_preview(&mut a);
+    let cache = a.split_found.clone().unwrap();
+    a.plan.as_mut().unwrap().edited = true;
+    a.plan_close();
+    assert!(cache.upgrade().is_some());
+    assert!(a.plan_show());
+    finish_split_preview(&mut a);
+    a.plan_close();
+    a.plan_drop();
+    assert!(cache.upgrade().is_none() && a.split_found.is_none() && a.split_edit.is_none());
 }

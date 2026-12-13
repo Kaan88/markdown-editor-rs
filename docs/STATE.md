@@ -71,8 +71,9 @@ Split reads the source and record through bounded descriptors. Its worker holds 
 through batched checkpoints and records each note's identity before publication. Worker checks
 cover preview preflight, destination changes, task source reads and recycling. Split refuses a
 changed home or a buffer that does not match its decoded source, and keeps the source if it is
-also one of the outputs. Automatic opening requires that a note passed the applicable checks.
-Undo keeps notes from older Splits that have no identity receipt. File its parts checks its
+also one of the outputs. Automatic opening loads the verified file identity and bytes on the
+worker. A task carries its submitted AI instruction, accepts the report first and keeps partial
+files selected. Undo keeps notes from older Splits that have no identity receipt. File its parts checks its
 descriptor after the metadata guard. See D-383 and D-386.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm
@@ -84,9 +85,10 @@ the local registration. A window that starts without focus leaves its caret time
 The macOS TIFF paste worker checks the decoded byte budget. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
 from library and saved-prompt writes. Edit each holds deferred Apply across Settings and reuses
 a detached run record on retry. The timed exit drains queued run checkpoints. A provider wrapper
-exit stops its stdin writer. Move charges every enumerated entry to its ownership allowance and
-explains when its byte limit keeps pictures in place. A newer library order supersedes disk
-worker snapshots. See D-387.
+exit stops its stdin writer, including a blocked Windows write when a helper holds the pipe.
+Move shares its ownership allowance across Apply validation and mutation. It explains when its
+byte limit keeps pictures in place. A newer library order supersedes disk worker snapshots,
+including orders saved in this window. See D-387 through D-389.
 
 The shared revision is `9d016e82`. The release still waits for the toolkit work in D-364 through
 D-367 and D-373, including move journal recovery and the pinned writer’s case folding
@@ -107,7 +109,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   `plan-split-relink*`, `move-ownership-changed*`, `move-checking*`, `move-writing*`, and
   `library-delete-recovered-*`, the `paste-image-*` conversion and target-change notices,
   `settings-ai-shutdown-failed*`, `plan-split-writing*`, `plan-split-checking*` and
-  `move-picture-size-*`;
+  `move-picture-size-*`, `plan-split-open-skipped*` and `move-apply-check-limit*`;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 

@@ -571,8 +571,7 @@ impl App {
     pub(super) fn library_changed(&mut self) {
         match self.library_dir() {
             Some(dir) => {
-                self.docs
-                    .hold_library_read(crate::library_pane::read_library_now(&dir));
+                self.library_hold_read(crate::library_pane::read_library_now(&dir));
                 self.library_times_start();
             }
             None => self.docs.forget_library(),
@@ -613,7 +612,7 @@ impl App {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         };
-        self.docs.library_order = match regular.and_then(|()| order.write_merged(dir, read)) {
+        let order = match regular.and_then(|()| order.write_merged(dir, read)) {
             Ok(written) => written,
             Err(e) => {
                 self.docs
@@ -622,7 +621,7 @@ impl App {
             }
         };
         // A write after ours still has to be noticed at the next poll.
-        self.docs.library_order_stamp = stamp;
+        self.library_accept_order(order, stamp);
     }
 
     /// Rewrites a library file. `change` makes the new text from the old, or `None` when there

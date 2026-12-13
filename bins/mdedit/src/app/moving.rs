@@ -31,6 +31,8 @@ const CHECKING: &str = "Checking the move…";
 const MOVING: &str = "Moving files…";
 const PICTURE_CHECK_LIMIT: &str =
     "Picture ownership could not be verified within the work limit. The picture was kept.";
+const MOVE_CHECK_LIMIT: &str = "Verification reached the work limit.";
+const MOVE_CHECK_BUDGET: usize = 100_000;
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
@@ -50,6 +52,7 @@ fn move_plan_on_disk(
     file: &Path,
     stop: &AtomicBool,
     revisions: &mut Revisions,
+    budget: &mut usize,
 ) -> Result<Plan, String> {
     let mut snapshot = crate::library_pane::checked_groups_with(library, stop, revisions)
         .map_err(|e| format!("The library could not be checked in full: {e}."))?;
@@ -74,15 +77,22 @@ fn move_plan_on_disk(
             format!("Every note of {name} is already where it belongs: nothing to move.")
         }));
     }
-    crate::move_carry::carry_checked(&mut plan, &snapshot, stop, revisions);
+    crate::move_carry::carry_checked(&mut plan, &snapshot, stop, revisions, budget);
+    if *budget == 0 {
+        return Err(MOVE_CHECK_LIMIT.into());
+    }
     disk_scan::cancelled(stop).map_err(|e| e.to_string())?;
     Ok(plan)
 }
 
-pub(super) fn revalidate_move(req: &MoveRequest, stop: &AtomicBool) -> Result<Revisions, String> {
+pub(super) fn revalidate_move(
+    req: &MoveRequest,
+    stop: &AtomicBool,
+    budget: &mut usize,
+) -> Result<Revisions, String> {
     let mut revisions = Revisions::default();
     if let Some(group) = &req.group {
-        let current = move_plan_on_disk(&req.library, &group.file, stop, &mut revisions)?;
+        let current = move_plan_on_disk(&req.library, &group.file, stop, &mut revisions, budget)?;
         if current.group != req.group || current.start != req.start {
             return Err(PLAN_CHANGED.into());
         }
@@ -240,10 +250,24 @@ impl CheckedDisk {
                     CARRY_CHANGED
                 }));
             }
-        } else if !self.checked && (self.stale || !self.revisions.bindings_current()) {
-            return Err(std::io::Error::other(PLAN_CHANGED));
+        } else if !self.checked {
+            self.check_bindings()?;
         }
         self.checked = true;
+        Ok(())
+    }
+
+    fn check_bindings(&mut self) -> std::io::Result<()> {
+        if self.stale
+            || !self
+                .revisions
+                .bindings_with_budget(&mut self.picture_budget)
+        {
+            return Err(std::io::Error::other(move_check_failure(
+                self.picture_budget,
+                PLAN_CHANGED,
+            )));
+        }
         Ok(())
     }
 
@@ -296,8 +320,8 @@ impl Files for CheckedDisk {
     }
 
     fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()> {
-        if !self.checked && !self.revisions.bindings_current() {
-            return Err(std::io::Error::other(PLAN_CHANGED));
+        if !self.checked {
+            self.check_bindings()?;
         }
         let missing: Vec<_> = path
             .ancestors()
@@ -325,6 +349,34 @@ fn picture_size_notice(outcome: &mut Outcome) {
             why: crate::move_ui::OWNERSHIP_LIMIT.into(),
         },
     );
+}
+
+fn move_check_failure(budget: usize, changed: &'static str) -> &'static str {
+    if budget == 0 {
+        MOVE_CHECK_LIMIT
+    } else {
+        changed
+    }
+}
+
+fn check_move_snapshots(
+    current: &Revisions,
+    original: Option<&Revisions>,
+    has_pictures: bool,
+    budget: &mut usize,
+) -> Result<(), String> {
+    if !current.move_listings_current(budget) {
+        let reason = if has_pictures {
+            CARRY_CHANGED
+        } else {
+            PLAN_CHANGED
+        };
+        return Err(move_check_failure(*budget, reason).into());
+    }
+    if original.is_some_and(|proof| !proof.move_listings_current(budget)) {
+        return Err(move_check_failure(*budget, PLAN_CHANGED).into());
+    }
+    Ok(())
 }
 
 impl App {
@@ -364,7 +416,8 @@ impl App {
         let file = file.to_owned();
         self.move_work(move |stop| {
             let mut revisions = Revisions::default();
-            let result = move_plan_on_disk(&library, &file, stop, &mut revisions)
+            let mut budget = usize::MAX;
+            let result = move_plan_on_disk(&library, &file, stop, &mut revisions, &mut budget)
                 .map(|plan| Box::new((plan, revisions)));
             MoveWork::Plan(library, result)
         });
@@ -517,12 +570,14 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn move_write_checked(&mut self, checked: Result<Revisions, String>) {
-        self.move_commit(move |_, _| checked);
+        self.move_commit(move |_, _, _| checked);
     }
 
     pub(super) fn move_commit(
         &mut self,
-        validate: impl FnOnce(&MoveRequest, &AtomicBool) -> Result<Revisions, String> + Send + 'static,
+        validate: impl FnOnce(&MoveRequest, &AtomicBool, &mut usize) -> Result<Revisions, String>
+        + Send
+        + 'static,
     ) {
         if self.move_job.is_some() || self.disk_busy() {
             return;
@@ -550,18 +605,14 @@ impl App {
         self.move_progress = Some(progress);
         self.move_work(move |stop| {
             let result = (|| {
-                let revisions = validate(&req, stop)?;
-                if !revisions.move_listings_current() {
-                    return Err(if req.rows.iter().any(|r| r.carry.is_some()) {
-                        CARRY_CHANGED
-                    } else {
-                        PLAN_CHANGED
-                    }
-                    .into());
-                }
-                if original.is_some_and(|original| !original.move_listings_current()) {
-                    return Err(PLAN_CHANGED.into());
-                }
+                let mut picture_budget = MOVE_CHECK_BUDGET;
+                let revisions = validate(&req, stop, &mut picture_budget)?;
+                check_move_snapshots(
+                    &revisions,
+                    original.as_deref(),
+                    req.rows.iter().any(|row| row.carry.is_some()),
+                    &mut picture_budget,
+                )?;
                 // The pinned writer repeats preflight. The next toolkit can consume the proof here.
                 started.store(true, Ordering::Release);
                 wake(Wake::MoveNotes);
@@ -580,7 +631,7 @@ impl App {
                     checked: false,
                     stale: false,
                     pictures_verified: false,
-                    picture_budget: 100_000,
+                    picture_budget,
                 };
                 let report = moves::write(&req, &mut gate, &mut files);
                 if let Some(why) = &report.start_error {
@@ -768,12 +819,15 @@ impl App {
             self.move_open(card);
             return true;
         }
-        if matches!(name, "ownership-changed" | "listing-changed") {
+        if matches!(
+            name,
+            "ownership-changed" | "listing-changed" | "apply-check-limit"
+        ) {
             if let Some(mut card) = crate::move_ui::demo("move") {
-                let why = if name == "ownership-changed" {
-                    CARRY_CHANGED
-                } else {
-                    PLAN_CHANGED
+                let why = match name {
+                    "ownership-changed" => CARRY_CHANGED,
+                    "apply-check-limit" => MOVE_CHECK_LIMIT,
+                    _ => PLAN_CHANGED,
                 };
                 card.refusal = Some(format!("The move could not start: {why}"));
                 self.move_open(card);
@@ -925,7 +979,13 @@ mod picture_checks {
             std::fs::write(dir.path().join(format!("{i}.png")), b"").unwrap();
         }
         let mut revisions = Revisions::default();
-        assert!(revisions.watch_directory(dir.path()).unwrap().is_empty());
+        let mut setup_budget = usize::MAX;
+        assert!(
+            revisions
+                .watch_directory(dir.path(), &mut setup_budget)
+                .unwrap()
+                .is_empty()
+        );
         let mut files = CheckedDisk {
             inner: disk(),
             revisions,
@@ -942,5 +1002,45 @@ mod picture_checks {
             files.check(Some(&picture)).unwrap_err().to_string(),
             PICTURE_CHECK_LIMIT
         );
+    }
+    #[test]
+    fn move_apply_charges_both_snapshots_and_the_first_directory_check() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("picture.png"), b"").unwrap();
+        let mut revisions = Revisions::default();
+        let mut setup_budget = usize::MAX;
+        revisions
+            .watch_directory(dir.path(), &mut setup_budget)
+            .unwrap();
+        let original = revisions.clone();
+        let mut too_small_for_the_second_scan = 3;
+        assert_eq!(
+            check_move_snapshots(
+                &revisions,
+                Some(&original),
+                true,
+                &mut too_small_for_the_second_scan
+            ),
+            Err(MOVE_CHECK_LIMIT.into())
+        );
+        let mut budget = 5;
+        check_move_snapshots(&revisions, Some(&original), true, &mut budget).unwrap();
+        assert_eq!(budget, 1);
+        let folder = dir.path().join("new");
+        let mut files = CheckedDisk {
+            inner: disk(),
+            revisions,
+            carried: Default::default(),
+            copying: None,
+            checked: false,
+            stale: false,
+            pictures_verified: false,
+            picture_budget: budget,
+        };
+        assert_eq!(
+            files.create_dir_all(&folder).unwrap_err().to_string(),
+            MOVE_CHECK_LIMIT
+        );
+        assert!(!folder.exists());
     }
 }

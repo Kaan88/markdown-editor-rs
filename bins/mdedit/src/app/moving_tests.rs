@@ -646,8 +646,13 @@ fn the_commit_checks_the_ownership_input_after_the_worker_returns() {
     open_card(&mut a);
     let req = a.mover.as_ref().unwrap().plan.request();
     assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let mut budget = 100_000;
     let result = std::thread::spawn(move || {
-        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false))
+        super::moving::revalidate_move(
+            &req,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut budget,
+        )
     })
     .join()
     .unwrap()
@@ -698,11 +703,11 @@ fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
     let window = std::thread::current().id();
     let (entered, started) = std::sync::mpsc::channel();
     let (release, ready) = std::sync::mpsc::channel();
-    a.move_commit(move |request, stop| {
+    a.move_commit(move |request, stop, budget| {
         assert_ne!(std::thread::current().id(), window);
         entered.send(()).unwrap();
         ready.recv().unwrap();
-        super::moving::revalidate_move(request, stop)
+        super::moving::revalidate_move(request, stop, budget)
     });
     started
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -753,8 +758,13 @@ fn changing_an_external_image_alias_after_the_scan_invalidates_apply() {
     open_card(&mut a);
     let req = a.mover.as_ref().unwrap().plan.request();
     assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
-    let proof =
-        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let mut budget = 100_000;
+    let proof = super::moving::revalidate_move(
+        &req,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut budget,
+    )
+    .unwrap();
     std::fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink(&picture, &alias).unwrap();
     a.move_write_checked(Ok(proof));
@@ -766,8 +776,8 @@ fn a_stale_move_refresh_is_discarded_without_losing_the_report() {
     let (mut a, l) = lib("move-stale-refresh");
     open_card(&mut a);
     let group = l.file.clone();
-    a.move_commit(move |request, stop| {
-        let result = super::moving::revalidate_move(request, stop);
+    a.move_commit(move |request, stop, budget| {
+        let result = super::moving::revalidate_move(request, stop, budget);
         crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
             let mut text = std::fs::read_to_string(&group).unwrap();
             text.push_str("\n- [Another note](late.md)\n");
@@ -791,8 +801,8 @@ fn an_open_tab_uses_the_worker_destination_without_resolving_it_again() {
     let parent = l.dir.join("Work/Projects");
     let moved = l.dir.join("Moved-projects");
     let destination = parent.join("plan.md");
-    a.move_commit(move |request, stop| {
-        let result = super::moving::revalidate_move(request, stop);
+    a.move_commit(move |request, stop, budget| {
+        let result = super::moving::revalidate_move(request, stop, budget);
         crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
             crate::docs::move_no_replace(&parent, &moved).unwrap();
             #[cfg(unix)]
@@ -841,8 +851,13 @@ fn picture_ownership_detects_a_same_size_edit_with_restored_mtime() {
     open_card(&mut a);
     let req = a.mover.as_ref().unwrap().plan.request();
     assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
-    let result =
-        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let mut budget = 100_000;
+    let result = super::moving::revalidate_move(
+        &req,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut budget,
+    )
+    .unwrap();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .open(&reader)

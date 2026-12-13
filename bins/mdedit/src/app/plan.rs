@@ -14,6 +14,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(super) type Found = HashMap<PathBuf, Option<crate::plan_ui::Found>>;
 pub(super) type SplitFound = Rc<RefCell<Found>>;
+pub(super) type SplitFoundRef = std::rc::Weak<RefCell<Found>>;
 pub(super) const SPLIT_CHECKING: &str = "Checking note names and the destination…";
 
 #[derive(PartialEq, Eq)]
@@ -115,10 +116,11 @@ pub(super) struct PreviewInput {
     found: Found,
     len: u64,
     sha256: String,
+    bin_refusal: Option<String>,
 }
 
 impl PreviewInput {
-    fn prepare(mut self) -> Result<Box<Self>, String> {
+    fn prepare(mut self, bin: &dyn crate::recycle::RecycleBin) -> Result<Box<Self>, String> {
         let stale = || crate::commands::strings::split_stale(&self.name);
         if mdshared_app::files::stamp(&self.path) != self.stamp {
             return Err(stale());
@@ -184,6 +186,7 @@ impl PreviewInput {
             })
             .collect();
         self.found = collect_split_names(|reader| drop(self.make_screen(reader))).1;
+        self.bin_refusal = bin.refusal(&self.path);
         if read.changed() {
             return Err(
                 "The library changed while preparing Split. Open the split plan again.".into(),
@@ -239,10 +242,10 @@ impl App {
 
     /// Opens `screen` over the window.
     pub(super) fn plan_open(&mut self, screen: PlanScreen) {
-        self.plan_open_cached(screen, self.split_found.clone());
+        self.plan_open_cached(screen, None);
     }
 
-    pub(super) fn plan_open_cached(&mut self, mut screen: PlanScreen, names: SplitFound) {
+    pub(super) fn plan_open_cached(&mut self, mut screen: PlanScreen, names: Option<SplitFound>) {
         if self.palette_open() {
             self.close_palette();
         }
@@ -254,7 +257,7 @@ impl App {
         screen.resize(w, h);
         screen.scale = self.scale;
         self.split_preview = None;
-        self.split_found = names;
+        self.split_found = names.as_ref().map(Rc::downgrade);
         self.split_edit = None;
         self.plan = Some(screen);
         self.check_split_preview(Relink::KeepTicks);
@@ -316,12 +319,19 @@ impl App {
             found: Default::default(),
             len: 0,
             sha256: String::new(),
+            bin_refusal: None,
         };
         #[cfg(test)]
         if !self.split_background_in_test {
-            return self.open_split_preview(input.prepare());
+            return self.open_split_preview(input.prepare(&*self.recycle));
         }
-        self.start_split_preview(move || SplitPreview::Open(input.prepare()))
+        self.start_split_preview(move || {
+            #[cfg(not(test))]
+            let bin = crate::recycle::SystemBin;
+            #[cfg(test)]
+            let bin = crate::recycle::NoBin;
+            SplitPreview::Open(input.prepare(&bin))
+        })
     }
 
     pub(super) fn open_split_preview(
@@ -353,8 +363,7 @@ impl App {
             return false;
         }
         if let Some(read) = prepared.read.take() {
-            self.library_read_revision = self.library_read_revision.wrapping_add(1);
-            self.docs.hold_library_read(read);
+            self.library_hold_read(read);
         }
         let names = Rc::new(RefCell::new(std::mem::take(&mut prepared.found)));
         let reader = if self.split_runs_inline() {
@@ -366,9 +375,9 @@ impl App {
         screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
         screen.recycle = Some(crate::plan_ui::RecycleBox {
             wanted: false,
-            refused: self.recycle.refusal(&prepared.path),
+            refused: prepared.bin_refusal.take(),
         });
-        self.plan_open_cached(screen, names);
+        self.plan_open_cached(screen, Some(names));
         true
     }
 
@@ -518,7 +527,10 @@ impl App {
                     return;
                 }
                 if let Some(screen) = self.plan.as_mut() {
-                    *self.split_found.borrow_mut() = found;
+                    if let Some(names) = self.split_found.as_ref().and_then(std::rc::Weak::upgrade)
+                    {
+                        *names.borrow_mut() = found;
+                    }
                     screen.plan = plan;
                     let edited = screen.edited;
                     screen.set_dest(screen.dest.clone());
@@ -590,8 +602,16 @@ impl App {
             self.plan_parked = None;
             self.task_plan_done(false);
         }
+        self.plan_clear_cache();
         self.set_cursor(CursorIcon::Default);
         self.redraw();
+    }
+
+    pub(super) fn plan_clear_cache(&mut self) {
+        self.split_edit = None;
+        if self.plan_parked.is_none() {
+            self.split_found = None;
+        }
     }
 
     /// "Show" on a plan that Escape kept: the same plan, as it was left. Everything it was
@@ -601,7 +621,8 @@ impl App {
         match self.plan_parked.take() {
             Some(mut screen) => {
                 screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
-                self.plan_open(screen);
+                let names = self.split_found.as_ref().and_then(std::rc::Weak::upgrade);
+                self.plan_open_cached(screen, names);
                 true
             }
             None => false,
@@ -611,6 +632,7 @@ impl App {
     /// "Drop" on a plan that Escape kept.
     pub(super) fn plan_drop(&mut self) {
         self.plan_parked = None;
+        self.plan_clear_cache();
         self.redraw();
     }
 
@@ -810,7 +832,10 @@ impl App {
         }
         if matches!(
             name,
-            "split-bin-report" | "split-bin-kept" | "split-verification-report"
+            "split-bin-report"
+                | "split-bin-kept"
+                | "split-verification-report"
+                | "split-open-skipped"
         ) {
             self.plan_bin_report_demo(name);
             return true;
@@ -929,6 +954,11 @@ impl App {
         let mut outcome = crate::replace_ui::Outcome::run(&report, &library);
         if recycled {
             outcome.recycled(&source, &Ok(()), &["Trips".to_string()]);
+        } else if name == "split-open-skipped" {
+            super::plan_write::split_open_skipped(
+                &mut outcome,
+                "Split skipped opening asakusa-and-the-river.md because its file identity changed after verification.".into(),
+            );
         } else {
             let why = if name == "split-verification-report" {
                 super::plan_write::split_log_skipped(

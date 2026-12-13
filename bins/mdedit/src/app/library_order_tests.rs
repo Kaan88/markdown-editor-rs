@@ -863,3 +863,28 @@ fn a_move_snapshot_cannot_replace_an_order_accepted_after_the_snapshot() {
     assert_eq!(a.docs.library_order.sort, Sort::Name);
     assert!(a.library_job.is_some());
 }
+
+#[test]
+fn a_local_sort_or_drag_invalidates_earlier_library_reads() {
+    for (tag, sort) in [
+        ("sort-supersedes-read", true),
+        ("drag-supersedes-read", false),
+    ] {
+        let (mut a, l) = Two::new(tag);
+        a.library_start_read();
+        let saved = crate::library_pane::read_library_for_commit(&l.lib).unwrap();
+        let revision = a.library_read_revision;
+        if sort {
+            a.library_set_sort(Sort::Name);
+        } else {
+            let held = l.lib.join("b-personal.md");
+            let before = l.lib.join("a-work.md");
+            a.library_move_group(&held, Some(&before));
+        }
+        let written = a.docs.library_order.clone();
+        assert_ne!(written, saved.order);
+        assert!(a.library_job.is_none());
+        a.library_after_disk_change(Some(saved), revision);
+        assert_eq!(a.docs.library_order, written);
+    }
+}

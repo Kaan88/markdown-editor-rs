@@ -94,7 +94,7 @@ fn keep_mode(path: &Path) -> io::Result<std::fs::Permissions> {
     Ok(meta.permissions())
 }
 
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(test)]
     SYNC_DIRECTORY.with(|hook| {
         if let Some(check) = hook.borrow().as_ref() {
@@ -602,7 +602,7 @@ pub(super) fn write(
     source: &crate::plan_ui::Source,
     group_created: bool,
     gate: &mut dyn Gate,
-    openable: &mut Vec<PathBuf>,
+    openable: &mut Vec<VerifiedNote>,
 ) -> Report {
     let mut report = Report::default();
     let root = comparable(&req.library);
@@ -802,20 +802,27 @@ pub(super) fn write(
         .iter()
         .filter(|note| candidates.contains(&note.path))
     {
-        if let Err(why) = approved_parent(&note.path, &roots)
+        let receipt = record
+            .originals
+            .iter()
+            .find(|receipt| receipt.path == note.path);
+        let verified = approved_parent(&note.path, &roots)
             .map_err(|e| e.to_string())
-            .and_then(|_| verify(&note.path, &note.from_source))
-        {
-            let failure = |why| Failure {
-                path: note.path.clone(),
-                why,
-            };
-            report.check_failures.push(failure(why));
-            report.notes_written.retain(|path| path != &note.path);
-            report.notes_present.retain(|path| path != &note.path);
-        } else {
-            openable.push(note.path.clone());
-            links.push(Link::new(note));
+            .and_then(|_| VerifiedNote::read_back(note, receipt));
+        match verified {
+            Err(why) => {
+                let failure = |why| Failure {
+                    path: note.path.clone(),
+                    why,
+                };
+                report.check_failures.push(failure(why));
+                report.notes_written.retain(|path| path != &note.path);
+                report.notes_present.retain(|path| path != &note.path);
+            }
+            Ok(verified) => {
+                openable.push(verified);
+                links.push(Link::new(note));
+            }
         }
     }
     if let Err(e) = checkpoint.save(&record) {
@@ -872,13 +879,81 @@ pub(super) fn write(
     report
 }
 
+/// Evidence from the handle that passed Split's final read-back.
+pub(super) struct VerifiedNote {
+    pub(super) path: PathBuf,
+    identity: String,
+    digest: String,
+    len: usize,
+}
+
+impl VerifiedNote {
+    fn read_back(note: &runs::NewNote, receipt: Option<&Original>) -> Result<Self, String> {
+        let (file, meta) =
+            crate::library_pane::open_regular_own(&note.path).map_err(|e| e.to_string())?;
+        let identity = creation_identity(&file).map_err(|e| e.to_string())?;
+        if receipt.is_some_and(|receipt| receipt.text != identity) {
+            return Err("the published file's identity changed".into());
+        }
+        let len = note.from_source.len();
+        let bytes =
+            crate::library_pane::read_open_regular(&file, &meta, len).map_err(|e| e.to_string())?;
+        if bytes != note.from_source.as_bytes() {
+            return Err("does not read back the same".into());
+        }
+        Ok(Self {
+            path: note.path.clone(),
+            identity,
+            digest: sha256_hex(&bytes),
+            len,
+        })
+    }
+
+    pub(super) fn load(
+        &self,
+        opts: &mdedit_core::load::LoadOptions,
+    ) -> Result<(PathBuf, mdedit_core::load::Loaded), String> {
+        let load = || -> Result<_, String> {
+            if self.len as u64 > opts.max_bytes {
+                return Err("the note exceeds the editor's file size limit".into());
+            }
+            let path = mdshared_app::paths::canonical_or_absolute(&self.path);
+            let (file, meta) =
+                crate::library_pane::open_regular_own(&self.path).map_err(|e| e.to_string())?;
+            if creation_identity(&file).map_err(|e| e.to_string())? != self.identity {
+                return Err("its file identity changed after Split verified it".into());
+            }
+            let bytes = crate::library_pane::read_open_regular(&file, &meta, self.len)
+                .map_err(|e| e.to_string())?;
+            if bytes.len() != self.len || sha256_hex(&bytes) != self.digest {
+                return Err("its contents changed after Split verified it".into());
+            }
+            if mdshared_app::paths::canonical_or_absolute(&self.path) != path {
+                return Err("its location changed after Split verified it".into());
+            }
+            let mut loaded = mdedit_core::load::load_bytes(&bytes, opts);
+            loaded.info.stamp = mdshared_app::files::FileStamp::Present {
+                modified: meta.modified().ok(),
+                size: meta.len(),
+            };
+            Ok((path, loaded))
+        };
+        load().map_err(|why| {
+            format!(
+                "Split skipped opening {} because {why}.",
+                self.path.display()
+            )
+        })
+    }
+}
+
 /// Recheck every output and its listing after publication, immediately before handing the
 /// verified source to the bin. The pinned recycle path appends to a pathname-based activity log.
 pub(super) fn recycle_source(
     report: &mut Report,
     req: &Request,
     bin: &mut dyn crate::recycle::RecycleBin,
-    openable: &mut Vec<PathBuf>,
+    openable: &mut Vec<VerifiedNote>,
 ) -> Result<(), String> {
     if !report.closed
         || !report.note_failures.is_empty()
@@ -945,7 +1020,7 @@ pub(super) fn recycle_source(
             Ok(())
         })();
         if let Err(why) = checked {
-            openable.retain(|path| *path != note.path);
+            openable.retain(|verified| verified.path != note.path);
             output_failure.get_or_insert_with(|| format!("{}: {why}", note.path.display()));
         }
     }

@@ -289,15 +289,13 @@ impl App {
         let read = library_pane::read_order(&dir);
         let mut order = read.clone();
         if read.sort != mdshared_app::library::order::Sort::Manual {
-            self.docs.library_order = read;
-            self.docs.library_order_stamp = stamp;
+            self.library_accept_order(read, stamp);
             self.docs
                 .fail_toast(crate::commands::strings::LIBRARY_SORT_CHANGED);
         } else if order.move_group(&self.docs.library, held, before) {
             self.library_commit_order(&dir, stamp, &read, &order);
         } else {
-            self.docs.library_order = read;
-            self.docs.library_order_stamp = stamp;
+            self.library_accept_order(read, stamp);
         }
         self.docs.rearrange_library();
         self.library_build();

@@ -1975,7 +1975,10 @@ impl Docs {
 
     /// Adds a tab without loading it (a restored tab). Returns its index.
     pub fn add_pending(&mut self, path: &Path) -> usize {
-        let path = canonical_or_absolute(path);
+        self.add_pending_resolved(canonical_or_absolute(path))
+    }
+
+    fn add_pending_resolved(&mut self, path: PathBuf) -> usize {
         if let Some(i) = self.index_of(&path) {
             return i;
         }
@@ -2163,6 +2166,40 @@ impl Docs {
         let i = self.add_pending(path);
         self.activate(i);
         i
+    }
+
+    /// Installs the checked bytes from the Split worker without opening the path again.
+    pub(crate) fn open_split_note(
+        &mut self,
+        path: PathBuf,
+        loaded: Loaded,
+        service: Option<&HighlightService>,
+        dark: bool,
+    ) -> bool {
+        if let Some(i) = self.index_of(&path) {
+            let doc = &self.tabs[i];
+            if doc.path.as_ref() != Some(&path)
+                || doc.modified()
+                || doc.restore.is_some()
+                || doc.fallback.is_some()
+                || doc.recovered.is_some()
+            {
+                return false;
+            }
+        }
+        let language = language_of(&path, &loaded.buffer);
+        let i = self.add_pending_resolved(path);
+        let doc = &mut self.tabs[i];
+        doc.cancel_load();
+        doc.revision += 1;
+        let done = LoadDone {
+            doc: doc.id,
+            revision: doc.revision,
+            result: Ok((loaded, language)),
+        };
+        self.apply_load(done, service, dark);
+        self.activate(i);
+        true
     }
 
     /// The tab in the second pane of a split view: one that is still open and is not the

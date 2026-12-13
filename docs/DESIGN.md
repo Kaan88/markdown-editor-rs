@@ -5803,21 +5803,28 @@ directory entry. Checkpoints preserve record permissions and sync the destinatio
 before the next publication. Staging cleanup removes only proved entries or empty directories.
 Failed checkpoints clean their proved note drafts and report retained staging paths.
 Publication synchronizes output folders and the parents of new directories. The
-pane and automatic tab use the paths that passed read-back and any later recycling check.
-Library links follow plan order. The preview worker checks the decoded source against the
+pane uses the paths that passed read-back and any later recycling check. The first tab uses a
+bounded worker load checked against the verified note's identity and digest, and the report
+explains when the automatic open is skipped. The worker checks the bin's availability while
+preparing the source. Library links follow plan order, with the approved home checked against
+the text used for the link write. The parent of a newly created library root is also synced.
+A task advances after the accepted refresh and tab bookkeeping, keeps failed files selected,
+and drops its automatic AI request when its submitted instruction or connection changes. The preview worker checks the decoded source against the
 buffer, resolves candidate names and link paths, and checks the group's current home.
 It matches the result to plan edits so a selection or hover leaves it valid. Recycling
 keeps the source when any verified output has the same file identity. The result lists
 skipped activity logs and notes that lack the identity evidence Undo requires.
 
 Move checks note contents during its ownership scan and uses filesystem identities and change
-times during commit. The work allowance charges directory entries before filtering, including
-the rescans that reconcile moves. The card and report explain the byte-limit fallback. Delete
+times during commit. A single work allowance starts before Apply validation. It charges the
+ownership scan and later directory entries before filtering, including both proof comparisons
+and the checks and rescans during the write. The card and report explain the byte-limit fallback. Delete
 checks the real location on a worker. The library read generation includes changes to the
-shared order accepted from another window.
+shared order accepted from another window or from a sort or drag in this window.
 
 A cancelled CLI request reports its terminal result when the process owner completes the check.
 Provider stdout and stderr are drained without waiting on inherited pipes. The CLI stops and
-joins its stdin pump on wrapper exit even when a helper retains the read handle.
+joins its stdin pump on wrapper exit even when a helper retains the read handle. The Windows
+engine creates a synchronous stdin pipe so it can cancel the writer's blocked operation.
 On startup the native
 window's focus decides whether the first caret deadline exists.

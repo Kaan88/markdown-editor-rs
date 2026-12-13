@@ -911,6 +911,7 @@ for t in "" "-dark"; do
     shot "plan-split-bin-report$t" $th --plan-demo split-bin-report
     shot "plan-split-bin-kept$t" $th --plan-demo split-bin-kept
     shot "plan-split-verification-report$t" $th --plan-demo split-verification-report
+    shot "plan-split-open-skipped$t" $th --plan-demo split-open-skipped
 done
 
 # Split by AI (5.2), with a connection chosen and a made-up answer (no request is made): the panel
@@ -1037,6 +1038,7 @@ for t in "" "-dark"; do
     shot "move-notes-small$t" $th --size 800x600 --move-demo move
     shot "move-results$t" $th --move-demo results
     shot "move-picture-check-limit$t" $th --move-demo picture-check-limit
+    shot "move-apply-check-limit$t" $th --move-demo apply-check-limit
 done
 
 # "A Markdown note from a file." (5.8): what is sent, the request out, the answer's changes, the

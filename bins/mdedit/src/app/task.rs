@@ -393,6 +393,8 @@ pub(super) struct TaskSplit {
     choice: DestChoice,
     dest: crate::plan_ui::Dest,
     library_revision: u64,
+    instruction: String,
+    connection: serde_json::Value,
     result: Result<TaskSplitSource, String>,
 }
 
@@ -3509,6 +3511,8 @@ impl App {
             choice: s.dest.clone(),
             dest,
             library_revision: self.library_read_revision,
+            instruction: s.instruction.text().to_owned(),
+            connection: crate::ai::conn_json(self.ai_conn(), &self.docs.prefs),
             result: Err(String::new()),
         };
         let load = self.docs.load_options();
@@ -3556,14 +3560,16 @@ impl App {
             wanted: false,
             refused: Some(crate::plan_ui::RECYCLE_ONE_DOCUMENT.to_string()),
         });
-        let instruction = s.instruction.text().trim().to_string();
+        let send = s.instruction.text() == task.instruction
+            && crate::ai::conn_json(self.ai_conn(), &self.docs.prefs) == task.connection;
+        let instruction = task.instruction.trim().to_owned();
         // The window is parked behind the plan: a folder being read and a question waiting are
         // stopped with it, so neither hangs on a window that is not in front (D-250).
         self.task_add_forget();
         self.task_parked = self.task.take();
         self.task_plan = Some(task.index);
-        self.plan_open_cached(screen, names);
-        if !instruction.is_empty() && self.ai_conn() != Connection::Off {
+        self.plan_open_cached(screen, Some(names));
+        if send && !instruction.is_empty() && self.ai_conn() != Connection::Off {
             let before = self.ai.split.as_ref().map(|r| r.id);
             self.split_start(Spec {
                 title: "Split".into(),

@@ -567,7 +567,7 @@ struct App {
     split_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
     split_preview_worker: disk_scan::Worker,
-    split_found: plan::SplitFound,
+    split_found: Option<plan::SplitFoundRef>,
     split_edit: Option<plan::PlanEdit>,
     #[cfg(test)]
     split_background_in_test: bool,
@@ -623,11 +623,17 @@ struct App {
 
 impl App {
     /// Initializes input for the first frame, including windows that receive no focus event.
-    fn start_window_input(&mut self, has_focus: bool, now: Instant, blink: Option<Duration>) {
+    fn start_window_input(
+        &mut self,
+        has_focus: bool,
+        now: Instant,
+        blink: impl FnOnce() -> Option<Duration>,
+    ) {
         self.focused = has_focus;
         self.ui.caret_on = true;
-        self.ui.caret_due = blink
-            .filter(|_| self.focused)
+        self.ui.caret_due = has_focus
+            .then(blink)
+            .flatten()
             .map(|interval| now + interval);
     }
 
@@ -813,7 +819,7 @@ impl App {
             split_worker: disk_scan::Worker::default(),
             split_preview: None,
             split_preview_worker: disk_scan::Worker::default(),
-            split_found: Default::default(),
+            split_found: None,
             split_edit: None,
             #[cfg(test)]
             split_background_in_test: false,
@@ -4109,12 +4115,15 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
         }
-        let input = (window.has_focus(), platform::caret_blink_time());
+        let input = (
+            window.has_focus(),
+            platform::caret_blink_time as fn() -> Option<Duration>,
+        );
         #[cfg(all(test, windows))]
         let input = TEST_STARTUP_FOCUS.with(|focus| {
-            focus
-                .take()
-                .map_or(input, |focused| (focused, Some(Duration::from_millis(500))))
+            focus.take().map_or(input, |focused| {
+                (focused, || Some(Duration::from_millis(500)))
+            })
         });
         self.start_window_input(input.0, Instant::now(), input.1);
         self.window = Some(window);

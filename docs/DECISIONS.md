@@ -4753,3 +4753,27 @@ a new library order invalidates outstanding library snapshots.
 The provider's input pump stops and releases the prompt when the wrapper exits. Unix
 writes through a nonblocking pipe. Windows cancels a pending synchronous write on the
 pump thread. The engine joins the pump before finishing the request.
+
+## D-388 — 2026-12-13 — Activate Split's first note from the verified load
+
+The Split worker keeps each verified note's file identity and digest. It reads the first
+note through a bounded regular-file handle after the run and library refresh, and returns
+decoded bytes to the window only when both proofs match that handle. The window installs
+those bytes directly. A changed note or a tab with unsaved work is reported in the result.
+The same preview worker queries the source's Recycle Bin availability.
+
+Task Split accepts the run report and refresh before advancing to the next file. Only a
+completed publication marks a file done. Its automatic AI request uses the submitted
+instruction and connection, and is dropped when the current values differ. The link
+writer checks the approved home against the group text it composes from. Split syncs the
+parent of each new library directory, including the library root.
+
+## D-389 — 2026-12-13 — Use a cancellable provider pipe and a single Move check allowance
+
+The provider on Windows gets the read end of a synchronous pipe created by the engine,
+so the prompt writer can be cancelled if a descendant retains stdin after the wrapper
+exits. Unix uses a nonblocking writer. Move starts its existing allowance before Apply
+validation and uses it for ownership directory reads, both snapshot comparisons, and
+the checks immediately before writing. Accepting a library order, including a local
+sort or drag, cancels older reads. The Split card owns its cache and an unfocused
+startup leaves the caret interval unqueried until the timer is armed.

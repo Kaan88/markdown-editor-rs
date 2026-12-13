@@ -456,7 +456,12 @@ mod tests {
             a.docs
                 .links
                 .link(1, PathBuf::from("/linked.md").into(), Some(1), None, now);
-            a.start_window_input(focused, now, Some(blink));
+            let mut queried = false;
+            a.start_window_input(focused, now, || {
+                queried = true;
+                Some(blink)
+            });
+            assert_eq!(queried, focused);
             assert_eq!(a.focused, focused);
             assert_eq!(a.ui.caret_due, focused.then_some(now + blink));
             if !focused {

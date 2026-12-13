@@ -481,6 +481,36 @@ impl Drop for InputPump {
     }
 }
 
+#[cfg(windows)]
+fn provider_input_pipe() -> io::Result<(Stdio, std::fs::File)> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let mut read = std::ptr::null_mut();
+    let mut write = std::ptr::null_mut();
+    // CreatePipe is synchronous. Command gives the child an inheritable copy of the
+    // read end. The parent writer is the handle CancelSynchronousIo can interrupt.
+    // SAFETY: both outputs are writable; null security attributes make the handles private.
+    if unsafe { CreatePipe(&raw mut read, &raw mut write, std::ptr::null(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: each successful output is a distinct owned handle.
+    let read = unsafe { OwnedHandle::from_raw_handle(read) };
+    let write = unsafe { OwnedHandle::from_raw_handle(write) };
+    Ok((
+        Stdio::from(std::fs::File::from(read)),
+        std::fs::File::from(write),
+    ))
+}
+
+#[cfg(unix)]
+fn provider_input_pipe() -> io::Result<(Stdio, std::fs::File)> {
+    let (reader, writer) = std::io::pipe()?;
+    Ok((
+        reader.into(),
+        std::fs::File::from(std::os::fd::OwnedFd::from(writer)),
+    ))
+}
+
 /// What a run of a CLI gave: its JSON lines are read by `line`, which returns the text so far
 /// for progress.
 fn run(
@@ -498,21 +528,35 @@ fn run(
         return Err(Fail::new("cancelled", "Cancelled."));
     }
     let mut command = command(&program);
+    command.args(args);
+    run_command(cli, &program, command, stdin_text, job, progress, line)
+}
+
+fn run_command(
+    cli: Cli,
+    program: &Path,
+    mut command: Command,
+    stdin_text: &str,
+    job: &Job,
+    progress: &dyn Fn(usize),
+    line: &mut dyn FnMut(&Value) -> usize,
+) -> Result<(std::process::ExitStatus, String), Fail> {
+    let (reader, writer) = provider_input_pipe().map_err(pipe_failure)?;
     command
-        .args(args)
-        .stdin(Stdio::piped())
+        .stdin(reader)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (stdin, stdout, stderr) = start_job(job, &mut command, cli, &program, |child| {
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    let (stdout, stderr) = start_job(job, &mut command, cli, program, |child| {
+        (child.stdout.take(), child.stderr.take())
     })?;
+    // Close the Command's copy of the read end. An exited wrapper without a helper
+    // can then close the pipe in the ordinary way.
+    drop(command);
     let mut stdout = pipe_ready(job, stdout)?;
     let mut stderr = pipe_ready(job, stderr)?;
-    // The prompt writer must stop on every exit route, including a failed
-    // pipe read or a successful wrapper that leaves a helper running.
-    let stdin = pipe_ready(job, stdin)?;
+    let writer = pipe_ready(job, Some(writer))?;
     let sender = job.clone();
-    let _input = stdin
+    let _input = writer
         .map(|pipe| InputPump::start(pipe, stdin_text.to_owned(), move || sender.sending()))
         .transpose()
         .map_err(|e| stop_after_pipe_error(job, e))?;
@@ -1181,5 +1225,102 @@ fn input_pump_stops_with_a_full_pipe_and_open_reader() {
         stopped.is_ok(),
         "the writer remained blocked while the reader was open"
     );
+    assert!(!sent.load(Ordering::Acquire));
+}
+
+#[test]
+fn inherited_stdin_helper() {
+    let Some(dir) = std::env::var_os("MDEDIT_TEST_INHERITED_STDIN") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if std::env::var_os("MDEDIT_TEST_STDIN_READER").is_some() {
+        let mut first = [0];
+        std::io::stdin().read_exact(&mut first).unwrap();
+        std::fs::write(dir.join("reader"), first).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(8);
+        while !dir.join("stop").exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::write(dir.join("exited"), b"done").unwrap();
+    } else {
+        let executable = std::env::current_exe().unwrap();
+        let mut child = command(&executable);
+        child
+            .args(["--exact", "cli::inherited_stdin_helper"])
+            .env("MDEDIT_TEST_STDIN_READER", "1")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = child.spawn().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !dir.join("reader").exists() {
+            if std::time::Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the child did not receive the provider's input");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Leave the actual child holding its inherited reader on wrapper exit.
+        std::mem::drop(child);
+    }
+}
+
+#[test]
+fn a_provider_wrapper_exits_with_its_child_still_holding_stdin() {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "mdedit-provider-stdin-{}-{time}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let folder = dir.clone();
+    let (finished, done) = std::sync::mpsc::channel();
+    let job = Job::default();
+    let sent = Arc::new(AtomicBool::new(false));
+    let report = sent.clone();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || report.store(true, Ordering::Release)));
+    let worker = std::thread::spawn(move || {
+        let executable = std::env::current_exe().unwrap();
+        let mut wrapper = command(&executable);
+        wrapper
+            .args(["--exact", "cli::inherited_stdin_helper"])
+            .env("MDEDIT_TEST_INHERITED_STDIN", folder);
+        let prompt = "x".repeat(1024 * 1024);
+        let result = run_command(
+            Cli::Codex,
+            &executable,
+            wrapper,
+            &prompt,
+            &job,
+            &|_| {},
+            &mut |_| 0,
+        );
+        let _ = finished.send(
+            result
+                .map(|(status, _)| status.success())
+                .map_err(|e| e.message),
+        );
+    });
+    let finished = done.recv_timeout(Duration::from_secs(4));
+    let read = std::fs::read(dir.join("reader"));
+    std::fs::write(dir.join("stop"), b"stop").unwrap();
+    worker.join().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while !dir.join("exited").exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if dir.join("exited").exists() {
+        for name in ["exited", "stop", "reader"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+    assert_eq!(read.unwrap(), b"x");
+    assert!(matches!(finished, Ok(Ok(true))), "{finished:?}");
     assert!(!sent.load(Ordering::Acquire));
 }

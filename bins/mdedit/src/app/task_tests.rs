@@ -3182,6 +3182,16 @@ fn file_them_sends_as_many_files_a_request_as_the_setting_says() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn finish_split_jobs(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.split_job.is_some() || a.split_preview.is_some() {
+        assert!(Instant::now() < until, "Split did not complete");
+        a.split_take_written();
+        a.take_split_preview();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
 /// Review of phase O, 12: Split them over two files writes two runs and opens only the first
 /// run's note, not one tab per file.
 #[test]
@@ -3195,13 +3205,21 @@ fn split_them_over_two_files_opens_one_tab() {
     // are counted.
     let files = |a: &App| a.docs.tabs.iter().filter(|d| d.path.is_some()).count();
     let tabs = files(&a);
+    a.split_background_in_test = true;
     a.task_run();
+    assert!(a.split_preview.is_some());
+    finish_split_jobs(&mut a);
     assert!(a.plan.is_some(), "kyoto.md's plan");
     a.plan_write();
+    assert!(a.split_job.is_some());
+    finish_split_jobs(&mut a);
     assert_eq!(files(&a), tabs + 1, "the first run's note opens");
     assert!(a.plan.is_some(), "nara.md's plan");
     a.plan_write();
+    assert!(a.split_job.is_some());
+    finish_split_jobs(&mut a);
     assert_eq!(files(&a), tabs + 1, "the second run opens no tab");
+    assert!(a.task.as_ref().unwrap().files.iter().all(|f| f.done));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5803,4 +5821,61 @@ fn gap_failed_queued_checkpoint_vetoes_close_once() {
     );
     a.on_window_event(WindowEvent::CloseRequested);
     assert!(a.exit);
+}
+
+#[test]
+fn a_checkpoint_refusal_leaves_the_task_split_selected() {
+    let (mut a, dir) = open("task-split-checkpoint-fails", TaskKind::Split, Vec::new());
+    let kyoto = trip(&dir, "kyoto.md", "Kyoto");
+    let nara = trip(&dir, "nara.md", "Nara");
+    a.task_add_paths(vec![kyoto, nara]);
+    with_group(&mut a, "Trips");
+    a.task_run();
+    super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(|record| {
+        std::fs::rename(record, record.with_extension("previous")).unwrap();
+        std::fs::write(record, b"not the run record").unwrap();
+    })));
+    a.plan_write();
+    assert!(
+        a.plan.is_none(),
+        "the next file starts only after a completed run"
+    );
+    let task = a.task.as_ref().unwrap();
+    assert!(task.files.iter().all(|f| !f.done && f.ticked));
+    assert!(!task.split_opened);
+}
+
+#[test]
+fn task_split_drops_ai_if_its_instruction_or_connection_changes_while_loading() {
+    for (tag, change_connection) in [
+        ("split-instruction-edited", false),
+        ("split-connection-edited", true),
+    ] {
+        let (mut a, dir) = ai_open(tag, TaskKind::Split, Vec::new());
+        a.task_add_paths(vec![trip(&dir, "kyoto.md", "Kyoto")]);
+        with_group(&mut a, "Trips");
+        a.task
+            .as_mut()
+            .unwrap()
+            .instruction
+            .set_text("SPLITOK one note");
+        a.split_background_in_test = true;
+        a.task_run();
+        assert!(a.plan.is_none() && a.split_preview.is_some());
+        if change_connection {
+            a.docs.prefs.ai_connection = Connection::OpenAi;
+        } else {
+            a.task
+                .as_mut()
+                .unwrap()
+                .instruction
+                .set_text("SPLITOK changed while loading");
+        }
+        finish_split_jobs(&mut a);
+        assert!(a.plan.is_some());
+        assert!(
+            a.ai.split.is_none(),
+            "an unsubmitted request went out for {tag}"
+        );
+    }
 }
