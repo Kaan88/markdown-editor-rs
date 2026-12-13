@@ -5717,6 +5717,74 @@ fn gap_timed_exit_finishes_queued_checkpoint_without_a_session() {
     );
 }
 #[test]
+fn release_gate_busy_detached_apply_resumes_from_the_timer_after_settings() {
+    busy_detached_apply_from_timer(true);
+}
+
+pub(super) fn busy_detached_apply_from_timer(settings: bool) {
+    let (mut a, dir) = ai_open("busy-detached-apply", TaskKind::Rewrite, Vec::new());
+    let path = pasta(&dir);
+    let original = std::fs::read(&path).unwrap();
+    a.task_add_paths(vec![path.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    a.task = None;
+    let file = a.ai.review().unwrap().file.clone().unwrap();
+    let library = dir.join("library");
+    let (run, record) =
+        runs::start_rewrite(&library, &file.instruction, Some(file.sent.clone()), &path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(
+            library
+                .join(".run-locks")
+                .join(run.file_name().unwrap())
+                .with_extension("lock"),
+        )
+        .unwrap();
+    lock.lock().unwrap();
+    a.task_detached_record = Some((file, run.clone(), record));
+    a.ai_review_action(crate::ai::Hit::Apply);
+    assert!(a.task_rewrite_retry.is_some(), "Apply queues a deadline");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    if settings {
+        a.open_settings();
+        lock.unlock().unwrap();
+        a.timers(Instant::now() + Duration::from_millis(200));
+        assert!(
+            a.task_rewrite_retry.is_some(),
+            "Settings holds the approved Apply"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        a.close_settings();
+    } else {
+        lock.unlock().unwrap();
+    }
+    finish_rewrite_retries(&mut a);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# Done\n");
+    let records = runs::list(&library);
+    assert_eq!(records.len(), 1, "the retry reused its empty record");
+    assert_eq!(records[0].path, run);
+    assert_eq!(records[0].record.originals.len(), 1);
+}
+
+#[test]
+fn release_gate_timed_exit_finishes_even_if_a_checkpoint_is_refused() {
+    let (mut a, path, library) = queued_final_checkpoint("timed-exit-checkpoint-refused");
+    a.save = true;
+    super::task::CHECKPOINT_REFUSAL.set(Some("changed meanwhile"));
+    a.timed_exit();
+    assert!(a.exit);
+    assert!(a.task_rewrite_closes.is_empty());
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+}
+
+#[test]
 fn gap_failed_queued_checkpoint_vetoes_close_once() {
     let (mut a, path, library) = queued_final_checkpoint("gap-close-veto");
     super::task::CHECKPOINT_REFUSAL.set(Some("changed meanwhile"));

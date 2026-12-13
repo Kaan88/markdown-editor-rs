@@ -14,7 +14,7 @@ use mdedit_highlight::DocId;
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::textfield::TextField;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -288,13 +288,41 @@ pub fn parse_event(line: &str) -> Option<Event> {
 
 /// The running engine: a writer thread for requests, a reader thread for events.
 pub struct Client {
-    input: Sender<String>,
+    input: Sender<EngineInput>,
+    unsent: Arc<Mutex<HashSet<u64>>>,
     events: Receiver<Event>,
     #[cfg(test)]
     end_queued: Receiver<()>,
     child: Arc<Mutex<Child>>,
     /// The protocol version the engine's greeting said; 0 until it came.
     version: Arc<std::sync::atomic::AtomicU32>,
+}
+
+struct EngineInput {
+    /// A request can still be withdrawn until the writer claims it. Control lines have no ID.
+    request: Option<u64>,
+    line: String,
+}
+
+fn write_engine_input(
+    mut out: impl Write,
+    rx: Receiver<EngineInput>,
+    unsent: &Mutex<HashSet<u64>>,
+) {
+    while let Ok(input) = rx.recv() {
+        if input
+            .request
+            .is_some_and(|id| !unsent.lock().unwrap().remove(&id))
+        {
+            continue;
+        }
+        if writeln!(out, "{}", input.line)
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 impl Client {
@@ -309,7 +337,7 @@ impl Client {
             .find(|p| p.is_file())
         else {
             return Err(
-                "The AI engine (mdedit-ai) is missing from mdedit's folder. An updated copy fetches it                  at its next start; otherwise reinstall mdedit."
+                    "The AI engine (mdedit-ai) is missing from mdedit's folder. Check for updates to restore it, or reinstall mdedit."
                     .into(),
             );
         };
@@ -334,19 +362,13 @@ impl Client {
             return Err("The AI engine could not be started.".into());
         };
         let child = Arc::new(Mutex::new(child));
-        let (input, rx) = mpsc::channel::<String>();
+        let (input, rx) = mpsc::channel();
+        let unsent = Arc::new(Mutex::new(HashSet::new()));
+        let queued = unsent.clone();
         let (tx, events) = mpsc::channel::<Event>();
         std::thread::Builder::new()
             .name("ai-in".into())
-            .spawn(move || {
-                let mut out = stdin;
-                while let Ok(line) = rx.recv() {
-                    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
-                        break;
-                    }
-                }
-                // Dropping stdin here ends the engine.
-            })
+            .spawn(move || write_engine_input(stdin, rx, &queued))
             .map_err(|e| e.to_string())?;
         let (hello_tx, hello_rx) = mpsc::channel::<()>();
         let (tx2, wake2, watch) = (tx.clone(), wake.clone(), child.clone());
@@ -402,6 +424,7 @@ impl Client {
             .map_err(|e| e.to_string())?;
         Ok(Client {
             input,
+            unsent,
             events,
             #[cfg(test)]
             end_queued,
@@ -421,8 +444,29 @@ impl Client {
         pictures_refused_at(self.version())
     }
 
-    pub fn send(&self, v: Value) -> bool {
-        self.input.send(v.to_string()).is_ok()
+    fn send(&self, id: u64, v: Value) -> bool {
+        self.unsent.lock().unwrap().insert(id);
+        if self
+            .input
+            .send(EngineInput {
+                request: Some(id),
+                line: v.to_string(),
+            })
+            .is_ok()
+        {
+            return true;
+        }
+        self.unsent.lock().unwrap().remove(&id);
+        false
+    }
+
+    fn cancel(&self, id: u64) {
+        if !self.unsent.lock().unwrap().remove(&id) {
+            let _ = self.input.send(EngineInput {
+                request: None,
+                line: json!({"op": "cancel", "id": id}).to_string(),
+            });
+        }
     }
 
     pub fn poll(&self) -> Vec<Event> {
@@ -831,7 +875,7 @@ impl Ai {
         self.next += 1;
         let id = self.next;
         req["id"] = id.into();
-        let sent = self.client.as_ref().is_some_and(|c| c.send(req));
+        let sent = self.client.as_ref().is_some_and(|c| c.send(id, req));
         if !sent {
             // The engine's input is gone, so it is ending. The client stays until its end is
             // read: what was asked of it before is told then, not left waiting for an answer
@@ -897,11 +941,20 @@ impl Ai {
         self.fetching = None;
     }
 
+    /// Discard everything still queued before closing the running engine's input.
+    pub fn disable(&mut self) {
+        if let Some(c) = &self.client {
+            c.unsent.lock().unwrap().clear();
+        }
+        self.url_due = None;
+        self.ended();
+    }
+
     pub fn cancel(&mut self) {
         if let Some(run) = self.run.take() {
             self.pending.remove(&run.id);
             if let Some(c) = &self.client {
-                c.send(json!({"op": "cancel", "id": run.id}));
+                c.cancel(run.id);
             }
         }
         self.cancel_split();
@@ -915,7 +968,7 @@ impl Ai {
             for (id, _) in run.in_flight {
                 self.pending.remove(&id);
                 if let Some(c) = &self.client {
-                    c.send(json!({"op": "cancel", "id": id}));
+                    c.cancel(id);
                 }
             }
         }
@@ -935,7 +988,7 @@ impl Ai {
     pub fn cancel_task(&mut self, id: u64) {
         self.pending.remove(&id);
         if let Some(c) = &self.client {
-            c.send(json!({"op": "cancel", "id": id}));
+            c.cancel(id);
         }
         self.tick += 1;
     }
@@ -945,7 +998,7 @@ impl Ai {
         if let Some(run) = self.split.take() {
             self.pending.remove(&run.id);
             if let Some(c) = &self.client {
-                c.send(json!({"op": "cancel", "id": run.id}));
+                c.cancel(run.id);
             }
         }
         self.tick += 1;
@@ -955,7 +1008,7 @@ impl Ai {
     pub fn cancel_id(&mut self, id: u64) {
         self.pending.remove(&id);
         if let Some(c) = &self.client {
-            c.send(json!({"op": "cancel", "id": id}));
+            c.cancel(id);
         }
         self.tick += 1;
     }
@@ -1042,6 +1095,25 @@ pub fn ensure_prompts_file(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_known_withdrawn_requests_are_never_written_to_engine_input() {
+        use super::*;
+        let (tx, rx) = mpsc::channel();
+        let unsent = Mutex::new(HashSet::from([1, 2]));
+        for id in [1, 2] {
+            tx.send(EngineInput {
+                request: Some(id),
+                line: id.to_string(),
+            })
+            .unwrap();
+        }
+        unsent.lock().unwrap().remove(&2);
+        drop(tx);
+        let mut wire = Vec::new();
+        write_engine_input(&mut wire, rx, &unsent);
+        assert_eq!(wire, b"1\n");
+    }
+
     use super::*;
 
     #[test]

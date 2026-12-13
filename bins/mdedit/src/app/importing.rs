@@ -359,7 +359,9 @@ impl App {
                     import::shown(&plan.group_file)
                 ));
             }
-            if super::plan_write::library_files(&library) >= library::MAX_FILES {
+            let group_count = super::plan_write::library_files(&library)
+                .map_err(|e| format!("The library could not be checked in full: {e}."))?;
+            if group_count >= library::MAX_FILES {
                 return Err(format!(
                     "The library already holds its {} files.",
                     library::MAX_FILES

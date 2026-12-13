@@ -68,6 +68,70 @@ const BREAD: &str = "# Bread\n\nBake it.\n";
 const SOUP: &str = "# Soup\n\nStir it.\n";
 
 #[test]
+fn release_known_changing_connection_drops_ahead_while_settings_is_open() {
+    for conn in [Connection::Off, Connection::OpenAi] {
+        let (mut a, _dir, _) = edit_each(
+            "ahead-settings-change",
+            &[("a.md", PASTA), ("b.md", "AHEADHANG\n")],
+        );
+        a.task_run();
+        wait(&mut a, |a| reviewed(a) == Some(0));
+        let id = a
+            .task
+            .as_ref()
+            .unwrap()
+            .ahead
+            .as_ref()
+            .unwrap()
+            .asking
+            .request;
+        a.ai_open_settings();
+        let choice = Connection::ALL.iter().position(|c| *c == conn).unwrap();
+        a.ai_setting(
+            super::modal::AI_CONNECTION,
+            mdshared_ui::settings::Value::Choice(choice),
+        );
+        assert!(a.ui.settings.is_some());
+        assert!(ahead(&a).is_none(), "{conn:?}");
+        assert!(a.ai.answered(id, false).is_none());
+        assert_eq!(reviewed(&a), Some(0));
+        if conn == Connection::Off {
+            assert!(!a.ai.has_engine());
+        }
+    }
+}
+
+#[test]
+fn release_known_turning_off_cancels_an_ahead_request_already_promoted() {
+    let (mut a, _dir, _) = edit_each(
+        "ahead-promoted-off",
+        &[("a.md", PASTA), ("b.md", "AHEADHANG\n")],
+    );
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    apply_file_review(&mut a);
+    let id = a
+        .task
+        .as_ref()
+        .unwrap()
+        .promoted
+        .expect("the request moved to the front");
+    a.ai_open_settings();
+    let off = Connection::ALL
+        .iter()
+        .position(|c| *c == Connection::Off)
+        .unwrap();
+    a.ai_setting(
+        super::modal::AI_CONNECTION,
+        mdshared_ui::settings::Value::Choice(off),
+    );
+    let task = a.task.as_ref().unwrap();
+    assert!(task.asking.is_none());
+    assert!(task.promoted.is_none());
+    assert!(a.ai.answered(id, false).is_none());
+}
+
+#[test]
 fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
     let (mut a, dir, paths) = edit_each(
         "ahead-next",

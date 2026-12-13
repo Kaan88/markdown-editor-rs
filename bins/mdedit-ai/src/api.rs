@@ -607,7 +607,7 @@ impl ClaudeStream {
 }
 
 /// The Claude models of the account, newest first as the API lists them.
-pub fn models_claude() -> Result<Vec<Model>, Fail> {
+pub fn models_claude(job: &Job) -> Result<Vec<Model>, Fail> {
     let base = claude_base();
     let agent = check_base(&base)?;
     let key = claude_key()?;
@@ -616,7 +616,7 @@ pub fn models_claude() -> Result<Vec<Model>, Fail> {
         agent,
         key: &key,
     };
-    models_claude_with(to, None).map_err(|f| f.hide(Some(&key)))
+    models_claude_with(to, Some(job)).map_err(|f| f.hide(Some(&key)))
 }
 
 /// The model list; a cancel of `job` ends it, between pages and inside a page's read (audit 1
@@ -971,7 +971,7 @@ impl OpenAiStream {
     }
 }
 
-pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
+pub fn models_openai(base: &str, slot: &str, job: &Job) -> Result<Vec<Model>, Fail> {
     let p = host_of(base);
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -987,10 +987,13 @@ pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
     if let Some(key) = &key {
         req = req.header("authorization", &format!("Bearer {key}"));
     }
+    if job.is_cancelled() {
+        return Err(Fail::new("cancelled", "Cancelled."));
+    }
     let v = read_json(
         &p,
-        checked(&p, key.as_deref(), None, req.call()).map_err(hide)?,
-        None,
+        checked(&p, key.as_deref(), Some(job), req.call()).map_err(hide)?,
+        Some(job),
     )
     .map_err(hide)?;
     Ok(parse_openai_models(&v))

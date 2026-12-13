@@ -693,6 +693,7 @@ impl App {
         self.task_settings_closed();
         // So does an AI panel: a review as it was, an instruction naming the connection now.
         self.ai_settings_closed();
+        self.task_rewrite_resume_after_settings();
         self.modal_changed();
     }
 
@@ -1445,7 +1446,18 @@ impl App {
             _ => return,
         }
         p.clamp();
+        let changed =
+            crate::ai::conn_json(c, &self.docs.prefs) != crate::ai::conn_json(p.ai_connection, &p);
         self.set_prefs(p);
+        self.task_ahead_still();
+        if changed {
+            let off = self.ai_conn() == Connection::Off;
+            self.task_cancel_promoted(off);
+            if off {
+                self.ai.disable();
+                self.ai_engine_stopped(crate::ai::AI_OFF);
+            }
+        }
         // A key typed for one endpoint is never kept for another.
         if !self.ai.key_draft.is_empty() && self.ai.key_draft_slot != self.ai_key_slot() {
             self.ai.wipe_key_draft();

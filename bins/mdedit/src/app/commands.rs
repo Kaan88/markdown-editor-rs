@@ -1306,12 +1306,12 @@ impl App {
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
     pub(super) fn timed_exit(&mut self) {
+        if let Some(error) = self.task_rewrite_closing() {
+            eprintln!("mdedit: the run record could not be updated: {error}");
+        }
         if self.save && self.session_path.is_some() {
             self.request(After::Exit);
         } else {
-            if let Some(error) = self.task_rewrite_closing() {
-                eprintln!("mdedit: the run record could not be updated: {error}");
-            }
             self.exit = true;
         }
     }
@@ -2585,6 +2585,7 @@ impl App {
             Wake::Library => self.library_read_take(),
             // The import's walk is done: its plan opens, unless the folder was let go of.
             Wake::Import => self.import_take(),
+            Wake::MoveNotes => self.move_take(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.
             Wake::Task => self.task_add_take(),
@@ -2648,8 +2649,8 @@ impl App {
     // ---- updates -----------------------------------------------------------------------------
 
     /// At launch: clears what an earlier update left behind, puts in place a program missing
-    /// beside the executable (the AI engine, after an update from 1.0.6) whether or not a look
-    /// is due, and, when a look for a newer version is due, takes it. The clearing, the repair
+    /// beside the executable when launch checks are enabled, and looks for a newer version
+    /// when a check is due. The clearing, the repair
     /// and the look are on their own thread, and none of them runs for a launch without a
     /// session or for a copy that cannot update itself.
     ///
@@ -2679,6 +2680,7 @@ impl App {
         updater::spawn_look(
             Some(session.clone()),
             true,
+            self.docs.check_updates,
             due.then_some(false),
             move |a| wake(Wake::Update(a)),
         );
@@ -2689,7 +2691,9 @@ impl App {
     pub(super) fn check_for_updates(&mut self) {
         let wake = self.docs.waker();
         let session = updater::session().and_then(|s| s.as_ref().ok()).cloned();
-        updater::spawn_look(session, false, Some(true), move |a| wake(Wake::Update(a)));
+        updater::spawn_look(session, false, true, Some(true), move |a| {
+            wake(Wake::Update(a))
+        });
     }
 
     /// Downloads and swaps in the version that was offered, on its own thread.

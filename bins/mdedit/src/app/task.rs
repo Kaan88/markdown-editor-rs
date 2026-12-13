@@ -75,26 +75,28 @@ fn save_rewrite_checkpoint(
     if let Some(why) = CHECKPOINT_REFUSAL.take() {
         return Err(io::Error::other(why));
     }
-    let unchanged = runs::load(path, library)
-        .is_some_and(|saved| saved == *record || saved.to_json(library) == record.to_json(library));
-    if !unchanged {
-        return Err(io::Error::other(
-            "The run record changed before it could be updated.",
-        ));
-    }
-    if record.state == state && record.sent == sent {
-        return Ok(());
-    }
+    let needs_write = record.state != state || record.sent != sent;
+    let expected = record.to_json(library);
     let mut next = record.clone();
     next.sent = sent;
     next.state = runs::State::LinksPending; // the longest state in the record format
-    if !super::notes_write::record_fits(next.to_json(library).len(), &next) {
+    if needs_write && !super::notes_write::record_fits(next.to_json(library).len(), &next) {
         return Err(io::Error::other(
             "The updated run record is too large to keep its undo.",
         ));
     }
     next.state = state;
-    next.close(path, library)?;
+    let unchanged = runs::load(path, library)
+        .is_some_and(|saved| saved == *record || saved.to_json(library) == expected);
+    if !unchanged {
+        return Err(io::Error::other(
+            "The run record changed before it could be updated.",
+        ));
+    }
+    if needs_write {
+        // Replace with an expected-revision close when the toolkit exposes one.
+        next.close(path, library)?;
+    }
     *record = next;
     Ok(())
 }
@@ -105,6 +107,17 @@ pub(super) fn write_rewrite_record(
     library: &Path,
     file: &runs::RewriteFile,
 ) -> Result<(), String> {
+    let bom = if file.bom { &b"\xef\xbb\xbf"[..] } else { &[] };
+    let before = crate::library_pane::read_regular_own_path(
+        &file.path,
+        file.before.len().saturating_add(bom.len()),
+    );
+    if !before.is_ok_and(|bytes| bytes.strip_prefix(bom) == Some(file.before.as_bytes())) {
+        return Err(
+            "The file changed since it was read. Nothing was taken from the review.".into(),
+        );
+    }
+    // The toolkit owns the locked journal and its final read and replace.
     runs::rewrite_into(path, record, library, file)
 }
 
@@ -176,34 +189,7 @@ mod record_tests {
 
     #[test]
     fn a_rewrite_retries_when_the_record_lock_is_released() {
-        let dir = super::super::files_tests::scratch("rewrite-lock");
-        let library = dir.join("library");
-        let file = runs::RewriteFile {
-            path: dir.join("note.md"),
-            before: "# Before\n".to_string(),
-            after: "# After\n".to_string(),
-            bom: false,
-        };
-        std::fs::write(&file.path, &file.before).unwrap();
-        let (path, mut record) =
-            runs::start_rewrite(&library, "Tidy it", None, &file.path).unwrap();
-        let lock_path = library
-            .join(".run-locks")
-            .join(path.file_name().unwrap())
-            .with_extension("lock");
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .unwrap();
-        lock.lock().unwrap();
-        let why = write_rewrite_record(&path, &mut record, &library, &file).unwrap_err();
-        assert!(rewrite_record_busy(&why), "{why}");
-        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.before);
-        lock.unlock().unwrap();
-        write_rewrite_record(&path, &mut record, &library, &file).unwrap();
-        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), file.after);
-        assert_eq!(runs::load(&path, &library).unwrap().originals.len(), 1);
+        super::super::task_tests::busy_detached_apply_from_timer(false);
     }
 
     #[test]
@@ -3473,6 +3459,7 @@ impl App {
             root: root.clone(),
             reader: crate::plan_ui::fs_reader(),
         });
+        crate::plan_ui::relink_new_group(&mut screen);
         screen.source.len = bytes.len() as u64;
         screen.source.sha256 = mdshared_app::update::sha256_hex(&bytes);
         screen.ai_offer = self.ai_conn() != Connection::Off;
@@ -3900,9 +3887,9 @@ impl App {
         Some(ahead.fresh.name)
     }
 
-    /// The request asked ahead after Settings closed: cancelled when the AI is off now, or the
+    /// The request asked ahead is cancelled when the AI is off now, or the
     /// connection, the model or the effort changed (D-326). The file's turn asks anew.
-    fn task_ahead_still(&mut self) {
+    pub(super) fn task_ahead_still(&mut self) {
         let off = self.ai_conn() == Connection::Off;
         let with = self.task_rewrite_with_of(self.task.as_ref().or(self.task_parked.as_ref()));
         if self
@@ -3914,6 +3901,24 @@ impl App {
         {
             self.task_drop_ahead();
             self.task_ahead_spent();
+        }
+    }
+
+    /// A request asked ahead can already have moved to the front of the run while still out.
+    pub(super) fn task_cancel_promoted(&mut self, off: bool) {
+        for s in [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = s.promoted.take()
+                && s.asking.as_ref().is_some_and(|a| a.request == id)
+            {
+                self.ai.cancel_task(id);
+                s.asking = None;
+                s.ahead_spent = true;
+                s.settings_held = !off;
+                s.tick += 1;
+            }
         }
     }
 
@@ -4109,11 +4114,13 @@ impl App {
     }
 
     pub(super) fn task_rewrite_retry(&mut self, now: Instant) -> Option<Instant> {
+        if self.ui.settings.is_some() {
+            return None;
+        }
         let retry = self.task_rewrite_retry.as_ref()?;
         if now >= retry.due {
             let retry = self.task_rewrite_retry.take()?;
             if self.ai_panel_open()
-                && self.ui.settings.is_none()
                 && self.ai.review().is_some_and(|r| {
                     r.file.as_ref() == Some(&retry.review)
                         && r.original == retry.original
@@ -4124,6 +4131,14 @@ impl App {
             }
         }
         self.task_rewrite_retry.as_ref().map(|r| r.due)
+    }
+
+    pub(super) fn task_rewrite_resume_after_settings(&mut self) {
+        if let Some(retry) = &mut self.task_rewrite_retry {
+            let now = Instant::now();
+            retry.until = now + retry.until.saturating_duration_since(retry.due);
+            retry.due = now;
+        }
     }
 
     fn task_review_apply_until(&mut self, until: Instant) {
@@ -4317,13 +4332,22 @@ impl App {
         fr: &FileReview,
         file: &runs::RewriteFile,
     ) -> Result<std::io::Result<()>, String> {
-        let (path, mut record) =
-            runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
-                .map_err(|e| format!("The run's record could not be made: {e}"))?;
+        let (path, mut record) = match self.task_detached_record.take() {
+            Some((review, path, record)) if review == *fr && path.starts_with(library) => {
+                (path, record)
+            }
+            _ => runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
+                .map_err(|e| format!("The run's record could not be made: {e}"))?,
+        };
         if !rewrite_fits_with_sent(&record, library, file, &fr.sent) {
             return Err(runs::RECORD_FULL.into());
         }
-        write_rewrite_record(&path, &mut record, library, file)?;
+        if let Err(why) = write_rewrite_record(&path, &mut record, library, file) {
+            if rewrite_record_busy(&why) {
+                self.task_detached_record = Some((fr.clone(), path, record));
+            }
+            return Err(why);
+        }
         Ok(self.task_close_rewrite_record(
             path,
             record,

@@ -13,7 +13,7 @@ use mdshared_app::library::order::{Order, Sort};
 use mdshared_app::library::times::Times;
 pub use mdshared_app::library::tree::{
     Empty, Kind, Row, empty_state, folder_of, group_drop, key_of, link_path, listing, lists,
-    note_drop, omitted_label, rows, same_note, without_notes,
+    note_drop, rows, same_note, without_notes,
 };
 use mdshared_ui::dnd::place::{Place, in_rows};
 use mdshared_ui::gfx::{Face, Rect, mix};
@@ -56,14 +56,28 @@ const ORDER_BYTES: usize = 256 * 1024;
 
 /// On Unix opening a FIFO for reading can wait for a writer, so open without waiting and
 /// check the kind on the opened descriptor.
-fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+pub(crate) fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, true)
+}
+
+fn open_regular_with(
+    path: &Path,
+    follow: bool,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
     use std::io;
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        let no_follow = if follow { 0 } else { libc::O_NOFOLLOW };
+        options.custom_flags(libc::O_NONBLOCK | no_follow);
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
     let meta = file.metadata()?;
@@ -85,8 +99,21 @@ fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadat
 
 /// Read a whole regular file with a byte limit, even if it grows during the read.
 pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::{self, Read};
     let (file, meta) = open_regular(path)?;
+    read_open_regular(&file, &meta, max)
+}
+
+pub(crate) fn read_regular_own_path(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let (file, meta) = open_regular_with(path, false)?;
+    read_open_regular(&file, &meta, max)
+}
+
+pub(crate) fn read_open_regular(
+    file: &std::fs::File,
+    meta: &std::fs::Metadata,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -466,6 +493,14 @@ pub enum Go {
     Page(isize),
 }
 
+pub struct DeleteApproval {
+    pub file: PathBuf,
+    pub identity: crate::docs::FileIdentity,
+    pub bytes: Vec<u8>,
+    // Keeping the original open also prevents its filesystem ID from being reused.
+    pub _original: std::fs::File,
+}
+
 #[derive(Default)]
 pub struct LibraryPane {
     /// The keyboard is in the pane: its keys move the cursor, and none reaches the text.
@@ -503,7 +538,7 @@ pub struct LibraryPane {
     pub moving: Option<Moving>,
     pub removing: Option<Removal>,
     /// The library file waiting for "Delete" in its question.
-    pub deleting: Option<PathBuf>,
+    pub deleting: Option<DeleteApproval>,
     /// The group or section a note being dragged would go into, while one is dragged. It is
     /// never where the note already is, so a drop with no mark changes nothing.
     pub drop: Option<usize>,
@@ -1193,6 +1228,63 @@ pub fn list(r: Rect) -> Rect {
     Rect::new(r.x, ry, r.w, (r.bottom() - ry).max(0.0))
 }
 
+fn omitted_groups_label(omitted: usize) -> Option<String> {
+    match omitted {
+        0 => None,
+        1 => Some("1 group beyond the limit".into()),
+        n => Some(format!("{n} groups beyond the limit")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn release_known_the_library_names_the_number_of_groups_beyond_the_limit() {
+    assert_eq!(omitted_groups_label(0), None);
+    assert_eq!(
+        omitted_groups_label(1).as_deref(),
+        Some("1 group beyond the limit")
+    );
+    assert_eq!(
+        omitted_groups_label(71).as_deref(),
+        Some("71 groups beyond the limit")
+    );
+    let dir = std::env::temp_dir().join(format!("mdedit-group-limit-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let note = dir.join("one").join("sample.md");
+    std::fs::create_dir(note.parent().unwrap()).unwrap();
+    std::fs::write(note, "# Sample\n").unwrap();
+    let count = mdshared_app::library::MAX_FILES;
+    let mut durations = Vec::new();
+    let mut previous = 0;
+    for n in [count, count + 6] {
+        for k in previous..n {
+            std::fs::write(
+                dir.join(format!("group-{k:04}.md")),
+                "# Group\n- [Sample](one/sample.md)\n",
+            )
+            .unwrap();
+        }
+        previous = n;
+        let mut elapsed = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let read = read_library_now(&dir);
+            elapsed.push(start.elapsed());
+            assert_eq!(read.library.groups.len(), count);
+            assert_eq!(read.library.omitted, n - count);
+        }
+        elapsed.sort_unstable();
+        durations.push(elapsed);
+    }
+    for (count, times) in [count, count + 6].into_iter().zip(durations) {
+        println!(
+            "{count} group files, median {:?}, range {:?}–{:?}",
+            times[3], times[0], times[6]
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<usize>) {
     let pal = *c.pal;
     c.p.fill(r, pal.pane);
@@ -1202,16 +1294,12 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
     let mut area = list(r);
     // The pane's foot rows, each one row high and taken from the list so that no note shows
     // under them: "Plan ready" at the very bottom, and above it the count of a folder too large
-    // for the reader ("512 of 583 groups shown").
+    // for the reader. Search and hidden note files do not change this count.
     let mut bottom = r.bottom();
     if plan_ready.is_some() {
         bottom -= ROW_H;
     }
-    let omitted = omitted_label(
-        docs.library.groups.len(),
-        docs.library_stamp.groups.len(),
-        docs.library.omitted,
-    );
+    let omitted = omitted_groups_label(docs.library.omitted);
     let omitted_foot = omitted.as_ref().map(|_| {
         bottom -= ROW_H;
         Rect::new(r.x, bottom, r.w, ROW_H)

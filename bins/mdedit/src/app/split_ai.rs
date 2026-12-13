@@ -354,6 +354,7 @@ impl App {
             &known,
         );
         screen.set_ai_plan(plan, AiCut { dropped, ..cut });
+        crate::plan_ui::relink_new_group(screen);
         self.split_recheck();
     }
 

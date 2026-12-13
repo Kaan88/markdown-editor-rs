@@ -259,14 +259,18 @@ impl App {
         };
         // The gate's borrow ends here: the window is the window's again.
         if let Some(why) = &report.start_error {
-            // Nothing was written, and nothing after step 1 could have been: the card stays
-            // open with the plan, every tick, rename and merge in it, and the reason on the bar.
-            // The group's file made a moment ago is taken away again, unless it changed.
-            if let Some(text) = &group_text {
-                remove_own_file(&request.group.file, text);
-            }
+            // Exclusive create at the pinned API returns no ownership receipt. Leave the
+            // pathname intact, even when the current contents match what we wrote.
+            let why = if group_text.is_some() {
+                format!(
+                    "{why} The group file was kept at {}.",
+                    request.group.file.display()
+                )
+            } else {
+                why.clone()
+            };
             self.plan = Some(screen);
-            self.docs.set_toast(why);
+            self.docs.set_toast(&why);
             self.redraw();
             return;
         }
@@ -527,11 +531,16 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
         }
     }
     // The group's library file, as it reads now, or as it will read once made.
+    let group_count = library_files(library)
+        .map_err(|e| format!("the library could not be checked in full: {e}."))?;
+    if group_count > library::MAX_FILES {
+        return Err(split_group_limit(group_count - library::MAX_FILES));
+    }
     let group_text = if req.group.created {
         if req.group.file.exists() {
             return Err(strings::plan_group_taken(&shown(&req.group.file)));
         }
-        if library_files(library) >= library::MAX_FILES {
+        if group_count >= library::MAX_FILES {
             return Err(format!(
                 "the library already holds its {} files.",
                 library::MAX_FILES
@@ -612,6 +621,13 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
     Ok(())
 }
 
+pub(super) fn split_group_limit(omitted: usize) -> String {
+    format!(
+        "The library exceeds its {}-group limit by {omitted}. Move extra groups out of the library folder before splitting.",
+        library::MAX_FILES
+    )
+}
+
 /// The text a new group's library file is made from, the same one `runs` makes at step 6.
 fn new_group_text(req: &Request) -> Result<String, String> {
     let name = req.group.name.trim();
@@ -630,18 +646,27 @@ fn written_home(home: &Path, library: &Path) -> PathBuf {
 }
 
 /// How many Markdown files are directly in the library folder: what `library::MAX_FILES` counts.
-pub(super) fn library_files(dir: &Path) -> usize {
-    match std::fs::read_dir(dir) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-            })
-            .count(),
-        Err(_) => 0,
+pub(super) fn library_files(dir: &Path) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut count = 0;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            let kind = entry.file_type()?;
+            if !kind.is_dir() && (!kind.is_symlink() || !std::fs::metadata(path)?.is_dir()) {
+                count += 1;
+            }
+        }
     }
+    Ok(count)
 }
 
 /// Why the links would not read back, in the words of the fault that is known: the dry run
@@ -674,11 +699,35 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-/// Takes away a file this function made, when it still holds exactly what was put in it.
-fn remove_own_file(path: &Path, text: &str) {
-    if std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes()) {
-        let _ = std::fs::remove_file(path);
+fn lock_undo_recovery(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    let changed = || Error::other("the run record changed");
+    let runs = std::fs::canonicalize(path.parent().ok_or_else(changed)?)?;
+    let folder = runs.parent().ok_or_else(changed)?.join(".run-locks");
+    match std::fs::create_dir(&folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && folder.symlink_metadata()?.is_dir() => {}
+        Err(e) => return Err(e),
     }
+    let lock = folder
+        .join(path.file_name().ok_or_else(changed)?)
+        .with_extension("lock");
+    if lock.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(Error::other("the run lock is not a regular file"));
+    }
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(lock)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::other("the run lock is not a regular file"));
+    }
+    file.try_lock().map_err(Error::from)?;
+    Ok(file)
 }
 
 impl App {
@@ -1323,6 +1372,19 @@ impl App {
     }
 
     fn clear_undo_recovery(&mut self, path: &Path) {
+        // At this pin the toolkit's clear takes its own lock and cannot receive the expected
+        // marker. Use the same lock file until it offers a conditional clear.
+        let _lock = match lock_undo_recovery(path) {
+            Ok(lock) => lock,
+            Err(why) => {
+                self.docs
+                    .fail_toast(&format!("The recovery marker could not be cleared: {why}"));
+                self.redraw();
+                return;
+            }
+        };
+        #[cfg(test)]
+        super::library_write::between::run();
         let approved = self.ui.runs.recovery.as_ref().is_some_and(|recovery| {
             recovery.snapshot.is_some()
                 && recovery.snapshot == self.undo_recovery_snapshot(path, &recovery.marker)
@@ -1331,7 +1393,7 @@ impl App {
             self.docs.fail_toast(
                 "The recovery marker or run record changed. Open AI runs and review it again.",
             );
-        } else if let Err(why) = runs::clear_undo_intent(path) {
+        } else if let Err(why) = std::fs::remove_file(path.with_extension("undo-intent")) {
             self.docs
                 .fail_toast(&format!("The recovery marker could not be cleared: {why}"));
         } else {
@@ -1347,12 +1409,19 @@ impl App {
         &self,
         path: &Path,
         marker: &Path,
-    ) -> Option<(mdshared_app::files::FileStamp, Vec<u8>, runs::Record)> {
+    ) -> Option<(
+        crate::docs::FileIdentity,
+        mdshared_app::files::FileStamp,
+        Vec<u8>,
+        runs::Record,
+    )> {
         let library = self.library_dir()?;
         let record = runs::load(path, &library)?;
         let stamp = mdshared_app::files::stamp(marker);
-        let bytes = crate::library_pane::read_regular_bounded(marker, 4096).ok()?;
-        (stamp == mdshared_app::files::stamp(marker)).then_some((stamp, bytes, record))
+        let (file, meta) = crate::library_pane::open_regular(marker).ok()?;
+        let identity = crate::docs::file_identity(&file).ok()?;
+        let bytes = crate::library_pane::read_open_regular(&file, &meta, 4096).ok()?;
+        (stamp == mdshared_app::files::stamp(marker)).then_some((identity, stamp, bytes, record))
     }
 
     fn refuse_undo_question(&mut self, path: PathBuf, why: &str) {

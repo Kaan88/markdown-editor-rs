@@ -187,7 +187,7 @@ fn each_task_lists_only_its_own() {
 fn an_ill_formed_utf8_history_can_still_list_its_well_formed_rows() {
     let (mut a, dir) = open("hist-damaged", TaskKind::Parts, false);
     let mut bytes = b"parts\t1\tstill here\n".to_vec();
-    bytes.extend((b' '..=b'~').cycle().take(3000));
+    bytes.extend((0..=255u8).cycle().take(3000));
     bytes.extend(b"\nparts\tnope\tbad\nparts\n\t\t\n");
     std::fs::write(file(&dir), &bytes).expect("damaged");
     alt_down(&mut a);

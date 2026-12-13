@@ -5,6 +5,7 @@ use crate::{
     parts_ui::{Files, Hit},
     replace_ui::OutRow,
 };
+use mdshared_app::update::sha256_hex;
 use std::fs;
 
 const SOURCE: &str =
@@ -12,6 +13,17 @@ const SOURCE: &str =
 const PASTA: &str = "\u{feff}# Pasta\r\n\r\nBoil gently.\r\n";
 const BREAD: &str = "# Bread\n\nRest the dough.\n";
 const ANSWER: &str = r#"{"parts":[{"from":3,"to":3,"note":0,"confidence":1},{"from":7,"to":7,"note":1,"heading":"Starter care","confidence":1}]}"#;
+
+#[test]
+fn release_gate_parts_checks_the_opened_note_before_writing_it() {
+    let c = Case::new("parts-descriptor");
+    let file = snapshot(&c.pasta, PASTA);
+    crate::library_pane::test_read::with_fifo(&c.pasta, || {
+        assert!(checked_write(&file, "# Updated\n").is_err());
+    });
+    #[cfg(windows)]
+    assert_eq!(text(&c.pasta), PASTA);
+}
 
 struct Case {
     a: App,

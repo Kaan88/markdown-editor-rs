@@ -27,10 +27,14 @@ fn pixel(a: &App, x: f32, y: f32) -> [u8; 4] {
 #[test]
 fn the_main_menu_hangs_from_its_button_drawn_as_its_tab() {
     let mut a = window();
+    // Make the fill distinguishable even when the default palette blends it into the bar.
+    a.pal.popup = [40, 70, 160];
+    a.compose();
     let more = a.hit_rect(Hit::Bar(BarItem::More)).expect("the ⋯ button");
-    // The frosted fill can match the flat toolbar. The tab's side is always outlined.
     let at = (more.x, more.cy());
     let bar = pixel(&a, at.0, at.1);
+    let interior = (more.x + 3.0, more.cy());
+    let closed_fill = pixel(&a, interior.0, interior.1);
     let before = a.screen.pixels.clone();
     a.open_popup(PopupKind::Main);
     a.compose();
@@ -44,6 +48,11 @@ fn the_main_menu_hangs_from_its_button_drawn_as_its_tab() {
     let outline = [r, g, b, 255];
     assert_ne!(bar, outline, "the closed button has no tab outline");
     assert_eq!(pixel(&a, at.0, at.1), outline, "the tab's side is drawn");
+    assert_ne!(
+        pixel(&a, interior.0, interior.1),
+        closed_fill,
+        "the interior is drawn as the menu's tab"
+    );
     a.ui.popup = None;
     a.compose();
     assert!(a.screen.pixels == before, "closed, the bar is as it was");

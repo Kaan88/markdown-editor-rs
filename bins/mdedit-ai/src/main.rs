@@ -200,16 +200,26 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             });
         }
         Request::Models { id, conn } => {
-            let out = out.clone();
+            let job = Job::default();
+            if let Ok(mut j) = jobs.lock() {
+                j.insert(id, job.clone());
+            }
+            let (out, jobs) = (out.clone(), jobs.clone());
             spawn(move || {
                 let r = match &conn {
-                    proto::Conn::ClaudeApi => api::models_claude(),
-                    proto::Conn::Openai { base_url, slot } => api::models_openai(base_url, slot),
+                    proto::Conn::ClaudeApi => api::models_claude(&job),
+                    proto::Conn::Openai { base_url, slot } => {
+                        api::models_openai(base_url, slot, &job)
+                    }
                     proto::Conn::ClaudeCode { .. } | proto::Conn::Codex { .. } => Err(Fail::new(
                         "bad_request",
                         "A command-line program has no model list.",
                     )),
                 };
+                let still = jobs.lock().ok().and_then(|mut j| j.remove(&id)).is_some();
+                if !still || job.is_cancelled() {
+                    return;
+                }
                 match r {
                     Ok(list) => out.send(proto::models(id, &list)),
                     Err(f) => out.send(proto::error(id, &f)),

@@ -46,6 +46,64 @@ fn planned(tag: &str) -> (App, PathBuf, PathBuf, PathBuf) {
 }
 
 #[test]
+fn release_gate_the_group_file_is_kept_when_its_split_record_cannot_start() {
+    let (mut a, library, _, _) = planned("split-no-record");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join(mdedit_core::runs::RUNS_DIR), "occupied").unwrap();
+    press(&mut a, KeyName::Enter);
+    assert!(library.join("Trip.md").is_file());
+    assert!(toast(&a).contains("group file was kept at") && toast(&a).contains("Trip.md"));
+    assert!(a.plan.is_some());
+}
+
+#[test]
+fn release_known_splitting_after_group_deletion_relists_the_original_notes() {
+    let (mut a, library, source, _) = planned("split-after-group-deletion");
+    press(&mut a, KeyName::Enter);
+    let group = library.join("Trip.md");
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    let original = std::fs::read(&note).unwrap();
+    assert!(a.library_delete_file(&group));
+    assert!(note.is_file());
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    let screen = a.plan.as_ref().unwrap();
+    assert!(screen.targets.iter().all(|target| target.already));
+    assert!(
+        screen.ticked(0) && screen.ticked(1),
+        "unlisted notes are selected for relinking"
+    );
+    press(&mut a, KeyName::Enter);
+    assert!(a.plan.is_none());
+    let parsed = mdshared_app::library::parse(&read(&group), &library);
+    assert_eq!(parsed.entries.len(), 2);
+    assert_eq!(std::fs::read(&note).unwrap(), original);
+    assert!(mdedit_core::runs::list(&library).iter().any(
+        |run| run.record.notes.len() == 2 && run.record.notes.iter().all(|note| !note.created)
+    ));
+}
+
+#[test]
+fn release_known_split_rechecks_the_group_limit_for_an_existing_destination() {
+    let (mut a, library, source, _) = planned("split-over-limit");
+    press(&mut a, KeyName::Enter);
+    let group = library.join("Trip.md");
+    let before = read(&group);
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    let screen = a.plan.as_mut().unwrap();
+    assert!(!screen.dest.is_new);
+    screen.tick_all();
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(library.join(format!("extra-{i:04}.md")), "# Extra\n").unwrap();
+    }
+    a.plan_write();
+    assert!(a.plan.is_some(), "the write was refused");
+    assert!(toast(&a).contains("512-group limit by 1"), "{}", toast(&a));
+    assert_eq!(read(&group), before);
+}
+
+#[test]
 fn write_the_notes_writes_the_notes_their_links_and_a_record_and_not_the_source() {
     let (mut a, library, source, dir) = planned("plan-write");
     press(&mut a, KeyName::Enter);
@@ -1370,6 +1428,23 @@ fn pin_final_finish_shows_recovery_and_clear_does_not_finish_the_run() {
 
     assert!(a.ui.runs.recovery.is_some());
     assert!(marker.is_file());
+    let lock = library
+        .join(".run-locks")
+        .join(run.path.file_name().unwrap())
+        .with_extension("lock");
+    super::library_write::between::set(move || {
+        let competing = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock)
+            .unwrap();
+        assert!(
+            competing
+                .try_lock()
+                .map_err(std::io::Error::from)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+    });
     a.compose();
     press(&mut a, KeyName::Enter);
     assert!(!marker.exists());

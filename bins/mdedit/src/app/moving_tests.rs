@@ -474,6 +474,90 @@ fn gap_mover_release_after_focus_loss_does_nothing() {
 }
 
 #[test]
+fn release_gate_a_utf16_note_counts_as_a_picture_user() {
+    let (mut a, l) = lib("move-picture-utf16");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let text: Vec<_> = "\u{feff}# Reader\n![picture](only.png)\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(&reader, text).unwrap();
+    open_card(&mut a);
+    let carry = a.mover.as_ref().unwrap().plan.rows[0]
+        .carry
+        .as_ref()
+        .unwrap();
+    assert!(
+        carry.files.is_empty(),
+        "another note still uses the picture"
+    );
+}
+
+#[test]
+fn release_gate_a_late_picture_user_refuses_the_approved_move() {
+    let (mut a, l) = lib("move-picture-late");
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    open_card(&mut a);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.rows[0]
+            .carry
+            .as_ref()
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    std::fs::write(l.plan.with_file_name("late.md"), "![picture](only.png)\n").unwrap();
+    a.move_write();
+    assert!(l.plan.is_file() && picture.is_file());
+    assert!(
+        toast(&a).contains("Open the move plan again"),
+        "{}",
+        toast(&a)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn release_gate_selecting_a_group_prefers_its_exact_case() {
+    let (mut a, l) = lib("move-exact-case");
+    let lower = l.file.with_file_name("work.md");
+    let file = std::fs::File::create_new(&lower);
+    let Ok(mut file) = file else { return };
+    use std::io::Write;
+    writeln!(
+        file,
+        "{}",
+        l.text.replacen("# Work", "# The lower-case group", 1)
+    )
+    .unwrap();
+    a.move_open_group(&lower);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.group.as_ref().unwrap().file,
+        lower
+    );
+}
+
+#[test]
+fn release_known_move_rechecks_the_full_library_at_confirmation() {
+    let (mut a, l) = lib("move-over-group-limit");
+    open_card(&mut a);
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(l.library.join(format!("extra-{i:04}.md")), "# Extra\n").unwrap();
+    }
+    a.move_write();
+    assert!(l.plan.is_file());
+    assert_eq!(read(&l.file), l.text);
+    assert!(a.mover.is_some());
+    assert!(toast(&a).contains("checked in full"), "{}", toast(&a));
+}
+
+#[test]
 fn gap_move_checks_every_group_before_planning_carried_files() {
     let (mut a, l) = lib("gap-carry-incomplete");
     std::fs::write(

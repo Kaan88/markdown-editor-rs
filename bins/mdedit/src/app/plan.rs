@@ -159,6 +159,7 @@ impl App {
             root,
             reader: fs_reader(),
         });
+        crate::plan_ui::relink_new_group(&mut screen);
         screen.source.len = len;
         screen.source.sha256 = sha256;
         screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
@@ -183,6 +184,9 @@ impl App {
     /// The destination or the plan changed: work the blocked reason out again, and repaint the
     /// card when it differs (C2: the check used to be made once, when the screen opened).
     fn plan_recheck(&mut self) {
+        if let Some(screen) = self.plan.as_mut() {
+            crate::plan_ui::relink_notice(screen);
+        }
         let Some(screen) = self.plan.as_ref() else {
             return;
         };
@@ -291,7 +295,11 @@ impl App {
         };
         // On the pointer route a rename's edit menu takes the keys first, and Shift+F10 or the
         // Menu key opens it at the caret.
+        let level = screen.plan.level();
         let act = screen.key_with_menu(name, menu_key, mods, typed, &mut self.gfx);
+        if screen.plan.level() != level {
+            crate::plan_ui::relink_new_group(screen);
+        }
         self.caret_reset();
         self.plan_act(act);
     }
@@ -356,7 +364,11 @@ impl App {
         let Some(screen) = self.plan.as_mut() else {
             return;
         };
+        let level = screen.plan.level();
         let act = screen.pointer_release((x, y), Instant::now(), &mut self.gfx);
+        if screen.plan.level() != level {
+            crate::plan_ui::relink_new_group(screen);
+        }
         self.plan_act(act);
     }
 
@@ -440,8 +452,12 @@ impl App {
         }
         match crate::plan_demo::screen(name) {
             Some(mut screen) => {
-                screen.blocked =
-                    Some("A demonstration of the plan screen: it writes nothing.".to_string());
+                if name == "split-group-limit" {
+                    screen.blocked = Some(super::plan_write::split_group_limit(6));
+                } else if name != "split-relink" {
+                    screen.blocked =
+                        Some("A demonstration of the plan screen: it writes nothing.".to_string());
+                }
                 self.plan_open(screen);
                 self.split_demo(name);
                 true

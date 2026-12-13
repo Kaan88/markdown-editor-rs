@@ -246,6 +246,8 @@ pub enum Wake {
     Results,
     /// The library read on its own thread has finished: the pass after this takes its result.
     Library,
+    /// A group's move plan or its picture ownership check is ready.
+    MoveNotes,
     /// The function list of a document is made.
     Outline,
     /// The system's wish for less motion changed.
@@ -511,6 +513,7 @@ struct App {
     /// A rewrite run's record, made when its first file is written.
     task_record: Option<(PathBuf, mdedit_core::runs::Record)>,
     task_rewrite_retry: Option<task::RewriteRetry>,
+    task_detached_record: Option<(crate::ai::FileReview, PathBuf, mdedit_core::runs::Record)>,
     task_rewrite_closes: Vec<task::RewriteClose>,
     /// The last task window's id ([`crate::task_ui::TaskScreen::id`]).
     task_seq: u64,
@@ -533,6 +536,7 @@ struct App {
     picture_eats_left_release: bool,
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
+    move_job: Option<std::sync::mpsc::Receiver<moving::MoveWork>>,
     /// "A Markdown note from a file…": the card while it is open (5.8).
     note: Option<crate::note_ui::NoteCard>,
     /// "Add a folder to the library…" (5.7): the card of an import, and the folder a walk is
@@ -730,6 +734,7 @@ impl App {
             task_plan: None,
             task_record: None,
             task_rewrite_retry: None,
+            task_detached_record: None,
             task_rewrite_closes: Vec::new(),
             task_seq: 0,
             task_rewritten: 0,
@@ -744,6 +749,7 @@ impl App {
             picture_serial: 0,
             picture_eats_left_release: false,
             mover: None,
+            move_job: None,
             note: None,
             importer: None,
             import_job: None,
@@ -1455,12 +1461,8 @@ impl App {
                     (ui.library.cur, ui.library.focused),
                     // The "Plan ready" row at the foot: its count, and whether a plan is kept.
                     self.plan_parked.as_ref().map(|p| p.plan.notes().len()),
-                    // The row that says how many groups a capped folder shows: the count, and
-                    // the groups the reader kept (a file that only names a note is not drawn).
-                    (
-                        self.docs.library.omitted,
-                        self.docs.library_stamp.groups.len(),
-                    ),
+                    // The row that says how many groups exceeded the reader's limit.
+                    self.docs.library.omitted,
                     // The ages beside the notes in sight (D-307): they move with the clock and
                     // with a save, not with the rows.
                     ui.library

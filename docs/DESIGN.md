@@ -808,7 +808,7 @@ mdedit updates itself with the code mdview uses, all of it in `markdown-shared-r
 
 | Where | What |
 |---|---|
-| `bins/mdedit/src/updater.rs` | `APP` (name, version, manifest address, the engine and the AI engine, the installer's uninstall key), `fetch` with the user agent `mdedit`, `--check-update`; `Session` (the toolkit's `Guarded` and its `Files`, opened once at launch by `start_session` and kept: one lock per install, the main executable's identity checked), `spawn_install`, `repair`, `refusal_text` (Busy, InstallerRequired, InstallationChanged in the app's words). `--install-update` is `install_and_restart_guarded` |
+| `bins/mdedit/src/updater.rs` | `APP` describes the executable, its companions and the installer. `Session` keeps the toolkit's installation identity. `spawn_install`, `repair_with`, and `refusal_text` handle the install, repair and reporting paths. `--install-update` uses `install_and_restart_guarded`. |
 | `docs.rs` | `Docs::updates` (the shared `Updates`) and `Docs::check_updates` (the setting), so drawing code sees them |
 | `session.rs` | `check_updates=0\|1` (default 1) and `update_checked=<seconds since 1970>` |
 | `ui.rs` | `Areas::compute` takes the height of a bar under the command bar; it is part of the Bar region. `Hit::UpdateGo`, `Hit::UpdateClose` |
@@ -823,9 +823,11 @@ of `Guarded::new` on fresh scratch installs in the temp folder, each timed with 
 the call alone; median 84 us, minimum 75 us, maximum 232 us. Far under 1 ms, so it stays on the
 launch path.
 
-The look at launch runs only with a session file and for a copy outside a cargo output folder
-(`release`, `debug`, `deps`). `--update-bar available|installing|installed|installed-plain` shows the bar with a
-made-up version for a shot.
+The launch worker needs a session file and an installed copy. It can clean up previous updates
+locally. It fetches a manifest for missing companions only with launch checks enabled or when
+the owner chooses Check for updates. Companion repair uses the current version's manifest and
+can run even when the routine version check is too recent to repeat. `--update-bar
+available|installing|installed|installed-plain` shows the bar for a shot.
 
 Once installed, the bar (and the About dialog's update button) offers Restart when the updater has a
 file to start (`mdshared_app::relaunch::target`: the installed exe on Windows, `$APPIMAGE` on Linux).
@@ -1806,8 +1808,9 @@ now, and the menus follow them:
   300 ms, on the courier's thread, after whatever waits to be sent); when nobody answers, the
   links end exactly as for an unanswered send (`take_gone` at `Wake::Link`). When the viewer does
   answer, an event ask makes the courier ask again after `RECHECK` (1 s), 2 s and 4 s (D-102,
-  D-105), and no more: closing mdview's window is what hands this window the focus, and a viewer
-  whose window was just closed still answers until its process ends. The check is asked when the
+  D-105). Independently, the courier checks after the opening grace and every four seconds while
+  linked, covering a viewer that exits after the focus checks or without a focus change.
+  Successful checks leave the window thread asleep. An event check is asked when the
   window gains focus (`focus_gained`), when a menu opens from the menu bar or a key (`open_popup`;
   a submenu opened from it with `open_sub` asks nothing of its own, the check made for the menu it
   hangs from covers it) and when a tab's menu opens. A key's press or a mouse press asks too
@@ -2658,8 +2661,11 @@ keeps the drawing, the cursor, folding and the name box.
   in the pane's box is discarded with the rows it was drawn over, and the keyboard goes back to
   the text, caret and all (`stop_edit`, `drop_library_field_focus`, `caret_reset`), as Escape
   does it.
-- **The delete question fits its words.** "Delete this library file…" says, after the count, that
-  the notes it lists are kept on disk, and says nothing when it lists none. Its card grows from
+- **The delete question uses the current file.** "Delete this library file…" shows the name and
+  count read from disk and says that the note files stay while their listings go. The answer
+  applies to the approved identity and bytes. A changed file produces a fresh question.
+  Windows locks the verified handle against replacement through deletion. A complete scan
+  protects group files linked through aliases or hard links. The card grows from
   the lines that sentence wraps to: `overlays::card` takes the body's height for
   `DialogKind::LibraryDelete`, measured by `overlays::body_height` with the same face, size and
   width it is drawn with (laid out at an empty clip, so nothing is painted), instead of a fixed
@@ -2679,10 +2685,10 @@ keeps the drawing, the cursor, folding and the name box.
   `Library::changed` is the same call over it, so a hidden flat note still does not make the
   pane re-read; the second whole library that used to be kept for this is gone (`stamp_of`).
 - **A capped folder says what it left out.** When `omitted > 0` the pane reserves one row at its
-  foot (above the "Plan ready" row when both show) and draws, in its dim style and with a
-  separating line, "512 of 583 groups shown": `omitted_label(shown, read, omitted)`. The shown
-  count is the groups drawn, the total is the groups the reader kept plus those it left out. The
-  count and the kept groups are in the Files region's signature.
+  foot above "Plan ready" and draws the omitted count, such as "71 groups beyond the limit".
+  The count excludes rows hidden by search or by the note-file filter. It is part of the Files
+  region's signature. Delete and group Move check a complete scan at confirmation. Split checks
+  the actual group count before it writes, including when the destination already exists.
 - Tests: `mdshared_app::library::tree::tests` (the omitted count is copied by `without_notes`,
   and the label's two numbers) and `app::library_pane_tests` (the text arrives from the thread with the old rows
   still on screen, a stale result is dropped and `checked` cleared, the cursor follows its note,
@@ -2769,7 +2775,11 @@ what they need.
 - **The group's file is made before the notes.** `plan_write` makes it with `create_new` once the
   checks pass, then runs `runs::write` with `group.created = false`, and closes the record again
   with `created = true` when the run started: an empty group is a state one can live with, and
-  undo takes it away. What step 6 can still fail on is a race.
+  undo takes it away. If the run fails to start after exclusive creation, the card reports the
+  path and leaves it in place because the pinned create call provides no ownership receipt.
+- **Split again after deleting a group.** When a new group would list same-byte files already on
+  disk, the card starts with those notes selected. Step 5 reads them back and step 6 adds their
+  listings. The run records them as existing files.
 - **C1, fixed in the shared writer.** A note with no section is written in the group's own notes:
   after the file's `#` heading and its `home:` line, after the notes already there, and before the
   first section heading. It is `library::add_note_in_group` (and `move_note_in_group` for "Move
@@ -2901,7 +2911,10 @@ the layout's numbers, what a row says, the shots' plan), `move_draw.rs` (drawing
   hand. Move is disabled with its reason while nothing is ticked. Escape closes it. It is routed
   through the plan screen's entry points (`plan_is_open` is true for either) and has its own
   signature in the overlay's.
-- **The write.** `preflight`, then `write`, through `MovesGate`: `free` is
+- **The write.** The move worker reads complete group listings and indexes picture references
+  by resolved file identity. Apply rechecks any carried files on that worker and refuses if
+  a new user or a changed destination invalidates the plan. A fresh bounded group scan
+  precedes `preflight`, then `write`, through `MovesGate`. `free` is
   `library_file_free` (a tab with unsaved changes refuses), `edit` is `library_attempt_at` with
   `moves::apply_edits` as the change, `rewrite` (a moved note's links) is `library_file_free` then
   `moves::rewrite_note`. A refusal keeps the card, its ticks and the sentence in the
@@ -5390,13 +5403,15 @@ request the file in front gets; its bytes and its count go into the run's `Sent`
 Nothing is asked ahead with the AI off, for another task, after `ahead_off`, after a drop in
 this press (`ahead_spent`), or while Settings is open: Settings applies each change as it is
 made, so an answer that came meanwhile would send the next file to a connection only passed
-through (review of #54, 2). Closed, Settings drops a request ahead that no longer fits
-(`task_ahead_still`), and that file is asked for at its turn. Nor is the file in front asked for
+through (review of #54, 2). A Settings change drops an incompatible request ahead immediately
+(`task_ahead_still`). A connection change also cancels an in-flight request promoted from ahead.
+The file is asked for at its turn on the selected connection. Off clears the engine writer's
+queue and closes its input. The file in front also waits
 while Settings is open: an answer that changed nothing goes on to the next file, and a rate limit
 on a request promoted to its turn asks for its file again, and either would send to the
 connection chosen at that moment. `task_settings_hold` (at the top of `task_rewrite_begin`, and
 in `task_rewrite_next` before a request ahead is taken) sends nothing and sets `settings_held`;
-`task_settings_closed`, after dropping what no longer fits, goes on with `task_rewrite_next`, on
+`task_settings_closed` goes on with `task_rewrite_next`, on
 the connection settled on.
 
 **A file added during the run** (review of #54, 1). The button's press takes `run_len`; ahead

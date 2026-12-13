@@ -3,11 +3,10 @@
 use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
-    files, moves,
+    files,
     parts::{Check, NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
     runs::{self, PartsNewNote, PartsNote, PartsOptions, RewriteFile},
-    update::sha256_hex,
 };
 
 #[cfg(test)]
@@ -492,8 +491,8 @@ impl App {
                     .originals
                     .first()
                     .is_some_and(|o| !o.written.is_empty())
-                    && files::read_stable(&source.path, text.len())
-                        .is_ok_and(|actual| actual.bytes == text.as_bytes()))
+                    && crate::library_pane::read_regular_own_path(&source.path, text.len())
+                        .is_ok_and(|actual| actual == text.as_bytes()))
         });
         if let Err(why) = &commit {
             let what = if source_written.is_some() {
@@ -740,8 +739,9 @@ fn verify_bytes(file: &File) -> Result<(), String> {
     if !meta.is_file() || meta.len() != file.text.len() as u64 {
         return Err(changed());
     }
-    let loaded = files::read_stable(&file.path, file.text.len()).map_err(|_| changed())?;
-    if sha256_hex(&loaded.bytes) != sha256_hex(file.text.as_bytes()) {
+    let loaded = crate::library_pane::read_regular_own_path(&file.path, file.text.len())
+        .map_err(|_| changed())?;
+    if loaded != file.text.as_bytes() {
         return Err(changed());
     }
     Ok(())
@@ -761,9 +761,8 @@ fn check_writable(file: &File) -> Result<(), String> {
 
 fn checked_write(file: &File, after: &str) -> Result<(), String> {
     verify_bytes(file)?;
-    if after != file.text && moves::rewrite_note(&file.path, &file.text, after).is_err() {
-        // The checked writer re-reads before replacing. Explain its failure in this task's
-        // words without showing a path or the move command's "links were rewritten" error.
+    if after != file.text && files::replace(&file.path, after.as_bytes()).is_err() {
+        // Explain the failure in this task's words, without adding a path.
         verify_bytes(file)?;
         check_writable(file)?;
         return Err(format!("{} could not be replaced.", file.name));

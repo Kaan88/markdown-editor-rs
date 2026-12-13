@@ -875,6 +875,8 @@ for t in "" "-dark"; do
     shot "plan-split-rest$t" $th --plan-demo split-rest
     shot "plan-split-warn$t" $th --plan-demo split-warn
     shot "plan-split-again$t" $th --plan-demo split-again
+    shot "plan-split-relink$t" $th --plan-demo split-relink
+    shot "plan-split-group-limit$t" $th --plan-demo split-group-limit
     shot "plan-split-rename$t" $th --plan-demo split-rename
     shot "plan-split-rename-menu$t" $th --plan-demo split-rename --field-menu
     shot "plan-split-many$t" $th --plan-demo split-many
@@ -1015,6 +1017,7 @@ for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     shot "move-notes$t" $th --move-demo move
+    shot "move-ownership-changed$t" $th --move-demo ownership-changed
     shot "move-notes-small$t" $th --size 800x600 --move-demo move
     shot "move-results$t" $th --move-demo results
 done
@@ -1064,6 +1067,8 @@ done
 
 for theme in light dark; do
     shot "library-delete-scan-refused-$theme" "--$theme" --library-demo delete-scan-refused "$fx/sample.rs"
+    shot "library-delete-replaced-$theme" "--$theme" --library-demo delete-replaced "$fx/sample.rs"
+    shot "library-group-limit-$theme" "--$theme" --library-demo group-limit "$fx/sample.rs"
 done
 shot library-open-log-refused-light --light --library-demo open-log-refused
 shot library-open-log-refused-dark --dark --library-demo open-log-refused

@@ -221,3 +221,7 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Gap review | Joined menu at fractional scale | `menu-main-joined-125`, `menu-main-joined-150` (each also `-dark`) |
 | Gap review | Filing guards, an incomplete cross-group move, a close checkpoint warning and a changed recovery marker | `parts-review-whitespace-match`, `parts-report-copy-source-changed`, `library-move-partial`, `edit-close-checkpoint-warning`, `undo-recovery-changed` (each also `-dark`) |
 | Gap review | Delete keeps the file when another group cannot be read in full | `library-delete-scan-refused-light`, `library-delete-scan-refused-dark` |
+| Release gate | Changed group file requires a fresh delete confirmation. The dialog explains what happens to its listings. | `library-delete-replaced-light`, `library-delete-replaced-dark` |
+| Release gate | The pane counts groups over 512, and Split explains why it cannot write. | `library-group-limit-light`, `library-group-limit-dark`, `plan-split-group-limit`, `plan-split-group-limit-dark` |
+| Release gate | A new split group selects existing notes for relinking. | `plan-split-relink`, `plan-split-relink-dark` |
+| Release gate | Move keeps its card open when the proposed carried files change. | `move-ownership-changed`, `move-ownership-changed-dark` |

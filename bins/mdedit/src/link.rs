@@ -60,6 +60,9 @@ const FINISH_WAIT: Duration = Duration::from_millis(300);
 /// window was just closed still answers while its process ends, and closing it is what handed
 /// this window the focus that asked.
 const RECHECK: Duration = Duration::from_secs(1);
+/// A preview can end without focusing mdedit or sending a close notice. Only linked windows
+/// have a courier that watches the viewer, and a successful probe does not wake the editor.
+const WATCH_EVERY: Duration = Duration::from_secs(4);
 /// The least time between two asks made for input: see [`Links::check_on_input`].
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// How many times a check that found the viewer running is repeated, each after twice the wait
@@ -323,7 +326,7 @@ impl Links {
 
     /// Starts what sends the updates; `waker` is called when the viewer turns out to be gone.
     pub fn start(&mut self, waker: Waker) {
-        self.courier.get_or_insert_with(|| {
+        self.start_with(Instant::now() + WATCH_EVERY, || {
             Courier::spawn(
                 |request| sister::deliver(VIEWER, request),
                 || sister::alive(VIEWER),
@@ -331,9 +334,20 @@ impl Links {
                     retry: RETRY,
                     text_retry: TEXT_RETRY,
                     recheck: RECHECK,
+                    watch: WATCH_EVERY,
                 },
                 move || waker(Wake::Link),
             )
+        });
+    }
+
+    fn start_with(&mut self, earliest: Instant, make: impl FnOnce() -> Courier) {
+        self.courier.get_or_insert_with(|| {
+            let courier = make();
+            if let Some(at) = self.linked.iter().map(|l| l.retry_until).max() {
+                courier.watch_from(at.max(earliest));
+            }
+            courier
         });
     }
 
@@ -587,6 +601,7 @@ struct Timing {
     text_retry: Duration,
     /// After a check found the viewer running, until it is asked once more.
     recheck: Duration,
+    watch: Duration,
 }
 
 /// The thread that sends to the viewer, and the one slot it takes from.
@@ -614,6 +629,8 @@ struct State {
     check: Option<Check>,
     /// A check kept for the end of a link's grace ([`Courier::check_at`]).
     check_at: Option<(Instant, Check)>,
+    /// Next liveness probe, even if there was no focus, input or handoff event.
+    watch_at: Option<Instant>,
     closed: bool,
     /// The thread has done all it was asked and returned.
     ended: bool,
@@ -700,17 +717,24 @@ impl Courier {
         self.slot.wake.notify_all();
     }
 
-    /// A link was just made: a check kept for a grace moves to the end of this one when that is
-    /// later. It asks nothing itself, and does nothing when none is kept.
+    fn watch_from(&self, at: Instant) {
+        self.slot.state.lock().unwrap().watch_at = Some(at);
+        self.slot.wake.notify_all();
+    }
+
+    /// A link was just made: checks must wait until its grace ends.
     fn extend_check(&self, at: Instant) {
         let mut state = self.slot.state.lock().unwrap();
+        if let Some(watch) = state.watch_at.as_mut() {
+            *watch = (*watch).max(at);
+        }
         if let Some((kept, kind)) = state.check_at
             && kept < at
         {
             state.check_at = Some((at, kind));
-            drop(state);
-            self.slot.wake.notify_all();
         }
+        drop(state);
+        self.slot.wake.notify_all();
     }
 
     fn is_gone(&self) -> bool {
@@ -806,10 +830,14 @@ fn run(
                     recheck = None;
                     break Job::Check(Check::Recheck);
                 }
-                let next = match (recheck, state.check_at.map(|(at, _)| at)) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                if state.watch_at.is_some_and(|at| at <= now) {
+                    state.watch_at = Some(now + timing.watch);
+                    break Job::Check(Check::Once);
+                }
+                let next = [recheck, state.check_at.map(|(at, _)| at), state.watch_at]
+                    .into_iter()
+                    .flatten()
+                    .min();
                 state = match next {
                     Some(at) => {
                         slot.wake
@@ -1147,6 +1175,7 @@ mod tests {
         retry: Duration::from_millis(1),
         text_retry: Duration::from_secs(60),
         recheck: Duration::from_millis(50),
+        watch: Duration::from_millis(50),
     };
 
     /// What a test courier reports: each request that was sent and whether it was answered.
@@ -1358,6 +1387,38 @@ mod tests {
         let (r, _) = sent.try_recv().expect("sent before finish returned");
         assert!(r.live_off && r.path == Path::new("/b.md"));
         assert!(links.is_empty() && links.courier.is_none());
+    }
+
+    #[test]
+    fn release_known_link_follows_viewer_exit_without_a_focus_event() {
+        let (probe_tx, probe) = channel();
+        let (ended_tx, ended) = channel();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut links = linked(Instant::now() - GRACE);
+        links.start_with(Instant::now(), || {
+            Courier::spawn(
+                |_| panic!("an idle preview has nothing to send"),
+                move || {
+                    let alive = std::net::TcpStream::connect(address).is_ok();
+                    _ = probe_tx.send(alive);
+                    alive
+                },
+                FAST,
+                move || _ = ended_tx.send(()),
+            )
+        });
+        for _ in 0..RECHECKS + 2 {
+            assert!(probe.recv_timeout(WAIT).unwrap());
+            listener.accept().unwrap();
+        }
+        assert!(links.contains(1));
+        drop(listener);
+        ended
+            .recv_timeout(WAIT)
+            .expect("a closed viewer wakes the idle editor");
+        assert!(links.take_gone());
+        assert!(links.is_empty());
     }
 
     #[test]

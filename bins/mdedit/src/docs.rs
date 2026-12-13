@@ -1366,36 +1366,51 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity(u64, u64);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity(u64, [u8; 16]);
+
+#[cfg(unix)]
+pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    let (a, b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
-    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+    let meta = file.metadata()?;
+    Ok(FileIdentity(meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
-    fn id(file: &std::fs::File) -> std::io::Result<(u64, [u8; 16])> {
-        let mut info = FILE_ID_INFO::default();
-        // SAFETY: the open handle and the correctly sized output remain valid across the call.
-        if unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileIdInfo,
-                (&raw mut info).cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the open handle and the correctly sized output remain valid across the call.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
     }
-    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    Ok(id(&a)? == id(&b)?)
+    Ok(FileIdentity(
+        info.VolumeSerialNumber,
+        info.FileId.Identifier,
+    ))
+}
+
+pub(crate) fn path_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    file_identity(&crate::library_pane::open_regular(path)?.0)
+}
+
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+    Ok(path_identity(a)? == path_identity(b)?)
 }
 
 /// A name that says Markdown: `.md` or `.markdown`.

@@ -11,6 +11,38 @@ use mdedit_core::split::Heading;
 
 pub use mdshared_ui::plan::*;
 
+/// Same-byte files at a new group's destination still need their first listings. The shared
+/// plan defaults to leaving these unticked even if the group file was deleted.
+pub fn relink_new_group(screen: &mut PlanScreen) {
+    if !screen.dest.is_new || !screen.targets.iter().any(|target| target.already) {
+        return;
+    }
+    let edited = screen.edited;
+    for (i, _) in screen.targets.iter().enumerate().filter(|(_, t)| t.already) {
+        screen.plan.set_ticked(i, true);
+    }
+    screen.set_dest(screen.dest.clone());
+    screen.edited = edited;
+    relink_notice(screen);
+}
+
+/// Keep the shared same-file notice accurate when an existing file is ticked for linking.
+pub fn relink_notice(screen: &mut PlanScreen) {
+    if !screen
+        .targets
+        .iter()
+        .enumerate()
+        .any(|(i, t)| t.already && screen.ticked(i))
+    {
+        return;
+    }
+    if let Some(notice) = &mut screen.notice
+        && let Some(text) = notice.text.strip_suffix(" They are unticked.")
+    {
+        notice.text = format!("{text} Ticked notes will be listed without rewriting them.");
+    }
+}
+
 /// The most headings read from a document.
 const HEADINGS_MAX: usize = 200_000;
 

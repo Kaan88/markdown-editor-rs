@@ -1245,6 +1245,7 @@ pub struct RunsDialog {
 pub struct UndoRecoveryApproval {
     pub marker: PathBuf,
     pub snapshot: Option<(
+        crate::docs::FileIdentity,
         mdshared_app::files::FileStamp,
         Vec<u8>,
         mdedit_core::runs::Record,

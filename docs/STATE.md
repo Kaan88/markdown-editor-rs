@@ -1,6 +1,6 @@
 # State of the work
 
-Last updated 2026-12-13 for the follow-up to the second 1.8.0 gap review.
+Last updated 2026-12-13 for the 1.8.0 release gate on `fix/release-known`.
 
 ## Released
 
@@ -47,7 +47,7 @@ task picker and overlays (D-360).
 
 ## Gap review branch
 
-`fix/gap-review` follows #72 and clears held input on focus loss, ends text drags when a visual
+`fix/release-known` carries #73 from `fix/gap-review`. These changes follow #72 and clear held input on focus loss, end text drags when a visual
 block closes, hides an old tab's preview, and schedules briefly busy rewrite locks through the
 event loop. It checks the room for new request totals before a rewrite and preserves the undo
 record when a checkpoint is refused. It also bounds local library reads to regular files,
@@ -63,7 +63,15 @@ Group moves use checked listings and deletion requires a complete scan. Group re
 no-replace operations. Saved prompts and note actions read bounded regular files. A failed rewrite
 keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
 
-The remaining toolkit work is in D-364 through D-367. The shared revision stays at `9d016e82`.
+The app checks a fresh deletion approval against the group file's identity and contents, checks
+aliases by identity, and keeps a file created before a refused write when ownership is uncertain.
+Move planning and picture indexing run off the window thread, with another ownership check on Apply.
+BOM-less UTF-16 files with NUL bytes are protected from library and saved-prompt writes. Edit each
+holds deferred Apply across Settings and reuses a detached run record on retry. The timed exit
+drains queued run checkpoints. See D-372 through D-375.
+
+The shared revision is `9d016e82`. The release still waits for the toolkit work in D-364 through
+D-367 and D-373, including move journal recovery, plus verification of the combined branch.
 
 ## For the owner's look at the end
 
@@ -76,6 +84,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - the library: `library-sort-*`, `library-manual-drag`, `library-group-drag`, `library-search`;
 - gap review: `preview-switch-waiting-*`, history read refusals, `library-move-partial`, rewrite checkpoint warnings,
   AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
+- release gate: `library-delete-replaced-*`, the group-limit footer and split refusal,
+  `plan-split-relink*`, and `move-ownership-changed*`;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 
@@ -115,11 +125,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - **Exit is held once when `opened.ini` cannot be written** (D-335, review of #63): by design
   the first close shows the refusal and the second closes; the close waits up to 2 s for the
   writer. Left as decided.
-- **An Edit each request ahead outlives Settings and Back** (D-326, D-333): it is cancelled when
-  Settings closes with the AI off or another connection, not while Settings is open, and Back
-  keeps it ("the run is only paused"). Left as decided.
-- A missing companion program is fetched at launch even with update checks off; an image
-  decoder panic ends mdedit (`panic = "abort"`, audit C-02). Both older than 1.8.0.
+- An image decoder panic ends mdedit (`panic = "abort"`, audit C-02). The toolkit fix is in progress.
 - Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
   a long string's can stop at a cut between two pieces of 10,000 characters.
 - **Scroll over the budget on a long-line file** (D-315): the 1.5 MB minified JavaScript file with
@@ -129,14 +135,9 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   rules, on every build since before D-315 (D-316). A 1.5 MB file of 5,000-character lines of
   JavaScript takes 38.6 MiB (21.1 with them plain), and 6.4 MiB more with the minimap on, not
   explained.
-- **A closed mdview is still missed** (D-101): closing it by hand can leave "Stop the preview" in
-  mdedit. D-102 and D-105 are merged but not tried; the failing case was not reproduced.
-- **The 512-file limit**: past 512 `.md` files in the library folder, those that sort last drop
-  out of the list.
-- **Deleting a library file orphans its notes**: the notes stay on disk unlisted, and splitting
-  that document again writes nothing.
-- **The move**: a crash between the library rewrites and the digest update gives a half-undo;
-  folders emptied in a home outside the library stay.
+- **Move recovery** (D-373): the pinned toolkit writes new digests after the library edits. A
+  crash in between can leave a half-undo. Its cleanup also leaves empty descendants of a group's
+  home when the home is outside the library. Both paths are in the toolkit.
 - **File its parts duplicate check**: the pinned toolkit's `parts/compose.rs` ignores trailing
   spaces. mdedit refuses to cut if the destination's folded matches differ in exact line content.
   The toolkit still needs an exact duplicate proof.

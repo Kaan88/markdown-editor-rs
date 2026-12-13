@@ -4564,3 +4564,63 @@ request totals.
 Extends D-367. Cut into notes, its request preview, plan preflight, Write the note and saved prompts
 read bounded regular files. NUL bytes in instruction history cause a read refusal so a BOM-less
 UTF-16 history survives updates. Focus loss cancels outstanding Move and Markdown-note presses.
+## D-372 — 2026-12-13 — Edit each invalidates a request ahead when Settings changes it
+
+**Decision.** Replaces D-333 point (2)'s cancellation on closing Settings. Settings still holds
+new Edit each requests until it closes. Choosing Off or a different connection drops an
+incompatible request ahead at once, including one that has advanced to the front. Model and
+effort changes invalidate a held answer or request ahead that used the old settings. A dropped
+request counts against D-333 point (5). Off withdraws queued engine requests and closes the
+engine's input so it cancels work it already accepted. A completed review remains available.
+After a connection change the front file that lost a promoted request can be sent again when
+Settings closes. **From.** The 1.8.0 release gate.
+
+## D-373 — 2026-12-13 — Release-gate write guards at toolkit 9d016e82
+
+**Decision.** Ask to delete from a fresh complete listing and require a new answer if the
+group path's file identity or bytes change. Windows verifies and deletes by handle. Group
+directory entries that resolve to a listed note are protected. File creation receipts at this
+pin do not carry an identity, so a failed follow-up leaves the pathname and reports it.
+Move reads and picture ownership are prepared off the event loop. Apply requires complete
+listings and checks carried files against a new ownership scan. Windows holds a read handle
+that excludes writes and replacement of the destination group through source removal.
+On Unix mdedit checks the destination again after writing and restores the source when its
+post-edit text still matches. The toolkit's two-group operation will replace those app paths.
+
+The pinned run writer keeps its lock and its signing code private. The app's expected-record
+check immediately precedes `Record::close`. The toolkit's expected-revision close must compare
+the caller's expected revision under the same lock that writes the record. mdedit's recovery
+clear takes the pinned run lock before it compares the record and marker. Replace it with the
+toolkit's conditional intent-clear call. Edit each checks bounded regular-file bytes immediately
+before `runs::rewrite_into`. Its final bounded open, preimage comparison and conditional replace
+belong in the toolkit with the journal. Moves still need descriptor-checked reads in the
+toolkit's preflight as well as mdedit's complete listing check.
+
+For move recovery, `mdshared_app::moves::run` must durably record each rewritten file's old and
+intended new digest and its edits before the first replacement. A checkpoint refusal must stop
+before mutation. Recovery should compare each file against both digests and the recorded
+locations, so a crash before or after each edit can be distinguished from an intervening user
+write. Undo needs its own durable intent and progress checkpoints instead of executing
+`run(..., None, ...)` and only marking the record at the end. The toolkit also needs the approved
+group home as a cleanup boundary when it is outside the library. Remove only real empty
+descendants from verified moved source paths, never the home itself. Test interruptions at
+each journal and file boundary and a move out of nested folders in an external home.
+**From.** The replacement branch review and the 1.8.0 release gate.
+
+## D-374 — 2026-12-13 — Launch checks govern companion repair and a linked preview watches for exit
+
+**Decision.** Launch can clean up previous update files locally. A launch with checks on can
+also repair a missing companion from the current version's manifest. Manual Check for updates
+can repair it with launch checks off. The preview courier checks liveness after the opening
+grace, then every four seconds while linked. Successful probes leave the event loop asleep.
+This extends D-097, D-102 and D-105 past their bounded focus and input checks.
+**From.** The 1.8.0 release gate and D-101.
+
+## D-375 — 2026-12-13 — A capped library says how many groups are omitted and a new split lists matching files
+
+**Decision.** Keep the toolkit's bound of 512 group files. The Notes pane shows how many it
+left out, independent of filtering. Delete and group Move require a complete listing at
+confirmation. Split rechecks the on-disk group count before writing even to an existing
+destination. A new split group starts with matching files selected. The writer verifies their
+bytes and lists them without overwriting them, including after the previous group file was
+deleted. **From.** The 1.8.0 release gate.

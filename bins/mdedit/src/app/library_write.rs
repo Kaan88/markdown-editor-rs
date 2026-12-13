@@ -9,10 +9,117 @@
 
 use super::*;
 use crate::commands::strings;
-use crate::library_pane::{Edit, EditKind, Kind, Moving, Removal, Row};
+use crate::library_pane::{DeleteApproval, Edit, EditKind, Kind, Moving, Removal, Row};
 use crate::ui::{BarField, DialogKind, LibAct, Popup, PopupKind};
 use mdshared_app::library::{self, Parsed};
 use mdshared_app::paths::{canonical_or_absolute, same_path};
+
+fn delete_revision(path: &Path) -> std::io::Result<DeleteApproval> {
+    let (file, meta) = crate::library_pane::open_regular(path)?;
+    delete_revision_from(path, file, meta)
+}
+
+fn delete_revision_from(
+    path: &Path,
+    file: std::fs::File,
+    meta: std::fs::Metadata,
+) -> std::io::Result<DeleteApproval> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(std::io::Error::other(
+            "the library file is not an ordinary file",
+        ));
+    }
+    let identity = crate::docs::file_identity(&file)?;
+    let bytes = crate::library_pane::read_open_regular(&file, &meta, library::MAX_FILE_BYTES)?;
+    let after = file.metadata()?;
+    if after.len() != meta.len() || after.modified()? != meta.modified()? {
+        return Err(std::io::Error::other("the file changed while it was read"));
+    }
+    Ok(DeleteApproval {
+        file: path.into(),
+        identity,
+        bytes,
+        _original: file,
+    })
+}
+
+#[cfg(windows)]
+fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Foundation::GENERIC_READ,
+        Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FileDispositionInfo, SetFileInformationByHandle,
+        },
+    };
+    let file = std::fs::File::options()
+        .read(true)
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&approval.file)?;
+    let meta = file.metadata()?;
+    let current = delete_revision_from(&approval.file, file, meta)?;
+    if current.identity != approval.identity || current.bytes != approval.bytes {
+        return Ok(false);
+    }
+    drop(approval);
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the verified open handle and disposition buffer live through the call.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            current._original.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if set == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(true)
+    }
+}
+
+#[cfg(not(windows))]
+fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<bool> {
+    let current = delete_revision(&approval.file)?;
+    if current.identity != approval.identity || current.bytes != approval.bytes {
+        return Ok(false);
+    }
+    std::fs::remove_file(&approval.file)?;
+    Ok(true)
+}
+
+/// On Windows this handle prevents any writer or replacement of the destination during the
+/// source edit. Other systems still verify the same directory entry after that edit.
+fn destination_proof(path: &Path, expected: &str) -> Result<std::fs::File, String> {
+    let changed = || "the destination changed after the new listing was written".to_string();
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .map_err(|_| changed())?
+    };
+    #[cfg(not(windows))]
+    let (file, _) = crate::library_pane::open_regular(path).map_err(|_| changed())?;
+    let meta = file.metadata().map_err(|_| changed())?;
+    if !meta.is_file() {
+        return Err(changed());
+    }
+    let bytes = crate::library_pane::read_open_regular(&file, &meta, library::MAX_FILE_BYTES)
+        .map_err(|_| changed())?;
+    let (text, invalid) = mdshared_app::files::decode(&bytes);
+    if invalid || text != expected {
+        return Err(changed());
+    }
+    Ok(file)
+}
 
 /// Whether two folders are one folder on disk: each asked of the disk where it exists, by
 /// `comparable`, which also folds a `.` or `..` that follows a folder that is not there, on every
@@ -38,7 +145,7 @@ pub(super) fn library_text(file: &Path) -> Result<(String, bool), String> {
         },
     )?;
     let (text, invalid) = files::decode(&bytes);
-    if invalid || files::utf16_marked(&bytes) {
+    if invalid || files::utf16_marked(&bytes) || text.contains('\0') {
         return Err(library::put::PutError::NotUtf8.to_string());
     }
     Ok((text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF])))
@@ -74,7 +181,7 @@ pub(super) mod between {
         NEXT.with(|n| *n.borrow_mut() = Some(Box::new(f)));
     }
 
-    pub(super) fn run() {
+    pub(in crate::app) fn run() {
         if let Some(f) = NEXT.with(|n| n.borrow_mut().take()) {
             f();
         }
@@ -209,14 +316,6 @@ fn create_free(dir: &Path, stem: &str, text: &str) -> std::io::Result<PathBuf> {
     ))
 }
 
-/// Takes away a note this file made, only while it still holds exactly what was put in it.
-fn remove_own_note(path: &Path, text: &str) {
-    let most = text.len();
-    if crate::library_pane::read_regular_bounded(path, most).is_ok_and(|b| b == text.as_bytes()) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 /// Removes the folders made for a note that could not be linked, deepest first, while they are
 /// empty. A folder holding anything is left as it is.
 fn remove_empty_folders(made: &[PathBuf]) {
@@ -348,13 +447,13 @@ impl App {
         self.library_attempt_checked(file, dir, change, ok, || Ok(()))
     }
 
-    fn library_attempt_checked(
+    fn library_attempt_checked<G>(
         &mut self,
         file: &Path,
         dir: &Path,
         change: impl FnOnce(&str) -> Option<String>,
         ok: impl Fn(&Parsed, &Parsed) -> bool,
-        check: impl FnOnce() -> Result<(), String>,
+        check: impl FnOnce() -> Result<G, String>,
     ) -> Wrote {
         if let Err(why) = self.library_file_free(file) {
             return Wrote::Refused(why);
@@ -366,7 +465,7 @@ impl App {
         let Some(new) = change(&text) else {
             return Wrote::Nothing;
         };
-        if !ok(&library::parse(&text, dir), &library::parse(&new, dir)) {
+        if new.contains('\0') || !ok(&library::parse(&text, dir), &library::parse(&new, dir)) {
             return Wrote::Refused(strings::library_failed(
                 "the file would not read back as its notes",
             ));
@@ -381,14 +480,15 @@ impl App {
         }
         #[cfg(test)]
         between::run();
-        if let Err(why) = check() {
-            return Wrote::Refused(why);
-        }
         // Read again just before it is replaced: a file another program wrote since the read
         // above would lose that write to this one (review of #53, F1).
         if library_text(file).ok() != Some((text, bom)) {
             return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
         }
+        let _guard = match check() {
+            Ok(guard) => guard,
+            Err(why) => return Wrote::Refused(why),
+        };
         if let Err(e) = library_put_text(file, &new, bom) {
             return Wrote::Refused(strings::library_failed(&e.to_string()));
         }
@@ -1021,8 +1121,10 @@ impl App {
             }
             self.open(&note);
         } else {
-            remove_own_note(&note, &body);
-            remove_empty_folders(&made);
+            self.docs.fail_toast(&format!(
+                "Could not list the new note. The file was kept at {}.",
+                note.display()
+            ));
         }
     }
 
@@ -1111,13 +1213,18 @@ impl App {
             && real.parent() == Some(dir.as_path())
     }
 
-    /// Whether a library file lists `file` as a note, in any group: then it is a note and not a
-    /// library file, and it is not deleted (the toast says where it is listed). The folder is read
-    /// as it is on disk now, so a list drawn before another window changed it is no excuse.
-    fn library_lists_as_note(&mut self, file: &Path) -> bool {
+    fn library_delete_snapshot(&mut self, file: &Path) -> Option<(DeleteApproval, String, usize)> {
+        if let Err(why) = self.library_file_free(file) {
+            self.docs.set_toast(&why);
+            return None;
+        }
+        if !self.library_own_file(file) {
+            self.docs.set_toast(strings::LIBRARY_NOT_IN_FOLDER);
+            return None;
+        }
         let Some(dir) = self.library_dir() else {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
-            return true;
+            return None;
         };
         let read = match crate::library_pane::checked_groups(&dir) {
             Ok(read) => read,
@@ -1125,57 +1232,85 @@ impl App {
                 self.docs.fail_toast(&format!(
                     "The library could not be checked in full: {e}. The file was kept."
                 ));
-                return true;
+                return None;
             }
         };
-        let Some((group, entry)) = crate::library_pane::listing(&read, file) else {
-            return false;
+        let approval = match delete_revision(file) {
+            Ok(approval) => approval,
+            Err(e) => {
+                self.docs
+                    .fail_toast(&strings::library_failed(&e.to_string()));
+                return None;
+            }
         };
-        let shown = file
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let says = strings::library_is_a_note(&shown, &group.name, &entry.sections);
-        self.docs.set_toast(&says);
-        true
+        if let Some((group, entry)) = read.entries().find(|(_, entry)| {
+            entry.path == file
+                || crate::docs::path_identity(&entry.path).is_ok_and(|id| id == approval.identity)
+        }) {
+            let shown = file.file_name().unwrap_or_default().to_string_lossy();
+            self.docs.set_toast(&strings::library_is_a_note(
+                &shown,
+                &group.name,
+                &entry.sections,
+            ));
+            return None;
+        }
+        let parsed = library::parse(&mdshared_app::files::decode(&approval.bytes).0, &dir);
+        let name = parsed.name.unwrap_or_else(|| {
+            file.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+        Some((approval, name, parsed.entries.len()))
     }
 
     /// Asks before a library file is deleted, saying its group and how many notes it lists. It
     /// is refused at once while a tab holds changes to it that are not saved.
     fn library_ask_delete(&mut self, file: &Path) {
-        if let Err(why) = self.library_file_free(file) {
-            self.docs.set_toast(&why);
+        let Some((approval, name, notes)) = self.library_delete_snapshot(file) else {
             return;
-        }
-        if !self.library_own_file(file) {
-            self.docs.set_toast(strings::LIBRARY_NOT_IN_FOLDER);
-            return;
-        }
-        if self.library_lists_as_note(file) {
-            return;
-        }
-        let (name, notes) = self
-            .docs
-            .library
-            .groups
-            .iter()
-            .find(|g| same_path(&g.file, file))
-            .map_or((String::new(), 0), |g| (g.name.clone(), g.entries.len()));
-        let shown = file
+        };
+        self.library_delete_question(approval, &name, notes, false);
+    }
+
+    fn library_delete_question(
+        &mut self,
+        approval: DeleteApproval,
+        name: &str,
+        notes: usize,
+        changed: bool,
+    ) {
+        let shown = approval
+            .file
             .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        self.ui.library.deleting = Some(file.to_path_buf());
+            .unwrap_or_default()
+            .to_string_lossy();
+        let body = strings::library_delete_body(name, &shown, notes);
+        self.ui.library.deleting = Some(approval);
         self.open_dialog(DialogKind::LibraryDelete);
         if let Some(d) = self.ui.dialog.as_mut() {
-            d.subject = strings::library_delete_body(&name, &shown, notes);
+            d.subject = if changed {
+                format!("The file changed. Review it before deleting.\n\n{body}")
+            } else {
+                body
+            };
         }
     }
 
     /// The answer to the question about deleting a library file: button 0 is "Delete".
     pub(super) fn library_delete_answer(&mut self, n: usize) {
-        let file = self.ui.library.deleting.take();
+        let approved = self.ui.library.deleting.take();
         self.close_dialog();
-        if let (Some(file), 0) = (file, n) {
-            self.library_delete_file(&file);
+        if let (Some(approved), 0) = (approved, n)
+            && let Some((current, name, notes)) = self.library_delete_snapshot(&approved.file)
+        {
+            if approved.identity != current.identity || approved.bytes != current.bytes {
+                self.library_delete_question(current, &name, notes, true);
+            } else {
+                drop(approved);
+                self.library_delete_approved(current, &name);
+            }
         }
     }
 
@@ -1183,25 +1318,28 @@ impl App {
     /// with a toast, while a tab holds unsaved changes to it and for a file that is not one of
     /// the folder's own. The notes it listed are kept on disk.
     pub(super) fn library_delete_file(&mut self, file: &Path) -> bool {
-        if let Err(why) = self.library_file_free(file) {
-            self.docs.set_toast(&why);
+        let Some((approval, group, _)) = self.library_delete_snapshot(file) else {
             return false;
-        }
-        if !self.library_own_file(file) {
-            self.docs.set_toast(strings::LIBRARY_NOT_IN_FOLDER);
-            return false;
-        }
-        if self.library_lists_as_note(file) {
-            return false;
-        }
-        let group = self.library_group_name(file);
-        if let Err(e) = std::fs::remove_file(file) {
-            self.docs
-                .fail_toast(&strings::library_failed(&e.to_string()));
-            return false;
+        };
+        self.library_delete_approved(approval, &group)
+    }
+
+    fn library_delete_approved(&mut self, approval: DeleteApproval, group: &str) -> bool {
+        match delete_confirmed(approval) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.docs
+                    .fail_toast("The library file changed. Open the delete question again.");
+                return false;
+            }
+            Err(e) => {
+                self.docs
+                    .fail_toast(&strings::library_failed(&e.to_string()));
+                return false;
+            }
         }
         self.library_changed();
-        self.docs.confirm_toast(&strings::library_deleted(&group));
+        self.docs.confirm_toast(&strings::library_deleted(group));
         true
     }
 
@@ -1370,6 +1508,11 @@ impl App {
         if !added {
             return false;
         }
+        let Some(written_destination) = written_destination else {
+            return false;
+        };
+        #[cfg(not(windows))]
+        let mut source_edit = None;
         let removed = self.library_attempt_checked(
             from,
             &dir,
@@ -1377,28 +1520,52 @@ impl App {
                 if move_source_row(t, &dir, line, note).as_ref() != Some(&source_row) {
                     return None;
                 }
-                library::remove_note(t, line)
+                let after = library::remove_note(t, line)?;
+                #[cfg(not(windows))]
+                {
+                    source_edit = Some((t.to_owned(), after.clone()));
+                }
+                Some(after)
             },
             |b, a| a.entries.len() + 1 == b.entries.len(),
-            || {
-                if library_text(to).is_ok_and(|(text, _)| Some(text) == written_destination) {
-                    Ok(())
-                } else {
-                    Err("the destination changed after the new listing was written".into())
-                }
-            },
+            || destination_proof(to, &written_destination),
         );
         let there = self.library_group_name(to);
         let here = self.library_group_name(from);
-        let why = match removed {
-            Wrote::Done => {
-                self.docs
-                    .confirm_toast(&strings::library_moved(title, &there));
-                return true;
-            }
-            Wrote::Nothing => "the original listing changed".into(),
-            Wrote::Refused(why) => why,
-        };
+        let why =
+            match removed {
+                Wrote::Done => {
+                    // On Unix this is the last available safeguard until a two-group transaction
+                    // can protect both listings. Never overwrite a newer source to restore a row.
+                    #[cfg(not(windows))]
+                    if destination_proof(to, &written_destination).is_err() {
+                        let restored = if let Some((before, after)) = source_edit {
+                            self.library_attempt_at(
+                                from,
+                                &dir,
+                                |current| (current == after).then_some(before),
+                                |_, _| true,
+                            )
+                        } else {
+                            Wrote::Nothing
+                        };
+                        self.docs.fail_toast(&strings::library_move_half(
+                        title, &there, &here,
+                        if restored == Wrote::Done {
+                            "the destination changed and the original listing was restored"
+                        } else {
+                            "the destination changed and the original listing could not be restored"
+                        },
+                    ));
+                        return false;
+                    }
+                    self.docs
+                        .confirm_toast(&strings::library_moved(title, &there));
+                    return true;
+                }
+                Wrote::Nothing => "the original listing changed".into(),
+                Wrote::Refused(why) => why,
+            };
         // The replace API cannot bind a rollback to both files' current contents. Leave the
         // destination alone so a later edit cannot cost the note its last listing.
         self.docs

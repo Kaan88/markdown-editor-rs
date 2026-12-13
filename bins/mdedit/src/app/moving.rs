@@ -14,9 +14,67 @@ use super::*;
 use crate::commands::strings;
 use crate::move_ui::{Act as MAct, MoveCard};
 use crate::replace_ui::Outcome;
-use mdedit_core::moves::{self, Disk, Edit, Expected, MoveGate};
+use mdedit_core::moves::{self, Disk, Edit, Expected, MoveGate, Plan, Request as MoveRequest};
 use mdedit_core::runs::{self, Record};
 use mdshared_app::paths::same_path;
+
+const CARRY_CHANGED: &str = "Open the move plan again. Picture links changed.";
+
+pub(super) enum MoveWork {
+    Plan(PathBuf, Result<Plan, String>),
+    Apply(MoveRequest, Result<(), String>),
+}
+
+fn move_plan_on_disk(library: &Path, file: &Path) -> Result<Plan, String> {
+    let mut snapshot = crate::library_pane::checked_groups(library)
+        .map_err(|e| format!("The library could not be checked in full: {e}."))?;
+    let at = (snapshot.groups.iter().position(|g| g.file == file)).or_else(|| {
+        snapshot
+            .groups
+            .iter()
+            .position(|g| crate::docs::same_file_identity(&g.file, file).unwrap_or(false))
+    });
+    let Some(group) = at.and_then(|i| snapshot.groups.get_mut(i)) else {
+        return Err("The library file is no longer in the library.".into());
+    };
+    crate::library_pane::resolve_entries(&mut group.entries);
+    let name = group.name.clone();
+    let mut plan = moves::plan_group(library, group);
+    if plan.rows.is_empty() {
+        return Err(plan.blocked.clone().unwrap_or_else(|| {
+            format!("Every note of {name} is already where it belongs: nothing to move.")
+        }));
+    }
+    crate::move_carry::carry(&mut plan, &snapshot);
+    Ok(plan)
+}
+
+fn revalidate_carries(req: &MoveRequest) -> Result<(), String> {
+    let rows = req
+        .rows
+        .iter()
+        .filter(|r| r.carry.as_ref().is_some_and(|c| !c.files.is_empty()));
+    let Some(group) = req.group.as_ref() else {
+        return Ok(());
+    };
+    let current = move_plan_on_disk(&req.library, &group.file)?;
+    for row in rows {
+        let approved = row
+            .carry
+            .as_ref()
+            .map(|c| c.files.as_slice())
+            .unwrap_or_default();
+        let available = current
+            .rows
+            .iter()
+            .find(|r| r.from == row.from && r.to == row.to && !r.verdict.blocked())
+            .and_then(|r| r.carry.as_ref());
+        if !available.is_some_and(|c| approved.iter().all(|file| c.files.contains(file))) {
+            return Err(CARRY_CHANGED.into());
+        }
+    }
+    Ok(())
+}
 
 /// The window's half of [`MoveGate`]: the library writer every other command uses.
 pub(super) struct MovesGate<'a> {
@@ -60,7 +118,15 @@ impl MoveGate for MovesGate<'_> {
     /// it, then written whole, only while it says what the move read.
     fn rewrite(&mut self, file: &Path, before: &str, after: &str) -> Result<(), String> {
         self.app.library_file_free(file)?;
-        moves::rewrite_note(file, before, after)
+        let current = crate::library_pane::read_regular_own_path(file, before.len())
+            .map_err(|e| e.to_string())?;
+        if current != before.as_bytes() {
+            return Err(format!(
+                "{} changed while its links were rewritten",
+                file.display()
+            ));
+        }
+        mdshared_app::files::replace(file, after.as_bytes()).map_err(|e| e.to_string())
     }
 }
 
@@ -114,38 +180,75 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
-        let mut snapshot = match crate::library_pane::checked_groups(&library) {
-            Ok(read) => read,
-            Err(e) => {
-                self.docs
-                    .fail_toast(&format!("The library could not be checked in full: {e}."));
-                return;
-            }
-        };
-        let Some(group) = snapshot
-            .groups
-            .iter_mut()
-            .find(|g| same_path(&g.file, file))
-        else {
-            return;
-        };
-        crate::library_pane::resolve_entries(&mut group.entries);
-        let name = group.name.clone();
-        let mut plan = moves::plan_group(&library, group);
-        // A note takes the pictures only it links to, and its other links are rewritten (D-091).
-        crate::move_carry::carry(&mut plan, &snapshot);
-        if plan.rows.is_empty() {
-            let why = plan.blocked.clone().unwrap_or_else(|| {
-                format!("Every note of {name} is already where it belongs: nothing to move.")
-            });
-            self.docs.set_toast(&why);
-            self.redraw();
+        let file = file.to_owned();
+        self.move_work(move || {
+            let result = move_plan_on_disk(&library, &file);
+            MoveWork::Plan(library, result)
+        });
+    }
+
+    fn move_work(&mut self, work: impl FnOnce() -> MoveWork + Send + 'static) {
+        // Headless command tests have no event loop.
+        if self.window.is_none() {
+            self.move_answer(work());
             return;
         }
-        self.move_open(MoveCard::new(plan));
+        let (send, receive) = std::sync::mpsc::channel();
+        let wake = self.docs.waker();
+        match std::thread::Builder::new()
+            .name("move-notes".into())
+            .spawn(move || {
+                let _ = send.send(work());
+                wake(Wake::MoveNotes);
+            }) {
+            Ok(_) => self.move_job = Some(receive),
+            Err(e) => self
+                .docs
+                .fail_toast(&format!("Could not check the move: {e}")),
+        }
+    }
+
+    pub(super) fn move_take(&mut self) {
+        if let Some(answer) = self.move_job.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.move_job = None;
+            self.move_answer(answer);
+        }
+    }
+
+    fn move_answer(&mut self, answer: MoveWork) {
+        match answer {
+            MoveWork::Plan(library, result) => {
+                if self.library_dir().as_ref() != Some(&library)
+                    || self.ui.settings.is_some()
+                    || self.ui.dialog.is_some()
+                    || self.plan_card_held()
+                    || self.task_is_open()
+                    || self.ai_panel_open()
+                {
+                    return;
+                }
+                match result {
+                    Ok(plan) => self.move_open(MoveCard::new(plan)),
+                    Err(why) => self.docs.fail_toast(&why),
+                }
+            }
+            MoveWork::Apply(approved, result) => {
+                if !self
+                    .mover
+                    .as_ref()
+                    .is_some_and(|card| card.plan.request().rows == approved.rows)
+                    || self.ui.settings.is_some()
+                {
+                    return;
+                }
+                self.move_write_checked(result);
+            }
+        }
+        self.redraw();
     }
 
     pub(super) fn move_close(&mut self) {
+        self.move_job = None;
         self.mover = None;
         self.set_cursor(CursorIcon::Default);
         self.redraw();
@@ -204,6 +307,29 @@ impl App {
     /// reason; then the files move, the card closes, the library is read again and the report
     /// takes the results panel.
     pub(super) fn move_write(&mut self) {
+        if self.move_job.is_some() {
+            return;
+        }
+        let Some(card) = self.mover.as_ref() else {
+            return;
+        };
+        let req = card.plan.request();
+        if !card.demo
+            && req
+                .rows
+                .iter()
+                .any(|r| r.carry.as_ref().is_some_and(|c| !c.files.is_empty()))
+        {
+            self.move_work(move || {
+                let result = revalidate_carries(&req);
+                MoveWork::Apply(req, result)
+            });
+        } else {
+            self.move_write_checked(Ok(()));
+        }
+    }
+
+    fn move_write_checked(&mut self, carries: Result<(), String>) {
         let Some(mut card) = self.mover.take() else {
             return;
         };
@@ -214,10 +340,14 @@ impl App {
             return;
         }
         let req = card.plan.request();
-        let pre = {
-            let mut gate = MovesGate { app: self };
-            moves::preflight(&req, &mut gate)
-        };
+        let pre = carries.and_then(|()| {
+            crate::library_pane::checked_groups(&req.library)
+                .map_err(|e| format!("the library could not be checked in full: {e}."))
+                .and_then(|_| {
+                    let mut gate = MovesGate { app: self };
+                    moves::preflight(&req, &mut gate)
+                })
+        });
         let report = match pre {
             Err(why) => Err(format!("The move could not start: {why}")),
             Ok(()) => {
@@ -355,6 +485,14 @@ impl App {
     /// `--move-demo NAME`: the card over a plan made in the program, or the results panel after
     /// a move. Nothing is read or written: the folders are made up, and the card refuses to move.
     pub(super) fn move_demo(&mut self, name: &str) -> bool {
+        if name == "ownership-changed" {
+            if let Some(mut card) = crate::move_ui::demo("move") {
+                card.refusal = Some(format!("The move could not start: {CARRY_CHANGED}"));
+                self.move_open(card);
+                return true;
+            }
+            return false;
+        }
         if name == "results" {
             let plan = crate::move_ui::demo_plan();
             let library = plan.library.clone();

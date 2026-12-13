@@ -1455,6 +1455,130 @@ fn the_notes_a_deleted_library_file_listed_are_still_on_disk() {
 }
 
 #[test]
+fn release_gate_delete_asks_again_after_a_replacement_or_edit() {
+    for replacement in [true, false] {
+        let (mut a, l) = lib("delete-revision");
+        pick(&mut a, LibAct::DeleteFile, 0);
+        if replacement {
+            std::fs::rename(&l.file, l.dir.join("before.md")).unwrap();
+            std::fs::write(&l.file, l.text()).unwrap();
+        } else {
+            std::fs::write(&l.file, "# Current group\n").unwrap();
+        }
+        press(&mut a, KeyName::Enter);
+        assert!(
+            l.file.is_file(),
+            "the old approval cannot delete the current file"
+        );
+        let body = &a.ui.dialog.as_ref().unwrap().subject;
+        assert!(body.contains("The file changed"), "{body}");
+        press(&mut a, KeyName::Enter);
+        assert!(!l.file.exists(), "the renewed approval can delete it");
+    }
+}
+
+#[test]
+fn release_gate_a_different_alias_cannot_hide_that_a_group_is_a_note() {
+    let (mut a, l) = lib("delete-alias-name");
+    let alias = l.dir.join("alias.md");
+    #[cfg(windows)]
+    std::fs::hard_link(&l.file, &alias).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&l.file, &alias).unwrap();
+    std::fs::write(
+        l.file.with_file_name("links.md"),
+        "# Links\n- [Note](../alias.md)\n",
+    )
+    .unwrap();
+    assert!(!a.library_delete_file(&l.file));
+    assert!(l.file.is_file());
+    assert!(toast(&a).contains("is a note in Links"));
+}
+
+#[test]
+fn release_gate_unlinked_note_is_kept_after_a_failed_library_write() {
+    use super::library_write::between;
+    let (mut a, l) = lib("new-note-lost-link");
+    let group = l.file.clone();
+    between::set(move || between::set(move || std::fs::write(group, "# Changed\n").unwrap()));
+    a.library_new_note(&l.file, &[], "Kept");
+    let said = toast(&a);
+    assert!(
+        said.contains("was kept at") && said.contains("kept.md"),
+        "{said}"
+    );
+    assert!(
+        std::path::Path::new(
+            said.trim_end_matches('.')
+                .split("was kept at ")
+                .last()
+                .unwrap()
+        )
+        .is_file()
+    );
+}
+
+#[test]
+fn release_gate_a_bomless_utf16_library_group_is_kept_byte_for_byte() {
+    let (mut a, l) = lib("group-utf16");
+    for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+        let bytes: Vec<_> = "# Work\n".encode_utf16().flat_map(encode).collect();
+        std::fs::write(&l.file, &bytes).unwrap();
+        a.library_rename_group(&l.file, "New name");
+        assert_eq!(std::fs::read(&l.file).unwrap(), bytes);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn release_gate_windows_holds_the_destination_against_a_writer_through_source_removal() {
+    let (mut a, l) = lib("move-locked-destination");
+    let work = l.file.with_file_name("work.md");
+    std::fs::write(&work, "# Work\n## Projects\n").unwrap();
+    // A writer owning the destination must prevent its proof from authorizing source removal.
+    let changed = work.clone();
+    let holding = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let save = holding.clone();
+    super::library_write::between::set(move || {
+        super::library_write::between::set(move || {
+            *save.borrow_mut() = Some(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(changed)
+                    .unwrap(),
+            )
+        });
+    });
+    assert!(!a.library_move(
+        &l.file,
+        5,
+        "Taxes 2026",
+        &l.taxes,
+        &work,
+        &["Projects".into()]
+    ));
+    assert!(holding.borrow().is_some());
+    assert_eq!(read(&l.file), l.text());
+}
+
+#[test]
+fn release_known_delete_confirmation_uses_the_current_group_listing() {
+    let (mut a, l) = lib("delete-current-listing");
+    let old = read(&l.file);
+    std::fs::write(&l.file, format!("{old}\n- [New note](new-note.md)\n")).unwrap();
+    pick(&mut a, LibAct::DeleteFile, 0);
+    let body = &a.ui.dialog.as_ref().unwrap().subject;
+    assert!(
+        body.contains("lists 3 notes") && body.contains("kept on disk"),
+        "{body}"
+    );
+    assert!(
+        body.contains("removes their listings from the library"),
+        "{body}"
+    );
+}
+
+#[test]
 fn the_question_about_a_library_file_says_its_name_and_how_many_notes_it_lists() {
     let (mut a, l) = lib("libw-delete-count");
     let none = l.dir.join("library").join("empty.md");

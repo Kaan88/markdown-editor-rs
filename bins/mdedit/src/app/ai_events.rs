@@ -135,6 +135,11 @@ impl App {
         kind: PromptKind,
     ) -> Result<String, String> {
         let text = text.trim();
+        if text.contains('\0') {
+            return Err(
+                "The prompt contains NUL bytes and was kept out of the saved prompts.".into(),
+            );
+        }
         let Some(path) = self.ai_prompts_path() else {
             return Err("There is no folder for the saved prompts file.".to_string());
         };
@@ -165,6 +170,12 @@ impl App {
         }
         let file = crate::library_pane::read_regular_bounded(&path, PROMPTS_BYTES as usize)
             .and_then(|bytes| {
+                if bytes.contains(&0) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "the saved prompts contain NUL bytes and may be UTF-16",
+                    ));
+                }
                 String::from_utf8(bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             })
@@ -699,29 +710,7 @@ impl App {
                     // Read in its place: what the engine answered before it ended was read
                     // above as answers (review of #54, 10).
                     self.ai.ended();
-                    if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
-                        self.task_failed("ended", &why);
-                    }
-                    self.task_ahead_ended(&why);
-                    self.notes_engine_ended(&why);
-                    if self.ai.split.is_some() {
-                        self.split_failed("ended", &why);
-                    }
-                    if self.ai.sort.is_some() {
-                        self.sort_engine_ended(&why);
-                    }
-                    let note_out = self.note.as_ref().and_then(|c| c.asking.as_ref()).is_some();
-                    if note_out {
-                        self.note_failed("ended", &why);
-                    }
-                    if self.ai.run.take().is_some() {
-                        self.docs.ai_status = None;
-                        self.ai_set_bar(Bar {
-                            text: why,
-                            action: Some(BarAction::TryAgain),
-                            severity: Severity::Error,
-                        });
-                    }
+                    self.ai_engine_stopped(&why);
                     settings = true;
                 }
             }
@@ -734,6 +723,31 @@ impl App {
         }
         self.ai.tick += 1;
         self.redraw();
+    }
+
+    pub(super) fn ai_engine_stopped(&mut self, why: &str) {
+        if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
+            self.task_failed("ended", why);
+        }
+        self.task_ahead_ended(why);
+        self.notes_engine_ended(why);
+        if self.ai.split.is_some() {
+            self.split_failed("ended", why);
+        }
+        if self.ai.sort.is_some() {
+            self.sort_engine_ended(why);
+        }
+        if self.note.as_ref().and_then(|c| c.asking.as_ref()).is_some() {
+            self.note_failed("ended", why);
+        }
+        if self.ai.run.take().is_some() {
+            self.docs.ai_status = None;
+            self.ai_set_bar(Bar {
+                text: why.into(),
+                action: Some(BarAction::TryAgain),
+                severity: Severity::Error,
+            });
+        }
     }
 
     /// Why `original` at `start..end` of document `doc` cannot be replaced now, if it cannot.

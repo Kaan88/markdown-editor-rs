@@ -16,6 +16,17 @@ pub(super) fn history_unreadable(why: impl std::fmt::Display) -> String {
     )
 }
 
+fn parse_history(bytes: &[u8]) -> Result<History, String> {
+    if bytes.contains(&0) {
+        return Err(history_unreadable(
+            "the file contains NUL bytes and may be UTF-16",
+        ));
+    }
+    std::str::from_utf8(bytes)
+        .map(|text| History::parse(text.strip_prefix('\u{feff}').unwrap_or(text)))
+        .map_err(|_| history_unreadable("the file is not UTF-8"))
+}
+
 impl App {
     /// The history file, beside the settings file; none for a build with no settings folder.
     pub(super) fn prompt_history_path(&self) -> Option<PathBuf> {
@@ -32,19 +43,42 @@ impl App {
     /// or is larger than a history is ever written, is the error, in words for the window: it
     /// is not taken for an empty history, which the next change would then write over it
     /// (release review 1.8.0, 13). Never read past the limit.
-    fn prompt_history_read(&self) -> Result<History, String> {
+    fn prompt_history_bytes(&self) -> Result<Vec<u8>, String> {
         let Some(path) = self.prompt_history_path() else {
-            return Ok(History::default());
+            return Ok(Vec::new());
         };
         match crate::library_pane::read_regular_bounded(&path, history::MAX_BYTES as usize) {
-            Ok(bytes) if bytes.contains(&0) => Err(history_unreadable(
-                "the file contains NUL bytes and may be UTF-16",
-            )),
-            Ok(bytes) => std::str::from_utf8(&bytes)
-                .map(|text| History::parse(text.strip_prefix('\u{FEFF}').unwrap_or(text)))
-                .map_err(|_| history_unreadable("the file is not UTF-8")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(history_unreadable(e)),
+        }
+    }
+
+    fn prompt_history_read(&self) -> Result<History, String> {
+        parse_history(&self.prompt_history_bytes()?)
+    }
+
+    fn prompt_history_display(&self) -> (History, Option<String>) {
+        let bytes = match self.prompt_history_bytes() {
+            Ok(bytes) => bytes,
+            Err(why) => return (History::default(), Some(why)),
+        };
+        match parse_history(&bytes) {
+            Ok(history) => (history, None),
+            Err(why) => {
+                let mut readable = String::new();
+                for line in bytes.split_inclusive(|&b| b == b'\n') {
+                    if !line.contains(&0)
+                        && let Ok(text) = std::str::from_utf8(line)
+                    {
+                        readable.push_str(text);
+                    }
+                }
+                (
+                    History::parse(readable.trim_start_matches('\u{feff}')),
+                    Some(why),
+                )
+            }
         }
     }
 
@@ -106,11 +140,7 @@ impl App {
         {
             return;
         }
-        // A file that cannot be read lists nothing, and the window says why.
-        let (h, unread) = match self.prompt_history_read() {
-            Ok(h) => (h, None),
-            Err(why) => (History::default(), Some(why)),
-        };
+        let (h, unread) = self.prompt_history_display();
         let now = unix_now();
         let offset = crate::platform::utc_offset_minutes(now);
         if let Some(s) = self.task.as_mut() {

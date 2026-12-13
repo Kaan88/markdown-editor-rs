@@ -8,6 +8,7 @@ use mdshared_app::{
     runs::{self, DIGEST_MAX_BYTES},
     wikilink::{self, LinkSyntax},
 };
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 const USERS_MAX: usize = 10_000;
 const TEXT_MAX: usize = 8 * 1024 * 1024;
@@ -55,7 +56,7 @@ fn in_the_way(dir: &Path) -> Option<String> {
     None
 }
 fn same_file(a: &Path, b: &Path) -> bool {
-    same_path(a, b) || same_path(&canon(a), &canon(b))
+    a == b || canon(a) == canon(b) || crate::docs::same_file_identity(a, b).unwrap_or(false)
 }
 struct Link {
     target: PathBuf,
@@ -83,11 +84,8 @@ fn note_text(path: &Path) -> Option<String> {
     String::from_utf8(read_regular_bounded(path, TEXT_MAX).ok()?).ok()
 }
 struct Users {
-    files: Vec<PathBuf>,
-    /// (lower-case file name, the path the link resolves to, the file it is in).
-    links: Vec<(String, PathBuf, usize)>,
-    /// (lower-case name a wiki-link gives, the file it is in).
-    names: Vec<(String, usize)>,
+    links: HashMap<crate::docs::FileIdentity, HashSet<PathBuf>>,
+    names: HashMap<String, HashSet<PathBuf>>,
     /// Every file could be read: without it, nothing is said to have one user.
     pub complete: bool,
 }
@@ -96,21 +94,27 @@ impl Users {
     /// Reads `files` (each once, a missing one passed over) for their links.
     pub fn read(files: &[PathBuf]) -> Users {
         let mut users = Users {
-            files: Vec::new(),
-            links: Vec::new(),
-            names: Vec::new(),
+            links: HashMap::new(),
+            names: HashMap::new(),
             complete: true,
         };
+        let mut seen = HashSet::new();
+        let mut targets = HashMap::new();
         for file in files {
-            if users.files.iter().any(|f| same_path(f, file)) {
+            let canonical = canon(file);
+            // Relative links depend on the directory the note is opened through.
+            if !seen.insert((canonical.clone(), file.parent().map(canon))) {
                 continue;
             }
-            if users.files.len() >= USERS_MAX {
+            if seen.len() > USERS_MAX {
                 users.complete = false;
                 break;
             }
             match std::fs::metadata(file) {
-                Ok(meta) if !meta.is_file() => continue,
+                Ok(meta) if !meta.is_file() => {
+                    users.complete = false;
+                    continue;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
                     users.complete = false;
@@ -122,12 +126,21 @@ impl Users {
                 users.complete = false;
                 continue;
             };
-            let text = String::from_utf8_lossy(&bytes);
-            let at = users.files.len();
-            users.files.push(file.clone());
+            let (text, invalid) = mdshared_app::files::decode(&bytes);
+            if invalid || text.contains('\0') {
+                users.complete = false;
+                continue;
+            }
             let base = file.parent().unwrap_or(Path::new(""));
             for l in links(&text, base) {
-                users.links.push((lower_name(&l.target), l.target, at));
+                let id = targets
+                    .entry(l.target.clone())
+                    .or_insert_with(|| crate::docs::path_identity(&l.target).ok());
+                if let Some(id) = *id {
+                    users.links.entry(id).or_default().insert(canonical.clone());
+                } else if l.target.exists() {
+                    users.complete = false;
+                }
             }
             wikilink::scan(&text, |f| {
                 if let LinkSyntax::Wiki { .. } = f.syntax
@@ -141,7 +154,11 @@ impl Users {
                         .trim()
                         .to_lowercase();
                     if !name.is_empty() {
-                        users.names.push((name, at));
+                        users
+                            .names
+                            .entry(name)
+                            .or_default()
+                            .insert(canonical.clone());
                     }
                 }
                 true
@@ -156,14 +173,12 @@ impl Users {
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let not_note = |i: usize| self.files.get(i).is_some_and(|f| !same_file(f, note));
-        self.names
-            .iter()
-            .any(|(n, i)| (*n == name || *n == stem) && not_note(*i))
-            || self
-                .links
-                .iter()
-                .any(|(n, p, i)| *n == name && not_note(*i) && same_file(p, target))
+        let note = canon(note);
+        let other = |paths: &HashSet<PathBuf>| paths.iter().any(|p| p != &note);
+        self.names.get(&name).is_some_and(other)
+            || self.names.get(&stem).is_some_and(other)
+            || crate::docs::path_identity(target)
+                .map_or(true, |id| self.links.get(&id).is_some_and(other))
     }
 }
 pub fn carry(plan: &mut Plan, library: &Library) {
@@ -185,6 +200,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
             continue;
         };
         let found = links(&text, base);
+        if found.is_empty() {
+            continue;
+        }
         folders.push(base.to_path_buf());
         folders.extend(
             found
@@ -193,6 +211,9 @@ pub fn carry(plan: &mut Plan, library: &Library) {
         );
         notes.push((i, found));
     }
+    if notes.is_empty() {
+        return;
+    }
     // Who else links to what.
     let mut users = Vec::new();
     for group in &library.groups {
@@ -200,7 +221,7 @@ pub fn carry(plan: &mut Plan, library: &Library) {
         users.extend(group.entries.iter().map(|entry| entry.path.clone()));
     }
     folders.sort();
-    folders.dedup_by(|a, b| same_path(a, b));
+    folders.dedup();
     let mut complete = true;
     for dir in &folders {
         match std::fs::read_dir(dir) {

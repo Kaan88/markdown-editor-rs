@@ -581,7 +581,9 @@ pub mod strings {
         // person does not have.
         let kept = match notes {
             0 => "",
-            _ => " The notes it lists are kept on disk.",
+            _ => {
+                " The notes it lists are kept on disk. This removes their listings from the library."
+            }
         };
         format!(
             "The library file {file} (the group \u{201c}{group}\u{201d}) will be deleted from the library folder. {listed}{kept}"
