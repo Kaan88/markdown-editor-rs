@@ -89,7 +89,7 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `0cb5ec49` (toolkit
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `6f5532b2` (toolkit
   #387, D-398), including the picture fixes from #385 and the test fix from #386. The
   previous pin was `9d016e82` (#382, D-353), after the lock and preview fixes in
   `2344308d` (#376–#379, D-351). These build on the

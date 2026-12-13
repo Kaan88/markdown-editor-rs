@@ -107,7 +107,7 @@ Move shares its ownership allowance across Apply validation and mutation. It exp
 byte limit keeps pictures in place. A newer library order supersedes disk worker snapshots,
 including orders saved in this window. See D-387 through D-389.
 
-The branch pins toolkit `0cb5ec49` (PR #387); a pin-only repin to its merge commit is pending.
+The branch pins toolkit `6f5532b2` (toolkit PR #387).
 Verification of the combined branch remains.
 
 ## For the owner's look at the end
@@ -144,8 +144,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 ## Waiting for the owner
 
 - **Library writes across two programs** (release review, High 2): this branch opts into the
-  toolkit's shared library and run locks at `0cb5ec49`. Coordination with mdview starts when
-  it adopts the same lock. Repin to the toolkit merge commit after PR #387 merges.
+  toolkit's shared library and run locks at `6f5532b2`. Coordination with mdview starts when
+  it adopts the same lock.
 - **An older run's notes outside the library folder go to the Recycle Bin on undo** (D-357):
   one line in `recycle.rs` (`recoverable`) to take back.
 - **AI library work**, `docs/ai-library-plan.md` section 8: the resizer for V; a new crate to be
