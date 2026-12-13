@@ -2399,3 +2399,69 @@ fn a_listing_move_checks_and_writes_on_the_worker() {
     );
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+#[test]
+fn r11_row_menu_checks_add_open_availability_only_on_the_worker() {
+    let (mut a, l) = lib("row-menu-add-worker");
+    let open = l.dir.join("unlisted.md");
+    std::fs::write(&open, "# Unlisted\n").unwrap();
+    open_now(&mut a, &open);
+    a.split_background_in_test = true;
+    a.library_row_menu(0, 20.0, 20.0, false);
+    let enabled = |a: &App| {
+        a.ui.popup
+            .as_ref()
+            .unwrap()
+            .root()
+            .items
+            .iter()
+            .find(|item| item.id == Act::Library(LibAct::AddOpen, 0))
+            .unwrap()
+            .enabled
+    };
+    assert!(!enabled(&a));
+    let apply = a
+        .workflow_reads
+        .pop()
+        .expect("the availability worker")
+        .1
+        .wait()
+        .unwrap();
+    apply(&mut a);
+    assert!(enabled(&a));
+}
+
+#[test]
+fn r11_move_to_picker_loads_its_destinations_on_a_worker() {
+    let (mut a, l) = lib("move-to-picker-worker");
+    let file = l.file.with_file_name("brand-new.md");
+    std::fs::write(&file, "# Brand new\n").unwrap();
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::MoveTo, 2);
+    assert!(a.ui.library.moving.is_none());
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("the picker worker")
+        .1
+        .wait()
+        .unwrap();
+    deliver(&mut a);
+    assert!(a.ui.library.moving.is_some());
+    assert!(a.docs.library.groups.iter().any(|group| group.file == file));
+}
+
+#[test]
+fn r11_library_snapshot_already_excludes_groups_listed_as_notes() {
+    let (mut a, l) = lib("library-filter-before-delivery");
+    let listed = l.file.with_file_name("a-note.md");
+    std::fs::write(&listed, "# Just a note\n").unwrap();
+    std::fs::write(&l.file, format!("{}\n- [Note](a-note.md)\n", l.text())).unwrap();
+    let dir = l.file.parent().unwrap().to_owned();
+    let read = std::thread::spawn(move || crate::library_pane::read_library_now(&dir))
+        .join()
+        .unwrap();
+    assert_eq!(read.library.groups.len(), 1);
+    a.library_hold_read(read);
+    assert_eq!(a.docs.library.groups.len(), 1);
+}

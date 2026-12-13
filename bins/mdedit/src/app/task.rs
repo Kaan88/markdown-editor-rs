@@ -8,6 +8,7 @@
 //! window is; closing it stops one in flight. The model never sees a path: it sees names and
 //! numbers, and returns numbers.
 
+use super::disk_scan::ReadLane;
 use super::*;
 use crate::ai::{Ask, FileReview, Panel, Review, Spec};
 use crate::keys::KeyName;
@@ -24,7 +25,9 @@ use mdshared_ui::viewport::Viewport;
 use serde_json::json;
 use std::collections::HashSet;
 use std::io;
-use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
+use task_ui::parts_state::{
+    PartsInput, PartsRead, PartsSubmission, PeerOffer, Pending, Ready, note_count,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -495,33 +498,57 @@ impl App {
         self.redraw();
     }
 
+    fn task_refresh_prompts(&mut self) {
+        let Some((id, kind)) = self.task.as_ref().map(|s| (s.id, s.task)) else {
+            return;
+        };
+        let path = self.ai_prompts_path();
+        let expected = path.clone();
+        self.read_for_workflow(
+            ReadLane::TaskPrompts,
+            move |_| super::ai_events::read_workflow_prompts(path),
+            move |app, prompts| {
+                if app.ai_prompts_path() != expected
+                    || !app
+                        .task
+                        .as_ref()
+                        .is_some_and(|s| s.id == id && s.task == kind)
+                {
+                    return;
+                }
+                app.apply_workflow_prompts(prompts);
+                let prompts = app.task_prompts(kind);
+                if let Some(s) = app.task.as_mut() {
+                    s.prompts = prompts;
+                    s.prompt_sel = s.prompt_sel.filter(|i| *i < s.prompts.len());
+                    s.prompt_scroll = 0.0;
+                    s.tick += 1;
+                }
+                app.redraw();
+            },
+        );
+    }
+
     /// Settings closed while the window was open behind it: the connection, its name, the
     /// limits and the saved prompts are read again, a text file kept without its text read
     /// again if the largest rewrite changed, and the pictures measured if the AI is on now.
     pub(super) fn task_settings_closed(&mut self) {
-        let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
-        else {
+        let Some(before) = self.task.as_ref().map(|s| s.limits.rewrite_bytes) else {
             // A window parked behind "Show what is sent" drops a request asked ahead that no
             // longer fits now; it reads the rest when it comes back (review of #54, 5).
             self.task_ahead_still();
             return;
         };
-        self.ai_load_prompts();
         let on = self.ai_conn() != Connection::Off;
         let via = self.ai_via();
         let limits = task_ui::Limits::of(&self.docs.prefs);
-        let prompts = self.task_prompts(task);
         if let Some(s) = self.task.as_mut() {
             s.ai_on = on;
             s.via = via;
             s.blocked = None;
-            s.prompts = prompts;
-            if s.prompt_sel.is_some_and(|k| k >= s.prompts.len()) {
-                s.prompt_sel = None;
-            }
-            s.prompt_scroll = 0.0;
             s.limits = limits;
         }
+        self.task_refresh_prompts();
         self.task_history_sync();
         self.task_read_again(before);
         // The AI turned off, or another connection, model or effort: what was asked ahead is
@@ -543,39 +570,56 @@ impl App {
     /// A window parked by "Show what is sent" comes back as it was, its task with it: `kind` is
     /// for a new window only (audit 4, B7).
     pub(super) fn task_open(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
-        if matches!(kind, TaskKind::Parts | TaskKind::Split)
-            && !self.split_runs_inline()
-            && self.args.shot.is_none()
-        {
-            let Some(library) = self.library_dir() else {
-                self.docs
-                    .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
-                return;
-            };
-            let prompts = self.ai_prompts_path();
-            let revision = self.library_read_revision;
-            self.read_for_workflow(
-                move || {
-                    (
-                        crate::library_pane::read_library_now(&library),
-                        super::ai_events::read_workflow_prompts(prompts),
-                    )
-                },
-                move |app, (read, prompts)| {
-                    if app.library_read_revision == revision
-                        && app.library_dir().as_deref() == Some(&read.library.dir)
-                    {
-                        app.library_hold_read(read);
-                        app.apply_workflow_prompts(prompts);
-                        app.task_open_loaded(kind, add);
-                    }
-                },
-            );
-        } else {
+        self.task_open_then(kind, add, |_| {});
+    }
+
+    fn task_open_then(
+        &mut self,
+        kind: TaskKind,
+        add: Vec<PathBuf>,
+        opened: impl FnOnce(&mut Self) + Send + 'static,
+    ) {
+        if self.task_parked.is_some() && !self.split_runs_inline() && self.args.shot.is_none() {
+            self.cancel_workflow_read(ReadLane::TaskOpen);
+            self.task_open_loaded(kind, add);
+            self.task_refresh_prompts();
+            opened(self);
+            return;
+        }
+        if self.split_runs_inline() || self.args.shot.is_some() {
             self.library_load();
             self.ai_load_prompts();
             self.task_open_loaded(kind, add);
+            opened(self);
+            return;
         }
+        let Some(library) = self.library_dir() else {
+            self.docs
+                .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
+            return;
+        };
+        let prompts = self.ai_prompts_path();
+        let revision = self.library_read_revision;
+        self.read_for_workflow(
+            ReadLane::TaskOpen,
+            move |stop| {
+                let read = crate::library_pane::read_library_now(&library);
+                let prompts = super::disk_scan::cancelled(stop)
+                    .ok()
+                    .map(|()| super::ai_events::read_workflow_prompts(prompts));
+                (read, prompts)
+            },
+            move |app, (read, prompts)| {
+                if app.library_read_revision == revision
+                    && app.library_dir().as_deref() == Some(&read.library.dir)
+                {
+                    app.library_hold_read(read);
+                    app.apply_workflow_prompts(prompts.unwrap_or_default());
+                    app.task_open_loaded(kind, add);
+                    opened(app);
+                }
+            },
+        );
     }
 
     fn task_open_loaded(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
@@ -669,34 +713,25 @@ impl App {
         if again.is_empty() {
             return;
         }
-        if let Some(task) = self
-            .task
-            .as_ref()
-            .filter(|s| matches!(s.task, TaskKind::Parts | TaskKind::Split))
-        {
-            let id = task.id;
-            let probe = self.probe();
-            self.read_for_workflow(
-                move || {
-                    again
-                        .into_iter()
-                        .map(|(i, path)| (i, probe.file(&path)))
-                        .collect::<Vec<_>>()
-                },
-                move |app, probed| {
-                    if app.task.as_ref().is_some_and(|s| s.id == id) {
-                        app.task_reprobed(probed);
-                        app.redraw();
-                    }
-                },
-            );
+        let Some(id) = self.task.as_ref().map(|s| s.id) else {
             return;
-        }
-        self.task_reprobed(
-            again
-                .into_iter()
-                .map(|(i, p)| (i, self.task_probe(&p)))
-                .collect(),
+        };
+        let probe = self.probe();
+        self.read_for_workflow(
+            ReadLane::TaskFiles,
+            move |stop| {
+                again
+                    .into_iter()
+                    .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
+                    .map(|(i, path)| (i, probe.file(&path)))
+                    .collect::<Vec<_>>()
+            },
+            move |app, probed| {
+                if app.task.as_ref().is_some_and(|s| s.id == id) {
+                    app.task_reprobed(probed);
+                    app.redraw();
+                }
+            },
         );
     }
 
@@ -756,13 +791,10 @@ impl App {
                 s.close_history();
             }
         }
-        if !self.split_runs_inline()
-            && self.args.shot.is_none()
-            && self
-                .task
-                .as_ref()
-                .is_some_and(|s| matches!(s.task, TaskKind::Split | TaskKind::Parts))
-        {
+        if paths.is_empty() {
+            return;
+        }
+        if !self.split_runs_inline() && self.args.shot.is_none() {
             self.task_batch.extend(paths);
             self.task_flush_drops();
             return;
@@ -1414,17 +1446,18 @@ impl App {
         }
         let from = self.ui.library.came_from(i, notes.len());
         let origin = (notes.len() == 1).then(|| (notes[0].clone(), self.ui.library.group_file(i)));
-        self.task_open(TaskKind::Rewrite, notes);
-        if self.task.as_ref().is_none_or(|s| s.busy()) {
-            return;
-        }
-        self.task_act(Hit::Kind(TaskKind::Rewrite));
-        if let Some(s) = self.task.as_mut() {
-            s.from = Some(from);
-            s.parts.origin = origin;
-            s.tick += 1;
-        }
-        self.redraw();
+        self.task_open_then(TaskKind::Rewrite, notes, move |app| {
+            if app.task.as_ref().is_none_or(|s| s.busy()) {
+                return;
+            }
+            app.task_act(Hit::Kind(TaskKind::Rewrite));
+            if let Some(s) = app.task.as_mut() {
+                s.from = Some(from);
+                s.parts.origin = origin;
+                s.tick += 1;
+            }
+            app.redraw();
+        });
     }
 
     /// "AI task on this file…": the window with the tab's file, on File them, or on Rewrite
@@ -1442,13 +1475,14 @@ impl App {
         } else {
             TaskKind::File
         };
-        self.task_open(kind, vec![path.clone()]);
-        if listed && !parked && self.task.as_ref().is_some_and(|s| !s.busy()) {
-            self.task_act(Hit::Kind(TaskKind::Rewrite));
-        }
-        if !parked && let Some(s) = self.task.as_mut() {
-            s.parts.origin = Some((path, None));
-        }
+        self.task_open_then(kind, vec![path.clone()], move |app| {
+            if listed && !parked && app.task.as_ref().is_some_and(|s| !s.busy()) {
+                app.task_act(Hit::Kind(TaskKind::Rewrite));
+            }
+            if !parked && let Some(s) = app.task.as_mut() {
+                s.parts.origin = Some((path, None));
+            }
+        });
     }
 
     /// The link of a report to File its parts: the window opens on that task with `path` as its
@@ -1472,12 +1506,14 @@ impl App {
         let path = path.to_owned();
         let revision = self.library_read_revision;
         self.read_for_workflow(
-            move || check_parts_source(&path, &library).map(|read| (path, read)),
+            ReadLane::TaskOpen,
+            move |_stop| check_parts_source(&path, &library).map(|read| (path, read)),
             move |app, result| {
                 match result {
                     Ok((path, read)) if revision == app.library_read_revision => {
                         app.library_hold_read(read);
                         app.task_open_loaded(TaskKind::Parts, Vec::new());
+                        app.task_refresh_prompts();
                         if let Some(s) = app.task.as_mut() {
                             s.parts.origin = Some((path.clone(), None));
                         }
@@ -1632,6 +1668,9 @@ impl App {
 
     /// The window's keys. It takes every key while it is open, as the plan screen does.
     pub(super) fn task_key(&mut self, name: Option<KeyName>, typed: Option<&str>) {
+        if self.task.as_ref().is_some_and(|s| s.filing) {
+            return;
+        }
         let Some(name) = name else { return };
         // An overlay can close on Enter. Its repeats must not act on what took its place.
         if self.dialog_busy || self.key_repeat && name == KeyName::Enter {
@@ -1952,32 +1991,59 @@ impl App {
         else {
             return;
         };
+        if self.disk_busy() {
+            return;
+        }
+        let Some(id) = self.task.as_ref().map(|s| s.id) else {
+            return;
+        };
         let file = root.join(format!("{stem}.md"));
-        if file.exists() {
-            self.task_say(&crate::commands::strings::library_exists(&format!(
-                "{stem}.md"
-            )));
-            return;
-        }
-        if let Err(e) = std::fs::create_dir_all(&root)
-            .and_then(|()| mdshared_app::files::create_new(&file, text.as_bytes()))
-        {
-            self.task_say(&crate::commands::strings::library_failed(&e.to_string()));
-            return;
-        }
-        self.library_load();
-        let Some(s) = self.task.as_mut() else { return };
-        s.groups.push(Group {
-            name: name.trim().to_string(),
-            file,
+        let group = Group {
+            name: name.clone(),
+            file: file.clone(),
             home: root.join(mdshared_app::library::folder_name(&name)),
-        });
-        s.dest = DestChoice::Group(s.groups.len() - 1);
-        s.new_group = None;
-        s.focus = Focus::Instruction;
-        s.refresh_copy_names();
-        s.tick += 1;
-        self.redraw();
+        };
+        let revision = self.library_read_revision;
+        let work = move || {
+            let result = super::plan_write::make_split_library(&root)
+                .and_then(|()| mdshared_app::files::create_new(&file, text.as_bytes()))
+                .map(|()| crate::library_pane::read_library_for_commit(&root));
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app| match result {
+                Ok(read) => {
+                    app.library_after_disk_change(read, revision);
+                    let Some(s) = app.task.as_mut().filter(|s| s.id == id) else {
+                        return;
+                    };
+                    let i = s
+                        .groups
+                        .iter()
+                        .position(|g| g.file == group.file)
+                        .unwrap_or_else(|| {
+                            s.groups.push(group);
+                            s.groups.len() - 1
+                        });
+                    s.dest = DestChoice::Group(i);
+                    s.new_group = None;
+                    s.focus = Focus::Instruction;
+                    s.refresh_copy_names();
+                    s.tick += 1;
+                    app.redraw();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    app.task_say(&crate::commands::strings::library_exists(&format!(
+                        "{stem}.md"
+                    )));
+                }
+                Err(e) => app.task_say(&crate::commands::strings::library_failed(&e.to_string())),
+            }))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(apply) = work() {
+                apply(self);
+            }
+        } else {
+            self.start_split_work(work);
+        }
     }
 
     pub(super) fn task_pointer(&mut self, x: f32, y: f32) {
@@ -2259,6 +2325,9 @@ impl App {
     }
 
     pub(super) fn task_act(&mut self, hit: Hit) {
+        if self.task.as_ref().is_some_and(|s| s.filing) {
+            return;
+        }
         // While a request is out the window takes no key that changes what it asked about, and
         // no click either: the task, the files, the prompt and the group stay as they were sent
         // (audit 4, B5). Stop, Cancel and the scrollbars still work.
@@ -2333,7 +2402,6 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
-                self.ai_load_prompts();
                 let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
                     if k == s.task {
@@ -2351,6 +2419,8 @@ impl App {
                     s.prompt_scroll = 0.0;
                     s.focus = Focus::Instruction;
                 }
+                self.task_refresh_prompts();
+                self.cancel_workflow_read(ReadLane::Parts);
                 self.parts_drop_review();
                 // Edit each's request asked ahead is for the task left (D-326).
                 self.task_drop_ahead();
@@ -2760,40 +2830,49 @@ impl App {
         )
     }
 
+    fn parts_submission_current(&self, expected: &PartsSubmission) -> bool {
+        self.task.as_ref().is_some_and(|s| {
+            s.id == expected.window
+                && s.task == TaskKind::Parts
+                && expected.selection.still_selected(s)
+        }) && self.parts_connection() == expected.connection
+    }
+
     fn task_parts_start(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
-        let input = match crate::task_ui::parts_state::PartsRead::capture(s) {
+        let input = match PartsRead::capture(s) {
             Ok(input) => input,
             Err(why) => return self.task_parts_error(why),
         };
-        let window = s.id;
-        let instruction = s.instruction.text().trim().to_owned();
-        let connection = self.parts_connection();
+        let submitted = PartsSubmission {
+            window: s.id,
+            selection: input.clone(),
+            connection: self.parts_connection(),
+        };
+        let expected = submitted.clone();
         self.read_for_workflow(
-            move || {
-                let input = input.read()?;
+            ReadLane::Parts,
+            move |stop| {
+                let input = input.read_cancellable(stop)?;
                 let request = input.request(&input.instruction)?;
                 Ok(Pending {
                     input,
                     request,
                     retried: false,
                     sent: Sent::default(),
+                    submission: Some(submitted),
                 })
             },
             move |app, prep| {
-                if app.parts_connection() != connection
-                    || !app.task.as_ref().is_some_and(|s| {
-                        s.id == window
-                            && s.task == TaskKind::Parts
-                            && s.asking.is_none()
-                            && s.instruction.text().trim() == instruction
-                    })
+                if !app.parts_submission_current(&expected)
+                    || app.task.as_ref().is_some_and(|s| s.asking.is_some())
                 {
                     return;
                 }
                 match prep {
                     Ok(pending) => {
                         let text = pending.request.prompt.clone();
+                        let instruction = pending.input.instruction.clone();
                         app.task_parts_send(Box::new(pending), text);
                         app.task_history_after_run(TaskKind::Parts, &instruction);
                     }
@@ -2804,6 +2883,13 @@ impl App {
     }
 
     fn task_parts_send(&mut self, mut pending: Box<Pending>, prompt: String) {
+        if pending
+            .submission
+            .as_ref()
+            .is_some_and(|expected| !self.parts_submission_current(expected))
+        {
+            return;
+        }
         let prefs = &self.docs.prefs;
         let conn = prefs.ai_connection;
         let req = json!({
@@ -2868,10 +2954,19 @@ impl App {
         let Some(window) = self.task.as_ref().map(|s| s.id) else {
             return;
         };
+        if pending
+            .submission
+            .as_ref()
+            .is_some_and(|expected| !self.parts_submission_current(expected))
+        {
+            self.redraw();
+            return;
+        }
         let text = text.to_owned();
         self.read_for_workflow(
-            move || {
-                let answer = pending.input.parse(&text);
+            ReadLane::Parts,
+            move |stop| {
+                let answer = pending.input.parse_cancellable(&text, stop);
                 (pending, answer)
             },
             move |app, (pending, answer)| {
@@ -2880,7 +2975,11 @@ impl App {
                         && s.task == TaskKind::Parts
                         && s.asking.is_none()
                         && s.instruction.text().trim() == pending.input.instruction
-                }) {
+                }) && pending
+                    .submission
+                    .as_ref()
+                    .is_none_or(|expected| app.parts_submission_current(expected))
+                {
                     app.task_parts_parsed(pending, answer);
                 }
             },
@@ -4919,22 +5018,25 @@ impl App {
             .as_ref()
             .filter(|s| s.task == TaskKind::Parts && s.ai_on && s.asking.is_none())
         {
-            let window = s.id;
-            let input = crate::task_ui::parts_state::PartsRead::capture(s);
-            let instruction = s.instruction.text().trim().to_owned();
+            let input = match PartsRead::capture(s) {
+                Ok(input) => input,
+                Err(why) => {
+                    self.task_show_request_text(parts_request_preview(Err(why)));
+                    return;
+                }
+            };
+            let submitted = PartsSubmission {
+                window: s.id,
+                selection: input.clone(),
+                connection: self.parts_connection(),
+            };
             self.read_for_workflow(
-                move || {
-                    parts_request_preview(
-                        input.and_then(crate::task_ui::parts_state::PartsRead::read),
-                    )
-                },
+                ReadLane::Parts,
+                move |stop| parts_request_preview(input.read_cancellable(stop)),
                 move |app, text| {
-                    if app.task.as_ref().is_some_and(|s| {
-                        s.id == window
-                            && s.task == TaskKind::Parts
-                            && s.asking.is_none()
-                            && s.instruction.text().trim() == instruction
-                    }) {
+                    if app.parts_submission_current(&submitted)
+                        && app.task.as_ref().is_some_and(|s| s.asking.is_none())
+                    {
                         app.task_show_request_text(text);
                     }
                 },
@@ -5125,7 +5227,14 @@ impl App {
     }
 
     pub(super) fn task_close(&mut self) {
-        self.workflow_read = None;
+        for lane in [
+            ReadLane::Parts,
+            ReadLane::TaskFiles,
+            ReadLane::TaskOpen,
+            ReadLane::TaskPrompts,
+        ] {
+            self.cancel_workflow_read(lane);
+        }
         self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
@@ -5317,7 +5426,7 @@ impl App {
                         prompt,
                         batch: Vec::new(),
                     });
-                    s.parts.pending = Some(Box::new(Pending { input, request, retried, sent: Sent::default() }));
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried, sent: Sent::default(), submission: None }));
                 }
             }
             "parts-none" | "parts-ready" | "parts-keep" | "parts-stale" => {
@@ -5369,7 +5478,10 @@ impl App {
                 s.notice = Some(super::task_history::history_unreadable(why));
             }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
-            "parts-filing" => s.notice = Some("Filing the parts…".into()),
+            "parts-filing" => {
+                s.filing = true;
+                s.notice = Some("Filing the parts…".into());
+            }
             "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),
             _ => {}
         }

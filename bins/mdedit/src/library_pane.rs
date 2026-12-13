@@ -34,6 +34,7 @@ pub const RECHECK: Duration = Duration::from_millis(800);
 #[derive(Clone, Debug)]
 pub struct LibraryRead {
     pub library: Library,
+    pub stamp: Library,
     pub order: Order,
     pub order_stamp: FileStamp,
     pub times: Option<Times>,
@@ -47,7 +48,7 @@ pub struct LibraryRead {
 impl LibraryRead {
     /// Whether a library file changed while it was read (see [`Library::changed`]).
     pub fn changed(&self) -> bool {
-        self.library.changed()
+        self.stamp.changed()
     }
 }
 
@@ -134,6 +135,34 @@ pub(crate) fn read_open_regular(
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+/// Read one owned regular entry, then confirm that the handle and path
+/// still describe the same revision and that no short read was accepted.
+pub(crate) fn read_regular_stable(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let (file, before) = open_regular_own(path)?;
+    let identity = crate::docs::file_identity(&file)?;
+    let bytes = read_open_regular(&file, &before, max)?;
+    #[cfg(test)]
+    AFTER_STABLE_READ.with(|hook| {
+        if let Some(after) = hook.take() {
+            after();
+        }
+    });
+    let (current, after) = open_regular_own(path)?;
+    if identity != crate::docs::file_identity(&current)?
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+        || bytes.len() as u64 != after.len()
+    {
+        return Err(std::io::Error::other("the file changed while it was read"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_STABLE_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
@@ -275,13 +304,26 @@ pub fn opened_stamp(dir: &Path) -> FileStamp {
 /// event loop makes (the first list, after a write), as fast as the library's read alone.
 pub(crate) fn read_library_for_commit(dir: &Path) -> Option<LibraryRead> {
     let read = read_library_now(dir);
+    after_commit_read();
+    (!read.changed()).then_some(read)
+}
+
+/// Filing needs all group entries, including a group the pane hides because
+/// another group lists its file as a note.
+pub(crate) fn read_parts_listing(dir: &Path) -> Option<Library> {
+    let order = order_stamp(dir);
+    let library = read_groups(dir);
+    after_commit_read();
+    (!library.changed() && order == order_stamp(dir)).then_some(library)
+}
+
+fn after_commit_read() {
     #[cfg(test)]
     AFTER_COMMIT_READ.with(|hook| {
         if let Some(hook) = hook.take() {
             hook();
         }
     });
-    (!read.changed()).then_some(read)
 }
 
 #[cfg(test)]
@@ -292,9 +334,10 @@ thread_local! {
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
     let order = read_order(dir);
-    let library = read_groups(dir);
+    let read = read_groups(dir);
     LibraryRead {
-        library,
+        stamp: crate::docs::stamp_of(&read),
+        library: without_notes(&read),
         order,
         order_stamp,
         times: None,

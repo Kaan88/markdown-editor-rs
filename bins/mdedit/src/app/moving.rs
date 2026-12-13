@@ -33,6 +33,7 @@ const PICTURE_CHECK_LIMIT: &str =
     "Picture ownership could not be verified within the work limit. The picture was kept.";
 const MOVE_CHECK_LIMIT: &str = "Verification reached the work limit.";
 pub(super) const MOVE_CHECK_BUDGET: usize = 100_000;
+const MOVE_PREVIEW_BUDGET: usize = 250_000;
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
@@ -429,7 +430,7 @@ impl App {
         let file = file.to_owned();
         self.move_work(move |stop| {
             let mut revisions = Revisions::default();
-            let mut budget = usize::MAX;
+            let mut budget = MOVE_PREVIEW_BUDGET;
             let result = move_plan_on_disk(&library, &file, stop, &mut revisions, &mut budget)
                 .map(|plan| Box::new((plan, revisions)));
             MoveWork::Plan(library, result)

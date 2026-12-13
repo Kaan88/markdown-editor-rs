@@ -985,3 +985,67 @@ fn move_apply_keeps_the_remaining_allowance_at_its_first_disk_mutation() {
     assert!(!req.rows[0].to.exists());
     let _ = std::fs::remove_dir_all(l.dir);
 }
+
+#[test]
+fn r11_move_worker_refreshes_the_expanded_files_pane() {
+    let (mut a, l) = lib("move-refresh-files");
+    a.ui.tree.set_root(Some(l.dir.clone()));
+    let work =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Work")
+            .unwrap();
+    a.ui.tree.toggle(work);
+    let inbox =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Inbox")
+            .unwrap();
+    a.ui.tree.toggle(inbox);
+    let projects =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Projects")
+            .unwrap();
+    a.ui.tree.toggle(projects);
+    assert!(a.ui.tree.rows().iter().any(|r| r.path == l.plan));
+    a.split_background_in_test = true;
+    open_card(&mut a);
+    a.move_write();
+    let (stamps, tree) = a
+        .workflow_tabs
+        .take()
+        .expect("a Files refresh was requested")
+        .wait()
+        .unwrap();
+    a.docs.apply_disk_stamps(stamps);
+    assert!(tree.is_some_and(|rows| a.ui.tree.install(rows)));
+    assert!(!a.ui.tree.rows().iter().any(|r| r.path == l.plan));
+    assert!(
+        a.ui.tree
+            .rows()
+            .iter()
+            .any(|r| r.path.ends_with("Projects/plan.md"))
+    );
+}
+
+#[test]
+fn r11_move_preview_refuses_an_ownership_scan_over_its_allowance() {
+    let (mut a, l) = lib("move-preview-limit");
+    std::fs::write(l.plan.with_file_name("only.png"), "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let mut group = String::from("# ZZ Sources\n");
+    for i in 0..4 {
+        let path = l.dir.join(format!("reference-{i}.md"));
+        std::fs::write(&path, "[Reference](missing.png)\n".repeat(65_000)).unwrap();
+        group.push_str(&format!("- [Reference](<{}>)\n", slash(&path)));
+    }
+    std::fs::write(l.library.join("ZZ Sources.md"), group).unwrap();
+    a.library_rows();
+    open_card(&mut a);
+    assert!(toast(&a).contains("work limit"), "{}", toast(&a));
+    assert!(a.mover.is_none());
+}

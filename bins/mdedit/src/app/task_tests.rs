@@ -3109,6 +3109,7 @@ fn show_the_notes_of_a_filing_hands_a_pdf_to_the_system() {
     let path = runs[0].path.clone();
     let tabs = a.docs.tabs.len();
     let _ = super::library::handed_to_system();
+    a.open_runs();
     a.run_show(&path);
     assert_eq!(
         super::library::handed_to_system(),
@@ -5889,9 +5890,141 @@ fn file_its_parts_reads_the_request_on_the_worker_before_sending() {
     std::fs::write(&source, "# Fresh source\n\nSend this worker snapshot.\n").unwrap();
     a.split_background_in_test = true;
     a.task_run();
-    assert!(a.workflow_read.is_some() && a.task.as_ref().unwrap().asking.is_none());
-    let apply = a.workflow_read.take().unwrap().wait().unwrap();
+    assert!(!a.workflow_reads.is_empty() && a.task.as_ref().unwrap().asking.is_none());
+    let apply = a.workflow_reads.pop().unwrap().1.wait().unwrap();
     apply(&mut a);
     let sent = a.task.as_ref().unwrap().asking.as_ref().unwrap();
     assert!(sent.prompt.contains("Send this worker snapshot."));
+}
+
+#[test]
+fn r11_task_new_group_installs_the_listing_only_after_the_write_worker() {
+    let (mut app, dir) = open("task-split-new-group-worker", TaskKind::Split, Vec::new());
+    app.split_background_in_test = true;
+    let s = app.task.as_mut().unwrap();
+    s.new_group = Some(mdshared_ui::textfield::TextField::new());
+    s.new_group.as_mut().unwrap().set_text("Worker group");
+    app.task_new_group_commit();
+    assert!(app.disk_busy() && app.task.as_ref().unwrap().groups.is_empty());
+    let work = app.split_job.take().unwrap().wait().unwrap();
+    let super::plan_write::SplitWork::ListingEdited(deliver) = work else {
+        panic!("group not created")
+    };
+    deliver(&mut app);
+    assert_eq!(app.task.as_ref().unwrap().groups[0].name, "Worker group");
+    assert!(dir.join("library/Worker group.md").is_file());
+}
+
+#[test]
+fn r11_task_switch_reads_saved_prompts_in_the_workflow_lane() {
+    let (mut app, dir) = open("task-switch-prompt-worker", TaskKind::File, Vec::new());
+    std::fs::write(
+        dir.join(mdedit_core::ai::PROMPTS_FILE),
+        "## Split: New split instruction\n\nWorker prompt.\n",
+    )
+    .unwrap();
+    app.split_background_in_test = true;
+    app.task_act(Hit::Kind(TaskKind::Split));
+    assert_eq!(app.task.as_ref().unwrap().task, TaskKind::Split);
+    assert!(
+        app.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::TaskPrompts)
+    );
+}
+
+#[test]
+fn r11_settings_return_reads_saved_prompts_in_the_workflow_lane() {
+    let (mut app, _) = open("task-settings-prompt-worker", TaskKind::Parts, Vec::new());
+    app.split_background_in_test = true;
+    app.task_settings_closed();
+    assert!(
+        app.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::TaskPrompts)
+    );
+}
+
+#[test]
+fn r11_parts_preparation_cannot_send_an_old_checkbox_selection() {
+    let (mut a, dir) = parts_ready_for_enter("parts-old-selection");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.split_background_in_test = true;
+    a.task_run();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.task.as_mut().unwrap().toggle(1);
+    deliver(&mut a);
+    assert_eq!(a.task_sent.requests, 0);
+    assert!(dir.join("pasta.md").is_file());
+}
+
+#[test]
+fn r11_parts_preview_cannot_open_for_an_old_option() {
+    let (mut a, _) = parts_ready_for_enter("parts-old-preview-option");
+    a.split_background_in_test = true;
+    a.task_sent_tab();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    let screen = a.task.as_mut().unwrap();
+    screen.parts.take = !screen.parts.take;
+    deliver(&mut a);
+    assert!(a.task.is_some());
+    assert!(a.task_parked.is_none());
+}
+
+#[test]
+fn r11_parts_malformed_reply_cannot_retry_after_the_provider_changes() {
+    let (mut a, _) = parts_ready_for_enter("parts-old-retry-connection");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 1);
+    a.split_background_in_test = true;
+    a.task_done("{}");
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    deliver(&mut a);
+    assert_eq!(a.task_sent.requests, 1);
+    assert!(a.task.as_ref().unwrap().asking.is_none());
+}
+
+#[test]
+fn r11_parts_stable_snapshot_refuses_replacement_during_the_read() {
+    let dir = scratch("parts-source-during-read");
+    let path = dir.join("source.md");
+    std::fs::write(&path, "# Old\n").unwrap();
+    let temp = dir.join("new.md");
+    std::fs::write(&temp, "# New\n").unwrap();
+    let (mut app, _) = open(
+        "parts-stable-read-window",
+        TaskKind::Parts,
+        vec![path.clone()],
+    );
+    choose_parts_source(&mut app);
+    let submitted =
+        crate::task_ui::parts_state::PartsRead::capture(app.task.as_ref().unwrap()).unwrap();
+    let replaced = path.clone();
+    crate::library_pane::AFTER_STABLE_READ.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::rename(temp, &replaced).unwrap();
+        })))
+    });
+    assert!(submitted.read().is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# New\n");
+}
+
+#[test]
+fn r11_filing_progress_buttons_are_disabled_and_cannot_cancel() {
+    let (mut app, _) = open("parts-filing-buttons", TaskKind::Parts, Vec::new());
+    app.task.as_mut().unwrap().filing = true;
+    app.compose();
+    assert!(
+        !app.task
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .any(|(hit, _)| matches!(hit, Hit::Cancel | Hit::Primary))
+    );
+    app.task_act(Hit::Cancel);
+    assert!(app.task.is_some());
 }

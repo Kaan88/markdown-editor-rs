@@ -4800,3 +4800,19 @@ the record and marker again under the run lock on the write worker. Dismissing a
 drops its worker's result and lets a new worker start if disk is still holding the old one.
 A retained directory whose parent did not flush carries its identity on the Split write worker
 until the next attempt flushes it.
+
+## D-393 — 2026-12-13 — Bind workflow results and retain a parent-flush witness
+
+A new library directory carries a synced witness until its parent's flush succeeds. A later
+window or process verifies and completes the flush before reusing the directory. Workflow
+checks follow the request that initiated them. Dismissal cancels between disk calls and
+another request can proceed while the old call returns. Parts submissions retain their
+selection, options and connection through preparation, preview and retry. Prompt history
+has its own ordered queue, so a stalled history folder cannot hold the document-write barrier.
+
+**Why.** A new listing or changed task can invalidate a pending result. A failed directory
+flush needs evidence that survives the worker and process that created the directory.
+
+**Overturned by.** A shared API with equivalent cancellation, receipt, and publication guarantees.
+
+**From.** Round 11 of the 1.8.0 release review.

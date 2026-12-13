@@ -706,15 +706,17 @@ fn a_closed_document_keeps_its_result_to_copy() {
 /// its first words, and listed at once; the same text again is not saved twice.
 #[test]
 fn release_gate_bomless_utf16_saved_prompts_are_left_byte_for_byte() {
-    let (mut a, dir) = ai_app("a document");
-    a.session_path = Some(dir.join("settings.ini"));
+    let dir = scratch("bomless-utf16-saved-prompts");
     let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
     for encode in [u16::to_le_bytes, u16::to_be_bytes] {
         let bytes: Vec<_> = "# Prompts\n".encode_utf16().flat_map(encode).collect();
         std::fs::write(&path, &bytes).unwrap();
-        let why = a
-            .ai_save_prompt_of("A new prompt", mdedit_core::ai::PromptKind::Rewrite)
-            .expect_err("NUL text is not UTF-8 prompts");
+        let why = super::ai_events::save_workflow_prompt(
+            &path,
+            "A new prompt",
+            mdedit_core::ai::PromptKind::Rewrite,
+        )
+        .expect_err("NUL text is not UTF-8 prompts");
         assert!(why.contains("NUL"), "{why}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }

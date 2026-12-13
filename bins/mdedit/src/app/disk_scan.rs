@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
-pub(super) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
+pub(crate) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
     if stop.load(Ordering::Acquire) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -125,28 +125,123 @@ impl<T> Drop for Scan<T> {
 
 pub(super) type WindowRead = Box<dyn FnOnce(&mut super::App) + Send>;
 
+#[derive(Default)]
+pub(super) struct HistoryWorker {
+    jobs: Option<mpsc::Sender<Task>>,
+    ready: Option<mpsc::Receiver<WindowRead>>,
+    deliver: Option<mpsc::Sender<WindowRead>>,
+}
+
+impl HistoryWorker {
+    pub(super) fn submit<T: Send + 'static>(
+        &mut self,
+        wake: impl FnOnce(super::Wake) + Send + 'static,
+        run: impl FnOnce() -> T + Send + 'static,
+        apply: impl FnOnce(&mut super::App, T) + Send + 'static,
+    ) -> io::Result<()> {
+        if self.jobs.is_none() {
+            let (send, jobs) = mpsc::channel::<Task>();
+            let (deliver, ready) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("write-history".into())
+                .spawn(move || {
+                    for job in jobs {
+                        job();
+                    }
+                })?;
+            self.jobs = Some(send);
+            self.ready = Some(ready);
+            self.deliver = Some(deliver);
+        }
+        let deliver = self.deliver.as_ref().unwrap().clone();
+        self.jobs
+            .as_ref()
+            .unwrap()
+            .send(Box::new(move || {
+                let answer = run();
+                if deliver
+                    .send(Box::new(move |app| apply(app, answer)))
+                    .is_ok()
+                {
+                    wake(super::Wake::HistoryReady);
+                }
+            }))
+            .map_err(|_| io::Error::other("the instruction history worker stopped"))
+    }
+
+    pub(super) fn take(&self) -> Option<WindowRead> {
+        self.ready.as_ref()?.try_recv().ok()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadLane {
+    Runs,
+    TaskOpen,
+    TaskPrompts,
+    TaskFiles,
+    Parts,
+    SplitPrompts,
+    LibraryMenu,
+    LibraryMove,
+    NoteOpen,
+    RecycleBin,
+}
+
+impl<T: Send + 'static> Scan<T> {
+    fn spawn(
+        name: &str,
+        wake: impl FnOnce() + Send + 'static,
+        read: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (send, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                if cancelled(&flag).is_ok()
+                    && let Some(value) = read(&flag)
+                    && cancelled(&flag).is_ok()
+                    && send.send(value).is_ok()
+                    && cancelled(&flag).is_ok()
+                {
+                    wake();
+                }
+            })?;
+        Ok(Scan { stop, result })
+    }
+}
+
+pub(super) type WorkflowRefresh = (Vec<crate::docs::DiskStamp>, Option<crate::ui::FilesRead>);
+
 impl super::App {
+    pub(super) fn cancel_workflow_read(&mut self, lane: ReadLane) {
+        self.workflow_reads.retain(|(current, _)| *current != lane);
+    }
+
     pub(super) fn read_for_workflow<T: Send + 'static>(
         &mut self,
-        read: impl FnOnce() -> T + Send + 'static,
+        lane: ReadLane,
+        read: impl FnOnce(&AtomicBool) -> T + Send + 'static,
         apply: impl FnOnce(&mut Self, T) + Send + 'static,
     ) {
+        self.cancel_workflow_read(lane);
         if self.split_runs_inline() || self.args.shot.is_some() {
-            apply(self, read());
+            apply(self, read(&AtomicBool::new(false)));
             return;
         }
-        self.workflow_read = None;
         let wake = self.docs.waker();
-        match self.workflow_worker.start(
+        match Scan::spawn(
             "read-workflow",
             move || wake(super::Wake::WorkflowRead),
-            move |_| {
-                let result = read();
+            move |stop| {
+                let result = read(stop);
                 let deliver: WindowRead = Box::new(move |app| apply(app, result));
-                deliver
+                Some(deliver)
             },
         ) {
-            Ok(job) => self.workflow_read = Some(job),
+            Ok(job) => self.workflow_reads.push((lane, job)),
             Err(why) => self
                 .docs
                 .fail_toast(&format!("Could not start the file check: {why}")),
@@ -154,8 +249,13 @@ impl super::App {
     }
 
     pub(super) fn take_workflow_read(&mut self) {
-        if let Some(apply) = self.workflow_read.as_ref().and_then(Scan::take) {
-            self.workflow_read = None;
+        while let Some((i, apply)) = self
+            .workflow_reads
+            .iter()
+            .enumerate()
+            .find_map(|(i, (_, job))| job.take().map(|send| (i, send)))
+        {
+            self.workflow_reads.swap_remove(i);
             apply(self);
         }
     }
@@ -167,21 +267,32 @@ impl super::App {
             return;
         }
         let tracked = self.docs.tracked_paths();
+        let files = self.ui.tree.scan();
         let wake = self.docs.waker();
         self.workflow_tabs = None;
-        if let Ok(job) = self.workflow_tab_worker.start(
+        if let Ok(job) = Scan::spawn(
             "refresh-written-tabs",
             move || wake(super::Wake::WorkflowTabs),
-            move |_| crate::docs::read_disk_stamps(tracked),
+            move |stop| {
+                let tree = files.map(|files| files.read(stop));
+                cancelled(stop).ok()?;
+                Some((crate::docs::read_disk_stamps(tracked), tree))
+            },
         ) {
             self.workflow_tabs = Some(job);
         }
     }
 
     pub(super) fn take_workflow_tabs(&mut self) {
-        if let Some(stamps) = self.workflow_tabs.as_ref().and_then(Scan::take) {
+        if let Some((stamps, tree)) = self.workflow_tabs.as_ref().and_then(Scan::take) {
             self.workflow_tabs = None;
             self.docs.apply_disk_stamps(stamps);
+            if tree.is_some_and(|tree| self.ui.tree.install(tree)) {
+                if let Some(path) = self.last_active.clone() {
+                    self.scroll_to_active_file(&path);
+                }
+                self.redraw();
+            }
         }
     }
 }
@@ -626,5 +737,59 @@ mod tests {
         );
         assert_eq!(second.wait(), Some(2));
         assert!(superseded.iter().all(|scan| scan.wait().is_none()));
+    }
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    use crate::app::files_tests::app;
+    use std::time::Duration;
+
+    #[test]
+    fn r11_independent_and_replacement_reads_bypass_a_stalled_workflow() {
+        let mut a = app();
+        a.split_background_in_test = true;
+        let (release, stalled) = mpsc::channel::<()>();
+        let (entered, waiting) = mpsc::channel();
+        let (observed, was_cancelled) = mpsc::channel();
+        a.read_for_workflow(
+            ReadLane::Runs,
+            move |stop| {
+                entered.send(()).unwrap();
+                let _ = stalled.recv_timeout(Duration::from_secs(5));
+                observed.send(cancelled(stop).is_err()).unwrap();
+            },
+            |_, ()| panic!("abandoned result reached the window"),
+        );
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        a.read_for_workflow(ReadLane::TaskPrompts, |_| (), |_, ()| {});
+        let delivered = a
+            .workflow_reads
+            .iter()
+            .find(|(lane, _)| *lane == ReadLane::TaskPrompts)
+            .unwrap()
+            .1
+            .result
+            .recv_timeout(Duration::from_secs(2));
+        assert!(
+            delivered.is_ok(),
+            "an unrelated request waited behind a stalled one"
+        );
+        a.read_for_workflow(ReadLane::Runs, |_| (), |_, ()| {});
+        let delivered = a
+            .workflow_reads
+            .iter()
+            .find(|(lane, _)| *lane == ReadLane::Runs)
+            .unwrap()
+            .1
+            .result
+            .recv_timeout(Duration::from_secs(2));
+        assert!(
+            delivered.is_ok(),
+            "the new request waited for the abandoned read"
+        );
+        release.send(()).unwrap();
+        assert!(was_cancelled.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 }

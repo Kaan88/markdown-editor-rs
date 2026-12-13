@@ -39,93 +39,53 @@ impl App {
         self.docs.prefs.ai_history && self.prompt_history_path().is_some()
     }
 
-    /// The file as it is now: empty when there is none. One that is there and cannot be read,
-    /// or is larger than a history is ever written, is the error, in words for the window: it
-    /// is not taken for an empty history, which the next change would then write over it
-    /// (release review 1.8.0, 13). Never read past the limit.
-    fn prompt_history_bytes(&self) -> Result<Vec<u8>, String> {
-        let Some(path) = self.prompt_history_path() else {
-            return Ok(Vec::new());
-        };
-        match crate::library_pane::read_regular_bounded(&path, history::MAX_BYTES as usize) {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(history_unreadable(e)),
+    pub(super) fn history_work<T: Send + 'static>(
+        &mut self,
+        run: impl FnOnce() -> T + Send + 'static,
+        apply: impl FnOnce(&mut Self, T) + Send + 'static,
+    ) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            apply(self, run());
+            return;
+        }
+        if let Err(error) = self.history_worker.submit(
+            {
+                let wake = self.docs.waker();
+                move |event| wake(event)
+            },
+            run,
+            apply,
+        ) {
+            self.task_say(&format!(
+                "Could not start the instruction history worker: {error}"
+            ));
         }
     }
 
-    fn prompt_history_read(&self) -> Result<History, String> {
-        parse_history(&self.prompt_history_bytes()?)
-    }
-
-    fn prompt_history_display(&self) -> (History, Option<String>) {
-        let bytes = match self.prompt_history_bytes() {
-            Ok(bytes) => bytes,
-            Err(why) => return (History::default(), Some(why)),
-        };
-        match parse_history(&bytes) {
-            Ok(history) => (history, None),
-            Err(why) => {
-                let mut readable = String::new();
-                for line in bytes.split_inclusive(|&b| b == b'\n') {
-                    if !line.contains(&0)
-                        && let Ok(text) = std::str::from_utf8(line)
-                    {
-                        readable.push_str(text);
-                    }
-                }
-                (
-                    History::parse(readable.trim_start_matches('\u{feff}')),
-                    Some(why),
-                )
-            }
+    pub(super) fn history_take_results(&mut self) {
+        while let Some(apply) = self.history_worker.take() {
+            apply(self);
         }
     }
 
-    /// Writes the history whole; says so in the window when it cannot.
-    fn prompt_history_write(&mut self, h: &History) -> bool {
-        let Some(path) = self.prompt_history_path() else {
-            return false;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match mdshared_app::settings::write_atomic(&path, &h.to_text()) {
-            Ok(()) => true,
-            Err(e) => {
-                self.task_say(&format!("The instruction history was not saved: {e}"));
-                false
-            }
-        }
-    }
-
-    /// The window's part after a run: an instruction that went out with a request goes to the
-    /// top of its task's list. Not while typing, not for a run that sent nothing.
+    /// Only instructions that reached a request enter history.
     pub(super) fn task_history_record(&mut self, kind: TaskKind, text: &str) {
         if text.trim().is_empty() || !self.task_history_kept() {
             return;
         }
-        if matches!(kind, TaskKind::Parts | TaskKind::Split)
-            && !self.split_runs_inline()
-            && self.args.shot.is_none()
-            && !self.disk_busy()
-            && let Some(path) = self.prompt_history_path()
-        {
-            let text = text.to_owned();
-            let now = unix_now();
-            self.start_split_work(move || {
-                super::plan_write::SplitWork::HistorySaved(record_history(&path, kind, &text, now))
-            });
-            return;
-        }
-        // A history that cannot be read is not added to: the file stays as it is.
-        let Ok(mut h) = self.prompt_history_read() else {
+        let Some(path) = self.prompt_history_path() else {
             return;
         };
+        let text = text.to_owned();
         let now = unix_now();
-        if h.record(kind.prompt_kind(), text, now) {
-            self.prompt_history_write(&h);
-        }
+        self.history_work(
+            move || record_history(&path, kind, &text, now),
+            |app, result| {
+                if let Err(why) = result {
+                    app.task_say(&format!("The instruction history was not saved: {why}"));
+                }
+            },
+        );
     }
 
     /// The window's button and Settings: whether the box has its ▾, and the list closed when
@@ -153,26 +113,52 @@ impl App {
         {
             return;
         }
-        let (h, unread) = self.prompt_history_display();
+        let Some(path) = self.prompt_history_path() else {
+            return;
+        };
+        let Some(s) = self.task.as_mut() else { return };
+        let (id, kind) = (s.id, s.task);
+        s.history.clear();
+        s.history_open = true;
+        self.history_generation = self.history_generation.wrapping_add(1);
+        let generation = self.history_generation;
         let now = unix_now();
-        let offset = crate::platform::utc_offset_minutes(now);
+        self.history_work(
+            move || {
+                let (h, unread) = history_display(&path);
+                (h, unread, crate::platform::utc_offset_minutes(now))
+            },
+            move |app, (h, unread, offset)| {
+                if app.history_generation != generation {
+                    return;
+                }
+                if let Some(s) = app
+                    .task
+                    .as_mut()
+                    .filter(|s| s.id == id && s.task == kind && s.history_open)
+                {
+                    s.history = h.list(kind.prompt_kind()).to_vec();
+                    s.history_sel = None;
+                    s.history_now = (now, offset);
+                    if unread.is_some() {
+                        s.notice = unread;
+                    }
+                    s.tick += 1;
+                }
+                app.redraw();
+            },
+        );
         if let Some(s) = self.task.as_mut() {
-            s.history = h.list(s.task.prompt_kind()).to_vec();
-            s.history_open = true;
             s.history_sel = None;
             s.history_top = 0;
             s.history_rows = 0;
             s.history_wheel = 0.0;
-            s.history_now = (now, offset);
             s.dest_open = false;
             s.add_open = false;
             s.options_open = false;
             s.hover = None;
             s.focus = Focus::Instruction;
             s.cancel_fields();
-            if unread.is_some() {
-                s.notice = unread;
-            }
             s.tick += 1;
         }
         self.hide_tip();
@@ -180,6 +166,7 @@ impl App {
     }
 
     pub(super) fn task_history_close(&mut self) {
+        self.history_generation = self.history_generation.wrapping_add(1);
         if self.task.as_mut().is_some_and(|s| s.close_history()) {
             self.redraw();
         }
@@ -204,61 +191,65 @@ impl App {
 
     /// Delete: the highlighted line goes from the list and the file.
     pub(super) fn task_history_delete(&mut self, k: usize) {
-        let Some(kind) = self.task.as_ref().map(|s| s.task.prompt_kind()) else {
-            return;
-        };
         let Some(text) = self
             .task
             .as_ref()
             .and_then(|s| s.history.get(k))
-            .map(|e| e.text.clone())
+            .map(|entry| entry.text.clone())
         else {
             return;
         };
-        let mut h = match self.prompt_history_read() {
-            Ok(h) => h,
-            Err(why) => {
-                self.task_say(&why);
-                return;
-            }
-        };
-        if let Some(i) = h.list(kind).iter().position(|e| e.text == text) {
-            h.remove(kind, i);
-            self.prompt_history_write(&h);
-        }
-        if let Some(s) = self.task.as_mut() {
-            if k < s.history.len() {
-                s.history.remove(k);
-            }
-            s.history_sel = match s.history.len() {
-                0 => None,
-                n => Some(k.min(n - 1)),
-            };
-            s.tick += 1;
-        }
-        self.redraw();
+        self.history_change(Some((k, text)));
     }
 
     /// "Clear this list": the task's list is emptied; the other tasks' lists stay.
     pub(super) fn task_history_clear(&mut self) {
-        let Some(kind) = self.task.as_ref().map(|s| s.task.prompt_kind()) else {
+        self.history_change(None);
+    }
+
+    fn history_change(&mut self, remove: Option<(usize, String)>) {
+        let Some(path) = self.prompt_history_path() else {
             return;
         };
-        let mut h = match self.prompt_history_read() {
-            Ok(h) => h,
-            Err(why) => {
-                self.task_say(&why);
-                return;
-            }
+        let Some((id, task)) = self.task.as_ref().map(|s| (s.id, s.task)) else {
+            return;
         };
-        h.clear(kind);
-        self.prompt_history_write(&h);
-        if let Some(s) = self.task.as_mut() {
-            s.history.clear();
-            s.history_sel = None;
-            s.tick += 1;
-        }
-        self.redraw();
+        let generation = self.history_generation;
+        self.history_work(
+            move || {
+                let mut h = parse_history(&history_bytes(&path)?)?;
+                let kind = task.prompt_kind();
+                let pick = match remove {
+                    Some((k, text)) => {
+                        if let Some(i) = h.list(kind).iter().position(|entry| entry.text == text) {
+                            h.remove(kind, i);
+                        }
+                        Some(k)
+                    }
+                    None => {
+                        h.clear(kind);
+                        None
+                    }
+                };
+                write_history(&path, &h)?;
+                Ok::<_, String>((h.list(kind).to_vec(), pick))
+            },
+            move |app, result| {
+                if let Err(why) = result {
+                    app.task_say(&why);
+                } else if let Ok((entries, pick)) = result
+                    && app.history_generation == generation
+                    && let Some(s) = app.task.as_mut().filter(|s| s.id == id && s.task == task)
+                {
+                    s.history = entries;
+                    s.history_sel = pick
+                        .filter(|_| !s.history.is_empty())
+                        .map(|i| i.min(s.history.len() - 1));
+                    s.tick += 1;
+                    app.redraw();
+                }
+            },
+        );
     }
 
     /// "Save this one…": the line the keys are on (the newest when none is) becomes a saved
@@ -272,19 +263,43 @@ impl App {
         }) else {
             return;
         };
-        let said = match self.ai_save_prompt_of(&text, task.prompt_kind()) {
-            Ok(name) => {
-                format!("Saved as \u{201c}{name}\u{201d}. Edit saved prompts to rename it.")
-            }
-            Err(why) => why,
+        let Some(path) = self.ai_prompts_path() else {
+            self.task_say("There is no folder for the saved prompts file.");
+            return;
         };
-        let prompts = self.task_prompts(task);
-        if let Some(s) = self.task.as_mut() {
-            s.prompts = prompts;
-            s.prompt_sel = None;
-            s.close_history();
+        if let Err(why) = self.ai_prompt_can_save(&path) {
+            self.task_say(&why);
+            return;
         }
-        self.task_say(&said);
+        let id = self.task.as_ref().map(|s| s.id);
+        self.task_history_close();
+        self.history_work(
+            move || {
+                let name =
+                    super::ai_events::save_workflow_prompt(&path, &text, task.prompt_kind())?;
+                Ok::<_, String>((name, super::ai_events::read_workflow_prompts(Some(path))))
+            },
+            move |app, result| {
+                let said = match result {
+                    Ok((name, prompts)) => {
+                        app.cancel_workflow_read(super::disk_scan::ReadLane::TaskPrompts);
+                        app.apply_workflow_prompts(prompts);
+                        let prompts = app.task_prompts(task);
+                        if let Some(s) = app
+                            .task
+                            .as_mut()
+                            .filter(|s| Some(s.id) == id && s.task == task)
+                        {
+                            s.prompts = prompts;
+                            s.prompt_sel = None;
+                        }
+                        format!("Saved as “{name}”. Edit saved prompts to rename it.")
+                    }
+                    Err(why) => why,
+                };
+                app.task_say(&said);
+            },
+        );
     }
 
     /// The keys while the list is open: Up and Down move, Enter fills the box, Esc and Alt+Up
@@ -399,21 +414,50 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn record_history(path: &Path, kind: TaskKind, text: &str, now: i64) -> Result<(), String> {
-    let bytes = match crate::library_pane::read_regular_bounded(path, history::MAX_BYTES as usize) {
+fn history_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    match crate::library_pane::read_regular_bounded(path, history::MAX_BYTES as usize) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(history_unreadable(e)),
+    }
+}
+
+fn history_display(path: &Path) -> (History, Option<String>) {
+    let bytes = match history_bytes(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(_) => return Ok(()),
+        Err(why) => return (History::default(), Some(why)),
     };
-    let Ok(mut entries) = parse_history(&bytes) else {
-        return Ok(());
-    };
-    if entries.record(kind.prompt_kind(), text, now) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    match parse_history(&bytes) {
+        Ok(history) => (history, None),
+        Err(why) => {
+            let mut readable = String::new();
+            for line in bytes.split_inclusive(|&b| b == b'\n') {
+                if !line.contains(&0)
+                    && let Ok(text) = std::str::from_utf8(line)
+                {
+                    readable.push_str(text);
+                }
+            }
+            (
+                History::parse(readable.trim_start_matches('\u{feff}')),
+                Some(why),
+            )
         }
-        mdshared_app::settings::write_atomic(path, &entries.to_text())
-            .map_err(|e| e.to_string())?;
+    }
+}
+
+fn write_history(path: &Path, history: &History) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    mdshared_app::settings::write_atomic(path, &history.to_text()).map_err(|e| e.to_string())
+}
+
+fn record_history(path: &Path, kind: TaskKind, text: &str, now: i64) -> Result<(), String> {
+    if let Ok(mut entries) = history_bytes(path).and_then(|bytes| parse_history(&bytes))
+        && entries.record(kind.prompt_kind(), text, now)
+    {
+        write_history(path, &entries)?;
     }
     Ok(())
 }

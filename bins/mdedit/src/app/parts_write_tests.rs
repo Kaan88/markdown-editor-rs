@@ -2482,3 +2482,43 @@ fn parts_apply_and_confirmed_undo_use_the_write_worker() {
     }
     c.all_original();
 }
+
+#[test]
+fn r11_parts_does_not_file_or_cut_when_the_listing_changes_during_its_read() {
+    let mut c = Case::new("parts-unstable-listing");
+    fs::write(&c.src, SOURCE).unwrap();
+    let group = c.library.join("Group.md");
+    fs::write(
+        &group,
+        format!("# Group\n- [From](<{}>)\n", c.src.display()),
+    )
+    .unwrap();
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(
+        files,
+        r#"{"parts":[{"from":3,"to":3,"new":"A new note","confidence":0.9}]}"#,
+    );
+    assert!(
+        c.a.parts_review
+            .as_ref()
+            .unwrap()
+            .plan
+            .new_notes()
+            .next()
+            .is_some()
+    );
+    let changed = group.clone();
+    crate::library_pane::AFTER_COMMIT_READ.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            fs::write(changed, "# A changed listing\n").unwrap();
+        })))
+    });
+    c.a.parts_apply();
+    c.refused("The library changed");
+    assert_eq!(text(&c.src), SOURCE);
+}

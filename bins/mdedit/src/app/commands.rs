@@ -1636,7 +1636,10 @@ impl App {
 
     /// Closes the open menu, if any, with the row it remembered.
     pub(super) fn close_popup(&mut self) {
-        if self.ui.popup.take().is_some() {
+        if let Some(popup) = self.ui.popup.take() {
+            if matches!(popup.kind, PopupKind::LibraryRow(_)) {
+                self.cancel_workflow_read(super::disk_scan::ReadLane::LibraryMenu);
+            }
             self.ui.library.menu_row = None;
             self.redraw();
         }
@@ -1839,7 +1842,7 @@ impl App {
     }
 
     pub(super) fn close_dialog(&mut self) {
-        self.workflow_read = None;
+        self.cancel_workflow_read(super::disk_scan::ReadLane::Runs);
         self.dismiss_undo_check();
         // Closed without an answer (Escape, a click beside it): the question is cancelled.
         if self.ui.pending.is_some() {
@@ -2705,8 +2708,7 @@ impl App {
                 if let Some(w) = &self.watcher {
                     w.woken();
                 }
-                self.docs.check_changed();
-                self.ui.tree.refresh();
+                self.workflow_refresh_tabs();
             }
             Wake::Loaded | Wake::Found | Wake::Highlight => {
                 self.drain();
@@ -2725,6 +2727,7 @@ impl App {
             Wake::LibraryDeleteChecked => self.library_take_delete(),
             Wake::SplitWritten => self.split_take_written(),
             Wake::UndoChecked => self.take_undo_check(),
+            Wake::HistoryReady => self.history_take_results(),
             Wake::WorkflowRead => self.take_workflow_read(),
             Wake::WorkflowTabs => self.take_workflow_tabs(),
             Wake::SplitPrepared => self.take_split_preview(),

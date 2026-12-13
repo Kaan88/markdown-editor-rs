@@ -542,20 +542,6 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Whether the open file can be written under a group or section: it has a file and the
-    /// library does not list it yet.
-    fn library_can_add(&self) -> bool {
-        let Some(path) = self.docs.active_doc().and_then(|d| d.path.as_deref()) else {
-            return false;
-        };
-        let same = canonical_or_absolute(path);
-        !self
-            .docs
-            .library
-            .entries()
-            .any(|(_, e)| canonical_or_absolute(&e.path) == same)
-    }
-
     /// Whether (x, y) is in the notes library's list: the pane shows it, below its head.
     pub(super) fn library_pane_at(&self, x: f32, y: f32) -> bool {
         self.ui.panes.files
@@ -685,12 +671,85 @@ impl App {
             return;
         }
         self.ui.library.cursor = self.ui.library.group_file(i);
-        let notes = crate::library_pane::notes_under(&self.docs.library, &row).len();
+        use super::disk_scan::{ReadLane, cancelled};
+        self.cancel_workflow_read(ReadLane::LibraryMenu);
+        self.render_library_row_menu(i, &row, x, y, cues, false);
+        let Some(active) = self
+            .docs
+            .active_doc()
+            .filter(|_| matches!(row.kind, Kind::Group | Kind::Section))
+        else {
+            return;
+        };
+        let Some(path) = active.path.clone() else {
+            return;
+        };
+        let id = active.id;
+        let opening_path = path.clone();
+        let revision = self.library_read_revision;
+        let row_id = self.ui.library.id_at(i);
+        let serial = self.ui.popup.as_ref().map(|popup| popup.serial);
+        let Some(dir) = self.library_dir() else {
+            return;
+        };
+        self.read_for_workflow(
+            ReadLane::LibraryMenu,
+            move |stop| {
+                let Some(read) = crate::library_pane::read_library_for_commit(&dir) else {
+                    return false;
+                };
+                if cancelled(stop).is_err() {
+                    return false;
+                }
+                let path = canonical_or_absolute(&path);
+                !read
+                    .library
+                    .entries()
+                    .take_while(|_| cancelled(stop).is_ok())
+                    .any(|(_, listed)| canonical_or_absolute(&listed.path) == path)
+            },
+            move |app, can_add| {
+                if !can_add
+                    || app.library_read_revision != revision
+                    || app.ui.popup.as_ref().map(|popup| popup.serial) != serial
+                    || app.ui.library.id_at(i) != row_id
+                    || !app
+                        .docs
+                        .active_doc()
+                        .is_some_and(|d| d.id == id && d.path.as_ref() == Some(&opening_path))
+                {
+                    return;
+                }
+                if let Some(item) = app.ui.popup.as_mut().and_then(|popup| {
+                    popup
+                        .root_mut()
+                        .items
+                        .iter_mut()
+                        .find(|item| item.id == Act::Library(LibAct::AddOpen, i))
+                }) {
+                    item.enabled = true;
+                    app.redraw();
+                }
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_library_row_menu(
+        &mut self,
+        i: usize,
+        row: &Row,
+        x: f32,
+        y: f32,
+        cues: bool,
+        can_add: bool,
+    ) {
+        let notes = crate::library_pane::notes_under(&self.docs.library, row).len();
         let menu = overlays::library_row_menu_with_ai(
             &row.kind,
             row.home.as_deref(),
             i,
-            self.library_can_add(),
+            can_add,
             notes,
             x + 2.0,
             y + 2.0,
@@ -802,16 +861,45 @@ impl App {
             }
             (LibAct::AddOpen, Kind::Group | Kind::Section) => self.library_put(file, &section),
             (LibAct::MoveTo, Kind::Note { path, line, .. }) => {
-                // The places are the library as it is now, as the other lists read it.
-                self.library_load();
-                self.ui.library.moving = Some(Moving {
+                let Some(dir) = self.library_dir() else {
+                    return;
+                };
+                let revision = self.library_read_revision;
+                let selected = self.ui.library.id_at(i);
+                let moving = Moving {
                     file: file.to_path_buf(),
                     line: *line,
                     title: row.label.clone(),
                     note: path.clone(),
-                });
-                self.palette
-                    .open_library_move(&self.docs, &self.ui, &mut self.macros);
+                };
+                self.read_for_workflow(
+                    super::disk_scan::ReadLane::LibraryMove,
+                    move |_| crate::library_pane::read_library_for_commit(&dir),
+                    move |app, read| {
+                        if app.library_read_revision != revision
+                            || app.ui.library.id_at(i) != selected
+                            || app.ui.dialog.is_some()
+                            || app.ui.settings.is_some()
+                            || app.palette.open.is_some()
+                        {
+                            return;
+                        }
+                        let Some(read) = read else {
+                            app.docs
+                                .fail_toast("The library changed. Open Move to again.");
+                            app.redraw();
+                            return;
+                        };
+                        if app.library_dir().as_deref() != Some(read.library.dir.as_path()) {
+                            return;
+                        }
+                        app.library_hold_read(read);
+                        app.ui.library.moving = Some(moving);
+                        app.palette
+                            .open_library_move(&app.docs, &app.ui, &mut app.macros);
+                        app.redraw();
+                    },
+                );
             }
             (LibAct::FindFile, Kind::Note { path, line, .. }) => {
                 self.library_find_file(file, *line, &row.label, path);
@@ -846,15 +934,33 @@ impl App {
 
     /// Opens a library file with the caret on a note's line, or on a section's heading.
     fn library_go_to(&mut self, file: &Path, line: Option<usize>, section: &[String]) {
-        let line = line.or_else(|| {
-            let bytes =
-                crate::library_pane::read_regular_bounded(file, library::MAX_FILE_BYTES).ok()?;
-            library::section_line(&mdshared_app::files::decode(&bytes).0, section)
-        });
-        self.open(file);
-        if let Some(line) = line {
-            self.docs.go_to_or_wait(line, 1);
-        }
+        let file = file.to_owned();
+        let section = section.to_vec();
+        self.read_for_workflow(
+            super::disk_scan::ReadLane::NoteOpen,
+            move |stop| {
+                let resolved = canonical_or_absolute(&file);
+                super::disk_scan::cancelled(stop).ok()?;
+                let line = line.or_else(|| {
+                    let bytes = crate::library_pane::read_regular_bounded(
+                        &resolved,
+                        library::MAX_FILE_BYTES,
+                    )
+                    .ok()?;
+                    library::section_line(&mdshared_app::files::decode(&bytes).0, &section)
+                });
+                Some((resolved, line))
+            },
+            |app, prepared| {
+                if let Some((file, line)) = prepared {
+                    app.open_checked_note(file, super::library::NoteOpen::Tab);
+                    if let Some(line) = line {
+                        app.docs.go_to_or_wait(line, 1);
+                    }
+                    app.redraw();
+                }
+            },
+        );
     }
 
     // ---- the name box ------------------------------------------------------------------------
@@ -1424,6 +1530,7 @@ impl App {
                 match *result {
                     Ok((message, read)) => {
                         self.library_after_disk_change(read, revision);
+                        self.workflow_refresh_tabs();
                         self.docs.confirm_toast(&message);
                     }
                     Err(why) => self.docs.fail_toast(&why),

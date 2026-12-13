@@ -76,9 +76,14 @@ worker. Finish also checks the approved home. Undo's read-only worker can be dis
 Confirmed Undo and filing run on the write worker. Split Undo checks its record revision and
 consent, names permanent group removal and refuses if its group tab has unsaved edits.
 Recovery marker comparisons and removal run under the run lock on the write worker.
-A task carries its submitted AI instruction, accepts the report first and keeps partial
-files selected. Undo keeps notes from older Splits that have no identity receipt. File its parts checks its
-descriptor after the metadata guard. See D-383 and D-386.
+A Split task carries its submitted AI instruction, accepts the report first and keeps partial
+files selected. Undo keeps notes from older Splits that have no identity receipt. A directory
+whose parent could not be flushed carries a witness across restarts. File its parts checks a
+stable read, binds each request and retry to the submitted selection and connection, and refuses
+an unstable listing before writing. Runs, Notes menu availability, the Move to picker, and task
+prompts use independent reads. The library worker filters listed notes from groups before
+delivery. Files refreshes after writes. History writes stay ordered while the window takes
+input and can exit. See D-383, D-386, and D-393.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm
 termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix

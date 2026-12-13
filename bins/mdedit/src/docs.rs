@@ -1709,7 +1709,7 @@ pub struct Docs {
 /// is each group's file and the stamp it was read at, and how many files were left out.
 /// The names, the homes and the notes are the shown library's; a second copy of them answers
 /// nothing.
-fn stamp_of(read: &mdshared_app::library::Library) -> mdshared_app::library::Library {
+pub(crate) fn stamp_of(read: &mdshared_app::library::Library) -> mdshared_app::library::Library {
     mdshared_app::library::Library {
         dir: read.dir.clone(),
         groups: read
@@ -1786,7 +1786,7 @@ impl Docs {
     /// Holds what the reader found, and the library the app shows from it, in the order the
     /// sort held now chooses ([`crate::library_pane::arrange`]). The sort and the times are kept
     /// as they are: [`Docs::hold_library_read`] is the read that brings new ones.
-    pub fn hold_library(&mut self, read: mdshared_app::library::Library) {
+    pub(crate) fn hold_library(&mut self, read: mdshared_app::library::Library) {
         self.library_stamp = stamp_of(&read);
         self.library = crate::library_pane::arrange(
             crate::library_pane::without_notes(&read),
@@ -1805,7 +1805,9 @@ impl Docs {
             self.take_times(times, read.since);
             self.library_opened_stamp = read.opened_stamp;
         }
-        self.hold_library(read.library);
+        self.library_stamp = read.stamp;
+        self.library =
+            crate::library_pane::arrange(read.library, &self.library_order, &self.library_times);
     }
 
     /// The times of the library in `dir`, read on a thread: held, and the library put in order

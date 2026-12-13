@@ -897,15 +897,52 @@ fn gap_saved_prompts_load_refuses_a_stream() {
 }
 #[test]
 fn gap_saved_prompt_append_refuses_a_stream() {
-    let (mut a, dir) = open("gap-prompts-append", TaskKind::Parts, false);
+    let dir = scratch("gap-prompts-append");
     let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
     std::fs::write(&path, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
-    a.ai_load_prompts();
     crate::library_pane::test_read::with_fifo(&path, || {
         assert!(
-            a.ai_save_prompt_of("one new instruction", PromptKind::Parts)
+            super::ai_events::save_workflow_prompt(&path, "one new instruction", PromptKind::Parts)
                 .unwrap_err()
                 .contains("not a regular file")
         );
     });
+}
+
+#[test]
+fn r11_history_is_ordered_and_leaves_the_editor_write_barrier_idle() {
+    let (mut a, dir) = open("history-worker-no-busy", TaskKind::Parts, false);
+    a.split_background_in_test = true;
+    let (release, stalled) = std::sync::mpsc::channel::<()>();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    a.history_worker
+        .submit(
+            |_| {},
+            move || {
+                entered.send(()).unwrap();
+                let _ = stalled.recv();
+            },
+            |_, ()| {},
+        )
+        .unwrap();
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    a.task_history_record(TaskKind::Parts, "first instruction");
+    a.task_history_record(TaskKind::Parts, "second instruction");
+    assert!(!a.disk_busy());
+    type_in(&mut a, "keys still work");
+    assert_eq!(
+        a.task.as_ref().unwrap().instruction.text(),
+        "keys still work"
+    );
+    assert!(!file(&dir).exists());
+    let (finished, ready) = std::sync::mpsc::channel();
+    a.history_worker
+        .submit(|_| {}, move || finished.send(()).unwrap(), |_, ()| {})
+        .unwrap();
+    release.send(()).unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        texts(&kept(&dir), PromptKind::Parts),
+        ["second instruction", "first instruction"]
+    );
 }

@@ -15,8 +15,8 @@ use mdshared_ui::menu::Menu;
 use mdshared_ui::submenu::Node;
 use mdshared_ui::submenu::{Cascade, MarkedNode, Outcome};
 use mdshared_ui::textfield::TextField;
-use mdshared_ui::tree::{FileTree, Rules};
-use std::path::PathBuf;
+use mdshared_ui::tree::{FileTree, Row as FileRow, Rules};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub use mdshared_ui::chrome::{BAR_H, TITLE_H};
@@ -1212,17 +1212,150 @@ impl Panes {
     }
 }
 
-/// The Files pane lists every file.
-pub fn new_tree() -> FileTree {
-    FileTree::new(Rules {
-        shows_file: Box::new(|_| true),
-    })
+/// Keep the Files pane view separate from its disk read. The pinned tree
+/// provides sorted, filtered directory rows but cannot cross threads.
+#[derive(Default)]
+pub struct FilesTree {
+    root: Option<PathBuf>,
+    expanded: std::collections::HashSet<PathBuf>,
+    rows: Vec<FileRow>,
+    revision: u64,
+}
+
+pub(crate) struct FilesScan {
+    root: PathBuf,
+    expanded: std::collections::HashSet<PathBuf>,
+    revision: u64,
+}
+
+pub(crate) struct FilesRead {
+    rows: Vec<FileRow>,
+    revision: u64,
+}
+
+impl FilesScan {
+    pub(crate) fn read(self, stop: &std::sync::atomic::AtomicBool) -> FilesRead {
+        fn collect(
+            dir: &Path,
+            expanded: &std::collections::HashSet<PathBuf>,
+            depth: u16,
+            out: &mut Vec<FileRow>,
+            stop: &std::sync::atomic::AtomicBool,
+        ) {
+            if depth > 32 || out.len() >= 4000 || crate::app::disk_scan::cancelled(stop).is_err() {
+                return;
+            }
+            let mut single = FileTree::new(Rules {
+                shows_file: Box::new(|_| true),
+            });
+            single.set_root(Some(dir.to_path_buf()));
+            for row in single.rows() {
+                if out.len() >= 4000 || crate::app::disk_scan::cancelled(stop).is_err() {
+                    break;
+                }
+                let mut row = row.clone();
+                row.depth = depth;
+                row.expanded = row.is_dir && expanded.contains(&row.path);
+                let child = row.expanded.then(|| row.path.clone());
+                out.push(row);
+                if let Some(child) = child {
+                    collect(&child, expanded, depth + 1, out, stop);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        collect(&self.root, &self.expanded, 0, &mut rows, stop);
+        FilesRead {
+            rows,
+            revision: self.revision,
+        }
+    }
+}
+
+impl FilesTree {
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+        self.expanded.clear();
+        self.rows.clear();
+        self.refresh();
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn rows(&self) -> &[FileRow] {
+        &self.rows
+    }
+
+    pub fn toggle(&mut self, index: usize) -> bool {
+        let Some(row) = self.rows.get(index).filter(|row| row.is_dir) else {
+            return false;
+        };
+        if !self.expanded.remove(&row.path) {
+            self.expanded.insert(row.path.clone());
+        }
+        self.refresh()
+    }
+
+    pub fn refresh(&mut self) -> bool {
+        self.scan()
+            .is_some_and(|scan| self.install(scan.read(&std::sync::atomic::AtomicBool::new(false))))
+    }
+
+    pub(crate) fn visible(&self, path: &Path) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.path == path)
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| mdshared_app::paths::same_path(&row.path, path))
+            })
+    }
+
+    pub(crate) fn expand_towards(&mut self, path: &Path) -> bool {
+        let Some(root) = self.root() else {
+            return false;
+        };
+        let mut parents = Vec::new();
+        for parent in path.ancestors().skip(1) {
+            if mdshared_app::paths::same_path(root, parent) {
+                let before = self.expanded.len();
+                if !parents.is_empty() {
+                    self.expanded
+                        .extend(parents.into_iter().map(Path::to_path_buf));
+                }
+                return self.expanded.len() != before;
+            }
+            parents.push(parent);
+        }
+        false
+    }
+
+    pub(crate) fn scan(&mut self) -> Option<FilesScan> {
+        self.revision = self.revision.wrapping_add(1);
+        Some(FilesScan {
+            root: self.root.clone()?,
+            expanded: self.expanded.clone(),
+            revision: self.revision,
+        })
+    }
+
+    pub(crate) fn install(&mut self, read: FilesRead) -> bool {
+        if read.revision != self.revision || read.rows == self.rows {
+            return false;
+        }
+        self.rows = read.rows;
+        true
+    }
 }
 
 /// "AI runs…": the records read when the dialog opened, the row chosen, and the undo question
 /// that is in front of it.
 #[derive(Default)]
 pub struct RunsDialog {
+    pub library: Option<PathBuf>,
     pub list: Vec<mdedit_core::runs::Run>,
     /// The record files of a later version, or that are no record, listed with nothing enabled.
     pub unread: Vec<mdedit_core::runs::Unread>,
@@ -1273,7 +1406,7 @@ pub struct Ui {
     pub library: crate::library_pane::LibraryPane,
     /// "AI runs…".
     pub runs: RunsDialog,
-    pub tree: FileTree,
+    pub tree: FilesTree,
     pub find: TextField,
     /// A box of the bar has the keyboard; `field` says which.
     pub find_focused: bool,
@@ -1416,7 +1549,7 @@ impl Ui {
                 files_content: 0.0,
                 files_view: 0.0,
             },
-            tree: new_tree(),
+            tree: FilesTree::default(),
             find: undoable_field(),
             find_focused: false,
             field: BarField::Find,

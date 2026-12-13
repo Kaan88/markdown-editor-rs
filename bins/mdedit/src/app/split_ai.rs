@@ -148,7 +148,8 @@ impl App {
         } else {
             let path = self.ai_prompts_path();
             self.read_for_workflow(
-                move || super::ai_events::read_workflow_prompts(path),
+                super::disk_scan::ReadLane::SplitPrompts,
+                move |_stop| super::ai_events::read_workflow_prompts(path),
                 |app, prompts| {
                     if app.plan_behind.is_some() {
                         app.apply_workflow_prompts(prompts);

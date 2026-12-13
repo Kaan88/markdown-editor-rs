@@ -2767,3 +2767,106 @@ fn finish_returns_the_checked_marker_and_clear_rechecks_it_on_the_writer() {
     assert_eq!(read(&marker), "newer recovery");
     assert!(toast(&a).contains("record changed"));
 }
+
+fn runs_fixture(tag: &str) -> (App, PathBuf, PathBuf) {
+    let (mut a, library, _, _) = planned(tag);
+    press(&mut a, KeyName::Enter);
+    a.open_runs();
+    let run = a.ui.runs.list.first().unwrap().path.clone();
+    (a, library, run)
+}
+
+#[test]
+fn r11_runs_reopening_removes_the_previous_library_rows_immediately() {
+    let (mut a, library, run) = runs_fixture("runs-reopen-no-old-rows");
+    let other = library.with_file_name("other");
+    std::fs::create_dir(&other).unwrap();
+    a.set_library_dir(&other.to_string_lossy());
+    a.split_background_in_test = true;
+    a.open_runs();
+    assert!(a.ui.runs.list.is_empty(), "old rows are actionable");
+    a.run_show(&run);
+    assert_eq!(
+        a.workflow_reads.len(),
+        1,
+        "Show must not replace the list read"
+    );
+}
+
+#[test]
+fn r11_show_rejects_delivery_from_an_older_list_generation() {
+    let (mut a, _, run) = runs_fixture("runs-show-generation");
+    a.split_background_in_test = true;
+    a.run_show(&run);
+    let (_, show) = a.workflow_reads.pop().expect("the Show worker");
+    let deliver = show.wait().unwrap();
+    a.split_background_in_test = false;
+    a.open_runs();
+    let tabs = a.docs.tabs.len();
+    deliver(&mut a);
+    assert_eq!(a.docs.tabs.len(), tabs);
+    assert!(
+        a.ui.dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.kind == DialogKind::Runs)
+    );
+}
+
+#[test]
+fn r11_show_refuses_a_changed_record_even_with_the_same_row_and_root() {
+    let (mut a, library, run) = runs_fixture("runs-show-record");
+    let other = library.join("different.md");
+    std::fs::write(&other, "# Different\n").unwrap();
+    let mut record = a.ui.runs.list[0].record.clone();
+    record.notes[0].path = other.clone();
+    std::fs::write(&run, record.to_json(&library)).unwrap();
+    a.run_show(&run);
+    assert!(toast(&a).contains("record changed"), "{}", toast(&a));
+    assert!(
+        a.docs
+            .tabs
+            .iter()
+            .all(|tab| tab.path.as_ref() != Some(&other))
+    );
+}
+
+#[test]
+fn r11_another_worker_retries_the_failed_parent_flush() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("Library");
+    let parent = outer.path().canonicalize().unwrap();
+    let first = root.clone();
+    let fail_at = parent.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let arrival = first.clone();
+            let expected = fail_at.clone();
+            super::split_write::SYNC_DIRECTORY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |dir| {
+                    if dir == expected {
+                        std::fs::write(arrival.join("other.md"), "another writer").unwrap();
+                    }
+                }));
+            });
+            super::split_write::SYNC_DIRECTORY_ERROR.with(|slot| slot.replace(Some(fail_at)));
+            super::plan_write::make_split_library(&first).is_err()
+        })
+        .join()
+        .unwrap()
+    );
+    assert_eq!(read(&root.join("other.md")), "another writer");
+    let again = root.clone();
+    assert!(
+        std::thread::spawn(move || {
+            super::split_write::SYNC_DIRECTORY_ERROR.with(|slot| slot.replace(Some(parent)));
+            super::plan_write::make_split_library(&again)
+        })
+        .join()
+        .unwrap()
+        .unwrap_err()
+        .to_string()
+        .contains("test directory sync failure")
+    );
+    super::plan_write::make_split_library(&root).unwrap();
+    assert_eq!(read(&root.join("other.md")), "another writer");
+}

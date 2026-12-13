@@ -1024,6 +1024,7 @@ pub struct TaskScreen {
     /// Which window this is: a review kept from one window is never applied to another's files
     /// (audit 4, B4). Set by the app when it opens the window; 0 in a test that makes one.
     pub id: u64,
+    pub filing: bool,
     pub task: TaskKind,
     pub files: Vec<FileEntry>,
     pub parts: PartsState,
@@ -1289,6 +1290,7 @@ impl TaskScreen {
             reading: None,
             ask: None,
             history_on: false,
+            filing: false,
             history_open: false,
             history: Vec::new(),
             history_sel: None,

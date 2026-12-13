@@ -438,7 +438,8 @@ impl App {
             return;
         }
         self.read_for_workflow(
-            move || match open {
+            super::disk_scan::ReadLane::NoteOpen,
+            move |_stop| match open {
                 NoteOpen::System(ext) => {
                     if system::open(&path, ext) {
                         strings::LIBRARY_OPENED_OUTSIDE.to_string()

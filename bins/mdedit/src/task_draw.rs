@@ -1152,16 +1152,17 @@ pub fn draw(
     let notes_blocked = if notes { s.notes_blocked() } else { None };
     // No file, or no group for the plan face: the button is off and the footer says why.
     let primary_blocked = s.primary_blocked();
-    let primary_enabled = if stopping {
-        true
-    } else {
-        !ai_off
-            && primary_blocked.is_none()
-            && !busy
-            && !s.has_offer()
-            && !waiting
-            && (notes_blocked.is_none() || !s.ai_on)
-    };
+    let primary_enabled = !s.filing
+        && if stopping {
+            true
+        } else {
+            !ai_off
+                && primary_blocked.is_none()
+                && !busy
+                && !s.has_offer()
+                && !waiting
+                && (notes_blocked.is_none() || !s.ai_on)
+        };
     let label = if ai_off {
         "The AI connection is off".to_string()
     } else if stopping {
@@ -1212,7 +1213,7 @@ pub fn draw(
         hits.push((primary_hit, primary));
     } else {
         draw_dialog_button_disabled(p, pal, primary, &label, true);
-        if !ai_off && s.task != TaskKind::Parts && s.blocked.is_none() {
+        if !s.filing && !ai_off && s.task != TaskKind::Parts && s.blocked.is_none() {
             // Off, it still takes a click: on the plan face the click says in the window what is
             // missing (a group, a placed file); with no file it does nothing. The footer says
             // why either way.
@@ -1268,16 +1269,20 @@ pub fn draw(
     }
     bx -= cw;
     let cancel = Rect::new(bx, by, cw, 32.0);
-    draw_dialog_button(
-        p,
-        pal,
-        cancel,
-        "Cancel",
-        false,
-        hover == Some(Hit::Cancel),
-        pressed == Some(Hit::Cancel),
-    );
-    hits.push((Hit::Cancel, cancel));
+    if s.filing {
+        draw_dialog_button_disabled(p, pal, cancel, "Cancel", false);
+    } else {
+        draw_dialog_button(
+            p,
+            pal,
+            cancel,
+            "Cancel",
+            false,
+            hover == Some(Hit::Cancel),
+            pressed == Some(Hit::Cancel),
+        );
+        hits.push((Hit::Cancel, cancel));
+    }
     bx -= 16.0;
     // "Show what is sent", a link at the left of the buttons; in the header, left of Add…,
     // when the buttons leave the footer too little room for it and the summary (finding 20).
@@ -1300,7 +1305,9 @@ pub fn draw(
         },
         link.w,
     );
-    hits.push((Hit::ShowSent, link));
+    if !s.filing {
+        hits.push((Hit::ShowSent, link));
+    }
     // The line under the title, up to the link when the link is in the header, else up to Add…;
     // in words short enough to be read whole when the long ones would be cut (review of the
     // task fixes, 12).

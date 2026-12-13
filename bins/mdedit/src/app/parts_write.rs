@@ -89,6 +89,9 @@ impl App {
                     super::super::plan_write::SplitWork::Filed(Box::new(commit.run(|_| Ok(()))))
                 })
             {
+                if let Some(s) = self.task.as_mut() {
+                    s.filing = true;
+                }
                 self.task_say("Filing the parts…");
             }
         }
@@ -138,10 +141,11 @@ impl App {
         {
             self.docs.clear_toast();
         }
-        if let Some(task) = self.task.as_mut()
-            && task.notice.as_deref() == Some("Filing the parts…")
-        {
-            task.notice = None;
+        if let Some(task) = self.task.as_mut().filter(|s| s.filing) {
+            task.filing = false;
+            if task.notice.as_deref() == Some("Filing the parts…") {
+                task.notice = None;
+            }
             task.tick += 1;
         }
         match result {
@@ -680,8 +684,10 @@ impl PartsCommit {
     ) -> Result<NewNotes, Refusal> {
         let folder = source.path.parent().map(canonical_or_absolute);
         let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
-        let listing = crate::library_pane::read_library_for_commit(library);
-        for (g, e) in listing.iter().flat_map(|read| read.library.entries()) {
+        let listing = crate::library_pane::read_parts_listing(library).ok_or_else(|| {
+            "The library changed while checking where the new notes go. Try Apply again".to_string()
+        })?;
+        for (g, e) in listing.entries() {
             let place = (g.file.clone(), e.sections.clone());
             if crate::library_pane::same_note(&e.path, &source.path)
                 && group.is_none_or(|f| same_path(f, &g.file))

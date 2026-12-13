@@ -902,6 +902,7 @@ impl App {
         self.docs.set_prefs(prefs.clone());
         self.session.prefs = prefs;
         if changed {
+            self.cancel_workflow_read(super::disk_scan::ReadLane::Parts);
             self.task_ahead_still();
             self.task_cancel_promoted(stopping);
         }

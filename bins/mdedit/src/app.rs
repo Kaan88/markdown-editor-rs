@@ -256,6 +256,7 @@ pub enum Wake {
     SplitWritten,
     UndoChecked,
     WorkflowRead,
+    HistoryReady,
     WorkflowTabs,
     SplitPrepared,
     /// The function list of a document is made.
@@ -568,10 +569,11 @@ struct App {
     delete_busy: bool,
     split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
     split_worker: disk_scan::Worker,
-    workflow_read: Option<disk_scan::Scan<disk_scan::WindowRead>>,
-    workflow_worker: disk_scan::Worker,
-    workflow_tabs: Option<disk_scan::Scan<Vec<crate::docs::DiskStamp>>>,
-    workflow_tab_worker: disk_scan::Worker,
+    history_worker: disk_scan::HistoryWorker,
+    history_generation: u64,
+    workflow_reads: Vec<(disk_scan::ReadLane, disk_scan::Scan<disk_scan::WindowRead>)>,
+    runs_generation: u64,
+    workflow_tabs: Option<disk_scan::Scan<disk_scan::WorkflowRefresh>>,
     undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
     undo_check_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
@@ -826,10 +828,11 @@ impl App {
             delete_busy: false,
             split_job: None,
             split_worker: disk_scan::Worker::default(),
-            workflow_read: None,
-            workflow_worker: Default::default(),
+            history_worker: disk_scan::HistoryWorker::default(),
+            history_generation: 0,
+            workflow_reads: Vec::new(),
+            runs_generation: 0,
             workflow_tabs: None,
-            workflow_tab_worker: Default::default(),
             undo_check: None,
             undo_check_worker: disk_scan::Worker::default(),
             split_preview: None,
@@ -3040,9 +3043,16 @@ impl App {
             return;
         }
         self.last_active = active.clone();
-        if let Some(path) = active
-            && let Some(i) = self.ui.tree.reveal(&path)
-        {
+        if let Some(path) = active {
+            if self.ui.tree.visible(&path).is_none() && self.ui.tree.expand_towards(&path) {
+                self.workflow_refresh_tabs();
+            }
+            self.scroll_to_active_file(&path);
+        }
+    }
+
+    fn scroll_to_active_file(&mut self, path: &Path) {
+        if let Some(i) = self.ui.tree.visible(path) {
             let top = i as f32 * panes::ROW;
             let view = self.ui.panes.files_view;
             let s = &mut self.ui.panes.files_scroll;

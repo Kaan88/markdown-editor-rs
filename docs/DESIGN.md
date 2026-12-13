@@ -5842,11 +5842,16 @@ window's focus decides whether the first caret deadline exists.
 
 ### Filesystem checks for filing and recovery
 
-Split prepares the source and destination and publishes files on its workers. Its write worker
-retains a failed parent flush by directory identity and retries before using that folder.
-File its parts reads request inputs and destination names on a worker. The write worker checks
-the submitted bytes, dirty-tab snapshot, link writes and receipts. The result carries the report,
-tab paths and library refresh. AI runs reads its list and the file to show away from the window.
+Split prepares the source and destination and publishes files on its workers. A new library
+directory is published with a synced witness inside it. An attempt in any window or after a
+restart retries the parent's flush before removing that witness. A retained directory can keep
+work already put there by another writer.
+File its parts reads request inputs and destination names on a worker. The submitted paths,
+options and effective AI connection accompany the preparation, preview and malformed-answer
+retry. The write worker checks the submitted bytes, dirty-tab snapshot, link writes and receipts.
+It refuses an unstable listing before publication. The result carries the report, tab paths and
+library refresh. AI runs clears its old rows before reading a library. Show takes the selected
+record and delivers only while that library, list generation and selection are current.
 Finish and Undo return their recovery-marker snapshots, and the write worker verifies the record
 and marker under the lock before clearing it. A pending Undo question is dropped on selection
 change, Results close or dismissal. Confirmed Undo reports its permanent group removal explicitly.
@@ -5855,3 +5860,12 @@ Delete checks listing and target identity on its worker. Move shares the allowan
 ownership lookups, carried-file and destination-row comparisons, and commit checks. Notes-pane
 listing moves and manual group order changes run their existing write checks on the write worker.
 The window applies the returned rows, notices and tab changes.
+
+Workflow reads cancel between filesystem operations and deliver to the window only while their
+request is current. An unrelated or replacement request can start while a dropped worker is
+still in a filesystem call. The library worker supplies filtered groups alongside the listing
+stamps. Notes row availability and the Move to picker take fresh worker snapshots. Disk
+completions refresh visible Files folders on a worker and keep the existing expansion state.
+Task group creation and its listing refresh share a writer. Saved prompts load on task changes
+and the return from Settings. The history queue preserves submission order and stays outside the
+document-write barrier. Closing the process can stop a history write that is still pending.

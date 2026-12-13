@@ -7,6 +7,7 @@
 //! `mdedit_core::runs`, which never replaces a name that is taken, and the source document is
 //! read and never touched.
 
+use super::disk_scan::ReadLane;
 use super::library_write::{Wrote, file_stem_for, note_stem_for};
 use super::*;
 use crate::commands::strings;
@@ -308,7 +309,6 @@ pub(super) enum SplitWork {
     Finished(Box<FinishedRun>),
     Undone(Box<FinishedUndo>),
     RecoveryCleared(Result<Box<crate::ui::RunsDialog>, String>),
-    HistorySaved(Result<(), String>),
     ListingEdited(super::disk_scan::WindowRead),
     Filed(
         Box<(
@@ -372,15 +372,24 @@ fn read_run(path: &Path, library: &Path) -> Option<(runs::Record, crate::ui::Run
 }
 
 fn read_runs(library: &Path) -> crate::ui::RunsDialog {
+    read_runs_cancellable(library, &Default::default())
+}
+
+fn read_runs_cancellable(
+    library: &Path,
+    stop: &std::sync::atomic::AtomicBool,
+) -> crate::ui::RunsDialog {
     let (list, mut unread) = runs::list_all(library);
     unread.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| a.path.cmp(&b.path)));
     let marks = list
         .iter()
+        .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
         .filter_map(|run| {
             crate::run_standing::of(&run.record, library).map(|mark| (run.path.clone(), mark))
         })
         .collect();
     crate::ui::RunsDialog {
+        library: Some(library.to_owned()),
         list,
         unread,
         marks,
@@ -609,74 +618,109 @@ fn undo_complete(report: &runs::UndoReport) -> bool {
         && report.mark_error.is_none()
 }
 
-thread_local! {
-    static SPLIT_UNFLUSHED: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<crate::docs::FileIdentity>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+const PARENT_SYNC_MARKER: &str = ".mdedit-split-parent-sync";
+const PARENT_SYNC_CONTENTS: &[u8] = b"mdedit Split parent flush pending\n";
+
+fn split_sync_marker(dir: &Path) -> std::io::Result<Option<crate::docs::FileIdentity>> {
+    let marker = dir.join(PARENT_SYNC_MARKER);
+    match crate::library_pane::open_regular_own(&marker) {
+        Ok((file, meta)) => {
+            let bytes =
+                crate::library_pane::read_open_regular(&file, &meta, PARENT_SYNC_CONTENTS.len())?;
+            if bytes != PARENT_SYNC_CONTENTS {
+                return Err(std::io::Error::other(format!(
+                    "Unrecognized Split sync marker at {}",
+                    marker.display()
+                )));
+            }
+            crate::docs::file_identity(&file).map(Some)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn retry_split_sync(dir: &Path) -> std::io::Result<()> {
-    let Some(expected) = SPLIT_UNFLUSHED.with(|pending| pending.borrow().get(dir).copied()) else {
+    let Some(marker_id) = split_sync_marker(dir)? else {
         return Ok(());
     };
-    if expected.is_none() || super::split_write::directory_identity(dir).ok() != expected {
+    let dir_id = super::split_write::directory_identity(dir)?;
+    if let Some(parent) = dir.parent() {
+        super::split_write::sync_dir(&parent.canonicalize()?)?;
+    }
+    if super::split_write::directory_identity(dir)? != dir_id
+        || split_sync_marker(dir)? != Some(marker_id)
+    {
         return Err(std::io::Error::other(format!(
-            "Could not verify the folder left after a failed sync at {}",
+            "The folder or Split sync marker changed at {}",
             dir.display()
         )));
     }
-    if let Some(parent) = dir.parent() {
-        parent
-            .canonicalize()
-            .and_then(|p| super::split_write::sync_dir(&p))?;
-    }
-    SPLIT_UNFLUSHED.with(|pending| pending.borrow_mut().remove(dir));
-    Ok(())
+    std::fs::remove_file(dir.join(PARENT_SYNC_MARKER))
 }
 
-/// Make only the missing directories and flush each new entry in its parent.
-fn make_split_library(root: &Path) -> std::io::Result<()> {
+/// Publish a new directory with a durable witness inside it. A restart can
+/// discover the witness even if the directory's entry was never flushed.
+pub(super) fn make_split_library(root: &Path) -> std::io::Result<()> {
     let mut missing = Vec::new();
+    // A marker can be on the first existing ancestor if its creation failed
+    // before the rest of the requested path could be made.
+    let mut existing = root;
     for dir in root.ancestors() {
         match dir.symlink_metadata() {
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                SPLIT_UNFLUSHED.with(|pending| pending.borrow_mut().remove(dir));
-                missing.push(dir);
+            Ok(_) => {
+                existing = dir;
+                break;
             }
-
-            Err(e) => return Err(e),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
+            Err(error) => return Err(error),
         }
     }
-    for dir in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+    for dir in existing.ancestors().collect::<Vec<_>>().into_iter().rev() {
         retry_split_sync(dir)?;
     }
     for dir in missing.into_iter().rev() {
-        match std::fs::create_dir(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => continue,
-            Err(e) => return Err(e),
-        }
-        if let Some(parent) = dir.parent() {
-            let created = super::split_write::directory_identity(dir).ok();
-            let synced = parent
-                .canonicalize()
-                .and_then(|parent| super::split_write::sync_dir(&parent));
-            if let Err(error) = synced {
-                // A retry must create and flush this entry again. Only remove the same,
-                // still-empty directory we made. Preserve anything put there in the meantime.
-                if created.is_some()
-                    && super::split_write::directory_identity(dir).ok() == created
-                    && std::fs::remove_dir(dir).is_ok()
-                {
-                    return Err(error);
-                }
-                SPLIT_UNFLUSHED
-                    .with(|pending| pending.borrow_mut().insert(dir.to_owned(), created));
-                return Err(std::io::Error::other(format!(
-                    "{error}. The folder was kept at {}",
-                    dir.display()
-                )));
-            }
+        let Some(parent) = dir.parent() else {
+            return Err(std::io::Error::other("The library folder has no parent"));
+        };
+        let stage = tempfile::Builder::new()
+            .prefix(".mdedit-split-dir-")
+            .tempdir_in(parent)?
+            .keep();
+        let marker = stage.join(PARENT_SYNC_MARKER);
+        let publish = (|| {
+            create_new(&marker, PARENT_SYNC_CONTENTS)?;
+            super::split_write::sync_dir(&stage.canonicalize()?)?;
+            let expected = super::split_write::directory_identity(&stage)?;
+            crate::docs::move_no_replace(&stage, dir)?;
+            Ok::<_, std::io::Error>(expected)
+        })();
+        let expected = publish.map_err(|error| {
+            std::io::Error::other(format!(
+                "{error}. The staged folder was kept at {}",
+                stage.display()
+            ))
+        })?;
+        if let Err(error) = retry_split_sync(dir) {
+            // If our witness is alone, roll back the name. Keep the witness
+            // throughout the rollback in case either rename is lost on restart.
+            let alone = std::fs::read_dir(dir).is_ok_and(|mut entries| {
+                entries.next().is_some_and(|entry| {
+                    entry.is_ok_and(|entry| entry.file_name() == PARENT_SYNC_MARKER)
+                }) && entries.next().is_none()
+            });
+            let kept = if alone
+                && super::split_write::directory_identity(dir).is_ok_and(|id| id == expected)
+                && crate::docs::move_no_replace(dir, &stage).is_ok()
+            {
+                &stage
+            } else {
+                dir
+            };
+            return Err(std::io::Error::other(format!(
+                "{error}. The folder was kept at {}",
+                kept.display()
+            )));
         }
     }
     Ok(())
@@ -692,6 +736,9 @@ pub(super) fn split_on_disk(
     let result = (|| {
         plan_check_on_disk(&source, &mut request, rest)?;
         let group_created = request.group.created;
+        if !group_created {
+            make_split_library(&request.library).map_err(|e| e.to_string())?;
+        }
         if group_created {
             let text = new_group_text(&request)?;
             make_split_library(&request.library)
@@ -933,10 +980,6 @@ impl App {
                 }
                 SplitWork::RecoveryCleared(result) => self.recovery_cleared(result),
                 SplitWork::Filed(result) => self.parts_written(*result),
-                SplitWork::HistorySaved(Err(why)) => {
-                    self.task_say(&format!("The instruction history was not saved: {why}"))
-                }
-                SplitWork::HistorySaved(Ok(())) => {}
                 SplitWork::ListingEdited(deliver) => deliver(self),
             }
             self.resume_disk_exit();
@@ -1585,15 +1628,22 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
+        self.runs_generation = self.runs_generation.wrapping_add(1);
+        let generation = self.runs_generation;
+        self.ui.runs = Default::default();
         self.open_dialog(DialogKind::Runs);
+        self.redraw();
         self.read_for_workflow(
-            move || read_runs(&library),
-            |app, list| {
-                if app
-                    .ui
-                    .dialog
-                    .as_ref()
-                    .is_some_and(|d| d.kind == DialogKind::Runs)
+            ReadLane::Runs,
+            move |stop| read_runs_cancellable(&library, stop),
+            move |app, list| {
+                if app.runs_generation == generation
+                    && app
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DialogKind::Runs)
+                    && app.library_dir() == list.library
                 {
                     app.show_runs(list);
                 }
@@ -1602,6 +1652,7 @@ impl App {
     }
 
     fn show_runs(&mut self, runs: crate::ui::RunsDialog) {
+        self.runs_generation = self.runs_generation.wrapping_add(1);
         self.ui.runs = runs;
         self.open_dialog(DialogKind::Runs);
         self.redraw();
@@ -2265,7 +2316,8 @@ impl App {
             }
         } else {
             self.read_for_workflow(
-                || crate::recycle::RecycleBin::open(&crate::recycle::SystemBin),
+                ReadLane::RecycleBin,
+                |_| crate::recycle::RecycleBin::open(&crate::recycle::SystemBin),
                 |app, opened| {
                     if !opened {
                         app.docs
@@ -2605,12 +2657,41 @@ impl App {
         let Some(library) = self.library_dir() else {
             return;
         };
+        if self.ui.runs.library.as_ref() != Some(&library) {
+            return;
+        }
+        let Some(row) = self
+            .ui
+            .runs
+            .list
+            .get(self.ui.runs.sel)
+            .filter(|row| row.path == record_path)
+        else {
+            return;
+        };
+        let expected = row.record.clone();
         let record = record_path.to_owned();
-        let dialog = self.ui.dialog.as_ref().map(|d| d.kind);
+        let generation = self.runs_generation;
+        let record_path_for_delivery = record.clone();
+        let request_root = library.clone();
         self.read_for_workflow(
-            move || pick_run_file(&record, &library),
+            ReadLane::Runs,
+            move |stop| pick_run_file(record.as_path(), &request_root, &expected, stop),
             move |app, picked| {
-                if app.ui.dialog.as_ref().map(|d| d.kind) != dialog {
+                if app.runs_generation != generation
+                    || app.library_dir().as_ref() != Some(&library)
+                    || !app
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DialogKind::Runs)
+                    || app
+                        .ui
+                        .runs
+                        .list
+                        .get(app.ui.runs.sel)
+                        .is_none_or(|run| run.path != record_path_for_delivery)
+                {
                     return;
                 }
                 let (path, row, open) = match picked {
@@ -2644,9 +2725,33 @@ type RunFile = (
     super::library::NoteOpen,
 );
 
-fn pick_run_file(path: &Path, library: &Path) -> Result<RunFile, &'static str> {
+fn expected_library_root(library: &Path) -> std::borrow::Cow<'_, Path> {
+    if library
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        std::borrow::Cow::Owned(mdshared_app::paths::comparable(library))
+    } else {
+        std::borrow::Cow::Borrowed(library)
+    }
+}
+
+fn pick_run_file(
+    path: &Path,
+    library: &Path,
+    expected: &runs::Record,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<RunFile, &'static str> {
     use super::library::NoteOpen;
-    let record = runs::load(path, library).ok_or("The record of that run cannot be read.")?;
+    let (_, bytes) = super::split_write::record_bytes(path)
+        .map_err(|_| "The record of that run cannot be read.")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "The record of that run cannot be read.")?;
+    let base = expected_library_root(library);
+    let record =
+        runs::Record::from_json(text, &base).ok_or("The record of that run cannot be read.")?;
+    if record != *expected && record.to_json(&base) != expected.to_json(&base) {
+        return Err("The run record changed. Open AI runs again.");
+    }
     let canonical = mdshared_app::paths::canonical_or_absolute;
     if record.kind == runs::Kind::Move {
         let undone = record.state == runs::State::Undone;
@@ -2656,6 +2761,7 @@ fn pick_run_file(path: &Path, library: &Path) -> Result<RunFile, &'static str> {
             .flat_map(|m| &m.files)
             .filter(|f| f.done && f.kind == mdedit_core::moves::FileKind::Note)
             .map(|f| if undone { &f.from } else { &f.to })
+            .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
             .find(|p| p.is_file())
             .ok_or("None of the files that move carried is there.")?;
         return Ok((canonical(path), None, NoteOpen::Tab));
@@ -2668,6 +2774,7 @@ fn pick_run_file(path: &Path, library: &Path) -> Result<RunFile, &'static str> {
         let path = notes
             .map(|n| &n.path)
             .chain(record.originals.iter().map(|o| &o.path))
+            .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
             .find(|p| p.is_file())
             .ok_or("None of that run's files is there.")?;
         return Ok((canonical(path), None, NoteOpen::Tab));
@@ -2675,6 +2782,7 @@ fn pick_run_file(path: &Path, library: &Path) -> Result<RunFile, &'static str> {
     let note = record
         .notes
         .iter()
+        .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
         .find(|n| n.path.is_file())
         .ok_or("None of that run's notes is there.")?;
     Ok((

@@ -100,6 +100,14 @@ pub struct Pending {
     pub request: parts::Request,
     pub retried: bool,
     pub sent: mdshared_app::runs::Sent,
+    pub submission: Option<PartsSubmission>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PartsSubmission {
+    pub window: u64,
+    pub selection: PartsRead,
+    pub connection: (serde_json::Value, String, String),
 }
 
 /// A parked card's setup key and summary. Its plan and snapshots live only in the card.
@@ -184,7 +192,7 @@ impl Snapshot {
         if !meta.is_file() {
             return Err(fail("not a file"));
         }
-        let bytes = crate::library_pane::read_regular_own_path(path, limit).map_err(|e| {
+        let bytes = crate::library_pane::read_regular_stable(path, limit).map_err(|e| {
             if e.kind() == std::io::ErrorKind::FileTooLarge {
                 fail(&format!(
                     "too long for one request: {} KB of {} KB",
@@ -217,6 +225,7 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PartsRead {
     source: (PathBuf, String),
     notes: Vec<(PathBuf, String)>,
@@ -247,22 +256,40 @@ impl PartsRead {
         })
     }
 
+    pub(crate) fn still_selected(&self, screen: &TaskScreen) -> bool {
+        Self::capture(screen).is_ok_and(|current| current == *self)
+    }
+
     pub(crate) fn read(self) -> Result<PartsInput, String> {
+        self.read_cancellable(&std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn read_cancellable(
+        self,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<PartsInput, String> {
+        let check = || crate::app::disk_scan::cancelled(stop).map_err(|e| e.to_string());
+        check()?;
         let source = Snapshot::read(&self.source.0, &self.source.1, self.limit)?;
         let notes: Vec<_> = self
             .notes
             .iter()
-            .map(|(path, name)| Snapshot::read(path, name, self.limit))
+            .map(|(path, name)| {
+                check()?;
+                Snapshot::read(path, name, self.limit)
+            })
             .collect::<Result<_, _>>()?;
+        check()?;
         // A second spelling of the source must never be numbered as a destination.
         let source_path = mdshared_app::paths::canonical_or_absolute(&source.path);
-        if notes.iter().any(|n| {
-            mdshared_app::paths::same_path(
+        for note in &notes {
+            check()?;
+            if mdshared_app::paths::same_path(
                 &source_path,
-                &mdshared_app::paths::canonical_or_absolute(&n.path),
-            )
-        }) {
-            return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
+                &mdshared_app::paths::canonical_or_absolute(&note.path),
+            ) {
+                return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
+            }
         }
         Ok(PartsInput {
             source,
@@ -289,7 +316,20 @@ impl PartsInput {
     /// The answer read with new notes, against the names in the source's folder as they are
     /// now: the plan is made once, and the folder is listed once for it.
     pub fn parse(&self, answer: &str) -> Result<parts::Plan, parts::Fault> {
-        self.parse_in(answer, &folder_names(&self.source.path))
+        self.parse_cancellable(answer, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn parse_cancellable(
+        &self,
+        answer: &str,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<parts::Plan, parts::Fault> {
+        self.parse_in(
+            answer,
+            &folder_names_while(&self.source.path, || {
+                !stop.load(std::sync::atomic::Ordering::Acquire)
+            }),
+        )
     }
 
     /// [`PartsInput::parse`] against the names given, for a demo whose files are not on disk.
@@ -301,7 +341,7 @@ impl PartsInput {
 
 /// The names of the files and folders beside `source`, names only, at most [`FOLDER_NAMES`].
 /// A folder that cannot be listed gives none: the write refuses a taken name all the same.
-pub fn folder_names(source: &std::path::Path) -> Vec<String> {
+fn folder_names_while(source: &std::path::Path, mut keep: impl FnMut() -> bool) -> Vec<String> {
     let Some(dir) = source.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return Vec::new();
     };
@@ -309,6 +349,7 @@ pub fn folder_names(source: &std::path::Path) -> Vec<String> {
         return Vec::new();
     };
     entries
+        .take_while(|_| keep())
         .filter_map(Result::ok)
         .take(FOLDER_NAMES)
         .map(|e| e.file_name().to_string_lossy().into_owned())
