@@ -13,6 +13,61 @@ const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// The most image data a paste takes: a larger clipboard is not an image to put in a text file.
 pub const MAX_BYTES: usize = 64 << 20;
 
+/// The macOS raster fallback accepts one classic TIFF image within the bitmap budget.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn bounded_tiff(bytes: &[u8]) -> Option<()> {
+    const MAX_PIXELS: u64 = 64_000_000;
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let little = match bytes.get(..4)? {
+        b"II\x2a\0" => true,
+        b"MM\0\x2a" => false,
+        _ => return None,
+    };
+    let word = |at: usize| {
+        let n: [u8; 2] = bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(n)
+        } else {
+            u16::from_be_bytes(n)
+        })
+    };
+    let long = |at: usize| {
+        let n: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(n)
+        } else {
+            u32::from_be_bytes(n)
+        })
+    };
+    let dir = usize::try_from(long(4)?).ok()?;
+    let count = usize::from(word(dir)?);
+    let entries = dir.checked_add(2)?;
+    if dir < 8 || count > 1024 || long(entries.checked_add(count * 12)?)? != 0 {
+        return None;
+    }
+    let (mut width, mut height) = (None, None);
+    for at in (0..count).map(|i| entries + i * 12) {
+        let field = match word(at)? {
+            256 => &mut width,
+            257 => &mut height,
+            330 => return None, // A sub-IFD can carry another raster.
+            _ => continue,
+        };
+        if field.is_some() || long(at + 4)? != 1 {
+            return None;
+        }
+        *field = Some(match word(at + 2)? {
+            3 => u32::from(word(at + 8)?),
+            4 => long(at + 8)?,
+            _ => return None,
+        });
+    }
+    let pixels = u64::from(width?) * u64::from(height?);
+    (pixels > 0 && pixels <= MAX_PIXELS).then_some(())
+}
+
 /// The toast for an unsaved document: there is no folder to put the image in.
 pub const SAVE_FIRST: &str = "Save the document as a Markdown file first, then paste the image";
 
@@ -554,6 +609,48 @@ mod tests {
         );
         assert!(parse_uri_list("").is_empty());
         assert!(parse_uri_list("\u{e7}\u{e7}\u{e7}\u{e7}").is_empty());
+    }
+
+    #[test]
+    fn tiff_dimensions_are_bounded_before_appkit_gets_the_data() {
+        fn tiff(little: bool, width: u32, height: u32) -> Vec<u8> {
+            let word = |n: u16| {
+                if little {
+                    n.to_le_bytes()
+                } else {
+                    n.to_be_bytes()
+                }
+            };
+            let long = |n: u32| {
+                if little {
+                    n.to_le_bytes()
+                } else {
+                    n.to_be_bytes()
+                }
+            };
+            let mut data = if little { b"II" } else { b"MM" }.to_vec();
+            data.extend(word(42));
+            data.extend(long(8));
+            data.extend(word(2));
+            for (tag, n) in [(256, width), (257, height)] {
+                data.extend(word(tag));
+                data.extend(word(4));
+                data.extend(long(1));
+                data.extend(long(n));
+            }
+            data.extend(long(0));
+            data
+        }
+        for little in [true, false] {
+            assert_eq!(bounded_tiff(&tiff(little, 8000, 8000)), Some(()));
+            assert_eq!(bounded_tiff(&tiff(little, 8001, 8000)), None);
+            assert_eq!(bounded_tiff(&tiff(little, u32::MAX, u32::MAX)), None);
+            assert_eq!(bounded_tiff(&tiff(little, 0, 1)), None);
+            let mut multipage = tiff(little, 10, 10);
+            *multipage.last_mut().unwrap() = 1;
+            assert_eq!(bounded_tiff(&multipage), None);
+            assert_eq!(bounded_tiff(&multipage[..10]), None);
+        }
     }
 
     #[test]

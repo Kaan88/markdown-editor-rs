@@ -363,12 +363,15 @@ pub fn clipboard_png() -> Option<Vec<u8>> {
     // SAFETY: the type constants are immutable strings AppKit defines.
     let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
     let bytes = match board.dataForType(png) {
-        Some(data) => data.to_vec(),
+        Some(data) if data.len() <= MAX_BYTES => data.to_vec(),
+        Some(_) => return None,
         None => {
             let tiff = board.dataForType(tiff)?;
             if tiff.len() > MAX_BYTES {
                 return None;
             }
+            // SAFETY: the pasteboard returned immutable NSData held for this call.
+            crate::image_paste::bounded_tiff(unsafe { tiff.as_bytes_unchecked() })?;
             let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
             // SAFETY: an empty property dictionary is valid for every file type.
             let data = unsafe {
@@ -377,6 +380,9 @@ pub fn clipboard_png() -> Option<Vec<u8>> {
                     &NSDictionary::new(),
                 )
             }?;
+            if data.len() > MAX_BYTES {
+                return None;
+            }
             data.to_vec()
         }
     };
