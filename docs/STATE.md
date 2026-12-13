@@ -76,7 +76,8 @@ from library and saved-prompt writes. Edit each holds deferred Apply across Sett
 a detached run record on retry. The timed exit drains queued run checkpoints.
 
 The shared revision is `9d016e82`. The release still waits for the toolkit work in D-364 through
-D-367 and D-373, including move journal recovery, plus verification of the combined branch.
+D-367 and D-373, including move journal recovery and the pinned writer’s case folding
+(D-377), plus verification of the combined branch.
 
 ## For the owner's look at the end
 

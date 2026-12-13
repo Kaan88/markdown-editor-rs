@@ -4643,7 +4643,10 @@ file without replacing a new arrival at the original path. Group Move cancels su
 jobs and compares the current home, note selections and ownership against the preview. It checks
 the worker's inputs before committing and before moving each carried file. Split compares and
 verifies relinked notes using bounded regular-file descriptors. The toolkit's checked move
-preflight, two-group commit, conditional run close and rewrite, and move journal still wait.
+preflight, two-group commit, conditional run close and rewrite, and move journal still wait. The
+pinned move writer itself folds case in destination collision checks and link remapping.
+The app's preview can distinguish two case-only picture names, but pinned Apply refuses
+them on macOS. The writer must preserve exact paths or verified identities there.
 
 ## D-378 — 2026-12-13 — Observe the linked viewer's lifetime
 

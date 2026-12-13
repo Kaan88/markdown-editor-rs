@@ -24,7 +24,7 @@ use std::sync::{Mutex, atomic::AtomicBool};
 
 const CARRY_CHANGED: &str = "Open the move plan again. Picture links changed.";
 
-const PLAN_CHANGED: &str = "Open the move plan again. The library or selected notes changed.";
+const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
     Plan(PathBuf, Result<(Plan, Revisions), String>),

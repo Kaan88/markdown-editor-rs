@@ -271,6 +271,12 @@ impl App {
         self.compose();
         match name {
             "delete-recovered" => {
+                if std::fs::remove_file(dir.join("work.md")).is_err() {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                self.docs.hold_library_read(read_library(&dir));
+                self.library_build();
                 self.args
                     .toasts
                     .push(super::library_write::deletion_recovery_notice(
