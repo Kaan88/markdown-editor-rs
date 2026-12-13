@@ -1620,8 +1620,10 @@ with the reasons. "Undo replace" is enabled until the next search or replace, th
 or the program ends; its tip says how many files can still be undone. The report retires the
 search's rows, indexes and pending tab refreshes together. Closing the Results panel retains the
 matches for F4 and Shift+F4 and stops the folder search. Per-tab refreshes can finish for those
-retained matches. Navigation checks the loaded document revision, including edits and reloads,
-before selecting a match and requests a background refresh if needed. The tab-stamp worker checks
+retained matches. Navigation checks the text revision, which advances on edits and reloads
+independently of colour changes, and requests a background refresh if needed. Opening a file
+for a match applies its byte range only if the load confirms the searched file stamp and decoding.
+Open Tabs results follow the document's new path when File them moves it. The tab-stamp worker checks
 tabs whose files changed. A tab with unsaved changes was left out of the plan and keeps its text.
 Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The
 existing Cancel button still stops the batch between files. After File them moves notes, an

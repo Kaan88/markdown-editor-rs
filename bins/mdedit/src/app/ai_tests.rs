@@ -1104,6 +1104,7 @@ fn a_rename_follows_through_and_needs_no_file_on_disk() {
     a.ui.results.rows.push(crate::results::Row::File {
         path: Some(file.clone()),
         doc: None,
+        disk: None,
         name: "notes.txt".into(),
         count: 1,
         more: false,

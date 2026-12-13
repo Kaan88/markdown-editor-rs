@@ -1345,7 +1345,7 @@ fn r17_f4_checks_a_tab_edited_after_results_closed() {
     a.command(C::FindInTabs);
     a.command(C::CloseResults);
     assert!(a.docs.edit(EditOp::Insert("new line\n"), None));
-    a.docs.select_in(tab, 0..0);
+    a.docs.select_in(tab, 0..0, None);
 
     press(&mut a, KeyName::F(4), None);
     let sel = &a.docs.active_ready().unwrap().view.sel;
@@ -1405,6 +1405,72 @@ fn r17_results_follow_reloaded_text_even_when_the_buffer_revision_is_reused() {
         let sel = &a.docs.active_ready().unwrap().view.sel;
         assert_eq!(sel.anchor..sel.caret, 17..20);
     }
+}
+
+#[test]
+fn r18_f4_validates_a_folder_search_hit_when_the_file_loads() {
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.txt");
+        std::fs::write(&path, "foo\nbar\nfoo\n").unwrap();
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        a.ui.find.set_text("foo");
+        a.find_in_files();
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        a.ui.results.select(1);
+        a.command(C::CloseResults);
+        assert!(a.docs.tabs.is_empty());
+        if changed {
+            std::fs::write(&path, "new line\nfoo\nbar\nfoo\n").unwrap();
+        }
+
+        press(&mut a, KeyName::F(4), None);
+        pump(&mut a, |a| a.docs.active_ready().is_some());
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        if changed {
+            assert_eq!(sel.anchor..sel.caret, 0..0);
+            assert_eq!(
+                a.docs.toast_line().unwrap().text,
+                crate::commands::strings::RESULT_CHANGED_ON_OPEN
+            );
+            // An already-open tab also has to match the disk result's revision.
+            press(&mut a, KeyName::F(4), None);
+            assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+            pump(&mut a, |a| {
+                a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+            });
+            a.mods.shift = true;
+            press(&mut a, KeyName::F(4), None);
+            let sel = &a.docs.active_ready().unwrap().view.sel;
+            assert_eq!(sel.anchor..sel.caret, 17..20);
+        } else {
+            assert_eq!(sel.anchor..sel.caret, 8..11);
+        }
+    }
+}
+
+#[test]
+fn r18_recolouring_keeps_the_selected_search_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    std::fs::write(&path, "foo\nbar\nfoo\nbaz\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    press(&mut a, KeyName::F(4), None);
+    assert_eq!(a.ui.results.selected, Some(2));
+
+    let rust = crate::languages::by_name("Rust").unwrap();
+    assert!(a.docs.set_language(tab, rust, None, false));
+    assert_eq!(a.results_sync(Instant::now()), None);
+    press(&mut a, KeyName::F(4), None);
+    assert_eq!(a.ui.results.selected, Some(3));
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 16..19);
 }
 
 #[test]
@@ -2042,7 +2108,7 @@ fn r14_replace_plan_cannot_open_after_settings_or_navigation() {
             a.open_settings();
             a.close_settings();
         } else {
-            a.docs.select_in(a.docs.active().unwrap(), 1..2);
+            a.docs.select_in(a.docs.active().unwrap(), 1..2, None);
         }
         pump(&mut a, |a| !a.ui.results.replace.running());
         assert!(a.ui.results.replace.confirm.is_none() && a.ui.dialog.is_none());

@@ -12,8 +12,10 @@
 //! snippet stay as exact as the ones in the text.
 
 use crate::buffer::Buffer;
+use crate::encoding::Encoding;
 use crate::find::{Query, find_all};
-use crate::load::{LoadError, LoadOptions, load_path};
+use crate::load::{FileInfo, LoadError, LoadOptions, load_path};
+use mdshared_app::files::FileStamp;
 use ropey::Rope;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,22 @@ pub struct Hit {
     /// the match itself is empty; clipped to the snippet when the match runs past the line or
     /// the cut).
     pub mark: Range<usize>,
+}
+
+/// Identifies the disk revision and decoding the match offsets refer to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileText {
+    stamp: FileStamp,
+    encoding: Encoding,
+}
+
+impl From<&FileInfo> for FileText {
+    fn from(info: &FileInfo) -> Self {
+        Self {
+            stamp: info.stamp,
+            encoding: info.encoding,
+        }
+    }
 }
 
 fn is_boundary(rope: &Rope, i: usize) -> bool {
@@ -159,6 +177,7 @@ pub enum Event {
     /// A file with at least one hit. `more` is true when the file had more hits than were kept.
     File {
         path: PathBuf,
+        text: FileText,
         hits: Vec<Hit>,
         more: bool,
     },
@@ -360,6 +379,7 @@ impl Walk<'_> {
             .opts
             .max_hits_per_file
             .min(self.opts.max_hits - self.hits);
+        let text = FileText::from(&loaded.info);
         let (hits, more) = in_buffer(&loaded.buffer, self.query, cap, self.cancel);
         drop(loaded);
         if self.cancel.load(Ordering::Relaxed) {
@@ -369,6 +389,7 @@ impl Walk<'_> {
         if !hits.is_empty() {
             (self.sink)(Event::File {
                 path: path.to_path_buf(),
+                text,
                 hits,
                 more,
             });

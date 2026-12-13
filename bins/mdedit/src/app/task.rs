@@ -3941,14 +3941,18 @@ impl App {
                     }
                 }
                 for (from, to) in &written.moved {
-                    if self.docs.tabs.iter().any(|tab| {
+                    let mut loading = false;
+                    for tab in self.docs.tabs.iter().filter(|tab| {
                         tabs.contains(&tab.id)
-                            && tab.is_loading()
                             && tab
                                 .path
                                 .as_deref()
                                 .is_some_and(|p| mdshared_app::paths::same_path(p, from))
                     }) {
+                        loading |= tab.is_loading();
+                        self.ui.results.tab_moved(tab.id, to);
+                    }
+                    if loading {
                         written.reload.push(to.clone());
                     }
                     self.docs

@@ -6237,6 +6237,26 @@ fn r14_file_them_move_follows_a_rewritten_copy_before_stamp_refresh() {
         std::thread::yield_now();
     }
     assert_eq!(
+        a.ui.results.target(1).unwrap(),
+        (
+            a.docs.tabs[tab].path.clone(),
+            Some(a.docs.tabs[tab].id),
+            start..start + marker.len(),
+        )
+    );
+    a.request(After::CloseTab(a.docs.tabs[tab].id));
+    a.results_sync(Instant::now());
+    assert!(a.ui.results.is_stale(1));
+    while a.ui.results.is_stale(1) {
+        assert!(Instant::now() < until);
+        a.woken(Wake::Results);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        a.ui.results.hits, 1,
+        "the closed tab is read at its moved path"
+    );
+    assert_eq!(
         a.ui.results.target(1).unwrap().2,
         start..start + marker.len()
     );

@@ -441,7 +441,7 @@ impl App {
             };
             let max = crate::results::TAB_HITS_MAX;
             let (hits, more) = mdedit_core::search::in_buffer(&r.buffer, &query, max, &cancel);
-            revisions.push((d.id, r.revision));
+            revisions.push((d.id, r.text_revision));
             tabs.push((d.id, d.name(), d.path.clone(), hits, more));
         }
         self.ui.results.set_tabs(query.text(), tabs, left_out);
@@ -567,7 +567,8 @@ impl App {
             }
         };
         self.ui.results.select(row);
-        self.docs.select_in(i, range);
+        self.docs
+            .select_in(i, range, self.ui.results.disk_text_at(row));
         self.ui.find_focused = false;
         self.ui.results.set_focus(false);
         self.caret_reset();

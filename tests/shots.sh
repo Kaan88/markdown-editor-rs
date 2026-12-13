@@ -944,6 +944,7 @@ for t in "" "-dark"; do
     shot "runs-undo-group$t" $th --dialog run-undo-group
     shot "history-exit-pending$t" $th --toast "~Finishing saved instruction changes before exit…"
     shot "history-exit-stalled$t" $th --toast "~Saved instructions are still waiting. Close again to exit without saving the session, or keep waiting."
+    shot "result-changed-on-open$t" $th --toast "~That file changed since the search. The match was not selected." "$fx/sample.rs"
     shot "task-files-drop-during-write$t" $th --task-demo files-drop-during-write --toast "!Files dropped while writing were left out. Add them after the write."
     shot "import-adding$t" $th --toast "~Adding the folder's files…"
     shot "history-exit-locked$t" $th --toast "!The saved instruction file is locked by another window. Retry the change, or close again to exit."

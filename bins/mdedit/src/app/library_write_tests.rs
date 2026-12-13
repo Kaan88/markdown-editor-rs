@@ -2539,7 +2539,7 @@ fn r13_go_to_line_cannot_preempt_same_tab_result_navigation() {
     pick(&mut a, LibAct::GoToLine, 1);
     let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
     // Search-result delivery uses this entry point after activating the already-active tab.
-    a.docs.select_in(current, 1..3);
+    a.docs.select_in(current, 1..3, None);
     deliver(&mut a);
     assert_eq!(a.docs.active(), Some(current));
     assert_eq!(a.docs.active_ready().unwrap().view.sel.range(), 1..3);

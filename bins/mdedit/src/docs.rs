@@ -473,6 +473,8 @@ pub struct Ready {
     /// The document revision this text was loaded at. A reload bumps the document's revision at
     /// once but keeps drawing this text until the new one arrives, so layouts are keyed by this.
     pub revision: u64,
+    /// The most recent document revision that changed the text or installed a load.
+    pub text_revision: u64,
     pub info: FileInfo,
     /// Undo and redo, and whether the text differs from the file.
     pub history: History,
@@ -943,6 +945,7 @@ impl Ready {
         Ready {
             buffer: loaded.buffer,
             revision,
+            text_revision: revision,
             info: loaded.info,
             history: History::new(),
             language,
@@ -1102,7 +1105,7 @@ pub struct Doc {
     /// the close is cancelled.
     pub discard: bool,
     /// A range to select once the text is read: a result of "Find in files" was opened.
-    pub pending_select: Option<Range<usize>>,
+    pending_select: Option<(Range<usize>, Option<mdedit_core::search::FileText>)>,
     /// A line and column (from 1) to put the caret at once the text is read: a request from the
     /// other application arrived before it was.
     pub pending_goto: Option<(usize, usize)>,
@@ -1927,14 +1930,19 @@ impl Docs {
     }
 
     /// Selects `range` in tab `i`, now or when its text has been read.
-    pub fn select_in(&mut self, i: usize, range: Range<usize>) {
+    pub fn select_in(
+        &mut self,
+        i: usize,
+        range: Range<usize>,
+        disk: Option<mdedit_core::search::FileText>,
+    ) {
         let Some(doc) = self.tabs.get_mut(i) else {
             return;
         };
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
         match doc.ready_mut() {
             Some(r) => r.select_clamped(range),
-            None => doc.pending_select = Some(range),
+            None => doc.pending_select = Some((range, disk)),
         }
     }
 
@@ -2870,6 +2878,7 @@ impl Docs {
                     r.read_only = true;
                     text = None;
                 }
+                let restored = text.is_some();
                 if let Some(text) = text {
                     r.put_back(&text);
                     if let Some(rec) = &recovered {
@@ -2902,8 +2911,13 @@ impl Docs {
                 if let Some(place) = place {
                     r.restore_place(place);
                 }
-                if let Some(range) = doc.pending_select.take() {
-                    r.select_clamped(range);
+                let mut stale_match = false;
+                if let Some((range, disk)) = doc.pending_select.take() {
+                    if !restored && disk == Some((&r.info).into()) {
+                        r.select_clamped(range);
+                    } else {
+                        stale_match = true;
+                    }
                 }
                 if let Some((line, col)) = doc.pending_goto.take() {
                     r.go_to(line, col);
@@ -2928,6 +2942,8 @@ impl Docs {
                 if unreadable {
                     let name = self.tabs[i].name();
                     self.set_toast(&strings::waiting_text_toast(&name));
+                } else if stale_match {
+                    self.set_toast(strings::RESULT_CHANGED_ON_OPEN);
                 }
                 Applied {
                     active_ready: active,
@@ -3380,6 +3396,7 @@ impl Docs {
             *revision += 1;
             *discard = false;
             r.revision = *revision;
+            r.text_revision = *revision;
             r.changed(&change, twin_top);
             if had_scope {
                 r.view.replace_scope = new_scope.take();
