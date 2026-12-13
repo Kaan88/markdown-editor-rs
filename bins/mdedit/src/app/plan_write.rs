@@ -1019,6 +1019,9 @@ impl App {
                     screen.blocked_for = None;
                     screen.tick += 1;
                 }
+                // A group can have been created before the run record failed.
+                self.library_after_disk_change(None, revision);
+                self.workflow_refresh_tabs();
                 self.docs.fail_toast(&why);
                 self.redraw();
                 return;

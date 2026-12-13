@@ -1540,7 +1540,12 @@ impl App {
                         self.workflow_refresh_tabs();
                         self.docs.confirm_toast(&message);
                     }
-                    Err(why) => self.docs.fail_toast(&why),
+                    Err(why) => {
+                        // A failed Unix disposition can leave the file in recovery.
+                        self.library_after_disk_change(None, revision);
+                        self.workflow_refresh_tabs();
+                        self.docs.fail_toast(&why);
+                    }
                 }
                 self.resume_disk_exit();
             }
@@ -2377,4 +2382,24 @@ fn r13_stale_delete_delivers_the_real_refusal() {
         app.docs.toast_line().unwrap().text,
         "The approved file changed. It was kept."
     );
+}
+
+#[cfg(test)]
+#[test]
+fn r13_delete_refusal_refreshes_the_cache_when_recovery_may_have_changed_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::library_write_tests::app_in(dir.path());
+    let revision = app.library_read_revision;
+    let origin = Box::new(disk_scan::WindowOrigin::of(
+        &app,
+        disk_scan::ReadLane::WorkflowWrite,
+    ));
+    app.delete_busy = true;
+    app.library_accept_delete(DeleteResult::Committed(
+        Box::new(Err("It was kept in the recovery folder.".into())),
+        revision,
+        origin,
+    ));
+    assert!(!app.delete_busy);
+    assert_ne!(app.library_read_revision, revision);
 }

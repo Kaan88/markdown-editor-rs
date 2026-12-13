@@ -2955,3 +2955,25 @@ fn r13_split_prompt_read_cannot_undo_a_saved_prompt_update() {
     deliver(&mut a);
     assert_eq!(a.docs.ai_split_prompts[0].instruction, "New instruction");
 }
+
+#[test]
+fn r13_split_refusal_refreshes_the_cache_for_its_retained_group() {
+    let (mut a, library, _, _) = planned("split-stale-refusal-created-group");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join(mdedit_core::runs::RUNS_DIR), "occupied").unwrap();
+    a.split_background_in_test = true;
+    a.check_split_preview(super::plan::Relink::KeepTicks);
+    finish_split_preview(&mut a);
+    let revision = a.library_read_revision;
+    a.plan_write();
+    assert!(a.split_job.is_some());
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(library.join("Trip.md").is_file());
+    assert!(toast(&a).contains("group file was kept"));
+    assert_ne!(a.library_read_revision, revision);
+}
