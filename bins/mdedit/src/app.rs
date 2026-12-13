@@ -563,7 +563,7 @@ struct App {
     delete_job: Option<disk_scan::Scan<library_write::DeleteResult>>,
     delete_worker: disk_scan::Worker,
     delete_busy: bool,
-    split_job: Option<disk_scan::Scan<(Result<plan_write::WrittenSplit, String>, u64)>>,
+    split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
     split_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
     split_preview_worker: disk_scan::Worker,

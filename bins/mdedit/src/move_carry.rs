@@ -1,6 +1,6 @@
 //! Group move preview using the checked group listings. Adapted from toolkit 9d016e82.
 //! The toolkit still validates and writes the approved move.
-use crate::app::disk_scan::Revisions;
+use crate::app::disk_scan::{Revisions, charge};
 use crate::library_pane::read_regular_bounded;
 use mdshared_app::{
     library::Library,
@@ -100,6 +100,7 @@ impl Users {
         stop: &AtomicBool,
         revisions: &mut Revisions,
         mut remaining: usize,
+        budget: &mut usize,
     ) -> Users {
         let mut users = Users {
             links: HashMap::new(),
@@ -107,8 +108,12 @@ impl Users {
             complete: true,
         };
         let mut seen = HashSet::new();
-        for file in files {
+        'files: for file in files {
             if stop.load(Ordering::Acquire) {
+                users.complete = false;
+                break;
+            }
+            if charge(budget).is_err() {
                 users.complete = false;
                 break;
             }
@@ -161,6 +166,10 @@ impl Users {
             }
             let base = file.parent().unwrap_or(Path::new(""));
             for l in links(&text, base) {
+                if charge(budget).is_err() {
+                    users.complete = false;
+                    break 'files;
+                }
                 match revisions.watch_target(&l.target) {
                     Ok(Some(id)) => {
                         users.links.entry(id).or_default().insert(canonical.clone());
@@ -286,7 +295,7 @@ pub fn carry_checked(
             return;
         }
     }
-    let mut index = Users::read(&users, stop, revisions, OWNERSHIP_BYTES_MAX);
+    let mut index = Users::read(&users, stop, revisions, OWNERSHIP_BYTES_MAX, budget);
     index.complete &= complete;
     let runs_dir = canon(&plan.library.join(runs::RUNS_DIR));
     // Every name the plan already takes, so two files never go to one.
@@ -308,7 +317,7 @@ pub fn carry_checked(
         let mut carry = Carry::default();
         let mut verdict: Option<Verdict> = None;
         for link in &found {
-            if stop.load(Ordering::Acquire) {
+            if charge(budget).is_err() || stop.load(Ordering::Acquire) {
                 return;
             }
             let t = &link.target;
@@ -395,7 +404,14 @@ fn ownership_scan_names_the_size_limit_when_it_can_no_longer_read_a_note() {
     std::fs::write(&first, "abcd").unwrap();
     std::fs::write(&last, "efgh").unwrap();
     let mut revisions = Revisions::default();
-    let index = Users::read(&[first, last], &AtomicBool::new(false), &mut revisions, 6);
+    let mut budget = usize::MAX;
+    let index = Users::read(
+        &[first, last],
+        &AtomicBool::new(false),
+        &mut revisions,
+        6,
+        &mut budget,
+    );
     assert!(!index.complete);
     assert!(revisions.ownership_limit_hit);
 }

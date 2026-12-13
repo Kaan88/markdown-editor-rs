@@ -47,6 +47,21 @@ pub(super) struct AppliedMove {
     destinations: Vec<(PathBuf, PathBuf)>,
 }
 
+fn checked_move_groups(
+    library: &Path,
+    stop: &AtomicBool,
+    revisions: &mut Revisions,
+    budget: &mut usize,
+) -> Result<mdshared_app::library::Library, String> {
+    crate::library_pane::checked_groups_with(library, stop, revisions, budget).map_err(|e| {
+        if *budget == 0 {
+            MOVE_CHECK_LIMIT.into()
+        } else {
+            format!("The library could not be checked in full: {e}.")
+        }
+    })
+}
+
 fn move_plan_on_disk(
     library: &Path,
     file: &Path,
@@ -54,8 +69,7 @@ fn move_plan_on_disk(
     revisions: &mut Revisions,
     budget: &mut usize,
 ) -> Result<Plan, String> {
-    let mut snapshot = crate::library_pane::checked_groups_with(library, stop, revisions)
-        .map_err(|e| format!("The library could not be checked in full: {e}."))?;
+    let mut snapshot = checked_move_groups(library, stop, revisions, budget)?;
     let at = snapshot
         .groups
         .iter()
@@ -113,8 +127,7 @@ pub(super) fn revalidate_move(
             }
         }
     } else {
-        crate::library_pane::checked_groups_with(&req.library, stop, &mut revisions)
-            .map_err(|e| format!("the library could not be checked in full: {e}."))?;
+        checked_move_groups(&req.library, stop, &mut revisions, budget)?;
     }
     Ok(revisions)
 }
@@ -741,6 +754,7 @@ impl App {
             record: record.clone(),
             plan: mdedit_core::runs::UndoPlan::default(),
             permanent: Vec::new(),
+            revision: None,
         });
         self.ui.runs.undo = Some((path, plan.sentence(), plan.acts()));
         self.open_dialog(DialogKind::RunUndo);

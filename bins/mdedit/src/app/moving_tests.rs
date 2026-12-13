@@ -884,3 +884,49 @@ fn a_snapshot_checked_before_a_newer_library_read_cannot_replace_its_rows() {
     assert_eq!(a.docs.library.groups[0].name, "Updated");
     assert!(a.library_job.is_some());
 }
+
+/// Exercise the real Apply worker and its 100,000-entry allowance. Repeated
+/// links use the same target so later snapshot checks cannot stand in for
+/// charging every lookup during the ownership scan.
+fn assert_move_budget_refusal(tag: &str, group_entries: usize, links: usize) {
+    let (mut a, l) = lib(tag);
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let other = l.dir.join("reference.md");
+    std::fs::write(&other, "[Reference](missing.png)\n".repeat(links)).unwrap();
+    std::fs::write(
+        l.library.join("ZZ Sources.md"),
+        format!("# ZZ Sources\n- [Reference](<{}>)\n", slash(&other)),
+    )
+    .unwrap();
+    for i in 0..group_entries {
+        std::fs::write(l.library.join(format!("unlisted-{i}.txt")), b"").unwrap();
+    }
+    a.library_rows();
+    open_card(&mut a);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.rows[0]
+            .carry
+            .as_ref()
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    a.move_write();
+    let why = a.mover.as_ref().and_then(|card| card.refusal.as_deref());
+    assert!(why.is_some_and(|why| why.contains("work limit")), "{why:?}");
+    assert!(l.plan.is_file() && picture.is_file());
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn move_apply_charges_the_per_link_lookups_in_the_ownership_scan() {
+    assert_move_budget_refusal("move-live-link-limit", 0, 100_000);
+}
+
+#[test]
+fn move_apply_charges_the_initial_library_enumeration() {
+    assert_move_budget_refusal("move-live-enumeration-limit", 1_000, 97_500);
+}

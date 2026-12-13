@@ -217,7 +217,7 @@ impl Target {
     }
 }
 
-fn charge(budget: &mut usize) -> io::Result<()> {
+pub(crate) fn charge(budget: &mut usize) -> io::Result<()> {
     *budget = budget
         .checked_sub(1)
         .ok_or_else(|| io::Error::other("directory check budget exhausted"))?;

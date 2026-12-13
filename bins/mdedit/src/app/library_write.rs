@@ -206,8 +206,9 @@ fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteS
         return Err(strings::LIBRARY_NOT_IN_FOLDER.into());
     }
     let mut revisions = Revisions::default();
-    let read =
-        crate::library_pane::checked_groups_with(dir, stop, &mut revisions).map_err(|e| {
+    let mut budget = usize::MAX;
+    let read = crate::library_pane::checked_groups_with(dir, stop, &mut revisions, &mut budget)
+        .map_err(|e| {
             format!("The library could not be checked in full: {e}. The file was kept.")
         })?;
     let approval = delete_revision(file).map_err(|e| strings::library_failed(&e.to_string()))?;

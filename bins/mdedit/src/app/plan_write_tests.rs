@@ -2291,6 +2291,14 @@ fn split_refuses_to_open_a_same_byte_replacement_after_verifying_it() {
     })));
     a.plan_write();
     assert!(note.is_file());
+    let selected = a.ui.library.cur.map(|i| &a.ui.library.rows[i].kind);
+    assert!(
+        matches!(
+            selected,
+            Some(crate::library_pane::Kind::Note { path, .. }) if path.ends_with("nara.md")
+        ),
+        "the pane must skip the rejected first note"
+    );
     assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&source));
     assert!(toast(&a).contains("file identity changed"), "{}", toast(&a));
 }
@@ -2336,7 +2344,7 @@ fn split_checks_the_home_of_the_group_used_to_write_links() {
         std::fs::write(file, changed).unwrap();
     })));
     a.plan_write();
-    assert_eq!(std::fs::read_to_string(group).unwrap(), changed);
+    assert_eq!(std::fs::read_to_string(&group).unwrap(), changed);
     assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
     assert!(
         toast(&a).contains("changed its home folder"),
@@ -2345,6 +2353,22 @@ fn split_checks_the_home_of_the_group_used_to_write_links() {
     );
     let runs = mdedit_core::runs::list(&library);
     assert_eq!(runs[0].record.state, mdedit_core::runs::State::LinksPending);
+
+    let path = &runs[0].path;
+    a.split_background_in_test = true;
+    a.run_finish(path.clone());
+    assert!(a.split_job.is_some(), "Finish must hash on the worker");
+    finish_recovery(&mut a);
+    assert_eq!(std::fs::read_to_string(&group).unwrap(), changed);
+    assert!(
+        toast(&a).contains("changed its home folder"),
+        "{}",
+        toast(&a)
+    );
+    assert_eq!(
+        mdedit_core::runs::load(path, &library).unwrap().state,
+        mdedit_core::runs::State::LinksPending
+    );
 }
 
 #[test]
@@ -2389,4 +2413,121 @@ fn a_split_card_owns_its_cache_until_closed_or_dropped() {
     a.plan_close();
     a.plan_drop();
     assert!(cache.upgrade().is_none() && a.split_found.is_none() && a.split_edit.is_none());
+}
+
+fn finish_recovery(a: &mut App) {
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until, "the recovery worker did not reply");
+        a.split_take_written();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn split_undo_prepares_bin_consent_on_the_worker_and_keeps_the_run_revision() {
+    let (mut a, library, _, dir) = planned("split-undo-worker");
+    a.plan_write();
+    let saved = mdedit_core::runs::list(&library).pop().unwrap();
+    let note = saved.record.notes[0].path.clone();
+    // The window's fake bin is available. Its background fixture uses NoBin.
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    a.split_background_in_test = true;
+    a.run_undo_ask(saved.path.clone());
+    assert!(
+        a.split_job.is_some(),
+        "Undo preparation must run on the worker"
+    );
+    assert!(
+        a.ui.runs.asked.is_none(),
+        "consent must wait for preparation"
+    );
+    finish_recovery(&mut a);
+    let approval = a.ui.runs.asked.as_ref().expect("the worker's question");
+    assert!(approval.permanent.contains(&note));
+
+    let bytes = std::fs::read(&saved.path).unwrap();
+    std::fs::rename(&saved.path, saved.path.with_extension("previous")).unwrap();
+    std::fs::write(&saved.path, bytes).unwrap();
+    assert!(!a.run_undo(saved.path));
+    assert!(note.is_file());
+    assert!(toast(&a).contains("record changed"), "{}", toast(&a));
+}
+
+#[test]
+fn split_retry_flushes_the_library_parent_after_a_failed_sync() {
+    let (mut a, library, _, dir) = planned("split-retry-sync-parent");
+    super::split_write::SYNC_DIRECTORY_ERROR.with(|hook| {
+        *hook.borrow_mut() = Some(dir.canonicalize().unwrap());
+    });
+    a.plan_write();
+    let root_was_created = library.is_dir();
+    a.plan_write();
+    let retried_too_soon = library.join("Trip.md").exists();
+    super::split_write::SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow_mut().take());
+    assert!(root_was_created);
+    assert!(
+        !retried_too_soon,
+        "retry accepted a directory whose parent still failed to sync"
+    );
+    assert!(
+        toast(&a).contains("test directory sync failure"),
+        "{}",
+        toast(&a)
+    );
+    a.plan_write();
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+}
+
+#[test]
+fn split_panel_round_trip_keeps_rechecked_collision_names() {
+    let (mut a, library, _, _) = planned("split-panel-collision");
+    a.plan_close();
+    a.docs.prefs.ai_connection = mdedit_core::ai::Connection::ClaudeApi;
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    finish_split_preview(&mut a);
+    let colliding = library.join("Trip/Tokyo/asakusa.md");
+    assert_eq!(a.plan.as_ref().unwrap().targets[0].path, colliding);
+    a.plan_ai(crate::plan_ui::AiAct::Ask);
+    assert!(a.plan.is_none() && a.plan_behind.is_some());
+    std::fs::create_dir_all(colliding.parent().unwrap()).unwrap();
+    std::fs::write(&colliding, "unrelated note").unwrap();
+    a.ai.panel = None;
+    a.split_panel_closed();
+    finish_split_preview(&mut a);
+    let renamed = colliding.with_file_name("asakusa 2.md");
+    assert_eq!(a.plan.as_ref().unwrap().targets[0].path, renamed);
+    a.plan_write();
+    finish_recovery(&mut a);
+    assert_eq!(read(&colliding), "unrelated note");
+    assert!(renamed.is_file());
+}
+
+#[test]
+fn split_activates_the_verified_bytes_even_if_the_path_changes_before_delivery() {
+    let (mut a, library, _, _) = planned("split-open-after-worker-load");
+    a.split_background_in_test = true;
+    a.plan_write();
+    let work = a.split_job.take().unwrap().wait().unwrap();
+    let super::plan_write::SplitWork::Written(written) = work else {
+        panic!("expected the completed Split");
+    };
+    let (result, revision) = *written;
+    let first = library.join("Trip/Tokyo/asakusa.md");
+    let approved = read(&first);
+    std::fs::rename(&first, first.with_extension("previous")).unwrap();
+    std::fs::write(&first, "unrelated replacement").unwrap();
+
+    a.split_written(result, revision);
+    let active = a.docs.active_doc().unwrap();
+    assert_eq!(active.path.as_ref(), Some(&first));
+    let buffer = &active
+        .ready()
+        .expect("the checked load is ready at activation")
+        .buffer;
+    let mut text = String::new();
+    buffer.text(0..buffer.len_bytes(), &mut text);
+    assert_eq!(text, approved);
+    assert_eq!(read(&first), "unrelated replacement");
 }

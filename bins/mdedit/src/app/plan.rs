@@ -621,12 +621,16 @@ impl App {
         match self.plan_parked.take() {
             Some(mut screen) => {
                 screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
-                let names = self.split_found.as_ref().and_then(std::rc::Weak::upgrade);
-                self.plan_open_cached(screen, names);
+                self.plan_resume(screen);
                 true
             }
             None => false,
         }
+    }
+
+    pub(super) fn plan_resume(&mut self, screen: PlanScreen) {
+        let names = self.split_found.as_ref().and_then(std::rc::Weak::upgrade);
+        self.plan_open_cached(screen, names);
     }
 
     /// "Drop" on a plan that Escape kept.

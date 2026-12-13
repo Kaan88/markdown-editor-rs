@@ -1252,11 +1252,14 @@ pub struct UndoRecoveryApproval {
     )>,
 }
 
+pub type RunRevision = (crate::docs::FileIdentity, Vec<u8>);
+
 pub struct UndoApproval {
     pub run: PathBuf,
     pub record: mdedit_core::runs::Record,
     pub plan: mdedit_core::runs::UndoPlan,
     pub permanent: Vec<PathBuf>,
+    pub revision: Option<RunRevision>,
 }
 
 pub struct Ui {

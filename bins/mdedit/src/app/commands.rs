@@ -266,9 +266,6 @@ impl App {
                 if let Some(run) = self.ui.runs.list.get(self.ui.runs.sel) {
                     let path = run.path.clone();
                     self.run_finish(path);
-                    if self.ui.runs.recovery.is_none() {
-                        self.open_runs();
-                    }
                 }
             }
             Hit::ResultsCancel => self.ui.results.replace.cancel(),
@@ -2854,6 +2851,29 @@ impl App {
         self.redraw();
     }
 
+    fn caret_blink_at(
+        &mut self,
+        now: Instant,
+        interval: impl FnOnce() -> Option<Duration>,
+    ) -> Option<Instant> {
+        if self.ui.caret_due.is_none_or(|due| now >= due) {
+            let on = match interval() {
+                Some(period) => {
+                    let on = self.ui.caret_due.is_none() || !self.ui.caret_on;
+                    self.ui.caret_due = Some(now + period);
+                    on
+                }
+                None => {
+                    self.ui.caret_due = None;
+                    true
+                }
+            };
+            self.wants_frame |= self.ui.caret_on != on;
+            self.ui.caret_on = on;
+        }
+        self.ui.caret_due
+    }
+
     /// Runs whatever timers are due and returns the next deadline.
     pub(super) fn timers(&mut self, now: Instant) -> Option<Instant> {
         /// How often the AI strip moves.
@@ -2873,14 +2893,7 @@ impl App {
                     || self.task_is_open()
             };
         if blinking {
-            if self.ui.caret_due.is_none_or(|due| now >= due) {
-                if self.ui.caret_due.is_some() {
-                    self.ui.caret_on = !self.ui.caret_on;
-                    self.wants_frame = true;
-                }
-                self.ui.caret_due = platform::caret_blink_time().map(|period| now + period);
-            }
-            if let Some(due) = self.ui.caret_due {
+            if let Some(due) = self.caret_blink_at(now, platform::caret_blink_time) {
                 at(due);
             }
         } else {
@@ -3247,5 +3260,19 @@ impl App {
             }
         }
         self.draw();
+    }
+}
+
+#[test]
+fn disabling_blink_at_its_deadline_keeps_the_caret_visible() {
+    let mut a = super::files_tests::app();
+    let now = Instant::now();
+    for was_visible in [true, false] {
+        a.ui.caret_due = Some(now);
+        a.ui.caret_on = was_visible;
+        a.wants_frame = false;
+        assert_eq!(a.caret_blink_at(now, || None), None);
+        assert!(a.ui.caret_on);
+        assert_eq!(a.wants_frame, !was_visible);
     }
 }

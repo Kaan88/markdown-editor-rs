@@ -4777,3 +4777,11 @@ validation and uses it for ownership directory reads, both snapshot comparisons,
 the checks immediately before writing. Accepting a library order, including a local
 sort or drag, cancels older reads. The Split card owns its cache and an unfocused
 startup leaves the caret interval unqueried until the timer is armed.
+
+## D-390 — 2026-12-13 — Prepare recovery before asking for Undo consent
+
+The run worker hashes Finish's notes and checks the approved Split home against the group
+text used for the new links. It prepares Undo and the Recycle Bin warning against the run's
+file identity and bytes. The window checks that revision when the user confirms and retains
+the separate approval for permanent removal. Move's existing work allowance includes the
+initial group enumeration and each link lookup in the ownership scan.

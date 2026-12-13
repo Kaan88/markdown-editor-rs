@@ -53,7 +53,7 @@ fn guard(path: &Path, library: &Path) -> io::Result<std::fs::File> {
     Ok(lock)
 }
 
-fn record_bytes(path: &Path) -> io::Result<(crate::docs::FileIdentity, Vec<u8>)> {
+pub(super) fn record_bytes(path: &Path) -> io::Result<(crate::docs::FileIdentity, Vec<u8>)> {
     let (file, meta) = crate::library_pane::open_regular_own(path)?;
     let identity = crate::docs::file_identity(&file)?;
     let bytes = crate::library_pane::read_open_regular(&file, &meta, RECORD_MAX)?;
@@ -95,6 +95,10 @@ fn keep_mode(path: &Path) -> io::Result<std::fs::Permissions> {
 }
 
 pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow().as_deref() == Some(path)) {
+        return Err(io::Error::other("test directory sync failure"));
+    }
     #[cfg(test)]
     SYNC_DIRECTORY.with(|hook| {
         if let Some(check) = hook.borrow().as_ref() {
@@ -698,7 +702,7 @@ pub(super) fn write(
     let home_current = || {
         let (text, _) = super::library_write::library_text(&req.group.file)?;
         let parsed = mdshared_app::library::parse(&text, &req.library);
-        super::plan_write::check_split_home(req, &parsed)
+        super::plan_write::check_split_home(&req.group, &req.library, &parsed)
     };
     if let Err(why) = home_current() {
         report.close_error = Some(why);
@@ -1043,7 +1047,7 @@ pub(super) fn recycle_source(
         ));
     }
     let parsed = mdshared_app::library::parse(&text, &req.library);
-    super::plan_write::check_split_home(req, &parsed)?;
+    super::plan_write::check_split_home(&req.group, &req.library, &parsed)?;
     if !req.notes.iter().all(|note| {
         parsed.entries.iter().any(|entry| {
             mdshared_app::paths::same_path(&entry.path, &note.path)
@@ -1133,6 +1137,7 @@ type SyncHook = std::cell::RefCell<Option<Box<dyn Fn(&Path)>>>;
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static SYNC_DIRECTORY_ERROR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     pub(super) static SYNC_DIRECTORY: SyncHook = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_DISPOSE_MOVE: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_DISPOSE: PathHook = const { std::cell::Cell::new(None) };

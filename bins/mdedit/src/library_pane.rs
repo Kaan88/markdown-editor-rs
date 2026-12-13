@@ -153,10 +153,12 @@ pub fn read_order(dir: &Path) -> Order {
 #[cfg(test)]
 pub(crate) fn checked_groups(dir: &Path) -> std::io::Result<Library> {
     let mut revisions = crate::app::disk_scan::Revisions::default();
+    let mut budget = usize::MAX;
     checked_groups_with(
         dir,
         &std::sync::atomic::AtomicBool::new(false),
         &mut revisions,
+        &mut budget,
     )
 }
 
@@ -164,6 +166,7 @@ pub(crate) fn checked_groups_with(
     dir: &Path,
     stop: &std::sync::atomic::AtomicBool,
     revisions: &mut crate::app::disk_scan::Revisions,
+    budget: &mut usize,
 ) -> std::io::Result<Library> {
     use mdshared_app::{files, library};
     use std::io::{Error, ErrorKind};
@@ -172,7 +175,9 @@ pub(crate) fn checked_groups_with(
         dir: dir.to_owned(),
         ..Library::default()
     };
+    crate::app::disk_scan::charge(budget)?;
     for entry in std::fs::read_dir(dir)? {
+        crate::app::disk_scan::charge(budget)?;
         if stop.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Error::new(
                 ErrorKind::Interrupted,

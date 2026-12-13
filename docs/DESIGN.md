@@ -5807,9 +5807,15 @@ pane uses the paths that passed read-back and any later recycling check. The fir
 bounded worker load checked against the verified note's identity and digest, and the report
 explains when the automatic open is skipped. The worker checks the bin's availability while
 preparing the source. Library links follow plan order, with the approved home checked against
-the text used for the link write. The parent of a newly created library root is also synced.
+the text used for the link write, including when Finish retries it. The parent of a newly
+created library root is synced again if the earlier attempt left the directory behind.
 A task advances after the accepted refresh and tab bookkeeping, keeps failed files selected,
-and drops its automatic AI request when its submitted instruction or connection changes. The preview worker checks the decoded source against the
+and drops its automatic AI request when its submitted instruction or connection changes.
+The plan retains its filename cache across the AI instruction panel. The opener and pane
+skip a note rejected by the final verification. The tab installs the checked load directly.
+Finish uses the run worker to hash the recorded notes and retry the links. Undo prepares
+the question and checks the Recycle Bin on the worker. It checks the run's revision and
+the approved removals again when the user confirms. The preview worker checks the decoded source against the
 buffer, resolves candidate names and link paths, and checks the group's current home.
 It matches the result to plan edits so a selection or hover leaves it valid. Recycling
 keeps the source when any verified output has the same file identity. The result lists
@@ -5817,8 +5823,8 @@ skipped activity logs and notes that lack the identity evidence Undo requires.
 
 Move checks note contents during its ownership scan and uses filesystem identities and change
 times during commit. A single work allowance starts before Apply validation. It charges the
-ownership scan and later directory entries before filtering, including both proof comparisons
-and the checks and rescans during the write. The card and report explain the byte-limit fallback. Delete
+initial group directory, the ownership scan's link lookups and later directory entries
+before filtering, including both proof comparisons and the checks and rescans during the write. The card and report explain the byte-limit fallback. Delete
 checks the real location on a worker. The library read generation includes changes to the
 shared order accepted from another window or from a sort or drag in this window.
 

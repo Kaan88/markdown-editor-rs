@@ -168,7 +168,7 @@ impl App {
     /// The plan screen the split panel stood in front of comes back.
     pub(super) fn split_panel_closed(&mut self) {
         if let Some(screen) = self.plan_behind.take() {
-            self.plan_open(screen);
+            self.plan_resume(screen);
         }
     }
 
