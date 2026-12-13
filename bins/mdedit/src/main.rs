@@ -72,6 +72,7 @@ mod trace;
 mod ui;
 mod updater;
 mod view;
+mod viewer_exit;
 
 fn main() {
     // A release build reads `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` only after the program says so

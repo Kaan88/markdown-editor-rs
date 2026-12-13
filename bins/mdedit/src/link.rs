@@ -60,9 +60,6 @@ const FINISH_WAIT: Duration = Duration::from_millis(300);
 /// window was just closed still answers while its process ends, and closing it is what handed
 /// this window the focus that asked.
 const RECHECK: Duration = Duration::from_secs(1);
-/// A preview can end without focusing mdedit or sending a close notice. Only linked windows
-/// have a courier that watches the viewer, and a successful probe does not wake the editor.
-const WATCH_EVERY: Duration = Duration::from_secs(4);
 /// The least time between two asks made for input: see [`Links::check_on_input`].
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// How many times a check that found the viewer running is repeated, each after twice the wait
@@ -326,28 +323,23 @@ impl Links {
 
     /// Starts what sends the updates; `waker` is called when the viewer turns out to be gone.
     pub fn start(&mut self, waker: Waker) {
-        self.start_with(Instant::now() + WATCH_EVERY, || {
-            Courier::spawn(
+        self.courier.get_or_insert_with(|| {
+            Courier::spawn_inner(
                 |request| sister::deliver(VIEWER, request),
                 || sister::alive(VIEWER),
                 Timing {
                     retry: RETRY,
                     text_retry: TEXT_RETRY,
                     recheck: RECHECK,
-                    watch: WATCH_EVERY,
                 },
                 move || waker(Wake::Link),
+                || {
+                    crate::viewer_exit::settings()
+                        .as_deref()
+                        .and_then(crate::viewer_exit::observe)
+                },
+                Some(Instant::now() + GRACE),
             )
-        });
-    }
-
-    fn start_with(&mut self, earliest: Instant, make: impl FnOnce() -> Courier) {
-        self.courier.get_or_insert_with(|| {
-            let courier = make();
-            if let Some(at) = self.linked.iter().map(|l| l.retry_until).max() {
-                courier.watch_from(at.max(earliest));
-            }
-            courier
         });
     }
 
@@ -601,7 +593,6 @@ struct Timing {
     text_retry: Duration,
     /// After a check found the viewer running, until it is asked once more.
     recheck: Duration,
-    watch: Duration,
 }
 
 /// The thread that sends to the viewer, and the one slot it takes from.
@@ -629,8 +620,6 @@ struct State {
     check: Option<Check>,
     /// A check kept for the end of a link's grace ([`Courier::check_at`]).
     check_at: Option<(Instant, Check)>,
-    /// Next liveness probe, even if there was no focus, input or handoff event.
-    watch_at: Option<Instant>,
     closed: bool,
     /// The thread has done all it was asked and returned.
     ended: bool,
@@ -640,18 +629,64 @@ impl Courier {
     /// `send` hands a request to the viewer's window and says how it was received; `alive` says
     /// whether a viewer window runs, sending it nothing; `ended` is called once when the viewer
     /// is found gone, and each time it turns out to be too old for a document without a file.
+    #[cfg(test)]
     fn spawn(
         send: impl Fn(&Request) -> Delivery + Send + 'static,
         alive: impl Fn() -> bool + Send + 'static,
         timing: Timing,
-        ended: impl Fn() + Send + 'static,
+        ended: impl Fn() + Send + Sync + 'static,
+    ) -> Courier {
+        Self::spawn_inner(send, alive, timing, ended, || None, None)
+    }
+
+    fn spawn_inner(
+        send: impl Fn(&Request) -> Delivery + Send + 'static,
+        alive: impl Fn() -> bool + Send + 'static,
+        timing: Timing,
+        ended: impl Fn() + Send + Sync + 'static,
+        observe: impl Fn() -> Option<crate::viewer_exit::Wait> + Send + 'static,
+        startup: Option<Instant>,
     ) -> Courier {
         let slot = Arc::new(Slot::default());
         let gone = Arc::new(AtomicBool::new(false));
         let older = Arc::new(AtomicBool::new(false));
         let (s, g, o) = (slot.clone(), gone.clone(), older.clone());
         std::thread::spawn(move || {
-            run(&s, (&g, &o), (send, alive), timing, ended);
+            let ended: Arc<dyn Fn() + Send + Sync> = Arc::new(ended);
+            let mut observed = false;
+            let mut attach = || {
+                if observed {
+                    return true;
+                }
+                let Some(wait) = observe() else {
+                    return false;
+                };
+                let (slot, gone, ended) = (Arc::downgrade(&s), g.clone(), ended.clone());
+                observed = std::thread::Builder::new()
+                    .name("viewer-exit".into())
+                    .spawn(move || {
+                        if wait()
+                            && let Some(slot) = slot.upgrade()
+                        {
+                            let state = slot.state.lock().unwrap();
+                            if !state.closed && !gone.swap(true, Ordering::AcqRel) {
+                                drop(state);
+                                slot.wake.notify_all();
+                                ended();
+                            }
+                        }
+                    })
+                    .is_ok();
+                observed
+            };
+            run(
+                &s,
+                (&g, &o),
+                (send, alive),
+                timing,
+                || ended(),
+                (&mut attach, startup),
+            );
             s.state.lock().unwrap().ended = true;
             s.wake.notify_all();
         });
@@ -717,17 +752,9 @@ impl Courier {
         self.slot.wake.notify_all();
     }
 
-    fn watch_from(&self, at: Instant) {
-        self.slot.state.lock().unwrap().watch_at = Some(at);
-        self.slot.wake.notify_all();
-    }
-
     /// A link was just made: checks must wait until its grace ends.
     fn extend_check(&self, at: Instant) {
         let mut state = self.slot.state.lock().unwrap();
-        if let Some(watch) = state.watch_at.as_mut() {
-            *watch = (*watch).max(at);
-        }
         if let Some((kept, kind)) = state.check_at
             && kept < at
         {
@@ -777,6 +804,7 @@ enum Job {
     /// Whether the viewer still runs; the kind says whether an answer is asked again after
     /// [`Timing::recheck`].
     Check(Check),
+    Attach,
 }
 
 fn run(
@@ -785,6 +813,7 @@ fn run(
     (send, alive): (impl Fn(&Request) -> Delivery, impl Fn() -> bool),
     timing: Timing,
     ended: impl Fn(),
+    (attach, mut startup): (&mut dyn FnMut() -> bool, Option<Instant>),
 ) {
     // The documents the viewer was sent text for, and the version of it.
     let mut live: Vec<(Target, Version)> = Vec::new();
@@ -794,6 +823,7 @@ fn run(
     // been: the delay doubles each time, up to [`RECHECKS`], then nothing more is asked.
     let mut recheck: Option<Instant> = None;
     let mut rechecks = 0u32;
+    let mut observed = attach();
     loop {
         let job = {
             let mut state = slot.state.lock().unwrap();
@@ -814,7 +844,7 @@ fn run(
                     state.check_at = None;
                     break Job::Check(kind);
                 }
-                if state.closed {
+                if state.closed || gone.load(Ordering::Acquire) {
                     return;
                 }
                 let now = Instant::now();
@@ -830,14 +860,18 @@ fn run(
                     recheck = None;
                     break Job::Check(Check::Recheck);
                 }
-                if state.watch_at.is_some_and(|at| at <= now) {
-                    state.watch_at = Some(now + timing.watch);
-                    break Job::Check(Check::Once);
+                if !observed && startup.is_some_and(|at| at <= now) {
+                    startup = None;
+                    break Job::Attach;
                 }
-                let next = [recheck, state.check_at.map(|(at, _)| at), state.watch_at]
-                    .into_iter()
-                    .flatten()
-                    .min();
+                let next = [
+                    recheck,
+                    state.check_at.map(|(at, _)| at),
+                    startup.filter(|_| !observed),
+                ]
+                .into_iter()
+                .flatten()
+                .min();
                 state = match next {
                     Some(at) => {
                         slot.wake
@@ -866,7 +900,21 @@ fn run(
                 continue;
             }
             Job::Update(update) => update,
+            Job::Attach => {
+                observed = attach();
+                if !observed && !alive() {
+                    gone.store(true, Ordering::Release);
+                    ended();
+                    return;
+                }
+                continue;
+            }
             Job::Check(kind) => {
+                if observed || attach() {
+                    observed = true;
+                    recheck = None;
+                    continue;
+                }
                 // A viewer that was closed while nothing was sent to it: nobody answers the
                 // bare connection, and the links are over as for an update nobody answered.
                 // One that answers may be a window closed a moment ago whose process has not
@@ -889,7 +937,12 @@ fn run(
             }
         };
         match deliver(&update, &mut live, &mut text_after, &send, timing) {
-            Delivery::Taken => continue,
+            Delivery::Taken => {
+                if !observed {
+                    observed = attach();
+                }
+                continue;
+            }
             Delivery::Older => {
                 // The viewer runs and will never show this document: say so, and go on for the
                 // files that are linked.
@@ -1175,7 +1228,6 @@ mod tests {
         retry: Duration::from_millis(1),
         text_retry: Duration::from_secs(60),
         recheck: Duration::from_millis(50),
-        watch: Duration::from_millis(50),
     };
 
     /// What a test courier reports: each request that was sent and whether it was answered.
@@ -1391,32 +1443,29 @@ mod tests {
 
     #[test]
     fn release_known_link_follows_viewer_exit_without_a_focus_event() {
-        let (probe_tx, probe) = channel();
+        let (exit_tx, exit) = channel();
+        let exit = Mutex::new(Some(exit));
         let (ended_tx, ended) = channel();
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
         let mut links = linked(Instant::now() - GRACE);
-        links.start_with(Instant::now(), || {
-            Courier::spawn(
-                |_| panic!("an idle preview has nothing to send"),
-                move || {
-                    let alive = std::net::TcpStream::connect(address).is_ok();
-                    _ = probe_tx.send(alive);
-                    alive
-                },
-                FAST,
-                move || _ = ended_tx.send(()),
-            )
-        });
-        for _ in 0..RECHECKS + 2 {
-            assert!(probe.recv_timeout(WAIT).unwrap());
-            listener.accept().unwrap();
-        }
+        links.courier = Some(Courier::spawn_inner(
+            |_| panic!("an idle preview has nothing to send"),
+            || panic!("an observed process needs no network probe"),
+            FAST,
+            move || _ = ended_tx.send(()),
+            move || {
+                exit.lock()
+                    .unwrap()
+                    .take()
+                    .map(|exit| Box::new(move || exit.recv().is_ok()) as crate::viewer_exit::Wait)
+            },
+            None,
+        ));
+        assert!(ended.recv_timeout(Duration::from_millis(150)).is_err());
         assert!(links.contains(1));
-        drop(listener);
+        exit_tx.send(()).unwrap();
         ended
             .recv_timeout(WAIT)
-            .expect("a closed viewer wakes the idle editor");
+            .expect("viewer exit wakes the editor");
         assert!(links.take_gone());
         assert!(links.is_empty());
     }
