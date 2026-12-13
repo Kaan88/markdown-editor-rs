@@ -4908,3 +4908,10 @@ release compatibility no longer needs a second toolkit dependency.
 the final check and the filesystem operation. An interrupted move between
 group files can leave a listing in both. Repin to the merge of toolkit PR #387
 in a separate pin-only change.
+
+## D-399 — 2026-12-14 — Ship 1.8.0 with the recorded issues
+
+**Owner, 2026-12-14.** “note unlikely to happen issues to be fixed later and go for release.”
+
+**Decision.** Ship 1.8.0 with the recorded known issues, without fixing them for this release.
+Fix them after 1.8.0. This narrows D-397 for the release.

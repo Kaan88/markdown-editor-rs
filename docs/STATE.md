@@ -1,6 +1,6 @@
 # State of the work
 
-Last updated 2026-12-13 for the 1.8.0 release gate on `fix/release-known`.
+Last updated 2026-12-14 for the 1.8.0 release gate on `fix/release-known`.
 
 ## Released
 
@@ -12,6 +12,7 @@ Last updated 2026-12-13 for the 1.8.0 release gate on `fix/release-known`.
 - The shared crates are not released; the apps pin them by commit. **Hub** is its own app.
 - Next: **one complete 1.8.0, with mdview 1.4.0 beside it, on the owner's word only** (the owner,
   2026-12-07 and 2026-12-11). No tag before then.
+- After 1.8.0, fix its recorded known issues in mdedit STATE, mdview HANDOFF, and the toolkit's Known limits in `docs/features/release-library-run-writes.md`.
 
 ## On main, not released (1.8.0)
 
@@ -53,7 +54,7 @@ event loop. It checks the room for new request totals before a rewrite and prese
 record when a checkpoint is refused. It also bounds local library reads to regular files,
 refuses lossy prompt history, consumes outside presses on task popovers, and cancels a pending
 picture when the keyboard palette opens. The AI shutdown watchdog can still stop a child after
-its stdout closes. Filing rechecks a copy-only source and protects duplicate cuts with exact
+its stdout closes. Filing rechecks a copy-only source; the toolkit checks duplicate cuts against exact
 line content. A cross-group move verifies the source row and destination before removing the
 old listing, and reports a partial move if that fails. History accepts one UTF-8 BOM. Unix title
 reads and Edit each Apply check the opened file before reading. Editor close drains pending
@@ -106,9 +107,8 @@ Move shares its ownership allowance across Apply validation and mutation. It exp
 byte limit keeps pictures in place. A newer library order supersedes disk worker snapshots,
 including orders saved in this window. See D-387 through D-389.
 
-The shared revision is `9d016e82`. The release still waits for the toolkit work in D-364 through
-D-367 and D-373, including move journal recovery and the pinned writer’s case folding
-(D-377), plus verification of the combined branch.
+The branch pins toolkit `0cb5ec49` (PR #387); a pin-only repin to its merge commit is pending.
+Verification of the combined branch remains.
 
 ## For the owner's look at the end
 
@@ -158,7 +158,7 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 ## Known to be wrong
 
-These findings cover `main` and the 1.8.0 release branch. D-397 sets the release bar.
+These findings cover `main` and the 1.8.0 release branch. D-399 narrows D-397 for this release.
 
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
 - File them can retarget a source tab to a destination already owned by another open tab.
@@ -172,7 +172,15 @@ These findings cover `main` and the 1.8.0 release branch. D-397 sets the release
 - The HTTP picture byte count includes only requests that received a response confirming transmission (D-382).
 - Find a match in Open Tabs, close Results and the note, then move the closed note with File them. F4 still looks at the old path and says the file is missing. This also happens in 1.7.1.
 - Edit away a note's last match, close it without saving, and reopen it. Results can omit the restored match until you search again. This also happens in 1.7.1.
-- An older app or a sync client that writes without taking the library lock can still change a file between mdedit's final check and the rename.
+- Save As to a new name on a slow disk can replace a file a sync client or another window creates while mdedit writes its temporary file (also in 1.7.1). Fix later: publish without replacement and ask before overwriting.
+- File its parts updating an existing note, or Notes updating a group listing, can replace a newer in-place save made while mdedit stages its copy: the check precedes staging and the later identity check misses it. Fix later: compare expected bytes after staging, just before rename.
+- Confirming a typed group, section or note name while another window holds the library lock shows the busy notice but clears the name.
+- Applying an Edit each review while another save holds the file lock leaves Apply disabled for that review; its accepted hunks cannot be retried.
+- A busy rewrite retries on the window timer and rereads its source each time; Close with a queued checkpoint sleeps and retries on the window thread for up to 100 ms. A slow disk can pause the window.
+- Start a Move while another window holds the library lock and close during its retry: if Move is refused, the window can close before showing the refusal.
+- Notes → New group creates a 513th group in a library already holding 512; one group drops out of the list because the pane reads 512.
+- If the recovery marker cannot be read for approval, the only button may say "Clear recovery marker" but only dismisses the dialog; the marker remains on disk.
+- An older app or sync client writing without the library lock can still change a file between mdedit's final check and rename.
 - **Exit is held once when `opened.ini` cannot be written** (D-335, review of #63): by design
   the first close shows the refusal and the second closes; the close waits up to 2 s for the
   writer. Left as decided.
@@ -189,9 +197,6 @@ These findings cover `main` and the 1.8.0 release branch. D-397 sets the release
 - **Move recovery** (D-373): the pinned toolkit writes new digests after the library edits. A
   crash in between can leave a half-undo. Its cleanup also leaves empty descendants of a group's
   home when the home is outside the library. Both paths are in the toolkit.
-- **File its parts duplicate check**: the pinned toolkit's `parts/compose.rs` ignores trailing
-  spaces. mdedit refuses to cut if the destination's folded matches differ in exact line content.
-  The toolkit still needs an exact duplicate proof.
 - A debug-profile `cargo test` failed `closed_stderr` (ICU4X warns on stderr); release is fine.
 - `the_preview_page_is_made_again_150_ms_after_a_tick` (`preview-test.yml`, by hand) fails on
   this PC, whose CPU logs WHEA errors on one core; timing tests here are suspect.
