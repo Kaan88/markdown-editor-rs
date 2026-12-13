@@ -28,7 +28,7 @@ sister repository.
 
 ## This workspace
 
-Version 1.7.1, edition 2024. Lines as counted on 2026-11-21, at 1.3.0, tests included.
+Version 1.8.0, edition 2024. Lines as counted on 2026-11-21, at 1.3.0, tests included.
 
 | Path | Lines | What it holds |
 |---|---|---|

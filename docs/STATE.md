@@ -18,7 +18,7 @@ Last updated 2026-12-14 for the 1.8.0 release gate on `fix/release-known`.
 
 Every phase of `docs/work-plan-2026-12.md` is merged. The base for this review is `main` at
 `c01a66f` after #70 and #71, with the CI fixes from #72 (`eed8cc4`) underneath this branch.
-The release notes are `docs/release-notes/1.8.0.md`. The workspace version is still 1.7.1.
+The release notes are `docs/release-notes/1.8.0.md`. The workspace version is 1.8.0.
 - Phase 0 (the outside audit): a key goes only over `https://` or to this computer (#30); pasted
   pictures in a private folder (#29); CI checks dependencies and pins its actions (#28); nothing
   is signed (D-305); the crash-copy notice (#31).
