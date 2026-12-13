@@ -441,7 +441,7 @@ impl App {
             };
             let max = crate::results::TAB_HITS_MAX;
             let (hits, more) = mdedit_core::search::in_buffer(&r.buffer, &query, max, &cancel);
-            revisions.push((d.id, r.text_revision));
+            revisions.push((d.id, r.text_revision, d.path.as_deref()));
             tabs.push((d.id, d.name(), d.path.clone(), hits, more));
         }
         self.ui.results.set_tabs(query.text(), tabs, left_out);

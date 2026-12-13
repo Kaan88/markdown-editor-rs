@@ -135,7 +135,7 @@ struct Refreshed {
 enum Scope {
     /// No search, or one the panel cannot follow.
     None,
-    /// The open tabs (those in `Results::tab_order`).
+    /// The documents searched in the open tabs.
     Tabs,
     /// The files of a folder whose names pass the filter.
     Tree { root: PathBuf, filter: NameFilter },
@@ -189,6 +189,8 @@ pub struct Results {
     scope: Scope,
     /// The tabs a search of the open tabs looked in, by their place in the tab strip.
     tab_order: HashMap<DocId, usize>,
+    /// Keep the same order and scope when a searched file is reopened under a new tab ID.
+    tab_paths: HashMap<PathBuf, usize>,
     /// How files are read, to read a closed tab's file again.
     load: Option<LoadOptions>,
     /// Counts the searches; an answer of an older one is dropped.
@@ -237,6 +239,7 @@ impl Default for Results {
             seen: HashMap::new(),
             scope: Scope::None,
             tab_order: HashMap::new(),
+            tab_paths: HashMap::new(),
             load: None,
             epoch: 0,
             stale_files: 0,
@@ -272,6 +275,7 @@ impl Results {
         self.query = None;
         self.load = None;
         self.tab_order.clear();
+        self.tab_paths.clear();
         self.stale_files = 0;
         (self.hits, self.files) = (0, 0);
         self.scroll = 0.0;
@@ -358,14 +362,17 @@ impl Results {
 
     /// Tells the panel what was searched for in the tabs, and each tab's revision at that
     /// time, so that a later edit of a tab is noticed.
-    pub fn set_tab_search(&mut self, query: Query, revisions: &[(DocId, u64)]) {
+    pub fn set_tab_search(&mut self, query: Query, revisions: &[(DocId, u64, Option<&Path>)]) {
         self.query = Some(query);
-        for (order, &(doc, revision)) in revisions.iter().enumerate() {
+        for (order, &(doc, revision, path)) in revisions.iter().enumerate() {
             self.tab_order.insert(doc, order);
+            if let Some(path) = path {
+                self.tab_paths.insert(path.to_path_buf(), order);
+            }
             self.seen.insert(
                 doc,
                 Seen {
-                    path: None,
+                    path: path.map(Path::to_path_buf),
                     revision,
                     due_for: None,
                     due: None,
@@ -483,6 +490,12 @@ impl Results {
         self.by_doc
             .get(&id)
             .or_else(|| path.and_then(|p| self.by_path.get(p)))
+            .copied()
+    }
+
+    fn tab_rank(&self, doc: Option<DocId>, path: Option<&Path>) -> Option<usize> {
+        doc.and_then(|id| self.tab_order.get(&id))
+            .or_else(|| path.and_then(|p| self.tab_paths.get(p)))
             .copied()
     }
 
@@ -637,6 +650,7 @@ impl Results {
             let seen = self.see_tab(tab);
             seen.job = Some(tab.revision);
             seen.due = None;
+            seen.path = tab.path.map(Path::to_path_buf);
             let (epoch, doc, revision) = (self.epoch, tab.id, tab.revision);
             let path = tab.path.map(Path::to_path_buf);
             let (out, waker) = (self.refreshed.clone(), waker.clone());
@@ -664,7 +678,7 @@ impl Results {
     fn in_scope(&self, t: &TabRev) -> bool {
         match &self.scope {
             Scope::None => false,
-            Scope::Tabs => self.tab_order.contains_key(&t.id),
+            Scope::Tabs => self.tab_rank(Some(t.id), t.path).is_some(),
             Scope::Tree { root, filter } => t
                 .path
                 .is_some_and(|p| p.starts_with(root) && filter.matches_path(p)),
@@ -749,7 +763,9 @@ impl Results {
         let mut changed = false;
         let epoch = self.epoch;
         for r in list.into_iter().filter(|r| r.epoch == epoch) {
-            if !r.closed {
+            let (path, name) = if r.closed {
+                (r.path, r.name)
+            } else {
                 let Some(seen) = self
                     .seen
                     .get_mut(&r.doc)
@@ -759,8 +775,14 @@ impl Results {
                 };
                 seen.job = None;
                 seen.revision = r.revision;
-            }
-            if let Some(file) = self.file_row(r.doc, r.path.as_deref()) {
+                // The tab may have moved while its captured buffer was being searched.
+                if let Some(path) = seen.path.as_ref().filter(|p| Some(*p) != r.path.as_ref()) {
+                    (Some(path.clone()), file_name(path))
+                } else {
+                    (r.path, r.name)
+                }
+            };
+            if let Some(file) = self.file_row(r.doc, path.as_deref()) {
                 if let Row::File { disk, .. } = &mut self.rows[file] {
                     *disk = r.disk;
                 }
@@ -768,7 +790,7 @@ impl Results {
                 changed = true;
             } else if !r.closed && !r.hits.is_empty() {
                 // The tab's matches are back after its row went, or it has its first.
-                self.insert_file(r.path, r.doc, r.name, r.hits, r.more);
+                self.insert_file(path, r.doc, name, r.hits, r.more);
                 changed = true;
             }
         }
@@ -786,19 +808,19 @@ impl Results {
         hits: Vec<Found>,
         more: bool,
     ) {
-        let order = |d: Option<DocId>| {
-            d.and_then(|d| self.tab_order.get(&d).copied())
-                .unwrap_or(usize::MAX)
-        };
+        let order = |d, path: Option<&Path>| self.tab_rank(d, path).unwrap_or(usize::MAX);
         let key = name.to_lowercase();
         let at = self
             .rows
             .iter()
             .position(|r| match r {
                 Row::File {
-                    doc: d, name: n, ..
+                    doc: d,
+                    path: p,
+                    name: n,
+                    ..
                 } => match self.scope {
-                    Scope::Tabs => order(*d) > order(Some(doc)),
+                    Scope::Tabs => order(*d, p.as_deref()) > order(Some(doc), path.as_deref()),
                     _ => n.to_lowercase() > key,
                 },
                 Row::Hit(_) => false,
@@ -986,22 +1008,29 @@ impl Results {
                 seen.path = Some(to.to_path_buf());
             }
         }
+        if let Some(rank) = self.tab_paths.remove(from) {
+            self.tab_paths.insert(to.to_path_buf(), rank);
+        }
         if changed {
             self.generation += 1;
         }
     }
 
     /// Open Tabs results follow the document that moved, including a later reread on close.
-    pub fn tab_moved(&mut self, doc: DocId, to: &Path) {
+    pub fn tab_moved(&mut self, doc: DocId, from: &Path, to: &Path) {
         if !matches!(self.scope, Scope::Tabs) {
             return;
         }
         if let Some(seen) = self.seen.get_mut(&doc) {
             seen.path = Some(to.to_path_buf());
         }
-        let Some(&row) = self.by_doc.get(&doc) else {
+        if let Some(rank) = self.tab_paths.remove(from) {
+            self.tab_paths.insert(to.to_path_buf(), rank);
+        }
+        let Some(row) = self.file_row(doc, Some(from)) else {
             return;
         };
+        // Keep the original owner on the match so F4 still revalidates a reopened tab.
         if let Row::File { path, name, .. } = &mut self.rows[row] {
             if let Some(old) = path.replace(to.to_path_buf())
                 && self.by_path.get(&old) == Some(&row)
@@ -1433,7 +1462,7 @@ mod tests {
     fn r15_retiring_matches_rejects_a_late_tab_refresh() {
         let mut res = Results::default();
         res.set_tabs("foo", Vec::new(), false);
-        res.set_tab_search(query("foo"), &[(1, 1)]);
+        res.set_tab_search(query("foo"), &[(1, 1, None)]);
         let late = Refreshed {
             epoch: res.epoch,
             doc: 1,
@@ -1447,7 +1476,7 @@ mod tests {
         };
         res.retire_matches();
         res.set_tabs("foo", Vec::new(), false);
-        res.set_tab_search(query("foo"), &[(1, 1)]);
+        res.set_tab_search(query("foo"), &[(1, 1, None)]);
         res.seen.get_mut(&1).unwrap().job = Some(2);
         res.refreshed.lock().unwrap().push(late);
         assert!(!res.poll());
@@ -1470,11 +1499,55 @@ mod tests {
             )],
             false,
         );
-        res.set_tab_search(query("foo"), &[(1, 1)]);
-        res.tab_moved(1, &new);
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&old))]);
+        res.tab_moved(1, &old, &new);
         assert_eq!(res.file_row(1, None), Some(0));
         assert_eq!(res.file_row(2, Some(&new)), Some(0));
         assert_eq!(res.file_row(2, Some(&old)), None);
+    }
+
+    #[test]
+    fn r20_a_reopened_tabs_pending_refresh_follows_its_move() {
+        let old = PathBuf::from("desk/note.md");
+        let new = PathBuf::from("library/moved.md");
+        let mut res = Results::default();
+        res.set_tabs(
+            "foo",
+            vec![(
+                1,
+                "note.md".into(),
+                Some(old.clone()),
+                found("foo", "foo"),
+                false,
+            )],
+            false,
+        );
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&old))]);
+        res.see_tab(&TabRev {
+            id: 2,
+            path: Some(&old),
+            revision: 2,
+            modified: true,
+            disk: None,
+        })
+        .job = Some(2);
+        let refreshed = Refreshed {
+            epoch: res.epoch,
+            doc: 2,
+            path: Some(old.clone()),
+            name: "note.md".into(),
+            closed: false,
+            disk: None,
+            revision: 2,
+            hits: found("new foo", "foo"),
+            more: false,
+        };
+        res.tab_moved(2, &old, &new);
+        res.refreshed.lock().unwrap().push(refreshed);
+        assert!(res.poll());
+        assert_eq!(res.files, 1);
+        assert_eq!(res.file_row(2, Some(&old)), None);
+        assert_eq!(res.target(1).map(|t| (t.0, t.2)), Some((Some(new), 4..7)));
     }
 
     #[test]
@@ -1492,7 +1565,7 @@ mod tests {
             )],
             false,
         );
-        res.set_tab_search(query("foo"), &[(1, 1)]);
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&path))]);
         res.seen.get_mut(&1).unwrap().job = Some(2);
         let refresh = |closed, text| Refreshed {
             epoch: res.epoch,
@@ -1555,7 +1628,7 @@ mod tests {
             ],
             false,
         );
-        res.set_tab_search(query("x"), &[(1, 5), (2, 7)]);
+        res.set_tab_search(query("x"), &[(1, 5, None), (2, 7, None)]);
         let now = Instant::now();
         let tab = |id, revision, modified| TabRev {
             id,

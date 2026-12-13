@@ -6289,6 +6289,86 @@ fn r14_file_them_writes_to_a_hand_written_group_without_home() {
 }
 
 #[test]
+fn r20_f4_follows_a_reopened_tab_through_file_them_move() {
+    use crate::commands::CommandId as C;
+    use mdedit_core::prefs::FilesGo;
+
+    for rewrite_link in [false, true] {
+        let (mut a, dir) = open("reopened-result-move", TaskKind::File, Vec::new());
+        a.task_close();
+        a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+        let source = trip_with_picture(&dir);
+        let original = "# Trip\n\n![Beach](img/beach.png)\nA unique marker\n";
+        let marker = "A unique marker";
+        let start = original.find(marker).unwrap();
+        std::fs::write(&source, original).unwrap();
+        let original_tab = open_now(&mut a, &source);
+        let old_id = a.docs.tabs[original_tab].id;
+        a.ui.find.set_text(marker);
+        a.command(C::FindInTabs);
+        a.command(C::CloseResults);
+        a.request(After::CloseTab(old_id));
+        assert!(!a.ui.results.open && a.docs.tabs.is_empty());
+
+        let load = |a: &mut App, id| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while a.docs.tabs[a.docs.index_of_id(id).unwrap()].is_loading() {
+                assert!(Instant::now() < until, "the note did not load");
+                a.docs
+                    .wait_load(Instant::now() + Duration::from_millis(5), None, false);
+            }
+        };
+        a.command(C::NextResult);
+        let id = a.docs.tabs[a.docs.active().unwrap()].id;
+        assert_ne!(id, old_id);
+        load(&mut a, id);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, start..start + marker.len());
+
+        a.task_open(TaskKind::File, vec![source.clone()]);
+        with_group(&mut a, "Trips");
+        a.task_act(Hit::FilesGo(FilesGo::Move));
+        a.task_run();
+        let destination = dir.join("library/Trips/trip.md");
+        if rewrite_link {
+            let conflict = destination.parent().unwrap().join("img/beach.png");
+            std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+            std::fs::write(conflict, b"conflicting picture").unwrap();
+        }
+        a.task_file_write();
+        assert!(!source.exists());
+        let tab = a.docs.index_of_id(id).unwrap();
+        assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+        load(&mut a, id);
+        let copy = std::fs::read_to_string(&destination).unwrap();
+        let moved_start = copy.find(marker).unwrap();
+        let moved_range = moved_start..moved_start + marker.len();
+        assert_eq!(start != moved_start, rewrite_link);
+
+        a.docs.select_in(tab, 0..0, None);
+        a.command(C::NextResult);
+        assert_eq!(
+            a.ui.results.target(1).unwrap().0.as_ref(),
+            Some(&destination)
+        );
+        if rewrite_link {
+            assert_eq!(a.docs.tabs[tab].ready().unwrap().view.sel.caret, 0);
+            let until = Instant::now() + Duration::from_secs(10);
+            while a.ui.results.is_stale(1) {
+                assert!(Instant::now() < until, "the moved result did not refresh");
+                a.woken(Wake::Results);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            a.command(C::NextResult);
+        }
+        assert_eq!(a.docs.active(), Some(tab));
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, moved_range);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn r15_find_in_files_researches_a_moved_note_after_its_link_was_rewritten() {
     use mdedit_core::prefs::FilesGo;
     let (mut a, dir) = open("file-them-results", TaskKind::File, Vec::new());

@@ -3950,7 +3950,7 @@ impl App {
                                 .is_some_and(|p| mdshared_app::paths::same_path(p, from))
                     }) {
                         loading |= tab.is_loading();
-                        self.ui.results.tab_moved(tab.id, to);
+                        self.ui.results.tab_moved(tab.id, from, to);
                     }
                     if loading {
                         written.reload.push(to.clone());

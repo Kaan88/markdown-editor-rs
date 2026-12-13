@@ -1658,6 +1658,41 @@ fn a_document_whose_last_match_went_gets_its_row_back_when_the_match_returns() {
 }
 
 #[test]
+fn r20_a_reopened_tab_returns_to_open_tabs_results_when_its_match_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    let other = dir.path().join("other.txt");
+    std::fs::write(&path, "foo\n").unwrap();
+    std::fs::write(&other, "foo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    let old_id = a.docs.tabs[tab].id;
+    open_now(&mut a, &other);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.request(After::CloseTab(old_id));
+    a.results_sync(Instant::now());
+    results_catch_up(&mut a, |a| !a.ui.results.is_stale(1));
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let reopened = &a.docs.tabs[a.docs.active().unwrap()];
+    assert_eq!(reopened.path.as_ref(), Some(&path));
+    assert_ne!(reopened.id, old_id);
+
+    a.command(C::SelectAll);
+    a.docs.edit(EditOp::Insert("none\n"), None);
+    results_catch_up(&mut a, |a| a.ui.results.hits == 1);
+    assert_eq!(a.ui.results.target(1).unwrap().0.as_ref(), Some(&other));
+    a.command(C::Undo);
+    let due = a
+        .results_sync(Instant::now())
+        .expect("the reopened file remains in the search scope");
+    a.results_sync(due);
+    results_catch_up(&mut a, |a| a.ui.results.hits == 2);
+    assert_eq!(a.ui.results.target(1).unwrap().0, Some(path));
+}
+
+#[test]
 fn closing_a_document_without_saving_takes_its_discarded_matches_off_the_panel() {
     let dir = scratch("results-discard");
     std::fs::write(dir.join("a.txt"), "foo\nbar\n").unwrap();

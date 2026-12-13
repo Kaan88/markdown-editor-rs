@@ -1626,8 +1626,11 @@ on disk, the load checks the searched file stamp and decoding before applying th
 For an Open Tabs match retained from a closed buffer, the query is checked at that range in the
 reopened text before selection. A later navigation rechecks any still-unverified range and refreshes
 the retained results if it no longer matches.
-Open Tabs results follow the document's new path when File them moves it. The tab-stamp worker checks
-tabs whose files changed. A tab with unsaved changes was left out of the plan and keeps its text.
+Open Tabs results follow the document's new path when File them moves it. The row is found by
+the tab ID or the verified source path if the note was reopened. Retained matches still need
+range validation, and background searches of the tab's buffer follow its new path. The tab-stamp
+worker checks tabs whose files changed. A tab with unsaved changes was left out of the plan and
+keeps its text.
 Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The
 existing Cancel button still stops the batch between files. After File them moves notes, an
 open Find in Files search retires its old results and searches the same folder and query again.
