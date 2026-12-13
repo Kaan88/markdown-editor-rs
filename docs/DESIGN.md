@@ -5766,16 +5766,21 @@ apply and undo.
 Move Apply locks the card's approved selection and reports checking and moving through the
 existing window wake channel. Its worker carries the preview and Apply revisions into the
 disk adapter. Picture ownership watches each resolved link target. After a rename the
-adapter reconciles the expected Markdown names in the watched directories. Delete checks
-all listed identities, including misses that could become aliases, before its handle-bound
+adapter reconciles the expected Markdown names in the watched directories and checks note
+content hashes before carrying pictures, including notes already moved in the same run. Move
+defers document edits during commit and hands
+resolved paths to the window. Delete checks all listed identities, including misses that
+could become aliases, immediately after bulk reads and before its handle-bound
 disposition on Windows or no-replace recovery move on Unix. The recovery notice names the
 retained path. See D-380.
 
 Split holds the actual run lock when comparing a bounded record read and publishing each
-signed checkpoint. It stages each new note beside its destination and persists its creation
-identity and digest before the no-replace publish. Undo uses the receipt alongside the
-existing content and listing checks. Local credential work uses one ordered queue. The AI
-engine supervises detection and provider processes, and Off completes after the tree is down.
+signed checkpoint. On a worker it stages each new note beside its destination and persists
+creation identities and digests in batches before the no-replace publish. It serializes paths
+relative to the real library and replaces the record entry without following it. Undo uses the
+receipt at disposition alongside the existing content and listing checks. Local credential work
+uses one ordered queue. One supervisor handles Off with a deadline and reports when it cannot
+confirm shutdown. See D-382 for the scope of process supervision and D-383 for disk checks.
 The courier subscribes to one exit wait for the authenticated local viewer registration.
 On macOS the TIFF fallback checks the bit depths and number of samples and converts on a
 worker. See D-379 and D-381.
@@ -5783,3 +5788,10 @@ worker. See D-379 and D-381.
 On Windows a window that starts behind other windows can remain unfocused without receiving
 a focus-loss event. The native window's initial focus state seeds the editor's caret timer.
 A focused editor still blinks on the system interval. The courier adds no idle deadline.
+
+Nine interleaved Windows launches of `sample.rs`, with AI off and no viewer or session, measured
+27.5 MiB median private memory on main (`c01a66f`), 27.5 MiB on `0fe7f6a`, 27.4 MiB on
+`24ea576` and 27.6 MiB on this branch. Their median first frames were 76.5, 76.7, 75.1 and 75.7 ms. In a separate
+five-pair typing and scrolling pass, keystroke p95 was 0.85 to 0.77 ms and scroll p95 was 0.63 to
+0.62 ms from `24ea576` to this branch. That pass measured first frame at 119.1 and 116.2 ms and
+private memory at 30.0 and 30.2 MiB while the host was building the workspace.

@@ -4114,7 +4114,7 @@ impl App {
     }
 
     pub(super) fn task_rewrite_retry(&mut self, now: Instant) -> Option<Instant> {
-        if self.ui.settings.is_some() {
+        if self.ui.settings.is_some() || self.disk_busy() {
             return None;
         }
         let retry = self.task_rewrite_retry.as_ref()?;

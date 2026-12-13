@@ -62,7 +62,7 @@ impl Job {
     /// The final gate after all credentials and request bytes have been prepared. A shutdown
     /// publishes its signal independently of stdin, so a line already in the pipe cannot
     /// admit a new transport after that signal. The guard is released before I/O.
-    pub fn send_with<T>(&self, notify: bool, send: impl FnOnce() -> T) -> Result<T, Fail> {
+    pub fn send_with<T>(&self, send: impl FnOnce() -> T) -> Result<T, Fail> {
         #[cfg(test)]
         if let Some(before) = self
             .before_send
@@ -92,21 +92,24 @@ impl Job {
         }
         drop(admission);
         let result = send();
-        if notify {
-            self.sending();
-        }
         self.transport.fetch_and(!STARTED, Ordering::Release);
         Ok(result)
     }
 
+    /// A response confirms transport. DNS, TLS, connection and write failures do not.
+    fn send_http<T>(
+        &self,
+        send: impl FnOnce() -> Result<T, ureq::Error>,
+    ) -> Result<Result<T, ureq::Error>, Fail> {
+        let response = self.send_with(send)?;
+        if matches!(response, Ok(_) | Err(ureq::Error::StatusCode(_))) {
+            self.sending();
+        }
+        Ok(response)
+    }
+
     fn cancel(&self) {
         self.transport.fetch_or(CANCELLED, Ordering::AcqRel);
-        if let Ok(mut c) = self.child.lock()
-            && let Some((child, tree)) = c.as_mut()
-        {
-            let _ = tree.terminate();
-            let _ = child.kill();
-        }
     }
 }
 

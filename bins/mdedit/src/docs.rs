@@ -3690,21 +3690,20 @@ impl Docs {
     /// A file was moved by "Move the notes…" from `from` to `to`: a tab open on it follows it,
     /// so it does not read as gone. Its text, changes and history are kept; nothing is read. The
     /// recent files, its place and its bookmarks follow it too, as a rename's do (audit 4, F11d).
-    pub fn follow_move(&mut self, from: &Path, to: &Path) {
-        let to = canonical_or_absolute(to);
+    pub(crate) fn follow_resolved_move(&mut self, from: &Path, to: &Path) {
         for doc in &mut self.tabs {
             if doc.path.as_deref().is_some_and(|p| same_path(p, from)) {
-                doc.path = Some(to.clone());
+                doc.path = Some(to.to_path_buf());
                 self.watch_changed = true;
             }
         }
         if let Some(place) = self.places.get(from) {
             self.places.put(from, crate::places::Place::default());
-            self.places.put(&to, place);
+            self.places.put(to, place);
         }
         if let Some(lines) = self.marks.lines(from).map(<[usize]>::to_vec) {
             self.marks.put(from, &[]);
-            self.marks.put(&to, &lines);
+            self.marks.put(to, &lines);
         }
         if self.recents.paths().iter().any(|p| same_path(p, from)) {
             // In their order: each is added again, the oldest first.
@@ -3712,7 +3711,7 @@ impl Docs {
             self.recents.clear();
             for p in paths.iter().rev() {
                 self.recents.add(if same_path(p, from) {
-                    to.clone()
+                    to.to_path_buf()
                 } else {
                     p.clone()
                 });

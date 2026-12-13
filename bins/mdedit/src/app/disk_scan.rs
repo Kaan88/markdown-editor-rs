@@ -123,6 +123,7 @@ impl<T> Drop for Scan<T> {
 pub(crate) struct Revisions {
     paths: HashMap<PathBuf, Revision>,
     listings: HashMap<PathBuf, (usize, String)>,
+    notes: HashMap<PathBuf, (usize, String)>,
     targets: HashMap<PathBuf, Target>,
     directories: HashMap<PathBuf, HashSet<PathBuf>>,
     groups: Option<(PathBuf, HashSet<PathBuf>)>,
@@ -217,12 +218,37 @@ impl Revisions {
         );
     }
 
-    pub(crate) fn listings_current(&self) -> bool {
-        self.current()
-            && self.listings.iter().all(|(path, (len, digest))| {
-                crate::library_pane::read_regular_bounded(path, *len)
-                    .is_ok_and(|bytes| mdshared_app::update::sha256_hex(&bytes) == *digest)
+    pub(crate) fn note_bytes(&mut self, path: &Path, bytes: &[u8]) {
+        self.notes.insert(
+            path.to_owned(),
+            (bytes.len(), mdshared_app::update::sha256_hex(bytes)),
+        );
+    }
+
+    pub(super) fn note_copied(&mut self, from: &Path, to: &Path) {
+        if let Some(digest) = self.notes.get(from).cloned() {
+            self.notes.insert(to.to_owned(), digest);
+        }
+    }
+
+    fn bytes_current(bytes: &HashMap<PathBuf, (usize, String)>) -> bool {
+        bytes.iter().all(|(path, (len, digest))| {
+            crate::library_pane::read_regular_bounded(path, *len).is_ok_and(|bytes| {
+                #[cfg(test)]
+                DURING_HASH.with(|hook| {
+                    if let Some(hook) = hook.take() {
+                        hook();
+                    }
+                });
+                mdshared_app::update::sha256_hex(&bytes) == *digest
             })
+        })
+    }
+
+    pub(crate) fn listings_current(&self) -> bool {
+        // Listed aliases can appear while the group contents are being read. Check their
+        // bindings after the bulk reads, immediately before the caller acts.
+        Self::bytes_current(&self.listings) && self.current()
     }
 
     fn group_dir_current(&self) -> bool {
@@ -289,6 +315,9 @@ impl Revisions {
     pub(super) fn changed(&mut self, paths: &[(&Path, bool)]) -> bool {
         let mut parents = HashSet::new();
         for &(path, present) in paths {
+            if !present {
+                self.notes.remove(path);
+            }
             if let Some(rev) = self.paths.get_mut(path) {
                 let Ok(now) = Revision::read(path) else {
                     return false;
@@ -326,11 +355,8 @@ impl Revisions {
     }
 
     pub(crate) fn current(&self) -> bool {
-        self.group_dir_current()
-            && self
-                .targets
-                .iter()
-                .all(|(p, rev)| Target::read(p).is_ok_and(|now| now == *rev))
+        Self::bytes_current(&self.notes)
+            && self.group_dir_current()
             && self
                 .directories
                 .iter()
@@ -339,12 +365,38 @@ impl Revisions {
                 .paths
                 .iter()
                 .all(|(p, rev)| Revision::read(p).is_ok_and(|now| now == *rev))
+            && self
+                .targets
+                .iter()
+                .all(|(p, rev)| Target::read(p).is_ok_and(|now| now == *rev))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static DURING_HASH: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_note_still_constrains_ownership_of_later_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("from.md");
+        let after = dir.path().join("to.md");
+        let text = b"![An image](other.png)";
+        std::fs::write(&before, text).unwrap();
+        let mut revisions = Revisions::default();
+        revisions.note_bytes(&before, text);
+        std::fs::rename(&before, &after).unwrap();
+        revisions.note_copied(&before, &after);
+        assert!(revisions.changed(&[(&before, false), (&after, true)]));
+        assert!(revisions.current());
+        std::fs::write(after, b"![An image](owned.png)").unwrap();
+        assert!(!revisions.current());
+    }
 
     #[test]
     fn an_own_rename_cannot_absorb_a_new_note_in_the_same_directory() {

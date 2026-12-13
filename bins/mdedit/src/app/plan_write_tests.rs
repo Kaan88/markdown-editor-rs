@@ -1649,3 +1649,139 @@ fn an_interrupted_split_checkpoints_its_first_note_before_publishing_the_second(
     assert!(mdedit_core::runs::Bin::may_remove(&mut bin, &first).is_err());
     assert_eq!(std::fs::read(first).unwrap(), bytes);
 }
+
+#[test]
+fn split_publication_returns_before_the_window_uses_its_result() {
+    let (mut a, library, _, _) = planned("split-worker");
+    a.split_background_in_test = true;
+    a.plan_write();
+    assert!(a.split_job.is_some());
+    assert!(
+        a.plan.is_some(),
+        "the plan is held until the worker replies"
+    );
+    assert_eq!(
+        a.plan.as_ref().unwrap().blocked.as_deref(),
+        Some("Writing the notes…")
+    );
+    a.timed_exit();
+    assert!(!a.exit);
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until, "the split worker did not finish");
+        a.split_take_written();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(a.exit);
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+}
+
+#[test]
+fn split_checkpoints_a_large_plan_in_batches() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    fn count_checkpoints(n: Rc<Cell<usize>>) {
+        super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(move |_| {
+            n.set(n.get() + 1);
+            count_checkpoints(n);
+        })));
+    }
+    let dir = scratch("split-checkpoint-count");
+    let mut a = app_in(&dir);
+    let source = dir.join("Trip.md");
+    let mut text = String::from("# Tokyo\n\n");
+    for i in 0..130 {
+        text.push_str(&format!("## Stop {i}\n\nNotes from stop {i}.\n\n"));
+    }
+    std::fs::write(&source, text).unwrap();
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    let n = Rc::new(Cell::new(0));
+    count_checkpoints(n.clone());
+    a.plan_write();
+    super::split_write::BEFORE_CHECKPOINT.take();
+    let run = mdedit_core::runs::list(&dir.join("library")).pop().unwrap();
+    assert_eq!(
+        run.record.notes.iter().filter(|note| note.created).count(),
+        130
+    );
+    assert!(n.get() <= 6, "{} checkpoints for 130 notes", n.get());
+}
+
+#[test]
+fn a_checkpoint_keeps_a_substituted_entry_and_its_target() {
+    let (mut a, library, _, dir) = planned("split-record-replaced");
+    let target = dir.join("target.json");
+    let saved = target.clone();
+    super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(move |run| {
+        std::fs::write(&saved, std::fs::read(run).unwrap()).unwrap();
+        std::fs::rename(run, run.with_extension("original")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&saved, run).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&saved, run).unwrap();
+    })));
+    a.plan_write();
+    let bytes = std::fs::read(&target).unwrap();
+    let original = std::fs::read_dir(library.join(mdedit_core::runs::RUNS_DIR))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "original"))
+        .unwrap();
+    assert_eq!(bytes, std::fs::read(original).unwrap());
+    assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
+}
+
+#[test]
+fn a_split_can_be_undone_after_relocating_the_library() {
+    let (mut a, library, _, dir) = planned("split-relocated");
+    a.plan_write();
+    assert!(
+        library.join("Trip/Tokyo/asakusa.md").is_file(),
+        "{}",
+        toast(&a)
+    );
+    drop(a);
+    let new_home = dir.join("relocated");
+    // Move the entries by rename, preserving file identities. Windows can refuse to
+    // rename the top-level folder while a filesystem watcher still holds it open.
+    std::fs::create_dir(&new_home).unwrap();
+    for name in [mdedit_core::runs::RUNS_DIR, ".run-locks", "Trip", "Trip.md"] {
+        crate::docs::move_no_replace(&library.join(name), &new_home.join(name))
+            .unwrap_or_else(|e| panic!("moving {name}: {e}"));
+    }
+    let run = mdedit_core::runs::list(&new_home).pop().unwrap();
+    assert!(
+        run.record
+            .notes
+            .iter()
+            .all(|note| note.path.starts_with(&new_home))
+    );
+    let mut a = app_in(&dir);
+    a.set_library_dir(&new_home.to_string_lossy());
+    assert!(a.run_undo_for_test(run.path), "{}", toast(&a));
+    assert!(!new_home.join("Trip/Tokyo/asakusa.md").exists());
+}
+
+#[test]
+fn split_recycle_verifies_the_file_actually_moved_into_staging() {
+    let (mut a, library, _, dir) = planned("split-disposal-substitution");
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    let bytes = std::fs::read(&note).unwrap();
+    let mut system = crate::recycle::FolderBin::new(&dir.join("bin"));
+    let mut bin = super::split_write::OwnedNotes {
+        record: &run.record,
+        bin: crate::recycle::Through(&mut system),
+    };
+    super::split_write::BEFORE_DISPOSE.set(Some(Box::new(|path| {
+        let coincidental = std::fs::read(path).unwrap();
+        std::fs::rename(path, path.with_extension("original")).unwrap();
+        std::fs::write(path, coincidental).unwrap();
+    })));
+    assert!(mdedit_core::runs::Bin::recycle(&mut bin, &note).is_err());
+    assert_eq!(std::fs::read(&note).unwrap(), bytes);
+    assert!(system.calls.borrow().is_empty());
+}

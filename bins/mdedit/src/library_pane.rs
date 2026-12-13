@@ -268,6 +268,22 @@ pub fn opened_stamp(dir: &Path) -> FileStamp {
 
 /// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
 /// event loop makes (the first list, after a write), as fast as the library's read alone.
+pub(crate) fn read_library_for_commit(dir: &Path) -> Option<LibraryRead> {
+    let read = read_library_now(dir);
+    #[cfg(test)]
+    AFTER_COMMIT_READ.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    (!read.changed()).then_some(read)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_COMMIT_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
     let order = read_order(dir);

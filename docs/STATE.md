@@ -64,13 +64,17 @@ no-replace operations. Saved prompts and note actions read bounded regular files
 keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
 
 Deletion and Move Apply use workers for complete listings, identity and revision checks, and
-commit. Unix deletion keeps groups at a no-replace recovery path and reports where they are
-retained. Split reads the source and record through bounded descriptors and holds the run
-lock through its checkpoints. Each new note has a durable ownership receipt before
-publication. File its parts checks its descriptor after the metadata guard.
+commit. Delete checks listed-target bindings after bulk reads. Unix deletion keeps groups at a
+no-replace recovery path and reports where they are retained. Move checks ownership input
+digests, defers document edits during commit and hands resolved destinations to the window.
+Split reads the source and record through bounded descriptors. Its worker holds the run lock
+through batched checkpoints and records each note's identity before publication. File its parts
+checks its descriptor after the metadata guard. See D-383.
 
-AI Off closes provider admission and waits for the supervised engine and provider processes
-while queued credential changes drain in order. Changing the effective AI service, endpoint, model or effort invalidates Edit each's
+AI Off closes provider admission and lets one supervisor drain credentials and confirm
+termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix
+helper that leaves the engine's process group and detaches before it is identified can survive
+Off (D-382). Changing the effective AI service, endpoint, model or effort invalidates Edit each's
 request ahead, including a promoted request. A linked viewer uses one shared exit wait for
 the local registration. A window that starts without focus leaves its caret timer disarmed.
 The macOS TIFF paste worker checks the decoded byte budget. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
@@ -94,7 +98,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
   AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
 - release gate: `library-delete-replaced-*`, the group-limit footer and split refusal,
   `plan-split-relink*`, `move-ownership-changed*`, `move-checking*`, `move-writing*`, and
-  `library-delete-recovered-*`, and the `paste-image-*` conversion and target-change notices;
+  `library-delete-recovered-*`, the `paste-image-*` conversion and target-change notices,
+  `settings-ai-shutdown-failed*` and `plan-split-writing*`;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 

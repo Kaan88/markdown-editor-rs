@@ -437,6 +437,8 @@ for t in "" "-dark"; do
     done
     shot "settings-ai-service$t" $th "${custom[@]}" --ai-demo settings "$fx/sample.rs"
     shot "settings-ai-stopping$t" $th --ai-demo settings-stopping "$fx/sample.rs"
+    shot "settings-ai-shutdown-failed$t" $th --ai-demo settings-shutdown-failed "$fx/sample.rs"
+    shot "plan-split-writing$t" $th --plan-demo split-writing "$fx/sample.rs"
     shot "settings-ai-rewrite$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-rewrite "$fx/sample.rs"
     # The task window's page: what opens after a run (D-211) and its limits (D-203).
     shot "settings-ai-tasks$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-tasks "$fx/sample.rs"

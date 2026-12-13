@@ -327,7 +327,8 @@ fn a_move_takes_the_recent_files_place_and_bookmarks_with_it() {
         ..Default::default()
     };
     a.docs.places.put(&two, place);
-    a.docs.follow_move(&two, &to);
+    a.docs
+        .follow_resolved_move(&two, &mdshared_app::paths::canonical_or_absolute(&to));
     let recents = a.docs.recents.paths().to_vec();
     let want = [&three, &to, &one];
     assert_eq!(recents.len(), 3, "{recents:?}");
@@ -690,7 +691,9 @@ fn case_distinct_pictures_are_both_in_the_approved_request_on_a_case_sensitive_v
 #[test]
 fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
     let (mut a, l) = lib("move-async-apply");
+    open_now(&mut a, &l.plan);
     open_card(&mut a);
+    assert!(a.move_revision.is_some());
     a.move_wait_in_test = false;
     let window = std::thread::current().id();
     let (entered, started) = std::sync::mpsc::channel();
@@ -709,6 +712,8 @@ fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
         a.mover.as_ref().unwrap().progress,
         Some("Checking the move…")
     );
+    assert!(!a.edit(crate::docs::EditOp::Paste("a late clipboard result")));
+    assert!(!a.docs.active_doc().unwrap().modified());
     a.move_close();
     assert!(a.mover.is_some());
     a.timed_exit();
@@ -722,6 +727,7 @@ fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
     }
     assert!(a.exit);
     assert!(!l.plan.exists());
+    assert!(a.move_revision.is_none());
 }
 
 #[cfg(unix)]
@@ -753,4 +759,100 @@ fn changing_an_external_image_alias_after_the_scan_invalidates_apply() {
     std::os::unix::fs::symlink(&picture, &alias).unwrap();
     a.move_write_checked(Ok(proof));
     assert!(a.mover.is_some() && l.plan.exists() && picture.exists());
+}
+
+#[test]
+fn a_stale_move_refresh_is_discarded_without_losing_the_report() {
+    let (mut a, l) = lib("move-stale-refresh");
+    open_card(&mut a);
+    let group = l.file.clone();
+    a.move_commit(move |request, stop| {
+        let result = super::moving::revalidate_move(request, stop);
+        crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
+            let mut text = std::fs::read_to_string(&group).unwrap();
+            text.push_str("\n- [Another note](late.md)\n");
+            std::fs::write(&group, text).unwrap();
+        })));
+        result
+    });
+    assert!(a.mover.is_none(), "the move succeeded");
+    assert!(a.ui.results.open, "the report was kept");
+    assert!(
+        a.library_job.is_some(),
+        "the stale result was replaced with a deferred refresh"
+    );
+}
+
+#[test]
+fn an_open_tab_uses_the_worker_destination_without_resolving_it_again() {
+    let (mut a, l) = lib("move-resolved-on-worker");
+    let tab = open_now(&mut a, &l.plan);
+    open_card(&mut a);
+    let parent = l.dir.join("Work/Projects");
+    let moved = l.dir.join("Moved-projects");
+    let destination = parent.join("plan.md");
+    a.move_commit(move |request, stop| {
+        let result = super::moving::revalidate_move(request, stop);
+        crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
+            crate::docs::move_no_replace(&parent, &moved).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&moved, &parent).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let result = std::process::Command::new("cmd.exe")
+                    .current_dir(moved.parent().unwrap())
+                    .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                    .args([
+                        "/D",
+                        "/C",
+                        "mklink",
+                        "/J",
+                        r"Work\Projects",
+                        "Moved-projects",
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+        })));
+        result
+    });
+    assert!(a.mover.is_none(), "{}", toast(&a));
+    assert_ne!(
+        mdshared_app::paths::canonical_or_absolute(&destination),
+        destination
+    );
+    assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+}
+
+#[test]
+fn picture_ownership_detects_a_same_size_edit_with_restored_mtime() {
+    let (mut a, l) = lib("move-ownership-digest");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    std::fs::write(&reader, "# Reader\n![picture](none.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let result =
+        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&reader)
+        .unwrap();
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    use std::io::Write;
+    file.write_all(b"# Reader\n![picture](only.png)\n").unwrap();
+    file.set_modified(stamp).unwrap();
+    drop(file);
+    a.move_write_checked(Ok(result));
+    assert!(a.mover.is_some());
+    assert!(l.plan.is_file() && picture.is_file());
 }

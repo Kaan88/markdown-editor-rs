@@ -124,9 +124,6 @@ fn delete_confirmed(
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent directory"))?;
     let (recovery, saved) = loop {
-        if !check() {
-            return Err(std::io::Error::other(DELETE_LISTING_CHANGED));
-        }
         let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
         let recovery = parent.join(format!(".mdedit-deleted-{}-{nonce}", std::process::id()));
         match std::fs::DirBuilder::new().mode(0o700).create(&recovery) {
@@ -141,6 +138,10 @@ fn delete_confirmed(
                 hook(&approval.file, &saved);
             }
         });
+        if !check() {
+            let _ = std::fs::remove_dir(&recovery);
+            return Err(std::io::Error::other(DELETE_LISTING_CHANGED));
+        }
         match crate::docs::move_no_replace(&approval.file, &saved) {
             Ok(()) => break (recovery, saved),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -185,9 +186,11 @@ pub(super) struct DeleteWork {
     result: Result<DeleteSnapshot, String>,
 }
 
+type DeleteCommit = Result<(String, Option<crate::library_pane::LibraryRead>), String>;
+
 pub(super) enum DeleteResult {
     Checked(Box<DeleteWork>),
-    Committed(Result<String, String>),
+    Committed(Box<DeleteCommit>),
 }
 
 fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteSnapshot, String> {
@@ -1425,7 +1428,13 @@ impl App {
             DeleteResult::Checked(work) => self.library_finish_delete(*work),
             DeleteResult::Committed(result) => {
                 self.delete_busy = false;
-                self.library_show_delete(result);
+                match *result {
+                    Ok((message, read)) => {
+                        self.library_after_disk_change(read);
+                        self.docs.confirm_toast(&message);
+                    }
+                    Err(why) => self.docs.fail_toast(&why),
+                }
                 self.resume_disk_exit();
             }
         }
@@ -1470,7 +1479,16 @@ impl App {
                 match self.delete_worker.start(
                     "library-delete",
                     move || wake(Wake::LibraryDeleteChecked),
-                    move |_| DeleteResult::Committed(delete_commit(current, &name, &revisions)),
+                    move |_| {
+                        DeleteResult::Committed(Box::new(
+                            delete_commit(current, &name, &revisions).map(|message| {
+                                (
+                                    message,
+                                    crate::library_pane::read_library_for_commit(&work.dir),
+                                )
+                            }),
+                        ))
+                    },
                 ) {
                     Ok(job) => self.delete_job = Some(job),
                     Err(e) => {
@@ -1907,6 +1925,36 @@ mod unix_delete_tests {
 #[cfg(test)]
 mod delete_scan_tests {
     use super::*;
+
+    #[test]
+    fn an_alias_added_while_hashing_the_listing_prevents_disposition() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).unwrap();
+        let group = library.join("Work.md");
+        let alias = dir.path().join("alias.md");
+        std::fs::write(&group, "# Work\n").unwrap();
+        let listing = format!(
+            "# Other\n- [listed](<{}>)\n",
+            alias.display().to_string().replace('\\', "/")
+        );
+        std::fs::write(library.join("Other.md"), listing).unwrap();
+        let (approval, name, _, proof) =
+            delete_snapshot(&library, &group, &AtomicBool::new(false)).unwrap();
+        let (target, link) = (group.clone(), alias.clone());
+        super::super::disk_scan::DURING_HASH.set(Some(Box::new(move || {
+            #[cfg(windows)]
+            std::fs::hard_link(target, link).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+        })));
+        assert!(
+            delete_commit(approval, &name, &proof)
+                .unwrap_err()
+                .contains("library changed")
+        );
+        assert!(group.exists() && alias.exists());
+    }
 
     #[test]
     fn a_missing_external_listed_path_cannot_become_an_alias_during_delete() {

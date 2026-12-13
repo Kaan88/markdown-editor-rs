@@ -383,7 +383,8 @@ mod tests {
             None,
             now,
         );
-        a.focused = false;
+        a.seed_window_focus(false);
+        assert!(!a.focused);
         a.ui.caret_due = Some(now);
         let before = a.ui.caret_on;
         a.timers(now);

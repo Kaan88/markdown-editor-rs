@@ -139,6 +139,7 @@ impl Users {
                 users.complete = false;
                 continue;
             };
+            revisions.note_bytes(file, &bytes);
             let (text, invalid) = mdshared_app::files::decode(&bytes);
             if invalid || text.contains('\0') {
                 users.complete = false;

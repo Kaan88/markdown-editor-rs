@@ -535,6 +535,10 @@ impl App {
     // ---- the engine's answers ----------------------------------------------------------------
 
     pub(super) fn ai_wake(&mut self) {
+        if self.disk_busy() && self.ai.run.is_some() {
+            // A direct AI result can edit a tab without opening a review.
+            return;
+        }
         let mut settings = false;
         let mut needs = false;
         for e in self.ai.poll() {
@@ -709,6 +713,14 @@ impl App {
                     if matches!(self.ai.answered(id, false), Some(Ask::Look(_))) {
                         self.notes_sent(id, bytes, text_bytes);
                     }
+                }
+                Event::ShutdownFailed(why) => {
+                    self.ai.ended();
+                    self.ai.shutdown_failure =
+                        Some(format!("{why}. Restart mdedit before starting AI again."));
+                    self.ai_engine_stopped(&why);
+                    self.docs.fail_toast(&why);
+                    settings = true;
                 }
                 Event::Ended(why) => {
                     // Read in its place: what the engine answered before it ended was read
@@ -1736,7 +1748,7 @@ impl App {
                 action: Some(BarAction::TryAgain),
                 severity: Severity::Warning,
             }),
-            "settings" | "settings-error" | "settings-stopping" => self.ai_open_settings(),
+            "settings" | "settings-error" | "settings-stopping" | "settings-shutdown-failed" => self.ai_open_settings(),
             // A rewrite of the open document by the file `<name>-after.md` beside it, with some
             // changes unticked: the shots of the review's list and its preview (5.5).
             "review-hunks"

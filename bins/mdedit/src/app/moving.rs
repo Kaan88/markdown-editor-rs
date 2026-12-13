@@ -33,7 +33,13 @@ const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
     Plan(PathBuf, Result<Box<(Plan, Revisions)>, String>),
-    Apply(Result<Box<(moves::Report, crate::library_pane::LibraryRead)>, String>),
+    Apply(Result<Box<AppliedMove>, String>),
+}
+
+pub(super) struct AppliedMove {
+    report: moves::Report,
+    read: Option<crate::library_pane::LibraryRead>,
+    destinations: Vec<(PathBuf, PathBuf)>,
 }
 
 fn move_plan_on_disk(
@@ -233,10 +239,11 @@ impl Files for CheckedDisk {
         let result = self.inner.rename_new(from, to);
         match &result {
             Ok(()) => {
+                self.revisions.note_copied(from, to);
                 self.changed(&[(from, false), (to, true)]);
             }
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                self.copying = self.carried.contains(from).then(|| from.to_owned());
+                self.copying = Some(from.to_owned());
             }
             Err(_) => {}
         }
@@ -247,6 +254,9 @@ impl Files for CheckedDisk {
         let copying = self.copying.take();
         self.check(copying.as_deref())?;
         self.inner.create_new(to, bytes)?;
+        if let Some(from) = copying {
+            self.revisions.note_copied(&from, to);
+        }
         self.changed(&[(to, true)]);
         Ok(())
     }
@@ -543,10 +553,19 @@ impl App {
                         .unwrap_or(why)
                         .to_owned());
                 }
-                Ok(Box::new((
+                let destinations = report
+                    .moved
+                    .iter()
+                    .chain(&report.carried)
+                    .map(|(from, to)| {
+                        (from.clone(), mdshared_app::paths::canonical_or_absolute(to))
+                    })
+                    .collect();
+                Ok(Box::new(AppliedMove {
                     report,
-                    crate::library_pane::read_library_now(&req.library),
-                )))
+                    read: crate::library_pane::read_library_for_commit(&req.library),
+                    destinations,
+                }))
             })()
             .map_err(|why: String| format!("The move could not start: {why}"));
             MoveWork::Apply(result)
@@ -562,15 +581,16 @@ impl App {
         self.redraw();
     }
 
-    fn move_finish(
-        &mut self,
-        report: Result<(moves::Report, crate::library_pane::LibraryRead), String>,
-    ) {
+    fn move_finish(&mut self, report: Result<AppliedMove, String>) {
         let Some(mut card) = self.mover.take() else {
             return;
         };
         card.progress = None;
-        let (report, read) = match report {
+        let AppliedMove {
+            report,
+            read,
+            destinations,
+        } = match report {
             Ok(result) => result,
             Err(why) => {
                 // Nothing moved: the card stays, with every tick, and the reason.
@@ -597,12 +617,11 @@ impl App {
                 )
             })
             .collect();
-        self.follow_moves(&report.moved);
-        self.follow_moves(&report.carried);
-        self.docs.hold_library_read(read);
-        self.library_times_start();
-        self.ui.library.checked = Some(Instant::now());
-        self.library_build();
+        self.move_revision = None;
+        for (from, to) in destinations {
+            self.docs.follow_resolved_move(&from, &to);
+        }
+        self.library_after_disk_change(read);
         let bases = crate::move_ui::bases(&card.plan);
         self.show_outcome(Outcome::moved(&report, &bases, &kept));
         self.redraw();
@@ -611,7 +630,8 @@ impl App {
     /// Tabs open on a file that moved follow it, so they do not show it as gone.
     fn follow_moves(&mut self, moved: &[(PathBuf, PathBuf)]) {
         for (from, to) in moved {
-            self.docs.follow_move(from, to);
+            self.docs
+                .follow_resolved_move(from, &mdshared_app::paths::canonical_or_absolute(to));
         }
     }
 

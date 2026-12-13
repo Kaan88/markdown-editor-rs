@@ -98,6 +98,7 @@ pub enum Event {
     },
     /// The engine ended, could not start or did not answer.
     Ended(String),
+    ShutdownFailed(String),
 }
 
 /// What the engine said a picture would be sent as (`picture` event, protocol 2).
@@ -289,16 +290,16 @@ pub fn parse_event(line: &str) -> Option<Event> {
 /// The running engine: a writer thread for requests, a reader thread for events.
 pub struct Client {
     input: Sender<EngineInput>,
-    stop: Arc<StopSignal>,
-    tree: Arc<crate::process_tree::Tree>,
-    stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    supervisor: Sender<Supervisor>,
     stopping: bool,
-    coordinated_stop: Arc<std::sync::atomic::AtomicBool>,
     unsent: Arc<Mutex<HashSet<u64>>>,
     events: Receiver<Event>,
     #[cfg(test)]
     end_queued: Receiver<()>,
-    child: Arc<Mutex<Child>>,
+    #[cfg(test)]
+    admission_for_test: PathBuf,
+    #[cfg(test)]
+    status: Arc<Mutex<Option<std::process::ExitStatus>>>,
     /// The protocol version the engine's greeting said; 0 until it came.
     version: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -342,7 +343,7 @@ impl StopSignal {
             .read(true)
             .write(true)
             .open(self.admission())?;
-        lock.lock()?;
+        lock.try_lock()?;
         std::fs::File::create_new(self.path()).map(drop)
     }
 
@@ -406,7 +407,9 @@ impl Client {
     }
 
     fn start_command(mut cmd: Command, wake: Waker) -> Result<Client, String> {
-        let stop = Arc::new(StopSignal::new().map_err(|e| e.to_string())?);
+        let stop = StopSignal::new().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let admission_for_test = stop.admission();
         cmd.env("MDEDIT_AI_STOP_FILE", stop.path())
             .env("MDEDIT_AI_ADMISSION", stop.admission())
             .stdin(Stdio::piped())
@@ -414,13 +417,10 @@ impl Client {
             .stderr(Stdio::null());
         let (mut child, tree) = crate::process_tree::Tree::spawn(&mut cmd, true)
             .map_err(|e| format!("The AI engine could not be started: {e}"))?;
-        let tree = Arc::new(tree);
-        let stop_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = tree.end(&mut child);
             return Err("The AI engine could not be started.".into());
         };
-        let child = Arc::new(Mutex::new(child));
         let (input, rx) = mpsc::channel();
         let unsent = Arc::new(Mutex::new(HashSet::new()));
         let queued = unsent.clone();
@@ -434,83 +434,80 @@ impl Client {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let (hello_tx, hello_rx) = mpsc::channel::<()>();
-        let (tx2, wake2, watch, startup_tree) =
-            (tx.clone(), wake.clone(), child.clone(), tree.clone());
-        std::thread::Builder::new()
-            .name("ai-wait".into())
-            .spawn(move || {
-                if hello_rx.recv_timeout(HELLO).is_err() {
-                    let _ = startup_tree.terminate();
-                    reap_engine(&watch, &startup_tree);
-                    let _ = tx2.send(Event::Ended("The AI engine did not start.".into()));
-                    wake2(Wake::Ai);
-                }
-            })
-            .ok();
-        let reaper = child.clone();
-        let stop_on_exit = stop_requested.clone();
-        let exit_tree = tree.clone();
+        let (supervisor, notices) = mpsc::channel();
+        let reader = supervisor.clone();
         let version = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let said = version.clone();
-        let coordinated_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_capability = coordinated_stop.clone();
-        #[cfg(test)]
-        let (end_queued_tx, end_queued) = mpsc::channel();
+        let publish = tx.clone();
+        let wake_reader = wake.clone();
         std::thread::Builder::new()
             .name("ai-out".into())
             .spawn(move || {
-                let mut hello = Some((hello_tx, ready_tx));
+                let mut ready = Some(ready_tx);
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     if let Some(n) = hello_version(&line) {
-                        let coordinated = serde_json::from_str::<Value>(&line)
-                            .ok()
-                            .and_then(|v| v["stop_signal"].as_bool())
-                            .unwrap_or(false);
-                        stop_capability.store(coordinated, std::sync::atomic::Ordering::Release);
-                        said.store(n, std::sync::atomic::Ordering::Release);
-                        if let Some((watch, ready)) = hello.take() {
-                            let _ = watch.send(());
-                            if !coordinated
-                                && stop_on_exit.load(std::sync::atomic::Ordering::Acquire)
-                            {
-                                let _ = exit_tree.terminate();
-                            } else {
-                                let _ = ready.send(());
+                        if let Some(ready) = ready.take() {
+                            let coordinated = serde_json::from_str::<Value>(&line)
+                                .ok()
+                                .and_then(|v| v["stop_signal"].as_bool())
+                                .unwrap_or(false);
+                            if reader.send(Supervisor::Hello(coordinated, ready)).is_err() {
+                                break;
                             }
+                            said.store(n, std::sync::atomic::Ordering::Release);
                         }
                         continue;
                     }
                     if let Some(e) = parse_event(&line) {
-                        if tx.send(e).is_err() {
-                            return;
+                        if publish.send(e).is_err() {
+                            break;
                         }
-                        wake(Wake::Ai);
+                        wake_reader(Wake::Ai);
                     }
                 }
-                if hello.is_none() {
-                    // EOF is separate from process exit, and Off can race with EOF.
-                    reap_engine(&reaper, &exit_tree);
-                    let _ = tx.send(Event::Ended("The AI engine stopped.".into()));
-                    wake(Wake::Ai);
-                    #[cfg(test)]
-                    let _ = end_queued_tx.send(());
+                let _ = reader.send(Supervisor::OutputClosed);
+            })
+            .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let (end_queued_tx, end_queued) = mpsc::channel();
+        #[cfg(test)]
+        let status = Arc::new(Mutex::new(None));
+        #[cfg(test)]
+        let reaped = status.clone();
+        std::thread::Builder::new()
+            .name("ai-supervisor".into())
+            .spawn(move || {
+                let (result, started) = supervise(&mut child, &tree, &stop, &notices);
+                #[cfg(test)]
+                if let Ok(result) = &result {
+                    *reaped.lock().unwrap() = Some(*result);
                 }
+                let event = match result {
+                    Ok(_) if started => Event::Ended("The AI engine stopped.".into()),
+                    Ok(_) => Event::Ended("The AI engine did not start.".into()),
+                    Err(error) => Event::ShutdownFailed(format!(
+                        "AI shutdown could not be confirmed: {error}"
+                    )),
+                };
+                let _ = tx.send(event);
+                wake(Wake::Ai);
+                #[cfg(test)]
+                let _ = end_queued_tx.send(());
             })
             .map_err(|e| e.to_string())?;
         Ok(Client {
             input,
-            stop,
-            tree,
-            stop_requested,
+            supervisor,
             stopping: false,
-            coordinated_stop,
             unsent,
             events,
             #[cfg(test)]
             end_queued,
-            child,
+            #[cfg(test)]
+            admission_for_test,
+            #[cfg(test)]
+            status,
             version,
         })
     }
@@ -556,76 +553,151 @@ impl Client {
             return;
         }
         self.stopping = true;
-        self.stop_requested
-            .store(true, std::sync::atomic::Ordering::Release);
-        // Publish without waiting for a pipe write claimed by the writer thread.
-        let signalled = self.stop.signal().is_ok();
-        // An older engine cannot see the signal. Terminate its whole tree immediately.
-        if !signalled
-            || (self.version() != 0
-                && !self
-                    .coordinated_stop
-                    .load(std::sync::atomic::Ordering::Acquire))
-        {
-            let _ = self.tree.terminate();
-        }
         self.unsent.lock().unwrap().retain(|id| local.contains(id));
-        self.input = mpsc::channel().0;
-        self.watch_exit();
+        self.close_input(true);
     }
 
-    fn watch_exit(&self) {
-        let child = self.child.clone();
-        let stop = self.stop.clone();
-        let tree = self.tree.clone();
-        if std::thread::Builder::new()
-            .name("ai-end".into())
-            .spawn(move || {
-                reap_engine(&child, &tree);
-                drop(stop);
-            })
-            .is_err()
-        {
-            let _ = self.tree.terminate();
-        }
+    fn close_input(&mut self, off: bool) {
+        let input = std::mem::replace(&mut self.input, mpsc::channel().0);
+        let _ = self.supervisor.send(Supervisor::Close { input, off });
     }
 
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
 
-    /// Tests: the engine's process, to see how it ended after the client was dropped.
     #[cfg(test)]
-    pub fn child_for_test(&self) -> Arc<Mutex<Child>> {
-        self.child.clone()
+    pub fn status_for_test(&self) -> Arc<Mutex<Option<std::process::ExitStatus>>> {
+        self.status.clone()
     }
 }
 
-/// How long an engine whose input was closed is given to end by itself before it is killed:
-/// a little more than the engine gives its own work after its input ends (5 s).
+enum Supervisor {
+    Hello(bool, Sender<()>),
+    Close {
+        input: Sender<EngineInput>,
+        off: bool,
+    },
+    OutputClosed,
+}
+
 const ENGINE_END: Duration = Duration::from_secs(6);
 
-fn reap_engine(child: &Mutex<Child>, tree: &crate::process_tree::Tree) {
-    let until = std::time::Instant::now() + ENGINE_END;
+fn supervise(
+    child: &mut Child,
+    tree: &crate::process_tree::Tree,
+    stop: &StopSignal,
+    notices: &Receiver<Supervisor>,
+) -> (std::io::Result<std::process::ExitStatus>, bool) {
+    use std::time::Instant;
+    let mut coordinated = None;
+    let mut deadline = Some(Instant::now() + HELLO);
+    let mut stopping = false;
+    let mut off = false;
+    let mut output_closed = false;
+    let mut force = false;
     loop {
-        let Ok(mut child) = child.lock() else { return };
-        if !matches!(child.try_wait(), Ok(None)) || std::time::Instant::now() >= until {
-            // A wrapper may have exited first. Always end its descendants and wait for the job.
-            while tree.end(&mut child).is_err() {
-                std::thread::sleep(Duration::from_millis(50));
+        if stopping {
+            // Observe without reaping: only after the final group signal can Unix recycle
+            // the leader's PID. A closed pipe on its own is never taken as process exit.
+            match crate::process_tree::Tree::leader_exited(child) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => return (Err(error), coordinated.is_some()),
             }
-            return;
         }
-        drop(child);
-        std::thread::sleep(Duration::from_millis(50));
+        let notice = match deadline {
+            Some(until) => {
+                let remaining = until.saturating_duration_since(Instant::now());
+                if force || remaining.is_zero() {
+                    break;
+                }
+                let wait = if stopping {
+                    remaining.min(Duration::from_millis(25))
+                } else {
+                    remaining
+                };
+                match notices.recv_timeout(wait) {
+                    Ok(notice) => notice,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match notices.recv() {
+                Ok(notice) => notice,
+                Err(_) => break,
+            },
+        };
+        match notice {
+            Supervisor::Hello(supports_stop, ready) => {
+                coordinated = Some(supports_stop);
+                if off && !supports_stop {
+                    force = true;
+                } else {
+                    let _ = ready.send(());
+                }
+                if !stopping {
+                    deadline = None;
+                }
+            }
+            Supervisor::Close {
+                input,
+                off: requested_off,
+            } => {
+                off = requested_off;
+                if off {
+                    let until = Instant::now() + Duration::from_millis(250);
+                    loop {
+                        match stop.signal() {
+                            Ok(()) => break,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && Instant::now() < until =>
+                            {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(_) => {
+                                force = true;
+                                break;
+                            }
+                        }
+                    }
+                    force |= coordinated == Some(false);
+                }
+                drop(input);
+                if !stopping {
+                    stopping = true;
+                    deadline = Some(Instant::now() + ENGINE_END);
+                }
+            }
+            Supervisor::OutputClosed => {
+                output_closed = true;
+                if !stopping {
+                    stopping = true;
+                    deadline = Some(Instant::now() + ENGINE_END);
+                }
+            }
+        }
     }
+    let result = tree.end(child);
+    // The reader sends this notice after all credential results have entered the event queue.
+    // Bound the wait even if an unrelated descendant holds the pipe.
+    if result.is_ok() && !output_closed {
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Ok(notice) = notices.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if matches!(notice, Supervisor::OutputClosed) || Instant::now() >= until {
+                break;
+            }
+        }
+    }
+    (result, coordinated.is_some())
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         if !self.stopping {
-            self.input = mpsc::channel().0;
-            self.watch_exit();
+            self.close_input(false);
         }
     }
 }
@@ -892,6 +964,7 @@ pub struct Ai {
     /// Whether a key is stored, per slot, as last asked; and the last problem with the store.
     pub keys: HashMap<String, bool>,
     pub key_error: Option<String>,
+    pub shutdown_failure: Option<String>,
     /// The panel's clickable places, as last drawn, and the one under the pointer.
     pub hits: Vec<(Hit, Rect)>,
     pub hover: Option<Hit>,
@@ -971,6 +1044,9 @@ impl Ai {
     /// this is the one place that keeps a retry, a later step of a run or a request ahead from
     /// going out after the AI was turned off, and the engine is not started for it either.
     pub fn ask(&mut self, wake: &Waker, ask: Ask, mut req: Value) -> Result<u64, String> {
+        if let Some(failure) = &self.shutdown_failure {
+            return Err(failure.clone());
+        }
         if req.get("conn").is_some_and(Value::is_null) {
             return Err(AI_OFF.into());
         }
@@ -1271,12 +1347,12 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
         assert_eq!(client.version(), 2);
-        let child = client.child_for_test();
+        let status = client.status_for_test();
         drop(client);
         let until = std::time::Instant::now() + ENGINE_END + Duration::from_secs(4);
         loop {
-            if let Ok(mut child) = child.try_lock()
-                && let Some(status) = child.try_wait().unwrap()
+            if let Ok(status) = status.try_lock()
+                && let Some(status) = *status
             {
                 assert!(
                     !status.success(),
@@ -1290,6 +1366,59 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn off_returns_while_the_engine_admission_lock_is_held() {
+        const HOLD: &str = "MDEDIT_TEST_SUSPENDED_ADMISSION";
+        if std::env::var_os(HOLD).is_some() {
+            println!(r#"{{"ev":"hello","version":2,"stop_signal":true}}"#);
+            std::io::stdout().flush().unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env(HOLD, "1").args([
+            "--exact",
+            "ai::tests::off_returns_while_the_engine_admission_lock_is_held",
+            "--nocapture",
+        ]);
+        let mut client = Client::start_command(command, Arc::new(|_| {})).unwrap();
+        let started = std::time::Instant::now();
+        while client.version() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&client.admission_for_test)
+            .unwrap();
+        lock.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(lock);
+        });
+        let now = std::time::Instant::now();
+        client.stop(&HashSet::new());
+        assert!(client.stopping);
+        assert!(
+            now.elapsed() < Duration::from_secs(1),
+            "Off waited for the held lock"
+        );
+        client
+            .end_queued
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(
+            client
+                .poll()
+                .into_iter()
+                .filter(|event| matches!(event, Event::Ended(_)))
+                .count(),
+            1
+        );
+        release.join().unwrap();
     }
 
     #[test]

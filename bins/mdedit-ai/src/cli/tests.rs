@@ -245,3 +245,130 @@ fn a_run_cancelled_before_its_program_starts_never_starts_it() {
     );
     assert!(mark.exists(), "the stand-in leaves its mark");
 }
+
+#[test]
+fn a_provider_that_closes_stdin_does_not_count_its_prompt_as_sent() {
+    let (program, mark) = marking_program("closed-stdin");
+    let job = Job::default();
+    let (sent, receipt) = std::sync::mpsc::channel();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || sent.send(()).unwrap()));
+    // The fixture exits without reading stdin. More than a pipe's buffer cannot be sent.
+    let result = run(
+        Cli::ClaudeCode,
+        &program.to_string_lossy(),
+        &[],
+        &"x".repeat(512 * 1024),
+        &job,
+        &|_| {},
+        &mut |_| 0,
+    );
+    assert!(result.unwrap().0.success());
+    assert!(mark.exists());
+    assert!(receipt.try_recv().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_a_wrapper_confirms_its_tracked_child_left_its_own_group() {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "setsid sh -c 'echo $$; exec sleep 30' & wait"])
+        .stdout(Stdio::piped());
+    let job = Job::default();
+    let stdout = start_job(&job, &mut command, Cli::Codex, Path::new("sh"), |child| {
+        child.stdout.take().unwrap()
+    })
+    .unwrap();
+    let pid: i32 = BufReader::new(stdout)
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap()
+        .parse()
+        .unwrap();
+    job.cancel();
+    let kind = finish_job(&job, None).unwrap_err().kind;
+    let running = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, state)| !state.starts_with(" Z "))
+    });
+    if running {
+        // SAFETY: the still-running process is the test fixture just read from its pipe.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert_eq!(kind, "cancelled");
+    assert!(
+        !running,
+        "the wrapper's tracked child survived the cancellation"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn successful_provider_exit_preserves_a_new_browser_and_an_existing_handoff() {
+    use std::os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
+    use windows_sys::Win32::{
+        Foundation::WAIT_TIMEOUT,
+        System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
+        },
+    };
+    let mut existing = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep 30",
+        ])
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let script = format!(
+        "$existing = Get-Process -Id {}; if (!$existing) {{ exit 2 }};          $fresh = Start-Process powershell.exe -WindowStyle Hidden -PassThru           -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep 30';          Write-Output $fresh.Id",
+        existing.id(),
+    );
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdout(Stdio::piped());
+    let job = Job::default();
+    let stdout = start_job(
+        &job,
+        &mut command,
+        Cli::Codex,
+        Path::new("powershell.exe"),
+        |child| child.stdout.take().unwrap(),
+    )
+    .unwrap();
+    let fresh = BufReader::new(stdout)
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: a successful OpenProcess returns a uniquely owned handle.
+    let fresh = unsafe {
+        let raw = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, fresh);
+        assert!(!raw.is_null());
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let status = finish_job(&job, None).unwrap();
+    // SAFETY: the fixture owns both valid process handles.
+    let (fresh_alive, existing_alive) = unsafe {
+        let fresh_alive = WaitForSingleObject(fresh.as_raw_handle(), 0) == WAIT_TIMEOUT;
+        let existing_alive = WaitForSingleObject(existing.as_raw_handle(), 0) == WAIT_TIMEOUT;
+        TerminateProcess(fresh.as_raw_handle(), 0);
+        (fresh_alive, existing_alive)
+    };
+    let _ = existing.kill();
+    let _ = existing.wait();
+    assert!(status.success());
+    assert!(fresh_alive, "normal completion killed the login window");
+    assert!(existing_alive, "handoff touched an existing browser");
+}

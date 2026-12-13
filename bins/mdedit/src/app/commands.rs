@@ -765,6 +765,9 @@ impl App {
 
     /// Applies an editing command to the active document. True when the text changed.
     pub(super) fn edit(&mut self, op: EditOp) -> bool {
+        if self.disk_busy() {
+            return false;
+        }
         let changed = self.docs.edit(op, self.service.as_ref());
         if changed && self.docs.find_stale() {
             self.find_due = Some(Instant::now() + REFIND_DELAY);
@@ -931,6 +934,9 @@ impl App {
 
     #[cfg(target_os = "macos")]
     fn take_clipboard_image(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
         if let Some(png) = self
             .clipboard_image
             .as_ref()
@@ -1161,13 +1167,18 @@ impl App {
     /// Does `after`, once no unsaved changes are in its way: while a document it would lose has
     /// some, that document is shown and the user is asked about it.
     pub(super) fn disk_busy(&self) -> bool {
-        self.move_busy || self.delete_busy
+        self.move_busy || self.delete_busy || self.split_job.is_some()
     }
 
     pub(super) fn resume_disk_exit(&mut self) {
         if self.disk_busy() {
             return;
         }
+        if self.ai.run.is_some() {
+            self.ai_wake();
+        }
+        #[cfg(target_os = "macos")]
+        self.take_clipboard_image();
         if std::mem::take(&mut self.disk_timed_exit) {
             self.disk_exit = None;
             self.timed_exit();
@@ -2693,6 +2704,7 @@ impl App {
             #[cfg(target_os = "macos")]
             Wake::ClipboardImage => self.take_clipboard_image(),
             Wake::LibraryDeleteChecked => self.library_take_delete(),
+            Wake::SplitWritten => self.split_take_written(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.
             Wake::Task => self.task_add_take(),

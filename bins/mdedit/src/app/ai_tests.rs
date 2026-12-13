@@ -210,6 +210,23 @@ fn without_review_the_result_goes_in_at_once() {
 }
 
 #[test]
+fn an_ai_answer_waits_for_move_before_editing_the_document() {
+    let (mut a, dir) = ai_app("words\n");
+    a.docs.prefs.ai_review = false;
+    a.command(C::AiFix);
+    a.move_busy = true;
+    // Let the fake engine finish and queue its answer while the commit owns the tabs.
+    a.ai.break_input();
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert_eq!(text(&a), "words\n");
+    a.move_busy = false;
+    a.resume_disk_exit();
+    assert_eq!(text(&a), "# Done\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn text_changed_meanwhile_is_not_overwritten() {
     let (mut a, dir) = ai_app("one\n");
     a.docs.prefs.ai_review = false;
@@ -1489,12 +1506,12 @@ fn a_dropped_client_lets_the_engine_end_by_itself() {
         assert!(Instant::now() < until, "the engine did not greet");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let child = client.child_for_test();
+    let reaped = client.status_for_test();
     drop(client);
     let until = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Ok(mut c) = child.lock()
-            && let Ok(Some(status)) = c.try_wait()
+        if let Ok(reaped) = reaped.lock()
+            && let Some(status) = *reaped
         {
             break status;
         }

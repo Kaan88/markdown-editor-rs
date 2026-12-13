@@ -127,50 +127,33 @@ pub fn detect(cli: Cli, configured: &str, job: &Job) -> Result<(String, String),
     let mut stdout = start_job(job, &mut command, cli, &program, |child| {
         child.stdout.take()
     })?;
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(o) = stdout.as_mut() {
-            let _ = o.take(64 * 1024).read_to_string(&mut s);
+    let (version, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.take(64 * 1024).read_to_string(&mut text);
         }
-        s
+        let _ = version.send(text);
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let status = job
-            .child
-            .lock()
-            .ok()
-            .and_then(|mut process| process.as_mut().map(|(child, _)| child.try_wait()));
-        match status {
-            Some(Ok(Some(st))) if st.success() => break,
-            Some(Ok(Some(st))) => {
-                finish_job(job);
-                let how = st
-                    .code()
-                    .map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
-                return Err(Fail::new(
-                    "cli",
-                    format!(
-                        "{} did not run (--version {how}). Check the program in Settings › AI.",
-                        cli.name()
-                    ),
-                ));
-            }
-            Some(Ok(None)) if !job.is_cancelled() && std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
-            _ => {
-                job.cancel();
-                finish_job(job);
-                return Err(Fail::new(
-                    "cli",
-                    format!("{} did not answer --version.", cli.name()),
-                ));
-            }
-        }
+    let status = finish_job(
+        job,
+        Some(std::time::Instant::now() + Duration::from_secs(20)),
+    )?;
+    if !status.success() {
+        let how = status
+            .code()
+            .map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
+        return Err(Fail::new(
+            "cli",
+            format!(
+                "{} did not run (--version {how}). Check the program in Settings › AI.",
+                cli.name()
+            ),
+        ));
     }
-    finish_job(job);
-    let out = reader.join().unwrap_or_default();
+    let out = reply
+        .recv_timeout(Duration::from_millis(250))
+        .unwrap_or_default();
     let version = out
         .lines()
         .map(str::trim)
@@ -202,26 +185,207 @@ fn start_job<T>(
 ) -> Result<T, Fail> {
     let mut slot = job.child.lock().unwrap_or_else(|e| e.into_inner());
     let (mut child, tree) = job
-        .send_with(false, || crate::process_tree::Tree::spawn(command, false))?
+        .send_with(|| crate::process_tree::Tree::spawn(command, false))?
         .map_err(|e| start_fail(cli, path, e))?;
     let result = pipes(&mut child);
     *slot = Some((child, tree));
     Ok(result)
 }
 
-fn finish_job(job: &Job) -> Option<std::process::ExitStatus> {
+fn finish_job(
+    job: &Job,
+    deadline: Option<std::time::Instant>,
+) -> Result<std::process::ExitStatus, Fail> {
+    let fail = |e: std::io::Error| {
+        Fail::new(
+            "cli",
+            format!("Could not confirm the provider stopped: {e}"),
+        )
+    };
     loop {
-        let mut slot = job.child.lock().ok()?;
-        let (child, _) = slot.as_mut()?;
-        if let Some(status) = child.try_wait().ok()? {
-            let (mut child, tree) = slot.take()?;
-            let _ = tree.end(&mut child);
-            return Some(status);
+        let mut slot = job.child.lock().unwrap_or_else(|e| e.into_inner());
+        let (child, _) = slot
+            .as_mut()
+            .ok_or_else(|| Fail::new("cli", "The provider could not be tracked."))?;
+        let cancelled = job.is_cancelled();
+        if cancelled || deadline.is_some_and(|until| std::time::Instant::now() >= until) {
+            let (mut child, tree) = slot
+                .take()
+                .ok_or_else(|| Fail::new("cli", "The provider could not be tracked."))?;
+            #[cfg(target_os = "linux")]
+            let descendants = stop_linux_descendants(child.id());
+            #[cfg(target_os = "macos")]
+            let descendants = stop_macos_descendants(child.id());
+            tree.end(&mut child).map_err(fail)?;
+            #[cfg(target_os = "linux")]
+            wait_linux_descendants(descendants).map_err(fail)?;
+            #[cfg(target_os = "macos")]
+            wait_macos_descendants(descendants).map_err(fail)?;
+            return Err(if cancelled {
+                Fail::new("cancelled", "Cancelled.")
+            } else {
+                Fail::new("cli", "The program did not answer --version.")
+            });
         }
-        // Keep registration visible to Cancel and Off while the process exits.
+        if crate::process_tree::Tree::leader_exited(child).map_err(fail)? {
+            let (mut child, _job) = slot
+                .take()
+                .ok_or_else(|| Fail::new("cli", "The provider could not be tracked."))?;
+            // A naturally exited wrapper may have opened a browser for login. Its inner
+            // job closes without termination; the editor still owns its outer Windows job.
+            return child.wait().map_err(fail);
+        }
         drop(slot);
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn stop_linux_descendants(root: u32) -> Vec<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    fn birth(pid: u32) -> Option<(u32, u64)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+        let parent = fields.nth(1)?.parse().ok()?;
+        Some((parent, fields.nth(17)?.parse().ok()?))
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut children = std::collections::HashMap::<u32, Vec<(u32, u64)>>::new();
+    for entry in entries.flatten() {
+        if let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            && let Some((parent, started)) = birth(pid)
+        {
+            children.entry(parent).or_default().push((pid, started));
+        }
+    }
+    let mut pending = vec![root];
+    let mut tracked = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for (pid, started) in children.remove(&parent).unwrap_or_default() {
+            // SAFETY: a successful pidfd_open returns a new descriptor for this process.
+            let handle = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if handle < 0 {
+                continue;
+            }
+            let handle = unsafe { std::os::fd::OwnedFd::from_raw_fd(handle as i32) };
+            if birth(pid) == Some((parent, started)) {
+                pending.push(pid);
+                tracked.push(handle);
+            }
+        }
+    }
+    // Send through the descriptors in reverse ancestry order. A numeric PID could have
+    // been reused since the process list was read.
+    for handle in tracked.iter().rev() {
+        // SAFETY: the descriptor remains open and a null siginfo uses the default.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                handle.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
+        }
+    }
+    tracked
+}
+
+#[cfg(target_os = "linux")]
+fn wait_linux_descendants(tracked: Vec<std::os::fd::OwnedFd>) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    for handle in tracked {
+        let mut poll = libc::pollfd {
+            fd: handle.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = until
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis() as i32;
+        // SAFETY: poll borrows one initialized descriptor for at most the remaining deadline.
+        match unsafe { libc::poll(&mut poll, 1, millis) } {
+            1 if poll.revents & libc::POLLIN != 0 => {}
+            0 => return Err(std::io::ErrorKind::TimedOut.into()),
+            _ => return Err(std::io::Error::last_os_error()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+type MacProcess = (i32, u64, u64);
+
+#[cfg(target_os = "macos")]
+fn mac_process(pid: i32) -> Option<(u32, MacProcess)> {
+    // SAFETY: proc_pidinfo fills a proc_bsdinfo when it returns its exact size.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&info) as i32;
+    let got =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    // Darwin records a zombie as state 5. Its process has already exited.
+    (got == size && info.pbi_status != 5).then_some((
+        info.pbi_ppid,
+        (pid, info.pbi_start_tvsec, info.pbi_start_tvusec),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn stop_macos_descendants(root: u32) -> Vec<MacProcess> {
+    let mut parents = vec![root];
+    let mut tracked = Vec::new();
+    let mut ids = [0i32; 1024];
+    while let Some(parent) = parents.pop() {
+        ids.fill(0);
+        // SAFETY: the IDs buffer is writable for the specified byte length.
+        let count = unsafe {
+            libc::proc_listchildpids(
+                parent as libc::pid_t,
+                ids.as_mut_ptr().cast(),
+                size_of_val(&ids) as i32,
+            )
+        };
+        if count <= 0 {
+            continue;
+        }
+        for pid in ids.iter().copied().filter(|&pid| pid > 0) {
+            if let Some((ppid, observed)) = mac_process(pid)
+                && ppid == parent
+                && !tracked.contains(&observed)
+            {
+                parents.push(pid as u32);
+                tracked.push(observed);
+            }
+        }
+    }
+    for observed in tracked.iter().rev() {
+        if mac_process(observed.0).is_some_and(|(_, current)| current == *observed) {
+            // SAFETY: the last identity check bound this PID to the observed descendant.
+            unsafe { libc::kill(observed.0, libc::SIGKILL) };
+        }
+    }
+    tracked
+}
+
+#[cfg(target_os = "macos")]
+fn wait_macos_descendants(tracked: Vec<MacProcess>) -> std::io::Result<()> {
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while tracked
+        .iter()
+        .any(|seen| mac_process(seen.0).is_some_and(|(_, current)| current == *seen))
+    {
+        if std::time::Instant::now() >= until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 /// What a run of a CLI gave: its JSON lines are read by `line`, which returns the text so far
@@ -249,46 +413,70 @@ fn run(
     let (stdin, stdout, stderr) = start_job(job, &mut command, cli, &program, |child| {
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     })?;
-    job.sending();
     let wait_job = job.clone();
-    let exited = std::thread::spawn(move || finish_job(&wait_job));
+    let exited = std::thread::spawn(move || finish_job(&wait_job, None));
     // The text goes in on its own thread, so a large text cannot block against a full stdout.
     let text = stdin_text.to_string();
-    let writer = std::thread::spawn(move || {
-        if let Some(mut i) = stdin {
-            let _ = i.write_all(text.as_bytes());
+    let (wrote, write_done) = std::sync::mpsc::channel();
+    let sender = job.clone();
+    std::thread::spawn(move || {
+        if stdin.is_some_and(|mut input| {
+            input
+                .write_all(text.as_bytes())
+                .and_then(|()| input.flush())
+                .is_ok()
+        }) {
+            sender.sending();
         }
+        let _ = wrote.send(());
     });
-    let err_reader = std::thread::spawn(move || {
+    let (errors, stderr_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut b = Vec::new();
         if let Some(e) = stderr {
             let _ = e.take(STDERR_MAX as u64).read_to_end(&mut b);
         }
-        stderr_text(b)
+        let _ = errors.send(stderr_text(b));
     });
-    let mut last = std::time::Instant::now();
-    if let Some(out) = stdout {
-        for l in BufReader::new(out).lines() {
-            let Ok(l) = l else { break };
-            if job.is_cancelled() {
-                break;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                let chars = line(&v);
-                if last.elapsed() >= Duration::from_millis(100) {
-                    last = std::time::Instant::now();
-                    progress(chars);
+    let (lines, output) = std::sync::mpsc::sync_channel(64);
+    std::thread::spawn(move || {
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
                 }
             }
         }
+    });
+    let mut last = std::time::Instant::now();
+    loop {
+        match output.recv_timeout(Duration::from_millis(100)) {
+            Ok(text) => {
+                if job.is_cancelled() {
+                    break;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                    let chars = line(&v);
+                    if last.elapsed() >= Duration::from_millis(100) {
+                        last = std::time::Instant::now();
+                        progress(chars);
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !exited.is_finished() => {}
+            Err(_) => break,
+        }
     }
-    let status = exited.join().ok().flatten();
-    let _ = writer.join();
-    let stderr = err_reader.join().unwrap_or_default();
-    match status {
-        Some(s) => Ok((s, stderr)),
-        None => Err(classify(cli, &tail(&stderr))),
-    }
+    drop(output);
+    let status = exited
+        .join()
+        .unwrap_or_else(|_| Err(Fail::new("cli", "The process waiter stopped.")))?;
+    let _ = write_done.recv_timeout(Duration::from_millis(100));
+    // A login browser may inherit the wrapper's pipes after the wrapper exits.
+    let stderr = stderr_done
+        .recv_timeout(Duration::from_millis(100))
+        .unwrap_or_default();
+    Ok((status, stderr))
 }
 
 /// The most of a program's stderr that is read.

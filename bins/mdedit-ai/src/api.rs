@@ -498,12 +498,7 @@ fn run_claude_with(
         .header("x-api-key", key)
         .header("anthropic-version", ANTHROPIC_VERSION)
         .header("content-type", "application/json");
-    let resp = checked(
-        P,
-        Some(key),
-        Some(job),
-        job.send_with(true, || req.send(body))?,
-    )?;
+    let resp = checked(P, Some(key), Some(job), job.send_http(|| req.send(body))?)?;
     let mut s = ClaudeStream::default();
     let mut p = Progress::new(progress);
     stream(P, resp, job, claude_last, &mut |data| {
@@ -641,7 +636,7 @@ fn models_claude_with(to: To<'_>, job: Option<&Job>) -> Result<Vec<Model>, Fail>
             .header("x-api-key", key)
             .header("anthropic-version", ANTHROPIC_VERSION);
         let result = match job {
-            Some(job) => job.send_with(false, || req.call())?,
+            Some(job) => job.send_with(|| req.call())?,
             None => req.call(),
         };
         let resp = checked(P, Some(key), job, result)?;
@@ -809,7 +804,7 @@ pub fn run_openai(
         &p,
         key.as_deref(),
         Some(job),
-        job.send_with(true, || req.send(body))?,
+        job.send_http(|| req.send(body))?,
     )
     .map_err(|f| {
         hide(no_vision(
@@ -988,13 +983,7 @@ pub fn models_openai(base: &str, slot: &str, job: &Job) -> Result<Vec<Model>, Fa
     }
     let v = read_json(
         &p,
-        checked(
-            &p,
-            key.as_deref(),
-            Some(job),
-            job.send_with(false, || req.call())?,
-        )
-        .map_err(hide)?,
+        checked(&p, key.as_deref(), Some(job), job.send_with(|| req.call())?).map_err(hide)?,
         Some(job),
     )
     .map_err(hide)?;

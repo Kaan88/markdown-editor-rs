@@ -61,50 +61,18 @@ impl Gate for PlanGate<'_> {
         file: &Path,
         links: &[mdedit_core::runs::Link],
     ) -> Result<Option<runs::LinksAdded>, String> {
+        self.app.library_file_free(file)?;
+        let seen = add_links_on_disk(file, links, &self.library)?;
+        self.app.library_changed();
+        self.links_written = links.len();
+        if let Some(after) = self.after_links.as_mut() {
+            after()?;
+        }
         #[cfg(test)]
-        if REFUSE_LINKS.with(|r| r.get()) {
-            return Err("a test refused the write".to_string());
+        if let Some(after) = AFTER_LINKS.with(|slot| slot.take()) {
+            after();
         }
-        let base = self.library.clone();
-        // Refused when the group would pass the library's own limit (4.1). The bytes its reader
-        // takes are held by the writer itself (`library_attempt_at`, review of #53, F18).
-        if let Ok((text, _)) = super::library_write::library_text(file) {
-            let before = library::parse(&text, &base);
-            if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
-                return Err(format!(
-                    "the group would have more than {} notes",
-                    library::MAX_ENTRIES
-                ));
-            }
-        }
-        let mut seen = None;
-        match self.app.library_attempt_at(
-            file,
-            &base,
-            |text| {
-                let after = runs::with_links_added(text, links);
-                seen = Some(runs::LinksAdded {
-                    before: text.to_string(),
-                    after: after.clone(),
-                });
-                Some(after)
-            },
-            |old, new| runs::check_links_added(old, new, links, &base),
-        ) {
-            Wrote::Done => {
-                self.links_written = links.len();
-                if let Some(after) = self.after_links.as_mut() {
-                    after()?;
-                }
-                #[cfg(test)]
-                if let Some(after) = AFTER_LINKS.with(|slot| slot.take()) {
-                    after();
-                }
-                Ok(seen)
-            }
-            Wrote::Nothing => Err("the file was not changed".to_string()),
-            Wrote::Refused(why) => Err(why),
-        }
+        Ok(seen)
     }
 
     fn remove_links(
@@ -180,100 +148,216 @@ impl Gate for PlanGate<'_> {
     }
 }
 
+fn add_links_on_disk(
+    file: &Path,
+    links: &[runs::Link],
+    base: &Path,
+) -> Result<Option<runs::LinksAdded>, String> {
+    #[cfg(test)]
+    if REFUSE_LINKS.with(|flag| flag.get()) {
+        return Err("a test refused the write".into());
+    }
+    let mut seen = None;
+    let mut over_limit = false;
+    let written = super::library_write::library_attempt_on_disk(
+        file,
+        base,
+        |text| {
+            let before = library::parse(text, base);
+            if before.entries.len().saturating_add(links.len()) > library::MAX_ENTRIES {
+                over_limit = true;
+                return None;
+            }
+            let after = runs::with_links_added(text, links);
+            seen = Some(runs::LinksAdded {
+                before: text.to_owned(),
+                after: after.clone(),
+            });
+            Some(after)
+        },
+        |old, new| runs::check_links_added(old, new, links, base),
+        || Ok(()),
+    );
+    match written {
+        Wrote::Done => Ok(seen),
+        Wrote::Nothing if over_limit => Err(format!(
+            "the group would have more than {} notes",
+            library::MAX_ENTRIES
+        )),
+        Wrote::Nothing => Err("the file was not changed".into()),
+        Wrote::Refused(why) => Err(why),
+    }
+}
+
+struct SplitGate<'a>(&'a Path);
+
+impl Gate for SplitGate<'_> {
+    fn add_links(&mut self, file: &Path, links: &[runs::Link]) -> Result<(), String> {
+        self.add_links_read(file, links).map(|_| ())
+    }
+
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[runs::Link],
+    ) -> Result<Option<runs::LinksAdded>, String> {
+        add_links_on_disk(file, links, self.0)
+    }
+
+    fn remove_links(
+        &mut self,
+        _: &Path,
+        _: &[LinkRemoval],
+        _: &[Vec<String>],
+    ) -> Result<(), String> {
+        Err("Split only adds links.".into())
+    }
+}
+
+pub(super) struct WrittenSplit {
+    request: Request,
+    report: runs::Report,
+    read: Option<crate::library_pane::LibraryRead>,
+}
+
+fn split_on_disk(
+    mut request: Request,
+    source: crate::plan_ui::Source,
+) -> Result<WrittenSplit, String> {
+    let result = (|| {
+        plan_preflight_on_disk(&source, &request)?;
+        let group_created = request.group.created;
+        if group_created {
+            let text = new_group_text(&request)?;
+            std::fs::create_dir_all(&request.library)
+                .map_err(|e| format!("{} could not be made: {e}", request.library.display()))?;
+            create_new(&request.group.file, text.as_bytes())
+                .map_err(|e| format!("{} could not be made: {e}", shown(&request.group.file)))?;
+            request.group.created = false;
+        }
+        let mut gate = SplitGate(&request.library);
+        let report = super::split_write::write(&request, &source, group_created, &mut gate);
+        if let Some(why) = &report.start_error {
+            let why = why.strip_prefix("The run could not start: ").unwrap_or(why);
+            return Err(if group_created {
+                format!(
+                    "{why} The group file was kept at {}.",
+                    request.group.file.display()
+                )
+            } else {
+                why.to_owned()
+            });
+        }
+        let read = crate::library_pane::read_library_for_commit(&request.library);
+        Ok(WrittenSplit {
+            request,
+            report,
+            read,
+        })
+    })();
+    result.map_err(|why: String| format!("The run could not start: {why}"))
+}
+
+const SPLIT_WRITING: &str = "Writing the notes…";
+
+pub(super) fn split_writing(screen: &mut PlanScreen) {
+    screen.blocked = Some(SPLIT_WRITING.into());
+    screen.tick += 1;
+}
+
 impl App {
     /// "Write the notes": the plan is written, the card closes, the report takes the results
     /// panel and the Notes pane opens on the first new note. Everything that could be refused is
     /// checked first, and the group's file is made before the notes (D2).
     pub(super) fn plan_write(&mut self) {
-        let Some(screen) = self.plan.take() else {
+        if self.disk_busy() {
+            return;
+        }
+        let Some(screen) = self.plan.as_ref() else {
             return;
         };
-        // A run after the first of the task window's Split them: its note does not open a tab of
-        // its own. Asked of the window's own mark, not of its files done, which Rewrite them in
-        // the same window marks too (Fable's review of C1).
-        let of_window = self.task_plan.is_some();
-        let later_of_window =
-            of_window && self.task_parked.as_ref().is_some_and(|t| t.split_opened);
-        let mut request = match plan_request(&screen) {
+        let request = match plan_request(screen).and_then(|request| {
+            self.library_file_free(&request.group.file)?;
+            Ok(request)
+        }) {
             Ok(request) => request,
             Err(why) => {
-                self.plan = Some(screen);
                 self.docs
                     .fail_toast(&format!("The run could not start: {why}"));
                 self.redraw();
                 return;
             }
         };
-        // D2: the group's file's name is free, the two caps are clear, no library file involved
-        // has unsaved changes, the source is still the file the plan was made from, and the links
-        // would read back. All of it before a byte is written.
-        if let Err(why) = plan_preflight(self, &screen, &request) {
-            self.plan = Some(screen);
-            self.docs
-                .fail_toast(&format!("The run could not start: {why}"));
-            self.redraw();
-            return;
-        }
-        // A split asked for this plan and still out stops with the write, as it does when the
-        // card closes (`plan_close`): in "Split them" the next file's card opens at once, and the
-        // answer must not reach it (audit 4, B11). The status line stops saying it is out.
+        let source = screen.source.clone();
         if self.ai.split.is_some() {
             self.ai.cancel_split();
             self.docs.ai_status = None;
         }
-        // The group's file, before the notes: an empty group is a state one can live with, and
-        // undo already takes it away. `runs` would make it at step 6, after every note is on
-        // disk, so it is made here; the record is told afterwards that this run made it.
-        let group_text = if request.group.created {
-            let text = match new_group_text(&request) {
-                Ok(text) => text,
-                Err(why) => return self.plan_write_refused(screen, &why),
-            };
-            // The library folder itself, when this is its first file: `create_new` makes a file
-            // in a folder, never the folder.
-            if let Err(e) = std::fs::create_dir_all(&request.library) {
-                return self.plan_write_refused(
-                    screen,
-                    &format!("{} could not be made: {e}", request.library.display()),
-                );
-            }
-            match create_new(&request.group.file, text.as_bytes()) {
-                Ok(()) => Some(text),
-                Err(e) => {
-                    return self.plan_write_refused(
-                        screen,
-                        &format!("{} could not be made: {e}", shown(&request.group.file)),
-                    );
-                }
-            }
-        } else {
-            None
-        };
-        if group_text.is_some() {
-            request.group.created = false;
-        }
-        let library = request.library.clone();
-        let mut report = {
-            let mut gate = PlanGate::new(self, library.clone());
-            super::split_write::write(&request, &screen.source, group_text.is_some(), &mut gate)
-        };
-        // The gate's borrow ends here: the window is the window's again.
-        if let Some(why) = &report.start_error {
-            // Exclusive create at the pinned API returns no ownership receipt. Leave the
-            // pathname intact, even when the current contents match what we wrote.
-            let why = if group_text.is_some() {
-                format!(
-                    "{why} The group file was kept at {}.",
-                    request.group.file.display()
-                )
-            } else {
-                why.clone()
-            };
-            self.plan = Some(screen);
-            self.docs.set_toast(&why);
-            self.redraw();
+        // Most window tests use synchronous fixture input and thread-local fault hooks.
+        // The worker path has its own test with an asynchronous completion.
+        #[cfg(test)]
+        if !self.split_background_in_test {
+            self.split_written(split_on_disk(request, source));
             return;
         }
+        let wake = self.docs.waker();
+        match self.split_worker.start(
+            "write-split",
+            move || wake(Wake::SplitWritten),
+            move |_| split_on_disk(request, source),
+        ) {
+            Ok(job) => {
+                self.split_job = Some(job);
+                if let Some(screen) = self.plan.as_mut() {
+                    split_writing(screen);
+                }
+            }
+            Err(e) => self
+                .docs
+                .fail_toast(&format!("The run could not start: {e}")),
+        }
+        self.redraw();
+    }
+
+    pub(super) fn split_take_written(&mut self) {
+        if let Some(result) = self
+            .split_job
+            .as_ref()
+            .and_then(super::disk_scan::Scan::take)
+        {
+            self.split_job = None;
+            self.split_written(result);
+            self.resume_disk_exit();
+        }
+    }
+
+    fn split_written(&mut self, result: Result<WrittenSplit, String>) {
+        let WrittenSplit {
+            request,
+            mut report,
+            read,
+        } = match result {
+            Ok(written) => written,
+            Err(why) => {
+                if let Some(screen) = self.plan.as_mut()
+                    && screen.blocked.as_deref() == Some(SPLIT_WRITING)
+                {
+                    screen.blocked = None;
+                    screen.blocked_for = None;
+                    screen.tick += 1;
+                }
+                self.docs.fail_toast(&why);
+                self.redraw();
+                return;
+            }
+        };
+        let Some(screen) = self.plan.take() else {
+            return;
+        };
+        let library = request.library.clone();
+        let of_window = self.task_plan.is_some();
+        let later_of_window =
+            of_window && self.task_parked.as_ref().is_some_and(|t| t.split_opened);
         // 8. The original in the Recycle Bin, when the box was ticked (5.4): last, and only when
         //    every note was written, read back and listed, the record is closed, and the source is
         //    still the file that was read.
@@ -308,7 +392,16 @@ impl App {
         }
         self.docs.check_changed();
         self.ui.tree.refresh();
-        self.library_rows();
+        // The report can open the Notes pane at the first written note.
+        if !self.ui.library.on {
+            if let Some(read) = read
+                && self.library_dir().as_deref() == Some(read.library.dir.as_path())
+            {
+                self.docs.hold_library_read(read);
+            }
+        } else {
+            self.library_after_disk_change(read);
+        }
         let mut outcome = Outcome::run(&report, &library);
         if let Some(result) = &binned {
             // A source that is itself a note of the library: its line now leads nowhere (5.4).
@@ -353,15 +446,6 @@ impl App {
             library,
             &mut crate::recycle::Through(&mut *self.recycle),
         )
-    }
-
-    /// "Write the notes" refused before anything was written: the card stays with the plan, and
-    /// the reason is on the bar.
-    fn plan_write_refused(&mut self, screen: PlanScreen, why: &str) {
-        self.plan = Some(screen);
-        self.docs
-            .fail_toast(&format!("The run could not start: {why}"));
-        self.redraw();
     }
 }
 
@@ -495,6 +579,11 @@ pub(super) fn plan_blocked(app: &App, screen: &PlanScreen) -> Option<String> {
 /// file the plan was made from, and a dry run of the link insertion and its check passes against
 /// the library file as it reads now. `Err` is the reason, as the card says it.
 pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> Result<(), String> {
+    app.library_file_free(&req.group.file)?;
+    plan_preflight_on_disk(&screen.source, req)
+}
+
+fn plan_preflight_on_disk(source: &crate::plan_ui::Source, req: &Request) -> Result<(), String> {
     let library = &req.library;
     // A6: an empty or relative library root makes every path "inside" it. A plan never reaches
     // here without one, because it is refused where it opens.
@@ -575,7 +664,6 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
         ));
     }
     // No library file involved has unsaved changes, at the destination the plan names now (C2).
-    app.library_file_free(&req.group.file)?;
     for note in req.notes.iter().filter(|note| note.already) {
         super::split_write::verify(&note.path, &note.text).map_err(|why| {
             format!(
@@ -586,14 +674,14 @@ pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> R
     }
     // The source is still the file the plan was made from (A8).
     // Read no further than the length the plan was made from: a longer file has changed.
-    let most = usize::try_from(screen.source.len).unwrap_or(usize::MAX);
+    let most = usize::try_from(source.len).unwrap_or(usize::MAX);
     let bytes = match crate::library_pane::read_regular_bounded(&req.source, most) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Vec::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", shown(&req.source))),
     };
-    if bytes.len() as u64 != screen.source.len
-        || !mdshared_app::update::sha256_hex(&bytes).eq_ignore_ascii_case(&screen.source.sha256)
+    if bytes.len() as u64 != source.len
+        || !mdshared_app::update::sha256_hex(&bytes).eq_ignore_ascii_case(&source.sha256)
     {
         return Err(format!(
             "{} has changed since this plan was made. Save it, then split it again.",

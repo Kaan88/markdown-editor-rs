@@ -1067,7 +1067,14 @@ impl App {
         let at = Connection::ALL.iter().position(|x| *x == c).unwrap_or(0);
         let mut service = vec![Item::new(
             Row::choice(AI_CONNECTION, "Connection", &labels, at).help(
-                if self.ai.stopping() || self.args.ai_demo.as_deref() == Some("settings-stopping") {
+                if let Some(why) = &self.ai.shutdown_failure {
+                    why.clone()
+                } else if self.args.ai_demo.as_deref() == Some("settings-shutdown-failed") {
+                    "AI shutdown could not be confirmed. Restart mdedit before starting AI again."
+                        .into()
+                } else if self.ai.stopping()
+                    || self.args.ai_demo.as_deref() == Some("settings-stopping")
+                {
                     "Turning AI off…".into()
                 } else {
                     core_ai::destination(c, &p.ai_preset, p.ai_url())

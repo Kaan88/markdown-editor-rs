@@ -4683,3 +4683,27 @@ one operating-system wait per endpoint, and unlinking drops the subscription imm
 The macOS TIFF paste fallback checks decoded bytes as well as compressed size and dimensions.
 It runs AppKit conversion on a worker and uses the result only for the original editing
 position or task.
+
+## D-382 — 2026-12-13 — One supervisor owns AI shutdown
+
+Refines D-379. Settings shows that shutdown is in progress as soon as AI is turned off. One
+supervisor signals cancellation, closes input, and confirms termination with a deadline. If
+it cannot confirm termination, Settings reports failure and restarting mdedit is required
+before using AI again. Windows Off terminates the engine's enclosing Job Object, including
+its provider processes. A successful provider command can leave its login browser open.
+On Unix, Off confirms the engine and signals its process group before releasing the leader's
+PID. Orderly cancellation also checks and stops known provider descendants where the OS
+allows it. A helper that leaves the group and becomes detached before it can be identified
+can outlive Off. Manage such a helper separately. Pictures count as sent after the CLI input
+write succeeds or an HTTP response verifies that the request reached the server.
+
+## D-383 — 2026-12-13 — Publish Split in signed batches and check disk approvals at disposition
+
+Extends D-377 and D-380. A worker stages and checkpoints batches of Split notes before
+publishing them. The checkpoint is signed relative to the actual library, published by
+renaming over the record entry, and refused if the record or staging directories changed.
+Undo verifies the note's identity at disposition even when its bytes match. A note sent to
+the system Recycle Bin or Trash is first verified in a private staging folder, so restoring
+it from the bin uses that folder. Delete hashes listings before its final listed-target checks.
+Move verifies note content even if a sync preserves timestamps, defers document edits during
+commit, and accepts the worker's library refresh only while it is current.

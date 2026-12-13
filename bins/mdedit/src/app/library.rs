@@ -210,7 +210,7 @@ impl App {
                 // is as long as the read itself, and never paid on the event loop.
                 let mut read = crate::library_pane::read_library(&dir);
                 read.since = since;
-                (!cancel.cancelled()).then_some(read)
+                (!cancel.cancelled() && !read.changed()).then_some(read)
             },
         );
         match started {
@@ -250,7 +250,9 @@ impl App {
         };
         self.library_job = None;
         if let Some(Some(read)) = read {
-            self.library_accept(read);
+            self.library_accept_checked(read);
+        } else {
+            self.ui.library.checked = None;
         }
         self.library_times_log_trim();
     }
@@ -265,6 +267,7 @@ impl App {
     /// Shows a library a thread read, unless the folder moved under it, or the pane no longer
     /// shows the notes or no longer reads that folder: then nothing is touched and it is false.
     /// The keyboard's cursor follows its note or heading by identity, in `build`.
+    #[cfg(test)]
     pub(super) fn library_accept(&mut self, read: crate::library_pane::LibraryRead) -> bool {
         if read.changed() {
             // A stamp moved while it was read, so the result mixes two states. It is dropped,
@@ -272,6 +275,29 @@ impl App {
             self.ui.library.checked = None;
             return false;
         }
+        self.library_accept_checked(read)
+    }
+
+    /// Commit workers check their snapshot on disk before handing it to the window.
+    pub(super) fn library_after_disk_change(
+        &mut self,
+        read: Option<crate::library_pane::LibraryRead>,
+    ) {
+        self.library_read_abandon();
+        if let Some(read) = read
+            && self.library_accept_checked(read)
+        {
+            self.library_times_start();
+            self.ui.library.checked = Some(Instant::now());
+        } else {
+            self.ui.library.checked = None;
+            if self.ui.panes.files && self.ui.library.on {
+                self.library_start_read();
+            }
+        }
+    }
+
+    fn library_accept_checked(&mut self, read: crate::library_pane::LibraryRead) -> bool {
         if !(self.ui.panes.files && self.ui.library.on)
             || self.library_dir().as_deref() != Some(read.library.dir.as_path())
         {

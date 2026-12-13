@@ -574,3 +574,29 @@ fn cancelling_at_the_send_boundary_reaches_no_openai_server() {
     assert!(!server.join().unwrap(), "the transport reached the server");
     assert_eq!(result.err().map(|f| f.kind), Some("cancelled"));
 }
+
+#[test]
+fn a_refused_connection_does_not_count_a_picture_as_sent() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    drop(listener);
+    let job = Job::default();
+    let (sent, receipt) = std::sync::mpsc::channel();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || sent.send(()).unwrap()));
+    let result = run_openai(
+        &endpoint,
+        "",
+        "test",
+        "",
+        "Rules",
+        "Prompt",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert!(result.is_err());
+    assert!(
+        receipt.try_recv().is_err(),
+        "a refused connection counted as sent"
+    );
+}

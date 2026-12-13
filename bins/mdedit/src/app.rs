@@ -253,6 +253,7 @@ pub enum Wake {
     #[cfg(target_os = "macos")]
     ClipboardImage,
     LibraryDeleteChecked,
+    SplitWritten,
     /// The function list of a document is made.
     Outline,
     /// The system's wish for less motion changed.
@@ -561,6 +562,10 @@ struct App {
     delete_job: Option<disk_scan::Scan<library_write::DeleteResult>>,
     delete_worker: disk_scan::Worker,
     delete_busy: bool,
+    split_job: Option<disk_scan::Scan<Result<plan_write::WrittenSplit, String>>>,
+    split_worker: disk_scan::Worker,
+    #[cfg(test)]
+    split_background_in_test: bool,
     disk_exit: Option<After>,
     disk_timed_exit: bool,
     /// "A Markdown note from a file…": the card while it is open (5.8).
@@ -611,6 +616,10 @@ struct App {
 }
 
 impl App {
+    fn seed_window_focus(&mut self, has_focus: bool) {
+        self.focused = has_focus;
+    }
+
     /// Brings the shadow in line with the window's scale, focus and the margin in force (0 when
     /// maximized, fullscreen or tiled); cheap (returns at once when none changed) and nothing
     /// without a shadow. `focused` is the new focus when the event says it, otherwise the window's
@@ -789,6 +798,10 @@ impl App {
             delete_job: None,
             delete_worker: Default::default(),
             delete_busy: false,
+            split_job: None,
+            split_worker: disk_scan::Worker::default(),
+            #[cfg(test)]
+            split_background_in_test: false,
             disk_exit: None,
             disk_timed_exit: false,
             note: None,
@@ -4034,7 +4047,7 @@ impl ApplicationHandler<Wake> for App {
         };
         // A window shown behind other windows may never receive a focus-loss event.
         // Seed its state from the native window before scheduling the first caret blink.
-        self.focused = window.has_focus();
+        self.seed_window_focus(window.has_focus());
         mdshared_ui::window::created(&window);
         // macOS: the menu bar, with Quit as the Exit command, which asks about unsaved changes
         // (winit's ends the process at once).

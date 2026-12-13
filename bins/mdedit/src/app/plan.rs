@@ -465,9 +465,16 @@ impl App {
             self.plan_bin_report_demo(name == "split-bin-report");
             return true;
         }
-        match crate::plan_demo::screen(name) {
+        let sample = if name == "split-writing" {
+            "split"
+        } else {
+            name
+        };
+        match crate::plan_demo::screen(sample) {
             Some(mut screen) => {
-                if name == "split-group-limit" {
+                if name == "split-writing" {
+                    super::plan_write::split_writing(&mut screen);
+                } else if name == "split-group-limit" {
                     screen.blocked = Some(super::plan_write::split_group_limit(6));
                 } else if name != "split-relink" {
                     screen.blocked =

@@ -35,7 +35,7 @@ impl Tree {
     }
 
     #[cfg(windows)]
-    pub(crate) fn spawn(command: &mut Command, _engine: bool) -> io::Result<(Child, Self)> {
+    pub(crate) fn spawn(command: &mut Command, engine: bool) -> io::Result<(Child, Self)> {
         use std::os::windows::{
             io::{AsRawHandle, FromRawHandle},
             process::CommandExt,
@@ -59,7 +59,11 @@ impl Tree {
             std::sync::Mutex::new(None),
         );
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // The editor owns the outer job. A provider exiting normally may have opened a
+        // login window, so dropping its inner job must leave that window running.
+        if engine {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
         // SAFETY: the job is live and the info pointer points to a complete value.
         if unsafe {
             SetInformationJobObject(
@@ -186,17 +190,22 @@ impl Tree {
     }
 
     #[cfg(windows)]
-    fn wait_members(&self) -> io::Result<()> {
+    fn wait_members(&self, until: std::time::Instant) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0,
-            System::Threading::{INFINITE, WaitForSingleObject},
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
         };
         let members = self.1.lock().unwrap_or_else(|e| e.into_inner());
         for process in members.iter().flatten() {
+            let remaining = until.saturating_duration_since(std::time::Instant::now());
             // SAFETY: the process handle is owned by the job's shutdown path.
-            if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
-                return Err(io::Error::last_os_error());
+            match unsafe {
+                WaitForSingleObject(process.as_raw_handle(), remaining.as_millis() as u32)
+            } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => return Err(io::ErrorKind::TimedOut.into()),
+                _ => return Err(io::Error::last_os_error()),
             }
         }
         Ok(())
@@ -274,16 +283,60 @@ impl Tree {
         }
     }
 
-    pub(crate) fn end(&self, child: &mut Child) -> io::Result<()> {
+    /// Observe the leader without releasing the Unix PID that names its group.
+    pub(crate) fn leader_exited(child: &mut Child) -> io::Result<bool> {
+        #[cfg(windows)]
+        return child.try_wait().map(|status| status.is_some());
+        #[cfg(unix)]
+        {
+            // SAFETY: waitid writes to this initialized siginfo. WNOWAIT leaves the
+            // child waitable so the group ID cannot be reused before the final signal.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            loop {
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        child.id() as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                    )
+                };
+                if result == 0 {
+                    // SAFETY: si_pid is the waitid result, zero when no child exited.
+                    return Ok(unsafe { info.si_pid() } != 0);
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// The sole reaper signals before releasing the leader's PID, then waits within a deadline.
+    pub(crate) fn end(&self, child: &mut Child) -> io::Result<std::process::ExitStatus> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         self.terminate()?;
         let _ = child.kill();
-        child.wait()?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if std::time::Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         #[cfg(windows)]
-        self.wait_members()?;
+        self.wait_members(until)?;
+        // No further group signal can be sent once the leader is reaped.
         while self.active()? {
+            if std::time::Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        Ok(())
+        Ok(status)
     }
 }
 
@@ -411,4 +464,18 @@ fn stopping_a_wrapper_confirms_its_descendant_is_gone() {
         tree.end(&mut wrapper).unwrap();
         assert!(!tree.active().unwrap());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn checking_exit_keeps_the_group_leader_waitable() {
+    let (mut child, tree) = Tree::spawn(Command::new("sh").args(["-c", "exit 0"]), true).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !Tree::leader_exited(&mut child).unwrap() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    // SAFETY: signal zero probes the still-waitable leader without signalling it.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, 0) }, 0);
+    assert!(tree.end(&mut child).unwrap().success());
 }
