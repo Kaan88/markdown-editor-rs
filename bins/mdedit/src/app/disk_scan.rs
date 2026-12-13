@@ -734,7 +734,8 @@ impl super::App {
 
     pub(super) fn take_workflow_files(&mut self) {
         if let Some(((tree, reveal), pending)) = self.workflow_files.result() {
-            if self.ui.tree.install(tree) {
+            if let Some(changed) = self.ui.tree.install(tree) {
+                let scroll = self.ui.panes.files_scroll;
                 if let Some(reveal) = reveal
                     && self.docs.navigation_revision == reveal.navigation
                     && self.docs.active_doc().and_then(|d| d.path.as_ref()) == Some(&reveal.path)
@@ -742,7 +743,9 @@ impl super::App {
                 {
                     self.scroll_to_active_file(&reveal.path);
                 }
-                self.redraw();
+                if changed || self.ui.panes.files_scroll != scroll {
+                    self.redraw();
+                }
             }
             if pending {
                 self.workflow_refresh_files();

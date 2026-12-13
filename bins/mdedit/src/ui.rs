@@ -1348,8 +1348,9 @@ impl FilesTree {
     }
 
     pub fn refresh(&mut self) -> bool {
-        self.scan()
-            .is_some_and(|scan| self.install(scan.read(&std::sync::atomic::AtomicBool::new(false))))
+        self.scan().is_some_and(|scan| {
+            self.install(scan.read(&std::sync::atomic::AtomicBool::new(false))) == Some(true)
+        })
     }
 
     pub(crate) fn visible(&self, path: &Path) -> Option<usize> {
@@ -1401,16 +1402,17 @@ impl FilesTree {
         })
     }
 
-    pub(crate) fn install(&mut self, read: FilesRead) -> bool {
+    /// A current listing can be accepted without changing any rows.
+    pub(crate) fn install(&mut self, read: FilesRead) -> Option<bool> {
         if read.revision != self.revision {
-            return false;
+            return None;
         }
         self.expanded = read.expanded;
         if read.rows == self.rows {
-            return false;
+            return Some(false);
         }
         self.rows = read.rows;
-        true
+        Some(true)
     }
 }
 

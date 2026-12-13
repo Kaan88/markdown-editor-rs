@@ -1269,14 +1269,21 @@ fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
     }
     let active = notes.join("z.md");
     std::fs::write(&active, "Active note").unwrap();
-    for (user_scrolled, switched_back) in [(false, false), (true, false), (false, true)] {
+    for (read_before_expansion, user_scrolled, switched_back) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let mut a = app();
         a.set_folder(dir.path().to_path_buf());
         a.ui.panes.files_view = 2.0 * panes::ROW;
         a.ui.panes.files_content = a.ui.tree.rows().len() as f32 * panes::ROW;
         let first = open_now(&mut a, &notes.join("note-7.md"));
         a.split_background_in_test = true;
-        a.workflow_refresh_files();
+        if read_before_expansion {
+            a.workflow_refresh_files();
+        }
         a.follow_active_file();
         let last = open_now(&mut a, &active);
         a.follow_active_file();
@@ -1298,6 +1305,105 @@ fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
         } else {
             assert!(a.ui.panes.files_scroll > panes::ROW);
         }
+    }
+}
+
+#[test]
+fn r17_closed_results_accept_the_disk_refresh_of_a_closed_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &file);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.results_sync(Instant::now());
+
+    std::fs::write(&file, "new line\nfoo\nbar\nfoo\n").unwrap();
+    a.request(After::CloseTab(a.docs.tabs[tab].id));
+    a.results_sync(Instant::now());
+    assert!(a.ui.results.is_stale(1) && a.docs.tabs.is_empty());
+    // The reply may already be queued, but it cannot have been delivered to the panel yet.
+    a.command(C::CloseResults);
+    pump(&mut a, |a| !a.ui.results.is_stale(1));
+
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 9..12);
+    assert!(!a.ui.results.open);
+}
+
+#[test]
+fn r17_f4_checks_a_tab_edited_after_results_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &file);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.command(C::CloseResults);
+    assert!(a.docs.edit(EditOp::Insert("new line\n"), None));
+    a.docs.select_in(tab, 0..0);
+
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 0..0);
+    pump(&mut a, |a| {
+        a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+    });
+    a.mods.shift = true;
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 17..20);
+    assert!(!a.ui.results.open);
+}
+
+#[test]
+fn r17_results_follow_reloaded_text_even_when_the_buffer_revision_is_reused() {
+    for in_files in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("matches.txt");
+        std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        let tab = open_now(&mut a, &file);
+        a.ui.find.set_text("foo");
+        a.command(if in_files {
+            C::FindInFiles
+        } else {
+            C::FindInTabs
+        });
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        assert_eq!(a.ui.results.target(2).unwrap().2, 8..11);
+        let before = a.docs.active_ready().unwrap().buffer.revision();
+        std::fs::write(&file, "new line\nfoo\nbar\nfoo\n").unwrap();
+        a.docs.check_changed();
+        assert!(a.docs.tabs[tab].is_loading());
+        press(&mut a, KeyName::F(4), None);
+        assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+        pump(&mut a, |a| {
+            a.docs.active_doc().is_some_and(|d| !d.is_loading())
+        });
+        assert_eq!(a.docs.active_ready().unwrap().buffer.revision(), before);
+
+        let now = Instant::now();
+        let due = a
+            .results_sync(now)
+            .expect("reload marks the old rows stale");
+        press(&mut a, KeyName::F(4), None);
+        assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+        a.results_sync(due);
+        pump(&mut a, |a| {
+            a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+        });
+        a.mods.shift = true;
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 17..20);
     }
 }
 

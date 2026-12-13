@@ -163,8 +163,7 @@ These findings cover `main` and the 1.8.0 release branch. D-397 sets the release
 
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
 - File them can retarget a source tab to a destination already owned by another open tab.
-- Find in Open Tabs can keep old offsets when File them moves an open note and a picture-name collision rewrites a link above a match.
-- Renaming an open file in Explorer and then opening it by the new name can leave two tabs for the same path.
+- Renaming an open file in Explorer and then opening it by the new name leaves the old tab marked missing and opens a separate tab at the new path. File them retargeting can then give the tabs the same path.
 - Compare with saved reads the whole saved file on the window thread, and Compare with file resolves the picked path there. A slow disk can stall the window while either operation runs.
 - When a picked comparison file finishes loading, Compare can take focus from Find if Find was opened in the meantime.
 - A folder import that creates a group over 1 MiB can read that group back as empty.

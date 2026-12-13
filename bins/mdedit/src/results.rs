@@ -5,7 +5,7 @@
 
 use crate::app::Wake;
 use crate::chrome::{Ctx, glyph};
-use crate::docs::Waker;
+use crate::docs::{Doc, Waker};
 use crate::ui::{Drag, Hit, Scroller, Ui};
 use mdedit_core::find::Query;
 use mdedit_core::load::LoadOptions;
@@ -80,9 +80,20 @@ pub enum Row {
 pub struct TabRev<'a> {
     pub id: DocId,
     pub path: Option<&'a Path>,
-    /// Changes with every edit of the text.
+    /// The revision of the loaded text, which advances on edits and reloads.
     pub revision: u64,
     pub modified: bool,
+}
+
+impl<'a> TabRev<'a> {
+    pub fn of(doc: &'a Doc) -> Option<Self> {
+        Some(Self {
+            id: doc.id,
+            path: doc.path.as_deref(),
+            revision: doc.ready()?.revision,
+            modified: doc.modified(),
+        })
+    }
 }
 
 /// What the panel knows of an open tab whose matches it lists.
@@ -363,6 +374,26 @@ impl Results {
         self.load = Some(load);
     }
 
+    /// Capture open documents before the folder worker reads its first match.
+    pub fn remember_tree_tabs<'a>(&mut self, tabs: impl Iterator<Item = TabRev<'a>>) {
+        for tab in tabs {
+            if self.in_scope(&tab) {
+                self.see_tab(&tab);
+            }
+        }
+    }
+
+    fn see_tab(&mut self, tab: &TabRev) -> &mut Seen {
+        self.seen.entry(tab.id).or_insert_with(|| Seen {
+            path: tab.path.map(Path::to_path_buf),
+            // A disk search cannot use an open tab's unsaved text.
+            revision: if tab.modified { u64::MAX } else { tab.revision },
+            due_for: None,
+            due: None,
+            job: None,
+        })
+    }
+
     fn push_file(
         &mut self,
         path: Option<PathBuf>,
@@ -512,58 +543,83 @@ impl Results {
             {
                 continue;
             }
-            let seen = self.seen.entry(t.id).or_insert_with(|| Seen {
-                path: t.path.map(Path::to_path_buf),
-                // Matches read from the file are of the tab's text only when it is unchanged.
-                revision: if t.modified { u64::MAX } else { t.revision },
-                due_for: None,
-                due: None,
-                job: None,
-            });
-            if seen.revision == t.revision {
-                seen.due_for = None;
-                seen.due = None;
-                continue;
-            }
-            if seen.due_for != Some(t.revision) {
-                seen.due_for = Some(t.revision);
-                seen.due = Some(now + REFRESH_AFTER);
-            }
-            let due = seen.due.unwrap_or(now);
-            let start = seen.job.is_none() && now >= due;
-            if start {
-                seen.job = Some(t.revision);
-                seen.due = None;
-            } else if seen.job.is_none() {
-                next = Some(next.map_or(due, |n| n.min(due)));
-            }
-            if let Some(file) = row {
-                self.set_stale(file, true);
-            }
-            if start && let (Some(query), Some((buf, name))) = (self.query.clone(), snapshot(t.id))
+            if let (_, Some(due)) =
+                self.refresh_tab(&t, now, REFRESH_AFTER, &|| snapshot(t.id), waker)
             {
-                let (epoch, doc, revision) = (self.epoch, t.id, t.revision);
-                let path = t.path.map(Path::to_path_buf);
-                let (out, waker) = (self.refreshed.clone(), waker.clone());
-                std::thread::spawn(move || {
-                    let cancel = AtomicBool::new(false);
-                    let (hits, more) = search::in_buffer(&buf, &query, TAB_HITS_MAX, &cancel);
-                    out.lock().unwrap().push(Refreshed {
-                        epoch,
-                        doc,
-                        path,
-                        name,
-                        closed: false,
-                        revision,
-                        hits,
-                        more,
-                    });
-                    waker(Wake::Results);
-                });
+                next = Some(next.map_or(due, |n| n.min(due)));
             }
         }
         self.tabs_closed(&live, waker);
         next
+    }
+
+    /// Checks a destination even when the panel is closed. A newer revision is searched
+    /// immediately on the worker, so a later F4 can use its new offsets.
+    pub fn check_destination(&mut self, doc: &Doc, waker: &Waker) -> bool {
+        let Some(tab) = TabRev::of(doc) else {
+            return true;
+        };
+        if doc.is_loading() {
+            return false;
+        }
+        self.refresh_tab(
+            &tab,
+            Instant::now(),
+            Duration::ZERO,
+            &|| Some((doc.ready()?.buffer.clone(), doc.name())),
+            waker,
+        )
+        .0
+    }
+
+    fn refresh_tab(
+        &mut self,
+        tab: &TabRev,
+        now: Instant,
+        delay: Duration,
+        snapshot: &dyn Fn() -> Option<(mdedit_core::Buffer, String)>,
+        waker: &Waker,
+    ) -> (bool, Option<Instant>) {
+        let seen = self.see_tab(tab);
+        if seen.revision == tab.revision {
+            seen.due_for = None;
+            seen.due = None;
+            return (true, None);
+        }
+        if seen.due_for != Some(tab.revision) || delay.is_zero() {
+            seen.due_for = Some(tab.revision);
+            seen.due = Some(now + delay);
+        }
+        let due = seen.due.unwrap_or(now);
+        let start = seen.job.is_none() && now >= due;
+        let next = (seen.job.is_none() && !start).then_some(due);
+        if let Some(file) = self.file_row(tab.id, tab.path) {
+            self.set_stale(file, true);
+        }
+        if start && let (Some(query), Some((buf, name))) = (self.query.clone(), snapshot()) {
+            let seen = self.see_tab(tab);
+            seen.job = Some(tab.revision);
+            seen.due = None;
+            let (epoch, doc, revision) = (self.epoch, tab.id, tab.revision);
+            let path = tab.path.map(Path::to_path_buf);
+            let (out, waker) = (self.refreshed.clone(), waker.clone());
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let (hits, more) = search::in_buffer(&buf, &query, TAB_HITS_MAX, &cancel);
+                out.lock().unwrap().push(Refreshed {
+                    epoch,
+                    doc,
+                    path,
+                    name,
+                    closed: false,
+                    revision,
+                    hits,
+                    more,
+                });
+                waker(Wake::Results);
+            });
+        }
+        (false, next)
     }
 
     /// Whether an open tab is among the places the last search looked in.
@@ -577,9 +633,8 @@ impl Results {
         }
     }
 
-    /// A tab with a row is no longer open (closed, or being read again): what it held is not the
-    /// text any more, so its row goes back to the matches in its file on disk, read on a worker,
-    /// and a document that has no file loses its row.
+    /// A closed tab's matches go back to what its file on disk holds. A document without a
+    /// file loses its row.
     fn tabs_closed(&mut self, live: &[DocId], waker: &Waker) {
         let gone: Vec<DocId> = self
             .seen
@@ -651,7 +706,14 @@ impl Results {
         let mut changed = false;
         let epoch = self.epoch;
         for r in list.into_iter().filter(|r| r.epoch == epoch) {
-            if let Some(seen) = self.seen.get_mut(&r.doc) {
+            if !r.closed {
+                let Some(seen) = self
+                    .seen
+                    .get_mut(&r.doc)
+                    .filter(|s| s.job == Some(r.revision))
+                else {
+                    continue;
+                };
                 seen.job = None;
                 seen.revision = r.revision;
             }
@@ -777,7 +839,7 @@ impl Results {
         self.replace.clear();
         self.cancel.store(true, Ordering::Relaxed);
         self.rx = None;
-        self.invalidate_refreshes();
+        // A refresh can still replace stale rows used by F4 after the panel closes.
         if matches!(self.state, State::Running { .. }) {
             self.state = State::Done {
                 skipped: 0,
@@ -1279,29 +1341,66 @@ mod tests {
 
     #[test]
     fn r15_retiring_matches_rejects_a_late_tab_refresh() {
-        for close in [false, true] {
-            let mut res = Results::default();
-            res.set_tabs("foo", Vec::new(), false);
-            res.set_tab_search(query("foo"), &[(1, 1)]);
-            let late = Refreshed {
-                epoch: res.epoch,
-                doc: 1,
-                path: None,
-                name: "tab".into(),
-                closed: false,
-                revision: 2,
-                hits: found("foo", "foo"),
-                more: false,
-            };
-            if close {
-                res.close();
-            } else {
-                res.retire_matches();
-            }
-            res.refreshed.lock().unwrap().push(late);
-            assert!(!res.poll());
-            assert_eq!((res.rows.len(), res.files, res.hits), (0, 0, 0));
+        let mut res = Results::default();
+        res.set_tabs("foo", Vec::new(), false);
+        res.set_tab_search(query("foo"), &[(1, 1)]);
+        let late = Refreshed {
+            epoch: res.epoch,
+            doc: 1,
+            path: None,
+            name: "tab".into(),
+            closed: false,
+            revision: 2,
+            hits: found("foo", "foo"),
+            more: false,
+        };
+        res.retire_matches();
+        res.set_tabs("foo", Vec::new(), false);
+        res.set_tab_search(query("foo"), &[(1, 1)]);
+        res.seen.get_mut(&1).unwrap().job = Some(2);
+        res.refreshed.lock().unwrap().push(late);
+        assert!(!res.poll());
+        assert_eq!((res.rows.len(), res.files, res.hits), (0, 0, 0));
+    }
+
+    #[test]
+    fn r17_a_closed_tabs_disk_result_wins_over_its_old_buffer() {
+        let mut res = Results::default();
+        let path = PathBuf::from("matches.txt");
+        res.set_tabs(
+            "foo",
+            vec![(
+                1,
+                "tab".into(),
+                Some(path.clone()),
+                found("foo", "foo"),
+                false,
+            )],
+            false,
+        );
+        res.set_tab_search(query("foo"), &[(1, 1)]);
+        res.seen.get_mut(&1).unwrap().job = Some(2);
+        let refresh = |closed, text| Refreshed {
+            epoch: res.epoch,
+            doc: 1,
+            path: Some(path.clone()),
+            name: "tab".into(),
+            closed,
+            revision: 2,
+            hits: found(text, "foo"),
+            more: false,
+        };
+        // The tab was detached and its disk reread finished before its older buffer search.
+        let (disk, old_buffer) = (refresh(true, "disk foo"), refresh(false, "foo"));
+        res.seen.clear();
+        res.by_doc.clear();
+        if let Row::File { doc, .. } = &mut res.rows[0] {
+            *doc = None;
         }
+        res.close();
+        res.refreshed.lock().unwrap().extend([disk, old_buffer]);
+        assert!(res.poll());
+        assert_eq!(res.target(1).unwrap().2, 5..8);
     }
 
     #[test]

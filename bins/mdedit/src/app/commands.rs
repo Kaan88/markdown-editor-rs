@@ -412,6 +412,9 @@ impl App {
         self.ui
             .results
             .start_tree(&root, query, load, filter, waker);
+        self.ui
+            .results
+            .remember_tree_tabs(self.docs.tabs.iter().filter_map(crate::results::TabRev::of));
     }
 
     /// Looks for the find box's text in every open tab, in the text as it is now.
@@ -438,7 +441,7 @@ impl App {
             };
             let max = crate::results::TAB_HITS_MAX;
             let (hits, more) = mdedit_core::search::in_buffer(&r.buffer, &query, max, &cancel);
-            revisions.push((d.id, r.buffer.revision()));
+            revisions.push((d.id, r.revision));
             tabs.push((d.id, d.name(), d.path.clone(), hits, more));
         }
         self.ui.results.set_tabs(query.text(), tabs, left_out);
@@ -454,15 +457,7 @@ impl App {
             return None;
         }
         let docs = &self.docs;
-        let tabs = docs.tabs.iter().filter_map(|d| {
-            let r = d.ready()?;
-            Some(crate::results::TabRev {
-                id: d.id,
-                path: d.path.as_deref(),
-                revision: r.buffer.revision(),
-                modified: d.modified(),
-            })
-        });
+        let tabs = docs.tabs.iter().filter_map(crate::results::TabRev::of);
         let snapshot = |id: mdedit_highlight::DocId| {
             let d = docs.tabs.iter().find(|d| d.id == id)?;
             Some((d.ready()?.buffer.clone(), d.name()))
@@ -543,14 +538,19 @@ impl App {
         let Some((path, doc, range)) = self.ui.results.target(row) else {
             return;
         };
-        // The document was edited since: this place may be somewhere else now.
-        if self.ui.results.is_stale(row) {
-            self.docs.set_toast(strings::RESULT_STALE);
-            return;
-        }
         let open = doc
             .and_then(|id| self.docs.index_of_id(id))
             .or_else(|| path.as_deref().and_then(|p| self.docs.index_of(p)));
+        if open.is_some_and(|i| {
+            !self
+                .ui
+                .results
+                .check_destination(&self.docs.tabs[i], &self.docs.waker())
+        }) || self.ui.results.is_stale(row)
+        {
+            self.docs.set_toast(strings::RESULT_STALE);
+            return;
+        }
         let i = match (open, path) {
             (Some(i), _) => {
                 self.docs.activate(i);

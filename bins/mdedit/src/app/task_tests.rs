@@ -6192,7 +6192,16 @@ fn r14_file_them_move_follows_a_rewritten_copy_before_stamp_refresh() {
     let (mut a, dir) = open("file-them-move-follows-tabs", TaskKind::File, Vec::new());
     a.recycle = Box::new(Resync(crate::recycle::FolderBin::new(&dir.join("bin"))));
     let note = trip_with_picture(&dir);
+    let old = "# Trip\n\n![Beach](img/beach.png)\nMatch below the picture\n";
+    let marker = "Match below the picture";
+    std::fs::write(&note, old).unwrap();
     let tab = open_now(&mut a, &note);
+    a.ui.find.set_text(marker);
+    a.find_in_tabs();
+    assert_eq!(
+        a.ui.results.target(1).unwrap().2.start,
+        old.find(marker).unwrap()
+    );
     a.task_add_paths(vec![note.clone()]);
     with_group(&mut a, "Trips");
     a.task_act(Hit::FilesGo(FilesGo::Move));
@@ -6216,6 +6225,20 @@ fn r14_file_them_move_follows_a_rewritten_copy_before_stamp_refresh() {
     assert_eq!(
         a.docs.tabs[tab].ready().unwrap().buffer.rope().to_string(),
         copy
+    );
+    let now = Instant::now();
+    let due = a.results_sync(now).expect("the moved tab was reloaded");
+    a.results_sync(due);
+    let start = copy.find(marker).unwrap();
+    assert_ne!(start, old.find(marker).unwrap());
+    while a.ui.results.is_stale(1) {
+        assert!(Instant::now() < until);
+        a.woken(Wake::Results);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        a.ui.results.target(1).unwrap().2,
+        start..start + marker.len()
     );
     assert_eq!(
         std::fs::read_to_string(note).unwrap(),
