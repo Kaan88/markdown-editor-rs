@@ -5,6 +5,7 @@
 
 use super::ai_tests::{engine, wait};
 use super::files_tests::{app, scratch};
+use super::task_tests::{apply_file_review, finish_rewrite_retries};
 use super::*;
 use crate::ai::Panel;
 use crate::task_ui::TaskKind;
@@ -83,7 +84,7 @@ fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
         "nothing more while the first is reviewed"
     );
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     // Its answer came while the first was reviewed: its review is open at once.
     assert_eq!(
         reviewed(&a),
@@ -98,11 +99,11 @@ fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
     assert_eq!(a.task_sent.requests, 3, "and the third is asked for ahead");
     assert_eq!(ahead(&a).map(|h| h.0), Some(2));
     wait(&mut a, |a| ahead(a).is_some_and(|h| h.1));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(reviewed(&a), Some(2));
     assert_eq!(a.task_sent.requests, 3, "no file is left to ask for");
     assert!(ahead(&a).is_none());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(a.task.is_none(), "the run is over");
     for p in &paths {
         assert_eq!(std::fs::read_to_string(p).expect("written"), "# Done\n");
@@ -151,7 +152,7 @@ fn never_more_than_one_file_is_asked_for_ahead() {
         first,
         "the same request ahead"
     );
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(reviewed(&a), Some(1));
     assert_eq!(
         a.task_sent.requests, 4,
@@ -182,7 +183,7 @@ fn an_answer_that_comes_back_first_waits_for_the_files_before_it() {
         panic!("a review");
     };
     assert_eq!(rv.result, "# Slow\n", "the first file's own answer");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(reviewed(&a), Some(1), "then the second's, at once");
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
         panic!("a review");
@@ -245,7 +246,7 @@ fn closing_the_window_cancels_the_request_ahead_and_the_record_holds_only_what_w
     wait(&mut a, |a| {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(reviewed(&a), Some(1));
     assert_eq!(ahead(&a), Some((2, false)), "the third is out");
     a.task_close();
@@ -316,7 +317,7 @@ fn a_file_changed_after_its_request_ahead_is_refused_at_its_review() {
     });
     let edited = "# Bread\n\nSomeone else edited this.\n";
     std::fs::write(&paths[1], edited).expect("edit");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
         panic!("the second file's review");
     };
@@ -351,13 +352,13 @@ fn a_file_edited_before_its_request_ahead_is_reviewed_as_it_was_sent() {
     wait(&mut a, |a| {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
         panic!("the second file's review");
     };
     assert_eq!(rv.original, edited);
     assert!(rv.blocked.is_none(), "{:?}", rv.blocked);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), "# Done\n");
 }
 
@@ -377,7 +378,7 @@ fn an_error_on_the_request_ahead_is_said_at_its_turn_not_before() {
         panic!("the first file's review");
     };
     assert!(rv.blocked.is_none());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(a.ai.panel.is_none());
     let s = a.task.as_ref().expect("the window");
     assert_eq!(
@@ -406,7 +407,7 @@ fn a_rate_limited_request_ahead_is_asked_again_at_its_turn_one_file_at_a_time() 
     wait(&mut a, |a| {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
-    a.task_review_apply();
+    apply_file_review(&mut a);
     // Its turn asks again, and nothing is asked ahead of it: a rate-limited key is asked one
     // file at a time from then on.
     assert_eq!(a.task_sent.requests, 3, "asked again");
@@ -441,7 +442,7 @@ fn a_file_added_during_a_run_waits_for_the_next_run() {
     pump(&mut a, 100);
     assert!(ahead(&a).is_none(), "not asked for ahead");
     assert_eq!(a.task_sent.requests, 1, "only the run's own file");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
     assert!(a.ai.panel.is_none(), "no review of it");
     let s = a.task.as_ref().expect("the window stays for it");
@@ -500,7 +501,7 @@ fn an_answer_that_comes_while_settings_is_open_asks_nothing_ahead() {
         a.task_sent.requests, 2,
         "and not asked again until its turn"
     );
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(a.task_sent.requests, 3, "its turn asks for it");
     let s = a.task.as_ref().expect("the window");
     assert_eq!(s.asking.as_ref().map(|q| q.index), Some(1));
@@ -521,10 +522,12 @@ fn a_held_enter_does_not_apply_the_next_review_unseen() {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
     a.key_event(Key::Name(KeyName::Enter), None, false);
+    finish_rewrite_retries(&mut a);
     assert_eq!(reviewed(&a), Some(1), "the first applied, the second shown");
     for _ in 0..3 {
         a.key_event(Key::Name(KeyName::Enter), None, true);
     }
+    finish_rewrite_retries(&mut a);
     assert_eq!(reviewed(&a), Some(1), "still shown, not applied");
     // Copy result leaves the file and goes on: held, it does not either.
     a.mods.ctrl = true;
@@ -533,6 +536,7 @@ fn a_held_enter_does_not_apply_the_next_review_unseen() {
     assert_eq!(reviewed(&a), Some(1), "still shown, not left");
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), BREAD);
     a.key_event(Key::Name(KeyName::Enter), None, false);
+    finish_rewrite_retries(&mut a);
     assert_eq!(std::fs::read_to_string(&paths[1]).expect("b"), "# Done\n");
 }
 
@@ -554,7 +558,7 @@ fn a_kept_review_applied_after_a_switch_of_task_sends_nothing() {
     a.task_run();
     assert_eq!(reviewed(&a), Some(0), "the kept review, shown again");
     let sent = a.task_sent.requests;
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
     assert_eq!(a.task_sent.requests, sent, "no rewrite of the next file");
     let s = a.task.as_ref().expect("the window");
@@ -578,7 +582,7 @@ fn an_unchanged_answer_for_a_file_changed_since_it_was_sent_is_not_passed_over()
     });
     let edited = "# Done\n\nEdited meanwhile.\n";
     std::fs::write(&paths[1], edited).expect("edit");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(
         a.ai.panel.is_none(),
         "no review: the answer changed nothing"
@@ -623,7 +627,7 @@ fn a_rate_limit_that_comes_after_its_turn_is_asked_again_one_file_at_a_time() {
     a.task_run();
     wait(&mut a, |a| reviewed(a) == Some(0));
     assert_eq!(ahead(&a), Some((1, false)), "still out");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let s = a.task.as_ref().expect("the window");
     let b = s.asking.as_ref().map(|q| (q.index, q.request));
     assert_eq!(b.map(|b| b.0), Some(1), "its turn waits for it");
@@ -668,7 +672,7 @@ fn an_answer_ahead_read_with_the_engines_end_is_kept() {
         .and_then(|s| s.ahead.as_ref())
         .is_some_and(|h| matches!(&h.answer, Some(Ok(t)) if t == "# Done\n"));
     assert!(kept, "the answer ahead is kept, not the engine's end");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
         panic!(
             "the second file's review: {:?}",
@@ -695,7 +699,7 @@ fn a_request_that_cannot_be_sent_ahead_strands_nothing() {
     wait(&mut a, |a| reviewed(a) == Some(0));
     assert_eq!(ahead(&a), Some((1, false)), "still out");
     a.ai.break_input();
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let s = a.task.as_ref().expect("the window");
     assert_eq!(
         s.asking.as_ref().map(|q| q.index),
@@ -759,7 +763,7 @@ fn with_the_ai_turned_off_during_a_review_the_run_sends_nothing_more() {
     a.close_settings();
     let sent = a.task_sent.requests;
     let waiting = a.ai.waiting();
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&paths[0]).expect("a"), "# Done\n");
     assert_eq!(a.task_sent.requests, sent, "nothing sent");
     assert!(a.ai.waiting() <= waiting, "nothing asked of the engine");
@@ -802,7 +806,7 @@ fn a_file_gone_or_no_longer_text_after_its_request_ahead_is_refused_at_its_revie
         } else {
             std::fs::write(&paths[1], b"# Bread\n\n\xff\xfe Bake it.\n").expect("bytes");
         }
-        a.task_review_apply();
+        apply_file_review(&mut a);
         let Some(Panel::Review(rv)) = a.ai.panel.as_ref() else {
             panic!("{tag}: the second file's review");
         };
@@ -831,7 +835,7 @@ fn a_rate_limit_ahead_whose_wait_has_not_passed_is_said_at_its_turn_not_asked_ag
     wait(&mut a, |a| {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(a.task_sent.requests, 2, "not asked again");
     let s = a.task.as_ref().expect("the window");
     assert_eq!(s.blocked.as_deref(), Some("Too many requests."));
@@ -854,7 +858,7 @@ fn the_record_counts_the_request_ahead_at_close() {
     wait(&mut a, |a| {
         reviewed(a) == Some(0) && ahead(a).is_some_and(|h| h.1)
     });
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(reviewed(&a), Some(1));
     assert_eq!(ahead(&a), Some((2, false)), "the third is out");
     assert_eq!(a.task_sent.requests, 3);
@@ -880,7 +884,7 @@ fn the_record_names_the_connection_the_requests_went_to() {
     a.ai_open_settings();
     a.docs.prefs.ai_connection = Connection::OpenAi;
     a.close_settings();
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let runs = runs::list(&dir.join("library"));
     let sent = runs[0].record.sent.clone().expect("sent");
     assert_eq!(
@@ -981,7 +985,7 @@ fn a_rate_limit_after_promotion_while_settings_is_open_asks_again_once_it_closes
     );
     a.task_run();
     wait(&mut a, |a| reviewed(a) == Some(0));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let s = a.task.as_ref().expect("the window");
     let b = s.asking.as_ref().map(|q| (q.index, q.request));
     assert_eq!(b.map(|b| b.0), Some(1), "its turn waits for it");

@@ -11,6 +11,23 @@ use crate::task_ui::{DestChoice, FileKind, Focus, Hit, TaskKind};
 use mdedit_core::ai::Connection;
 use mdedit_core::runs;
 
+/// Press Apply once, then let the event loop finish any deferred write and its final checkpoint.
+pub(super) fn apply_file_review(a: &mut App) {
+    a.ai_review_action(crate::ai::Hit::Apply);
+    finish_rewrite_retries(a);
+}
+
+pub(super) fn finish_rewrite_retries(a: &mut App) {
+    let mut wake = Instant::now();
+    let timeout = wake + Duration::from_secs(5);
+    while a.task_rewrite_retry.is_some() || !a.task_rewrite_closes.is_empty() {
+        std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        let now = Instant::now();
+        assert!(now < timeout, "the event loop did not finish the rewrite");
+        wake = a.timers(now).unwrap_or(timeout).min(timeout);
+    }
+}
+
 /// A window over a scratch folder with a library beside its settings.
 fn open(tag: &str, kind: TaskKind, files: Vec<PathBuf>) -> (App, PathBuf) {
     let dir = scratch(tag);
@@ -543,7 +560,7 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
     assert!(rv.file.is_some(), "it is a review of a file");
     assert!(!rv.hunks.is_empty(), "the changes are listed");
     assert_eq!(rv.spec.title, "Edit pasta.md");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     assert!(a.ai.panel.is_none(), "the review is closed");
     assert!(a.task.is_none(), "the run is over");
@@ -580,11 +597,8 @@ fn gap_a_busy_rewrite_schedules_a_retry_and_keeps_it_across_hover() {
 
     a.ai_review_action(crate::ai::Hit::Apply);
     assert_eq!(std::fs::read(&file).unwrap(), before);
-    let due = a
-        .task_rewrite_retry
-        .as_ref()
-        .expect("an event loop retry")
-        .due;
+    assert!(a.task_rewrite_retry.is_some(), "an event loop retry");
+    assert!(a.ai.review().expect("open review").blocked.is_none());
     a.compose();
     let button =
         a.ai.hits
@@ -595,7 +609,7 @@ fn gap_a_busy_rewrite_schedules_a_retry_and_keeps_it_across_hover() {
     a.ai_pointer(button.cx(), button.cy());
     assert_eq!(a.ai.hover, Some(crate::ai::Hit::Apply));
     lock.unlock().unwrap();
-    a.timers(due);
+    finish_rewrite_retries(&mut a);
     assert!(a.task_rewrite_retry.is_none());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Done\n");
 }
@@ -642,7 +656,7 @@ fn queued_final_checkpoint(tag: &str) -> (App, PathBuf, PathBuf) {
 #[test]
 fn the_event_loop_retries_a_busy_final_checkpoint_to_done() {
     let (mut a, path, library) = queued_final_checkpoint("task-final-retry");
-    a.timers(Instant::now() + Duration::from_millis(10));
+    finish_rewrite_retries(&mut a);
     assert_eq!(
         runs::load(&path, &library).unwrap().state,
         runs::State::Done
@@ -698,7 +712,7 @@ fn apply_starts_a_new_record_when_only_its_new_totals_would_overflow() {
     a.task_record = Some((path.clone(), record));
     a.task_sent.connection = "claude-api".into();
     a.task_sent.model = "M".repeat(4096);
-    a.ai_review_action(crate::ai::Hit::Apply);
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
     let records = runs::list(&library);
     assert_eq!(records.len(), 2);
@@ -725,7 +739,7 @@ fn a_rewrite_checkpoint_warning_is_visible_even_if_the_run_finishes() {
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
     super::task::CHECKPOINT_REFUSAL.set(Some("checkpoint unavailable"));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(a.task.is_none());
     assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
     assert!(said(&a).contains("checkpoint unavailable"));
@@ -762,7 +776,7 @@ fn undo_of_a_rewrites_record_puts_the_original_back() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     let root = dir.join("library");
     let run = runs::list(&root).remove(0);
@@ -833,10 +847,10 @@ fn the_second_file_waits_for_the_first_files_review() {
         "# Bread\n\nBake it.\n",
         "the second file is untouched"
     );
-    a.task_review_apply();
+    apply_file_review(&mut a);
     wait(&mut a, |a| a.ai.panel.is_some());
     assert_eq!(a.task_sent.requests, 2);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(a.task.is_none());
     let runs = runs::list(&dir.join("library"));
     assert_eq!(runs.len(), 1, "one run, two files");
@@ -1999,7 +2013,7 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let root = dir.join("library");
     let runs = runs::list(&root);
     let path = runs[0].path.clone();
@@ -2229,7 +2243,7 @@ fn a_review_kept_from_a_closed_window_writes_its_file_and_sends_nothing() {
     a.task_open(TaskKind::File, vec![b, c]);
     a.ai_show_kept();
     assert!(matches!(a.ai.panel, Some(Panel::Review(_))));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     assert!(a.ai.panel.is_none());
     let s = a.task.as_ref().expect("the File them window stays");
@@ -2359,7 +2373,7 @@ fn a_file_edited_after_it_was_added_is_sent_as_it_is_now() {
     };
     assert_eq!(rv.original, "# Pasta\n\nBoil it well.\n");
     assert!(rv.blocked.is_none(), "{:?}", rv.blocked);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     // Another window, on a file that stops being UTF-8 after it was added.
     let other = dir.join("other.md");
@@ -2449,7 +2463,7 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     }
     a.task_done("# Done\n");
     assert!(matches!(a.ai.panel, Some(Panel::Review(_))));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     // Compared as a yes or no: the file is 380 KB of quotes, too long to print when it fails.
     let written = std::fs::read_to_string(&last).expect("written") == "# Done\n";
     assert!(
@@ -2824,7 +2838,7 @@ fn a_rewrite_applied_reloads_the_tab_that_holds_the_file() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     let shown = |a: &App| {
         a.docs.tabs[tab]
@@ -3862,7 +3876,7 @@ fn a_rewrite_run_that_ends_remembers_its_task() {
     assert_eq!(a.docs.prefs.ai_task, mdedit_core::prefs::AiTask::File);
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(
         a.task.is_none(),
         "the run is over and the window closed: {:?}",
