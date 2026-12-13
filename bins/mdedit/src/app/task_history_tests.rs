@@ -1105,7 +1105,7 @@ fn r14_exit_can_leave_a_stalled_history_save_and_preserve_the_previous_session()
     );
     a.request(After::Exit);
     assert!(a.exit && a.history_worker.saves == 1);
-    a.finish_session();
+    a.finish_session(true);
     release.send(()).ok();
     assert_eq!(
         std::fs::read_to_string(settings).unwrap(),

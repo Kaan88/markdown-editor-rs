@@ -3535,12 +3535,19 @@ impl App {
     /// state written last is not taken as written, audit 1 round 4, #1).
     /// At exit: the session is written, and the recovery copies go, except those of text the
     /// session could not keep (its write failed): those stay for the next start.
-    fn finish_session(&mut self) {
+    fn finish_session(&mut self, first: bool) {
         if self.history_exit_bypass {
             return;
         }
         let saved = self.save_session();
         self.recovery.finish(&self.docs, saved);
+        if first && let Some(why) = self.library_opens_closing() {
+            // A timed run can exit without going through the interactive close command.
+            eprintln!("mdedit: the last note opens could not be kept: {why}");
+        }
+        if first && let Some(why) = self.task_rewrite_closing() {
+            eprintln!("mdedit: the run record could not be updated: {why}");
+        }
     }
 
     fn save_session(&mut self) -> bool {
@@ -4242,14 +4249,7 @@ impl ApplicationHandler<Wake> for App {
             if first && !self.leave_side_by_side() {
                 self.save_size();
             }
-            self.finish_session();
-            if first && let Some(why) = self.library_opens_closing() {
-                // A timed run can exit without going through the interactive close command.
-                eprintln!("mdedit: the last note opens could not be kept: {why}");
-            }
-            if first && let Some(why) = self.task_rewrite_closing() {
-                eprintln!("mdedit: the run record could not be updated: {why}");
-            }
+            self.finish_session(first);
             self.trace.cpu("exit");
             event_loop.exit();
             if first {
@@ -7029,7 +7029,7 @@ mod tests {
         r4_copies(&app.docs, &mut app.recovery);
         let count = || std::fs::read_dir(dir.join("recover")).map_or(0, |d| d.count());
         assert_eq!(count(), 1);
-        app.finish_session();
+        app.finish_session(false);
         assert_eq!(count(), 1, "the copy is the only place the text is");
         let _ = std::fs::remove_dir_all(&dir);
     }

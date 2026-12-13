@@ -667,6 +667,34 @@ mod record_tests {
     }
 
     #[test]
+    fn r14_exit_anyway_does_not_retry_a_rewrite_checkpoint() {
+        let dir = super::super::files_tests::scratch("history-exit-no-checkpoint");
+        let library = dir.join("library");
+        let (path, record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut app = super::super::files_tests::app();
+        let now = Instant::now();
+        app.task_rewrite_closes.push(RewriteClose {
+            due: now,
+            until: now,
+            path: path.clone(),
+            record,
+            library,
+            sent: Some(Sent {
+                requests: 2,
+                ..Sent::default()
+            }),
+        });
+
+        app.history_exit_bypass = true;
+        app.finish_session(true);
+
+        assert_eq!(app.task_rewrite_closes.len(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
     fn a_checkpoint_retry_refuses_a_change_made_after_lock_contention() {
         let dir = super::super::files_tests::scratch("rewrite-checkpoint-retry");
         let library = dir.join("library");
