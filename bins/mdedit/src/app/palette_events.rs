@@ -22,12 +22,39 @@ impl App {
         self.ui.hover = None;
         self.ui.find_focused = false;
         self.refresh_ai_prompts();
-        // "Show this file in the notes library" is listed by whether the library has it.
-        self.library_load();
         self.palette
             .open(query, &self.docs, &self.ui, &mut self.macros);
+        self.palette_refresh_library();
         self.caret_reset();
         self.redraw();
+    }
+
+    fn palette_refresh_library(&mut self) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.library_load();
+            self.palette_rebuild();
+            return;
+        }
+        let Some(dir) = self.library_dir() else {
+            return;
+        };
+        self.read_for_workflow(
+            super::disk_scan::ReadLane::PaletteLibrary,
+            move |_| crate::library_pane::read_library_for_commit(&dir),
+            |app, read| {
+                if app.palette_open()
+                    && let Some(read) = read
+                {
+                    if app.ui.library.on {
+                        let revision = app.library_read_revision;
+                        app.library_after_disk_change(Some(read), revision);
+                    } else {
+                        app.library_hold_read(read);
+                    }
+                    app.palette_rebuild();
+                }
+            },
+        );
     }
 
     /// Opens the language list, above the status bar's language field.
@@ -61,6 +88,7 @@ impl App {
     }
 
     pub(super) fn close_palette(&mut self) {
+        self.cancel_workflow_read(super::disk_scan::ReadLane::PaletteLibrary);
         self.palette.close();
         self.ui.pressed = None;
         self.ui.hover = None;
@@ -77,6 +105,12 @@ impl App {
     pub(super) fn palette_synced(&mut self) {
         self.palette
             .sync(&self.docs, &self.ui, &mut self.macros, false);
+        self.palette_changed();
+    }
+
+    pub(super) fn palette_rebuild(&mut self) {
+        self.palette
+            .sync(&self.docs, &self.ui, &mut self.macros, true);
         self.palette_changed();
     }
 
@@ -248,7 +282,7 @@ impl App {
             }
             Target::Recent(path) | Target::File(path) => self.open(&path),
             Target::Symbol(line) => self.go_to_line(line + 1, 1),
-            Target::AiPrompt(k) => self.ai_saved(k),
+            Target::AiPrompt(prompt) => self.ai_saved_prompt(prompt),
             Target::Language(lang) => self.choose_language(lang),
             Target::Note(path) => {
                 self.open_note(&path);
@@ -278,4 +312,37 @@ impl App {
                 .sync(&self.docs, &self.ui, &mut self.macros, true);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn r13_palette_rebuilds_saved_prompt_rows_and_keeps_an_action_bound_to_its_prompt() {
+    use mdedit_core::ai::parse_prompts;
+    let mut a = super::files_tests::app();
+    let old = parse_prompts("## Old prompt\nOld instruction\n");
+    let new = parse_prompts("## New prompt\nNew instruction\n");
+    a.apply_workflow_prompts(old);
+    a.split_background_in_test = true;
+    a.open_palette(">");
+    let prompt = |a: &App| {
+        let palette = a.palette.open.as_ref().unwrap();
+        (0..256)
+            .find_map(|i| match palette.target(i) {
+                Some(Target::AiPrompt(prompt)) => Some(prompt.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stale = prompt(&a);
+    assert_eq!(stale.name, "Old prompt");
+    a.apply_workflow_prompts(new);
+    assert_eq!(prompt(&a).name, "New prompt");
+    a.run_target(Target::AiPrompt(stale));
+    assert!(
+        a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("instruction changed")
+    );
 }

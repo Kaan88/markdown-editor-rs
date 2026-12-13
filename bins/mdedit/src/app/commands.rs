@@ -1173,7 +1173,7 @@ impl App {
     }
 
     pub(super) fn resume_disk_exit(&mut self) {
-        if self.disk_busy() || self.history_worker.saves > 0 {
+        if self.disk_busy() {
             return;
         }
         if self.ai.run.is_some() {
@@ -1181,6 +1181,9 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.take_clipboard_image();
+        if self.history_worker.saves > 0 {
+            return;
+        }
         if std::mem::take(&mut self.disk_timed_exit) {
             self.disk_exit = None;
             self.timed_exit();
@@ -1855,6 +1858,7 @@ impl App {
         if self.ui.runs.sel != index {
             self.dismiss_undo_check();
             self.ui.runs.sel = index;
+            self.runs_generation = self.runs_generation.wrapping_add(1);
         }
     }
 

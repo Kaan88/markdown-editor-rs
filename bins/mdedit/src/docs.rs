@@ -1931,6 +1931,7 @@ impl Docs {
         let Some(doc) = self.tabs.get_mut(i) else {
             return;
         };
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         match doc.ready_mut() {
             Some(r) => r.select_clamped(range),
             None => doc.pending_select = Some(range),
@@ -3997,6 +3998,7 @@ impl Docs {
     /// thread; then goes to the first match at or after the selection.
     pub fn find_set(&mut self, text: &str, options: FindOptions) {
         if let Some(i) = self.active {
+            self.navigation_revision = self.navigation_revision.wrapping_add(1);
             self.find_in(i, text, options, true, false);
         }
     }
@@ -4106,6 +4108,7 @@ impl Docs {
     /// Goes to the next (or previous) match inside the range Replace is limited to, round the
     /// range's ends; with no range this is `find_step`.
     pub fn find_step_scoped(&mut self, forward: bool) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         let Some(r) = self.active_ready_mut() else {
             return;
         };
@@ -4132,6 +4135,7 @@ impl Docs {
     }
 
     pub fn find_step(&mut self, forward: bool) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         let (tx, waker) = (self.find_done.clone(), self.waker.clone());
         let Some(doc) = self.active_doc_mut() else {
             return;

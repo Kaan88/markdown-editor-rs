@@ -1234,23 +1234,30 @@ pub(crate) struct FilesRead {
     revision: u64,
 }
 
-fn files_path_key(path: &Path) -> String {
+fn files_path_key(path: &Path) -> std::ffi::OsString {
+    files_path_key_for(path, mdshared_app::paths::NAMES_IGNORE_CASE)
+}
+
+fn files_path_key_for(path: &Path, folded: bool) -> std::ffi::OsString {
+    if !folded {
+        return path.as_os_str().to_owned();
+    }
     let raw = path.to_string_lossy();
     let mut key = mdshared_app::paths::strip_verbatim(&raw).unwrap_or_else(|| raw.into_owned());
     if cfg!(windows) {
         key = key.replace('/', "\\");
     }
-    if mdshared_app::paths::NAMES_IGNORE_CASE {
-        key = key.to_lowercase();
-    }
-    key
+    key.to_lowercase().into()
 }
 
 impl FilesScan {
     pub(crate) fn read(self, stop: &std::sync::atomic::AtomicBool) -> FilesRead {
         fn collect(
             dir: &Path,
-            expanded: &mut std::collections::HashMap<String, std::collections::HashSet<PathBuf>>,
+            expanded: &mut std::collections::HashMap<
+                std::ffi::OsString,
+                std::collections::HashSet<PathBuf>,
+            >,
             depth: u16,
             out: &mut Vec<FileRow>,
             stop: &std::sync::atomic::AtomicBool,
@@ -2456,4 +2463,30 @@ fn files_tree_keeps_existing_case_distinct_folders_independent() {
             .iter()
             .any(|row| row.path == lower && !row.expanded)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn r13_files_expansion_uses_native_path_names() {
+    #[cfg(unix)]
+    let (a, b) = {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        (
+            OsStr::from_bytes(b"folder-\x80"),
+            OsStr::from_bytes(b"folder-\x81"),
+        )
+    };
+    #[cfg(windows)]
+    let (a, b) = {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        (
+            OsString::from_wide(&[0xd800]),
+            OsString::from_wide(&[0xd801]),
+        )
+    };
+    let (a, b) = (Path::new(&a), Path::new(&b));
+    assert_eq!(a.to_string_lossy(), b.to_string_lossy());
+    assert_ne!(files_path_key_for(a, false), files_path_key_for(b, false));
 }

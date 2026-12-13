@@ -576,6 +576,7 @@ struct App {
     split_preview_origin: Option<disk_scan::WindowOrigin>,
     history_worker: disk_scan::HistoryWorker,
     history_exit_waiting: bool,
+    prompt_cache_revision: u64,
     history_save_error: Option<String>,
     history_generation: u64,
     workflow_reads: Vec<(disk_scan::ReadLane, disk_scan::Scan<disk_scan::WindowRead>)>,
@@ -588,6 +589,7 @@ struct App {
     split_preview_worker: disk_scan::Worker,
     split_found: Option<plan::SplitFoundRef>,
     split_edit: Option<plan::PlanEdit>,
+    split_relink: plan::Relink,
     #[cfg(test)]
     split_background_in_test: bool,
     disk_exit: Option<After>,
@@ -597,7 +599,8 @@ struct App {
     /// "Add a folder to the library…" (5.7): the card of an import, and the folder a walk is
     /// reading on its own thread.
     importer: Option<crate::import_ui::ImportCard>,
-    import_job: Option<mdshared_app::job::Job<mdedit_core::import::Walk>>,
+    import_job: Option<mdshared_app::job::Job<Result<importing::PreparedImport, String>>>,
+    import_origin: Option<disk_scan::WindowOrigin>,
     import_dir: Option<PathBuf>,
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
@@ -841,6 +844,7 @@ impl App {
             split_preview_origin: None,
             history_worker: disk_scan::HistoryWorker::default(),
             history_exit_waiting: false,
+            prompt_cache_revision: 0,
             history_save_error: None,
             history_generation: 0,
             workflow_reads: Vec::new(),
@@ -853,6 +857,7 @@ impl App {
             split_preview_worker: disk_scan::Worker::default(),
             split_found: None,
             split_edit: None,
+            split_relink: plan::Relink::KeepTicks,
             #[cfg(test)]
             split_background_in_test: false,
             disk_exit: None,
@@ -860,6 +865,7 @@ impl App {
             note: None,
             importer: None,
             import_job: None,
+            import_origin: None,
             import_dir: None,
             library_read_revision: 0,
             library_job: None,

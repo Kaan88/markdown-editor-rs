@@ -4832,3 +4832,21 @@ windows sharing settings can otherwise overwrite one another's additions.
 **Overturned by.** Shared APIs with equivalent generation, serialization and exit guarantees.
 
 **From.** Round 12 of the 1.8.0 release review.
+
+## D-395 — 2026-12-13 — Apply disk outcomes even after the view changes
+
+Refines D-394. A completed worker always releases its busy state and applies its disk
+outcome. That includes tab paths, cache invalidations, failures and deferred work.
+The originating view's generation governs navigation, caret changes, dialogs and list
+installation. Same-tab selection and every AI runs row change advance the generations
+used by pending navigation. Starting a title edit cancels a pending File them name check.
+
+Prompt and history writers sync the containing directory before acknowledging durability.
+They stop waiting for a held settings lock after three seconds. A failed history save leaves
+the window open so the user can retry the change or close again. History saves affect the
+exit barrier. Document writers drain deferred editor work as soon as their barrier clears.
+
+**Why.** Another file can open while a writer is busy. Its arrival cancels the old navigation
+and leaves the completed disk operation in effect. The window still needs its actual result.
+
+**From.** Round 13 of the 1.8.0 release review.

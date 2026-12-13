@@ -57,7 +57,7 @@ pub enum Target {
     /// A row of the `?` list: puts this prefix in the box.
     Prefix(&'static str),
     /// A saved AI prompt, by its place in the file.
-    AiPrompt(usize),
+    AiPrompt(mdedit_core::ai::SavedPrompt),
     /// A language for the current document (`None`: plain text).
     Language(Option<mdedit_highlight::Language>),
     /// A note of the library: opened as any file is.
@@ -641,14 +641,19 @@ fn commands(src: &Sources) -> (Vec<Entry>, Vec<Target>) {
         });
     }
     let ai_on = enabled(C::AiRewrite, src.docs, src.ui, src.macro_idle);
-    for (k, p) in src.docs.ai_prompts.iter().enumerate() {
+    for p in &src.docs.ai_prompts {
         let label = format!("AI: {}", p.name);
-        push(&mut entries, &mut targets, Target::AiPrompt(k), |id| {
-            Entry::new(id, label.as_str())
-                .icon(glyph::PLAY)
-                .group(G_PLAIN)
-                .enabled(ai_on)
-        });
+        push(
+            &mut entries,
+            &mut targets,
+            Target::AiPrompt(p.clone()),
+            |id| {
+                Entry::new(id, label.as_str())
+                    .icon(glyph::PLAY)
+                    .group(G_PLAIN)
+                    .enabled(ai_on)
+            },
+        );
     }
     (entries, targets)
 }

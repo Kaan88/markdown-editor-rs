@@ -2530,3 +2530,43 @@ fn r12_adding_the_open_file_writes_and_refreshes_on_the_library_worker() {
     assert!(read(&l.file).contains("New note"));
     assert_eq!(a.docs.library.entries().count(), 3);
 }
+
+#[test]
+fn r13_go_to_line_cannot_preempt_same_tab_result_navigation() {
+    let (mut a, l) = lib("go-to-line-new-search-result");
+    let current = open_now(&mut a, &l.taxes);
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::GoToLine, 1);
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    // Search-result delivery uses this entry point after activating the already-active tab.
+    a.docs.select_in(current, 1..3);
+    deliver(&mut a);
+    assert_eq!(a.docs.active(), Some(current));
+    assert_eq!(a.docs.active_ready().unwrap().view.sel.range(), 1..3);
+}
+
+#[test]
+fn r13_add_to_library_and_palette_load_their_snapshots_on_workers() {
+    let (mut a, l) = lib("palette-library-worker");
+    let path = l.dir.join("New.md");
+    std::fs::write(&path, "# New").unwrap();
+    open_now(&mut a, &path);
+    a.split_background_in_test = true;
+    a.library_add();
+    assert!(
+        a.palette.open.is_none(),
+        "the Add picker is waiting for the worker"
+    );
+    let (lane, job) = a.workflow_reads.pop().unwrap();
+    assert!(lane == super::disk_scan::ReadLane::PaletteLibrary);
+    job.wait().unwrap()(&mut a);
+    assert!(a.palette.open.is_some());
+    a.close_palette();
+    a.open_palette(">");
+    assert!(a.palette.open.is_some());
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| { *lane == super::disk_scan::ReadLane::PaletteLibrary })
+    );
+}

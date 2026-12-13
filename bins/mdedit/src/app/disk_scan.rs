@@ -16,6 +16,8 @@ pub(crate) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+const SETTINGS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The lock entry is kept so cooperating processes never open different locks.
 pub(super) fn lock_settings_file(path: &Path) -> io::Result<std::fs::File> {
     let mut name = path
@@ -45,7 +47,22 @@ pub(super) fn lock_settings_file(path: &Path) -> io::Result<std::fs::File> {
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(io::Error::other("the settings lock is not a regular file"));
     }
-    file.lock()?;
+    let until = std::time::Instant::now() + SETTINGS_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= until {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "another window holds the saved instructions lock. Try again after it releases the lock",
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
     let (at, _) = crate::library_pane::open_regular_own(&path)?;
     if crate::docs::file_identity(&file)? != crate::docs::file_identity(&at)? {
         return Err(io::Error::other("the settings lock changed"));
@@ -158,7 +175,15 @@ pub(super) fn replace_checked_text(
     } else {
         temp.persist_noclobber(path)?;
     }
-    Ok(())
+    parent
+        .canonicalize()
+        .and_then(|path| super::split_write::sync_dir(&path))
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("the file was updated, but its containing folder could not be synced: {e}"),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -275,6 +300,7 @@ impl<T> Drop for Scan<T> {
 }
 
 pub(super) type WindowRead = Box<dyn FnOnce(&mut super::App) + Send>;
+pub(super) type WindowWrite = Box<dyn FnOnce(&mut super::App, bool) + Send>;
 
 #[derive(Default)]
 pub(super) struct HistoryWorker {
@@ -338,6 +364,8 @@ pub(super) enum ReadLane {
     AiPrompts,
     SplitPrompts,
     LibraryMenu,
+    PaletteLibrary,
+    OpenExternal,
     LibraryMove,
     NoteOpen,
     RecycleBin,
@@ -347,6 +375,7 @@ pub(super) enum ReadLane {
     DeletePrepare,
     WorkflowWrite,
     History,
+    Import,
     #[cfg(target_os = "macos")]
     Clipboard,
 }
@@ -355,14 +384,13 @@ pub(super) enum ReadLane {
 /// callback can further narrow this to its plan, record, or submitted options.
 #[derive(PartialEq, Eq)]
 pub(super) struct WindowOrigin {
-    navigation: Option<(u64, Option<mdedit_highlight::DocId>)>,
-    library: Option<(u64, Option<PathBuf>)>,
+    navigation: Option<(u64, Option<(mdedit_highlight::DocId, u64)>)>,
+    library: Option<(Option<u64>, Option<PathBuf>)>,
     notes: Option<(u64, Option<crate::library_pane::RowId>)>,
     task: Option<(u64, Option<crate::task_ui::TaskKind>)>,
     dialog: Option<Option<u64>>,
     settings: Option<(u64, bool)>,
     runs: Option<(u64, usize, u64, bool)>,
-    library_root: Option<Option<PathBuf>>,
 }
 
 impl WindowOrigin {
@@ -393,19 +421,22 @@ impl WindowOrigin {
                 lane,
                 TaskOpen
                     | LibraryMenu
+                    | PaletteLibrary
                     | LibraryMove
                     | NoteOpen
                     | Runs
                     | SplitPreview
+                    | Import
                     | UndoPrepare
                     | MovePreview
                     | DeletePrepare
                     | WorkflowWrite
             );
-        let library = matches!(
+        let listing = matches!(
             lane,
             TaskOpen
                 | LibraryMenu
+                | PaletteLibrary
                 | LibraryMove
                 | NoteOpen
                 | SplitPreview
@@ -413,10 +444,19 @@ impl WindowOrigin {
                 | DeletePrepare
                 | UndoPrepare
                 | CopyNames
+                | Import
+                | WorkflowWrite
         );
+        let library = listing || matches!(lane, Runs | SplitPrompts);
         let notes = matches!(
             lane,
-            LibraryMenu | LibraryMove | NoteOpen | MovePreview | DeletePrepare
+            LibraryMenu
+                | LibraryMove
+                | PaletteLibrary
+                | NoteOpen
+                | MovePreview
+                | DeletePrepare
+                | WorkflowWrite
         );
         let dialog = clipboard
             || matches!(
@@ -425,6 +465,7 @@ impl WindowOrigin {
                     | Runs
                     | TaskOpen
                     | LibraryMove
+                    | PaletteLibrary
                     | RecycleBin
                     | UndoPrepare
                     | SplitPreview
@@ -440,6 +481,7 @@ impl WindowOrigin {
                     | TaskOpen
                     | LibraryMove
                     | AiPrompts
+                    | PaletteLibrary
                     | SplitPrompts
                     | UndoPrepare
                     | SplitPreview
@@ -447,15 +489,20 @@ impl WindowOrigin {
                     | DeletePrepare
                     | WorkflowWrite
             );
-        let runs = matches!(lane, Runs | UndoPrepare);
+        let runs = matches!(lane, Runs | UndoPrepare | WorkflowWrite);
         Self {
             navigation: navigation.then(|| {
                 (
                     app.docs.navigation_revision,
-                    app.docs.active_doc().map(|doc| doc.id),
+                    app.docs.active_doc().map(|doc| (doc.id, doc.revision)),
                 )
             }),
-            library: library.then(|| (app.library_read_revision, app.library_dir())),
+            library: library.then(|| {
+                (
+                    listing.then_some(app.library_read_revision),
+                    app.library_dir(),
+                )
+            }),
             notes: notes.then(|| {
                 (
                     app.ui.library.selection_revision,
@@ -471,17 +518,6 @@ impl WindowOrigin {
                 app.ui.results.replace.generation,
                 app.ui.results.open,
             )),
-            library_root: matches!(
-                lane,
-                Runs | SplitPreview
-                    | UndoPrepare
-                    | MovePreview
-                    | DeletePrepare
-                    | WorkflowWrite
-                    | CopyNames
-                    | SplitPrompts
-            )
-            .then(|| app.library_dir()),
         }
     }
 
@@ -579,7 +615,9 @@ impl super::App {
         read: impl FnOnce(&AtomicBool) -> T + Send + 'static,
         apply: impl FnOnce(&mut Self, T) + Send + 'static,
     ) {
-        self.cancel_workflow_read(lane);
+        if lane != ReadLane::OpenExternal {
+            self.cancel_workflow_read(lane);
+        }
         if self.split_runs_inline() || self.args.shot.is_some() {
             apply(self, read(&AtomicBool::new(false)));
             return;
@@ -678,7 +716,7 @@ impl super::App {
 
     pub(super) fn take_workflow_files(&mut self) {
         if let Some((tree, pending)) = self.workflow_files.result() {
-            if !pending && self.ui.tree.install(tree) {
+            if self.ui.tree.install(tree) {
                 if let Some(path) = self.last_active.clone() {
                     self.scroll_to_active_file(&path);
                 }
@@ -1410,5 +1448,76 @@ mod round12_tests {
                 assert!(text.contains("first") && text.contains("second"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod round13_tests {
+    use super::*;
+    use crate::app::files_tests::app;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn r13_settings_replacement_reports_a_parent_sync_failure_after_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let path = parent.join("ai-prompts.md");
+        std::fs::write(&path, "Before").unwrap();
+        let expected = text_revision(&path, 1024).unwrap();
+        super::super::split_write::SYNC_DIRECTORY_ERROR.with(|failure| {
+            *failure.borrow_mut() = Some(parent);
+        });
+        let result = replace_checked_text(&path, &expected, 1024, "After");
+        super::super::split_write::SYNC_DIRECTORY_ERROR.with(|failure| {
+            *failure.borrow_mut() = None;
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("could not be synced")
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "After");
+    }
+
+    #[test]
+    fn r13_pending_files_rescan_does_not_hide_the_completed_matching_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app();
+        a.ui.tree.set_root(Some(dir.path().to_owned()));
+        a.split_background_in_test = true;
+        let path = dir.path().join("transient.md");
+        std::fs::write(&path, "First snapshot").unwrap();
+        let scan = a.ui.tree.scan().unwrap();
+        let (read, taken) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        a.workflow_files.start(
+            "captured-tree",
+            || {},
+            move |stop| {
+                let snapshot = scan.read(stop);
+                read.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                snapshot
+            },
+        );
+        taken.recv_timeout(Duration::from_secs(4)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        a.workflow_refresh_files();
+        assert!(a.workflow_files.pending);
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(6);
+        while a.workflow_files.pending {
+            assert!(Instant::now() < until);
+            a.take_workflow_files();
+            std::thread::yield_now();
+        }
+        assert!(a.ui.tree.rows().iter().any(|row| row.path == path));
+        while a.workflow_files.active.is_some() {
+            assert!(Instant::now() < until);
+            a.take_workflow_files();
+            std::thread::yield_now();
+        }
+        assert!(a.ui.tree.rows().is_empty());
     }
 }

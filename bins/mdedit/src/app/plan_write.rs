@@ -309,7 +309,7 @@ pub(super) enum SplitWork {
     Finished(Box<FinishedRun>),
     Undone(Box<FinishedUndo>),
     RecoveryCleared(Result<Box<crate::ui::RunsDialog>, String>),
-    ListingEdited(super::disk_scan::WindowRead),
+    ListingEdited(super::disk_scan::WindowWrite),
     Filed(
         Box<(
             Box<crate::parts_ui::Review>,
@@ -914,7 +914,7 @@ impl App {
             let revision = self.library_read_revision;
             let bin = recycle.then_some(&mut *self.recycle);
             let result = split_on_disk(request, source, rest, bin, open);
-            self.split_written(result, revision);
+            self.split_written(result, revision, true);
             return;
         }
         let revision = self.library_read_revision;
@@ -974,37 +974,33 @@ impl App {
             .and_then(super::disk_scan::Scan::take)
         {
             self.split_job = None;
-            if self
+            let present = self
                 .split_write_origin
                 .take()
-                .is_some_and(|origin| !origin.current(self, ReadLane::WorkflowWrite))
-            {
-                self.library_after_disk_change(None, u64::MAX);
-                self.workflow_refresh_tabs();
-                self.docs
-                    .set_toast("A file operation finished for the previous view.");
-                self.resume_disk_exit();
-                self.redraw();
-                return;
-            }
+                .is_none_or(|origin| origin.current(self, ReadLane::WorkflowWrite));
             match result {
                 SplitWork::Written(written) => {
                     let (result, revision) = *written;
-                    self.split_written(result, revision);
+                    self.split_written(result, revision, present);
                 }
-                SplitWork::Finished(finished) => self.run_finished(*finished),
+                SplitWork::Finished(finished) => self.run_finished(*finished, present),
                 SplitWork::Undone(undone) => {
-                    self.run_split_undone(*undone);
+                    self.run_split_undone(*undone, present);
                 }
-                SplitWork::RecoveryCleared(result) => self.recovery_cleared(result),
-                SplitWork::Filed(result) => self.parts_written(*result),
-                SplitWork::ListingEdited(deliver) => deliver(self),
+                SplitWork::RecoveryCleared(result) => self.recovery_cleared(result, present),
+                SplitWork::Filed(result) => self.parts_written(*result, present),
+                SplitWork::ListingEdited(deliver) => deliver(self, present),
             }
             self.resume_disk_exit();
         }
     }
 
-    pub(super) fn split_written(&mut self, result: Result<WrittenSplit, String>, revision: u64) {
+    pub(super) fn split_written(
+        &mut self,
+        result: Result<WrittenSplit, String>,
+        revision: u64,
+        present: bool,
+    ) {
         let WrittenSplit {
             request,
             report,
@@ -1028,9 +1024,8 @@ impl App {
                 return;
             }
         };
-        if self.plan.take().is_none() {
-            return;
-        }
+        let had_plan = self.plan.take().is_some();
+        let present = present && had_plan;
         let library = request.library.clone();
         self.plan_parked = None;
         self.plan_clear_cache();
@@ -1066,17 +1061,7 @@ impl App {
                 shown(&request.source)
             ));
         }
-        // The report can open the Notes pane at the first written note.
-        if !self.ui.library.on {
-            if revision == self.library_read_revision
-                && let Some(read) = read
-                && self.library_dir().as_deref() == Some(read.library.dir.as_path())
-            {
-                self.library_hold_read(read);
-            }
-        } else {
-            self.library_after_disk_change(read, revision);
-        }
+        self.library_after_disk_change(read.filter(|_| present), revision);
         let mut outcome = Outcome::run(&report, &library);
         if let Some(warning) = log_warning {
             split_log_skipped(&mut outcome, warning);
@@ -1089,11 +1074,12 @@ impl App {
                 listed,
             );
         }
-        if let Some(first) = first_verified {
+        if present && let Some(first) = first_verified {
             self.open_note_row(&request, &first);
         }
         let mut open_warning = None;
-        if let Some(result) = open_note
+        if present
+            && let Some(result) = open_note
             && self.docs.prefs.ai_after_run != mdedit_core::prefs::AfterRun::Nothing
         {
             match result {
@@ -1124,9 +1110,9 @@ impl App {
             self.docs.fail_toast(&why);
             split_open_skipped(&mut outcome, why);
         }
-        self.show_workflow_outcome(outcome);
+        self.deliver_workflow_outcome(outcome, present);
         // Starting the next preview must see this run's accepted library and tab state.
-        self.task_plan_done(complete);
+        self.task_plan_complete(complete, present);
         self.redraw();
     }
 }
@@ -1706,7 +1692,7 @@ impl App {
         let revision = self.library_read_revision;
         let work = move || finish_run(path, library, expected, &unsaved, listed, revision);
         if self.split_runs_inline() {
-            self.run_finished(work());
+            self.run_finished(work(), true);
         } else {
             if self.start_split_work(move || SplitWork::Finished(Box::new(work()))) {
                 self.docs.set_toast("Finishing the run…");
@@ -1715,7 +1701,7 @@ impl App {
         }
     }
 
-    pub(super) fn run_finished(&mut self, result: FinishedRun) {
+    pub(super) fn run_finished(&mut self, result: FinishedRun, present: bool) {
         let FinishedRun {
             path,
             library,
@@ -1725,12 +1711,16 @@ impl App {
             list,
             revision,
         } = result;
-        if self.library_dir().as_ref() != Some(&library) {
-            return;
-        }
-        self.library_after_disk_change(read, revision);
+        let present = present && self.library_dir().as_ref() == Some(&library);
+        self.library_after_disk_change(read.filter(|_| present), revision);
+        self.workflow_refresh_tabs();
         if let Some(recovery) = recovery {
-            self.show_approved_undo_recovery(path, recovery);
+            if present {
+                self.show_approved_undo_recovery(path, recovery);
+            } else {
+                self.docs
+                    .fail_toast("An interrupted Undo needs recovery. Open AI runs to review it.");
+            }
             return;
         }
         if let Some(why) = report.error {
@@ -1758,7 +1748,8 @@ impl App {
             self.docs
                 .set_toast(&format!("The run is finished: {} linked.", report.added));
         }
-        if let Some(list) = list
+        if present
+            && let Some(list) = list
             && self
                 .ui
                 .dialog
@@ -2407,22 +2398,28 @@ impl App {
         let path = path.to_owned();
         let work = move || clear_recovery_on_disk(&path, &library, &approval);
         if self.split_runs_inline() || self.args.shot.is_some() {
-            self.recovery_cleared(work());
+            self.recovery_cleared(work(), true);
         } else {
             self.start_split_work(move || SplitWork::RecoveryCleared(work()));
         }
     }
 
-    fn recovery_cleared(&mut self, result: Result<Box<crate::ui::RunsDialog>, String>) {
+    fn recovery_cleared(
+        &mut self,
+        result: Result<Box<crate::ui::RunsDialog>, String>,
+        present: bool,
+    ) {
         match result {
             Ok(list) => {
-                self.close_dialog();
-                self.show_runs(*list);
+                if present {
+                    self.close_dialog();
+                    self.show_runs(*list);
+                }
                 self.docs
                     .confirm_toast("Recovery marker cleared. You can try Undo again.");
             }
             Err(why) => {
-                if let Some(question) = self.ui.runs.undo.as_mut() {
+                if present && let Some(question) = self.ui.runs.undo.as_mut() {
                     question.2 = false;
                 }
                 self.docs.fail_toast(&why);
@@ -2558,7 +2555,7 @@ impl App {
                 false,
                 revision,
             );
-            return self.run_split_undone(undone);
+            return self.run_split_undone(undone, true);
         }
         if self.start_split_work(move || {
             #[cfg(not(test))]
@@ -2575,15 +2572,13 @@ impl App {
         false
     }
 
-    fn run_split_undone(&mut self, finished: FinishedUndo) -> bool {
+    fn run_split_undone(&mut self, finished: FinishedUndo, present: bool) -> bool {
         let FinishedUndo {
             path,
             library,
             result,
         } = finished;
-        if self.library_dir().as_ref() != Some(&library) {
-            return false;
-        }
+        let present = present && self.library_dir().as_ref() == Some(&library);
         if self
             .docs
             .toast_line()
@@ -2593,6 +2588,11 @@ impl App {
         }
         match result {
             UndoResult::Changed => {
+                if !present {
+                    self.docs
+                        .fail_toast("Undo stopped because the run record changed.");
+                    return false;
+                }
                 self.refuse_run_undo(
                     path,
                     "The run record changed while the question was open. Open it again to confirm.",
@@ -2600,6 +2600,11 @@ impl App {
                 false
             }
             UndoResult::Unreadable => {
+                if !present {
+                    self.docs
+                        .fail_toast("Undo stopped because the run record cannot be read.");
+                    return false;
+                }
                 self.refuse_run_undo(
                     path,
                     "Undo stopped because the record of that run cannot be read.",
@@ -2607,6 +2612,11 @@ impl App {
                 false
             }
             UndoResult::NeedsConsent(question) => {
+                if !present {
+                    self.docs
+                        .fail_toast("Undo needs new consent because the Recycle Bin changed.");
+                    return false;
+                }
                 self.undo_prepared(path, &library, question);
                 if self.ui.runs.asked.is_some() {
                     self.docs.set_toast(
@@ -2616,7 +2626,13 @@ impl App {
                 false
             }
             UndoResult::Recovery(approval) => {
-                self.show_approved_undo_recovery(path, *approval);
+                if present {
+                    self.show_approved_undo_recovery(path, *approval);
+                } else {
+                    self.docs.fail_toast(
+                        "An interrupted Undo needs recovery. Open AI runs to review it.",
+                    );
+                }
                 false
             }
             UndoResult::Undone(completed) => {
@@ -2628,12 +2644,15 @@ impl App {
                     list,
                     revision,
                 } = *completed;
-                self.close_dialog();
-                self.ui.runs.undo = None;
-                self.ui.runs.bin = false;
-                self.library_after_disk_change(read, revision);
+                if present {
+                    self.close_dialog();
+                    self.ui.runs.undo = None;
+                    self.ui.runs.bin = false;
+                }
+                self.library_after_disk_change(read.filter(|_| present), revision);
                 if parts {
-                    if let Some(card) = self.parts_review.as_mut()
+                    if present
+                        && let Some(card) = self.parts_review.as_mut()
                         && let Some(shown) = card.report.as_mut()
                         && same_path(&shown.run, &path)
                     {
@@ -2647,13 +2666,16 @@ impl App {
                         }
                     }
                     self.parts_refresh_tabs(&reload);
-                    self.show_workflow_outcome(Outcome::parts_undone(&report, &library));
+                    self.deliver_workflow_outcome(
+                        Outcome::parts_undone(&report, &library),
+                        present,
+                    );
                     self.redraw();
                     return false;
                 }
                 let complete = undo_complete(&report);
-                self.show_workflow_outcome(Outcome::undone(&report, &library));
-                if let Some(list) = list {
+                self.deliver_workflow_outcome(Outcome::undone(&report, &library), present);
+                if present && let Some(list) = list {
                     self.show_runs(list);
                 }
                 self.redraw();
@@ -3146,17 +3168,20 @@ fn finish_requests_a_fresh_library_read_when_the_worker_has_none() {
     app.command(crate::commands::CommandId::ToggleLibraryPane);
     app.library_read_abandon();
     let revision = app.library_read_revision;
-    app.run_finished(FinishedRun {
-        path: library.join(".runs/trip.json"),
-        library,
-        recovery: None,
-        report: runs::FinishReport {
-            added: 1,
-            ..Default::default()
+    app.run_finished(
+        FinishedRun {
+            path: library.join(".runs/trip.json"),
+            library,
+            recovery: None,
+            report: runs::FinishReport {
+                added: 1,
+                ..Default::default()
+            },
+            read: None,
+            list: None,
+            revision,
         },
-        read: None,
-        list: None,
-        revision,
-    });
+        true,
+    );
     assert!(app.library_job.is_some() && app.library_read_revision != revision);
 }

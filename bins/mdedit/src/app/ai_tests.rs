@@ -1576,3 +1576,21 @@ fn settings_restarts_the_lookup_when_ai_is_reenabled_during_shutdown() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn r13_deferred_ai_answer_drains_while_history_is_still_saving() {
+    let (mut a, dir) = ai_app("words\n");
+    a.docs.prefs.ai_review = false;
+    a.command(C::AiFix);
+    a.move_busy = true;
+    a.history_worker.saves = 1;
+    a.ai.break_input();
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert_eq!(text(&a), "words\n");
+    a.move_busy = false;
+    a.resume_disk_exit();
+    assert_eq!(text(&a), "# Done\n");
+    assert_eq!(a.history_worker.saves, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

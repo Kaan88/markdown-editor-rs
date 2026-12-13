@@ -509,16 +509,8 @@ impl App {
             MoveWork::Apply(origin, result) => {
                 self.move_busy = false;
                 self.move_progress = None;
-                if !origin.current(self, super::disk_scan::ReadLane::WorkflowWrite) {
-                    self.move_close();
-                    self.library_after_disk_change(None, u64::MAX);
-                    self.workflow_refresh_tabs();
-                    self.docs
-                        .set_toast("The move finished for the previous view.");
-                    self.resume_disk_exit();
-                    return;
-                }
-                self.move_finish(result.map(|result| *result));
+                let present = origin.current(self, super::disk_scan::ReadLane::WorkflowWrite);
+                self.move_finish(result.map(|result| *result), present);
                 self.resume_disk_exit();
             }
         }
@@ -704,11 +696,8 @@ impl App {
         self.redraw();
     }
 
-    fn move_finish(&mut self, report: Result<AppliedMove, String>) {
-        let Some(mut card) = self.mover.take() else {
-            return;
-        };
-        card.progress = None;
+    fn move_finish(&mut self, report: Result<AppliedMove, String>, present: bool) {
+        let card = self.mover.take();
         let AppliedMove {
             report,
             read,
@@ -718,17 +707,21 @@ impl App {
             Ok(result) => result,
             Err(why) => {
                 // Nothing moved: the card stays, with every tick, and the reason.
-                self.docs.set_toast(&why);
-                card.refusal = Some(why);
-                card.tick += 1;
-                self.mover = Some(card);
+                self.docs.fail_toast(&why);
+                if present && let Some(mut card) = card {
+                    card.progress = None;
+                    card.refusal = Some(why);
+                    card.tick += 1;
+                    self.mover = Some(card);
+                } else {
+                    self.move_revision = None;
+                }
                 return;
             }
         };
         let kept: Vec<(PathBuf, String)> = card
-            .plan
-            .rows
             .iter()
+            .flat_map(|card| &card.plan.rows)
             .filter(|r| !r.ticked)
             .map(|r| {
                 (
@@ -745,13 +738,16 @@ impl App {
         for (from, to) in destinations {
             self.docs.follow_resolved_move(&from, &to);
         }
-        self.library_after_disk_change(read, revision);
-        let bases = crate::move_ui::bases(&card.plan);
+        self.library_after_disk_change(read.filter(|_| present), revision);
+        let bases = card
+            .as_ref()
+            .map(|card| crate::move_ui::bases(&card.plan))
+            .unwrap_or_default();
         let mut outcome = Outcome::moved(&report, &bases, &kept);
-        if card.ownership_limit_hit {
+        if card.is_some_and(|card| card.ownership_limit_hit) {
             picture_size_notice(&mut outcome);
         }
-        self.show_workflow_outcome(outcome);
+        self.deliver_workflow_outcome(outcome, present);
         self.redraw();
     }
 

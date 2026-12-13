@@ -536,6 +536,7 @@ impl App {
         let Some(offset) = self.text_offset(x, y) else {
             return;
         };
+        self.docs.navigation_revision = self.docs.navigation_revision.wrapping_add(1);
         self.docs.seal();
         let shift = self.mods.shift;
         let (ctrl, alt) = (self.mods.ctrl, self.mods.alt);
@@ -1531,7 +1532,11 @@ impl App {
     /// A key's press, or with `repeat` the system's auto-repeat of a key held down.
     pub(super) fn key_event(&mut self, key: keys::Key, typed: Option<&str>, repeat: bool) {
         self.key_repeat = repeat;
+        let before = self.docs.active_ready().map(|ready| ready.view.sel);
         self.key_pressed(key, typed);
+        if self.docs.active_ready().map(|ready| ready.view.sel) != before {
+            self.docs.navigation_revision = self.docs.navigation_revision.wrapping_add(1);
+        }
         self.key_repeat = false;
     }
 

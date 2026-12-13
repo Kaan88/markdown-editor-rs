@@ -29,6 +29,402 @@ use task_ui::parts_state::{
     PartsInput, PartsRead, PartsSubmission, PeerOffer, Pending, Ready, note_count,
 };
 
+type FileTaskTarget = (PathBuf, String, Vec<String>);
+
+struct FileTaskCommit {
+    group: Group,
+    base: PathBuf,
+    rows: Vec<usize>,
+    names: Vec<Option<String>>,
+    targets: Vec<FileTaskTarget>,
+    library: PathBuf,
+    instruction: String,
+    mode: mdedit_core::prefs::FilesGo,
+    file_names: Vec<String>,
+    unsaved: Vec<PathBuf>,
+}
+
+struct FileTaskWritten {
+    rows: Vec<usize>,
+    first: Option<(PathBuf, Vec<String>)>,
+    read: Option<crate::library_pane::LibraryRead>,
+    message: String,
+    recorded: bool,
+}
+
+struct FileTaskRefusal {
+    message: String,
+    names: Vec<(usize, task_ui::CopyName)>,
+}
+
+impl From<String> for FileTaskRefusal {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            names: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for FileTaskRefusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl FileTaskCommit {
+    fn run(
+        self,
+        bin: &mut dyn crate::recycle::RecycleBin,
+    ) -> Result<FileTaskWritten, FileTaskRefusal> {
+        let Self {
+            group,
+            base,
+            mut rows,
+            names,
+            targets,
+            library,
+            instruction,
+            mode,
+            file_names,
+            unsaved,
+        } = self;
+        if let Some(open) = unsaved
+            .iter()
+            .find(|path| **path == group.file || crate::recycle::same_file(path, &group.file))
+        {
+            return Err(
+                crate::commands::strings::library_unsaved(&open.display().to_string()).into(),
+            );
+        }
+        if mode != mdedit_core::prefs::FilesGo::Link
+            && super::library_write::same_folder(&library, &group.home)
+        {
+            return Err(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY.into());
+        }
+        let listed_library = crate::library_pane::read_parts_listing(&library)
+            .ok_or("The notes library could not be checked. Nothing was added.")?;
+        if let Some(current) = listed_library.groups.iter().find(|g| g.file == group.file) {
+            let home = current.home.as_deref().unwrap_or(&listed_library.dir);
+            if home != group.home {
+                return Err("The destination's home changed. Choose it again.".into());
+            }
+        }
+        // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
+        // each in the folder its group and section give it, and the lines lead to them. A file
+        // inside the library's folder or the group's home is linked where it is.
+        let copying = mode != mdedit_core::prefs::FilesGo::Link;
+        let moving = mode == mdedit_core::prefs::FilesGo::Move;
+        let mut copies: Option<(
+            Vec<mdedit_core::moves::copy_in::Planned>,
+            mdedit_core::moves::copy_in::Written,
+        )> = None;
+        let mut targets = targets;
+        if copying {
+            use mdedit_core::moves::copy_in;
+            let inside: Vec<PathBuf> = [library.clone(), group.home.clone()]
+                .into_iter()
+                .filter(|d| !d.as_os_str().is_empty())
+                .collect();
+            let wanted: Vec<copy_in::Wanted> = targets
+                .iter()
+                .map(|(path, _, sections)| copy_in::Wanted {
+                    from: path.clone(),
+                    dir: mdshared_app::library::note_folder(&group.home, sections),
+                })
+                .collect();
+            let plan = match copy_in::plan_named(&wanted, &names, &inside) {
+                Ok(plan) => plan,
+                Err(refused) => {
+                    // A name taken since the plan was drawn: nothing is written, and each row
+                    // says why, as the plan would have.
+                    let names = refused
+                        .iter()
+                        .filter_map(|r| {
+                            let i = *rows.get(r.index)?;
+                            let name =
+                                r.to.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                            let other = match r.fault {
+                                copy_in::NameFault::TakenByRun(k) => {
+                                    rows.get(k).and_then(|&k| file_names.get(k))
+                                }
+                                _ => None,
+                            };
+                            let why =
+                                task_ui::refused_why(&name, &r.fault, other.map(String::as_str));
+                            Some((i, task_ui::CopyName::Refused { name, why }))
+                        })
+                        .collect();
+                    return Err(FileTaskRefusal {
+                        message: task_ui::NAMES_CHANGED.to_owned(),
+                        names,
+                    });
+                }
+            };
+            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
+                if let Some(name) = name
+                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
+                {
+                    let why = match &p.copy {
+                        copy_in::Copy::Stays { why } => {
+                            why.strip_suffix(": linked where it is").unwrap_or(why)
+                        }
+                        _ => "its destination changed",
+                    };
+                    return Err(named_copy_failure(name, why).into());
+                }
+            }
+            // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
+            // the library folder itself, where the reader would take it for a library file.
+            if plan.iter().any(|p| {
+                !matches!(p.copy, copy_in::Copy::Stays { .. })
+                    && p.target()
+                        .parent()
+                        .is_some_and(|d| super::library_write::same_folder(d, &library))
+            }) {
+                return Err(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY.into());
+            }
+            match copy_in::write(&plan, &library, &group.home) {
+                Ok(written) => {
+                    for (t, p) in targets.iter_mut().zip(&plan) {
+                        t.0 = p.target().to_path_buf();
+                    }
+                    // A file whose very bytes are in the group's folder already, and listed
+                    // there, is not listed a second time (Fable's review of C1).
+                    let listed = |path: &Path| {
+                        listed_library
+                            .entries()
+                            .any(|(_, e)| crate::library_pane::same_note(&e.path, path))
+                    };
+                    let keep: Vec<bool> = plan
+                        .iter()
+                        .map(|p| {
+                            !(matches!(p.copy, copy_in::Copy::There { .. }) && listed(p.target()))
+                        })
+                        .collect();
+                    let mut k = keep.iter();
+                    targets.retain(|_| k.next().copied().unwrap_or(true));
+                    let mut k = keep.iter();
+                    rows.retain(|_| k.next().copied().unwrap_or(true));
+                    if targets.is_empty() {
+                        copy_in::take_back(&written);
+                        return Err("Nothing was added: the library lists every one of these files already.".into());
+                    }
+                    copies = Some((plan, written));
+                }
+                Err(why) => {
+                    // Nothing was added, and what was copied is taken away again.
+                    return Err(format!("Nothing was added to the library: {why}.").into());
+                }
+            }
+        }
+        // The links as the library file will hold them, each title cleaned as every writer
+        // cleans it, so the file reads back as exactly its old notes plus these.
+        let links: Vec<runs::Link> = targets
+            .iter()
+            .map(|(path, title, sections)| {
+                let link = crate::library_pane::link_path(&base, path);
+                let title = title.trim().replace(['[', ']'], "");
+                runs::Link {
+                    line: mdshared_app::library::link_line(&title, &link),
+                    path: link,
+                    title,
+                    sections: sections.clone(),
+                }
+            })
+            .collect();
+        match task_file_links(&group, &base, &links) {
+            Ok((before, created)) => {
+                // The run's record, so "AI runs…" can undo it (the pictures plan, section 14):
+                // made after the add, since a run of links writes nothing it could leave half
+                // made; a record that cannot be written is said, and the links stay.
+                let home = mdshared_app::library::parse(&before, &base)
+                    .home
+                    .unwrap_or_else(|| group.home.clone());
+                // The reach undo will see (Fable's review of C2, nit): the group's folder as its
+                // file declares it now, not as the lines were parsed.
+                let reach_home = runs::undo_home(&group.file, &library);
+                let rec_group = runs::Group {
+                    name: group.name.clone(),
+                    file: group.file.clone(),
+                    created,
+                    home,
+                };
+                // "Move them in" (phase C2, D-210): what goes from where it was is decided now,
+                // with the lines in, and written into the record before any of it is done.
+                // A file or a note a tab holds with changes not saved is not changed from under
+                // it (Fable's review of C2, 3).
+                let mut moving_plan = None;
+                let mut not_moved = None;
+                let made = match &copies {
+                    Some((plan, written)) if moving => {
+                        let mp = mdedit_core::moves::copy_in::move_plan(
+                            plan,
+                            written,
+                            &library,
+                            &reach_home,
+                            &unsaved,
+                        );
+                        match runs::move_in_record(
+                            &library,
+                            &instruction,
+                            rec_group.clone(),
+                            &links,
+                            &before,
+                            written,
+                            &mp,
+                        ) {
+                            Ok(made) => {
+                                moving_plan = Some(mp);
+                                Ok(made)
+                            }
+                            // A record that could not be read back would leave the move with no
+                            // undo: the files are copied in only, and the copies' record is
+                            // written (Fable's review of C2, 2).
+                            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                                not_moved = Some(mp.none(mdedit_core::moves::copy_in::RECORD_FULL));
+                                runs::copies_record(
+                                    &library,
+                                    &instruction,
+                                    rec_group,
+                                    &links,
+                                    &before,
+                                    written,
+                                )
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Some((_, written)) => runs::copies_record(
+                        &library,
+                        &instruction,
+                        rec_group,
+                        &links,
+                        &before,
+                        written,
+                    ),
+                    None => runs::links_record(&library, &instruction, rec_group, &links, &before),
+                };
+                let n = links.len();
+                let what = if n == 1 {
+                    "1 file".to_string()
+                } else {
+                    format!("{n} files")
+                };
+                // The originals go last, once the record holds them: the library's notes that
+                // lead to them first, then each original to the Recycle Bin. A record that could
+                // not be written moves nothing: the files are copied in.
+                let moved_out = moving_plan.as_ref().map(|mp| {
+                    mdedit_core::moves::copy_in::move_out(mp, &mut crate::recycle::Through(bin))
+                });
+                let copied = copies.as_ref().map(|(plan, written)| {
+                    match (moving_plan.as_ref(), moved_out.as_ref(), not_moved.as_ref()) {
+                        (Some(mp), Some(out), _) => task_ui::moved_text(plan, mp, out),
+                        (_, _, Some(none)) => task_ui::moved_text(
+                            plan,
+                            none,
+                            &mdedit_core::moves::copy_in::MoveOut::default(),
+                        ),
+                        _ => task_ui::copied_text(plan, written),
+                    }
+                });
+                let recorded = made.is_ok();
+                let message = match made {
+                    Ok(_) => match copied {
+                        Some(c) => format!(
+                            "Added {what} to the library in {}: {c}. AI runs\u{2026} can undo it.",
+                            group.name
+                        ),
+                        None => format!(
+                            "Added {what} to the library in {}. AI runs\u{2026} can undo it.",
+                            group.name
+                        ),
+                    },
+                    Err(e) => format!(
+                        "Added {what} to the library in {}, but its record could not be written \
+                         ({e}), so AI runs\u{2026} cannot undo it.",
+                        group.name
+                    ),
+                };
+                Ok(FileTaskWritten {
+                    rows,
+                    first: targets
+                        .into_iter()
+                        .next()
+                        .map(|(path, _, sections)| (path, sections)),
+                    read: crate::library_pane::read_library_for_commit(&library),
+                    message,
+                    recorded,
+                })
+            }
+            Err(why) => {
+                // Nothing was written: the window stays, for the owner to put it right, and the
+                // copies made for the lines are taken away again.
+                if let Some((_, written)) = &copies {
+                    mdedit_core::moves::copy_in::take_back(written);
+                }
+                Err(why.into())
+            }
+        }
+    }
+}
+
+/// Writes File them's links into the group's library file in one write: a new group's file
+/// made whole by one exclusive create, from the library's template; a group the library has
+/// through the window's gate, refused while a tab holds it unsaved, a byte order mark kept and
+/// a file that is not UTF-8 left alone (W1, RB3). Gives the file's text before the links and
+/// whether the run made the file; `Err` is what the toast says, with nothing written.
+fn task_file_links(
+    group: &task_ui::Group,
+    base: &Path,
+    links: &[runs::Link],
+) -> Result<(String, bool), String> {
+    use super::library_write::Wrote;
+    use crate::commands::strings;
+    if !group.file.exists() {
+        let stem = group
+            .file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| group.name.clone());
+        let template =
+            mdshared_app::library::new_group_with_home(&group.name, Some(Path::new(&stem)))
+                .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
+        let new = runs::with_links_added(&template, links);
+        if !runs::check_links_added(
+            &mdshared_app::library::parse(&template, base),
+            &mdshared_app::library::parse(&new, base),
+            links,
+            base,
+        ) {
+            return Err(strings::library_failed(
+                "the new group would not read back as these notes",
+            ));
+        }
+        std::fs::create_dir_all(base)
+            .and_then(|()| mdshared_app::files::create_new(&group.file, new.as_bytes()))
+            .map_err(|e| strings::library_failed(&e.to_string()))?;
+        return Ok((template, true));
+    }
+    let mut before = String::new();
+    match super::library_write::library_attempt_on_disk(
+        &group.file,
+        base,
+        |text| {
+            before = text.to_owned();
+            Some(runs::with_links_added(text, links))
+        },
+        |old, new| runs::check_links_added(old, new, links, base),
+        || Ok(()),
+    ) {
+        Wrote::Done => Ok((before, false)),
+        Wrote::Nothing => Err("The library file was not changed.".to_string()),
+        Wrote::Refused(why) => Err(why),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static CHECKPOINT_REFUSAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -504,11 +900,13 @@ impl App {
         };
         let path = self.ai_prompts_path();
         let expected = path.clone();
+        let revision = self.prompt_cache_revision;
         self.read_for_workflow(
             ReadLane::TaskPrompts,
             move |_| super::ai_events::read_workflow_prompts(path),
             move |app, prompts| {
-                if app.ai_prompts_path() != expected
+                if app.prompt_cache_revision != revision
+                    || app.ai_prompts_path() != expected
                     || !app
                         .task
                         .as_ref()
@@ -599,6 +997,7 @@ impl App {
             return;
         };
         let prompts = self.ai_prompts_path();
+        let prompt_revision = self.prompt_cache_revision;
         let revision = self.library_read_revision;
         self.read_for_workflow(
             ReadLane::TaskOpen,
@@ -614,7 +1013,11 @@ impl App {
                     && app.library_dir().as_deref() == Some(&read.library.dir)
                 {
                     app.library_hold_read(read);
-                    app.apply_workflow_prompts(prompts.unwrap_or_default());
+                    if app.prompt_cache_revision == prompt_revision
+                        && let Some(prompts) = prompts
+                    {
+                        app.apply_workflow_prompts(prompts);
+                    }
                     app.task_open_loaded(kind, add);
                     opened(app);
                 }
@@ -917,15 +1320,10 @@ impl App {
             .chain(self.task_answer.iter())
             .flat_map(|h| h.paths.clone())
             .collect();
-        let known: HashSet<String> = s
-            .files
-            .iter()
-            .map(|f| path_key(&f.path))
-            .chain(waiting.iter().map(|p| path_key(p)))
-            .collect();
+        let known: HashSet<String> = s.files.iter().map(|f| path_key(&f.path)).collect();
         // What the window and a question still hold take their room (D-250).
         let room = task_ui::FILES_MAX.saturating_sub(s.files.len() + waiting.len());
-        let held_len = waiting.len();
+        let held_paths = waiting.iter().map(|path| path_key(path)).collect();
         // A question waiting for its answer is not read past: the walk only counts (D-250), and
         // an answer already given waits for this read to end before the probes start (D-251).
         let probe_now = self.task_held.is_none() && self.task_answer.is_none();
@@ -959,7 +1357,7 @@ impl App {
                     library,
                     known,
                     room,
-                    held_len,
+                    held_paths,
                     probe_now,
                     fold,
                     &|| cancel.cancelled(),
@@ -1760,6 +2158,7 @@ impl App {
                 && let Some(i) = s.title_target(self.ui.mouse)
                 && s.start_title_edit(i)
             {
+                self.cancel_workflow_read(ReadLane::CopyNames);
                 self.caret_reset();
                 self.redraw();
             }
@@ -2001,6 +2400,7 @@ impl App {
             move |app, names| {
                 let Some(screen) = app.task.as_mut().filter(|screen| {
                     screen.id == id
+                        && screen.title_edit.is_none()
                         && screen.group() == dest.as_ref()
                         && screen.files_go == mode
                         && screen.copy_name_inputs() == expected
@@ -2093,45 +2493,51 @@ impl App {
                     mdshared_app::files::create_new(&file, text.as_bytes())
                 })
                 .map(|()| crate::library_pane::read_library_for_commit(&root));
-            super::plan_write::SplitWork::ListingEdited(Box::new(move |app| match result {
-                Ok(read) => {
-                    let current = origin.current(app, ReadLane::CopyNames);
-                    app.library_after_disk_change(read, revision);
-                    let Some(s) = app.task.as_mut().filter(|s| {
-                        current
-                            && s.id == id
-                            && s.new_group
-                                .as_ref()
-                                .is_some_and(|field| field.text().trim() == approved_name)
-                    }) else {
-                        return;
-                    };
-                    let i = s
-                        .groups
-                        .iter()
-                        .position(|g| g.file == group.file)
-                        .unwrap_or_else(|| {
-                            s.groups.push(group);
-                            s.groups.len() - 1
-                        });
-                    s.dest = DestChoice::Group(i);
-                    s.new_group = None;
-                    s.focus = Focus::Instruction;
-                    s.tick += 1;
-                    app.task_check_copy_names(false);
-                    app.redraw();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    app.task_say(&crate::commands::strings::library_exists(&format!(
-                        "{stem}.md"
-                    )));
-                }
-                Err(e) => app.task_say(&crate::commands::strings::library_failed(&e.to_string())),
-            }))
+            super::plan_write::SplitWork::ListingEdited(Box::new(
+                move |app, present| match result {
+                    Ok(read) => {
+                        let current = origin.current(app, ReadLane::CopyNames);
+                        app.library_after_disk_change(read.filter(|_| present), revision);
+                        app.workflow_refresh_tabs();
+                        let Some(s) = app.task.as_mut().filter(|s| {
+                            present
+                                && current
+                                && s.id == id
+                                && s.new_group
+                                    .as_ref()
+                                    .is_some_and(|field| field.text().trim() == approved_name)
+                        }) else {
+                            return;
+                        };
+                        let i = s
+                            .groups
+                            .iter()
+                            .position(|g| g.file == group.file)
+                            .unwrap_or_else(|| {
+                                s.groups.push(group);
+                                s.groups.len() - 1
+                            });
+                        s.dest = DestChoice::Group(i);
+                        s.new_group = None;
+                        s.focus = Focus::Instruction;
+                        s.tick += 1;
+                        app.task_check_copy_names(false);
+                        app.redraw();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        app.task_say(&crate::commands::strings::library_exists(&format!(
+                            "{stem}.md"
+                        )));
+                    }
+                    Err(e) => {
+                        app.task_say(&crate::commands::strings::library_failed(&e.to_string()))
+                    }
+                },
+            ))
         };
         if self.split_runs_inline() || self.args.shot.is_some() {
             if let super::plan_write::SplitWork::ListingEdited(apply) = work() {
-                apply(self);
+                apply(self, true);
             }
         } else {
             self.start_split_work(work);
@@ -2670,6 +3076,7 @@ impl App {
                 if let Some(s) = self.task.as_mut()
                     && s.start_title_edit(i)
                 {
+                    self.cancel_workflow_read(ReadLane::CopyNames);
                     self.caret_reset();
                 }
                 self.redraw();
@@ -3313,7 +3720,12 @@ impl App {
     }
 
     fn task_file_write_checked(&mut self) {
-        let Some(s) = self.task.as_ref() else { return };
+        if self.disk_busy() {
+            return;
+        }
+        let Some(s) = self.task.as_ref().filter(|s| s.title_edit.is_none()) else {
+            return;
+        };
         let DestChoice::Group(group_i) = s.dest else {
             self.task_say(task_ui::CHOOSE_GROUP);
             return;
@@ -3367,287 +3779,94 @@ impl App {
         }
         // The instruction the plan was made with, not what the box says now (review of #47, 6).
         let instruction = s.plan_instruction.clone();
-        // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
-        // each in the folder its group and section give it, and the lines lead to them. A file
-        // inside the library's folder or the group's home is linked where it is.
-        let copying = s.files_go != mdedit_core::prefs::FilesGo::Link;
-        let moving = s.files_go == mdedit_core::prefs::FilesGo::Move;
-        let mut copies: Option<(
-            Vec<mdedit_core::moves::copy_in::Planned>,
-            mdedit_core::moves::copy_in::Written,
-        )> = None;
-        let mut targets = targets;
-        if copying {
-            use mdedit_core::moves::copy_in;
-            let inside: Vec<PathBuf> = [library.clone(), group.home.clone()]
-                .into_iter()
-                .filter(|d| !d.as_os_str().is_empty())
-                .collect();
-            let wanted: Vec<copy_in::Wanted> = targets
-                .iter()
-                .map(|(path, _, sections)| copy_in::Wanted {
-                    from: path.clone(),
-                    dir: mdshared_app::library::note_folder(&group.home, sections),
-                })
-                .collect();
-            let plan = match copy_in::plan_named(&wanted, &names, &inside) {
-                Ok(plan) => plan,
-                Err(refused) => {
-                    // A name taken since the plan was drawn: nothing is written, and each row
-                    // says why, as the plan would have.
-                    if let Some(s) = self.task.as_mut() {
-                        for r in &refused {
-                            let Some(&i) = rows.get(r.index) else {
-                                continue;
-                            };
-                            let name =
-                                r.to.file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                            let other = match r.fault {
-                                copy_in::NameFault::TakenByRun(k) => rows
-                                    .get(k)
-                                    .and_then(|&k| s.files.get(k))
-                                    .map(|f| f.name.clone()),
-                                _ => None,
-                            };
-                            let why = task_ui::refused_why(&name, &r.fault, other.as_deref());
-                            if let Some(slot) = s.copy_names.get_mut(i) {
-                                *slot = task_ui::CopyName::Refused { name, why };
-                            }
-                        }
-                        s.tick += 1;
-                    }
-                    self.task_say(task_ui::NAMES_CHANGED);
-                    return;
-                }
-            };
-            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
-                if let Some(name) = name
-                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
-                {
-                    let why = match &p.copy {
-                        copy_in::Copy::Stays { why } => {
-                            why.strip_suffix(": linked where it is").unwrap_or(why)
-                        }
-                        _ => "its destination changed",
-                    };
-                    self.task_say(&named_copy_failure(name, why));
-                    return;
-                }
+        let commit = FileTaskCommit {
+            group,
+            base,
+            rows,
+            names,
+            targets,
+            library,
+            instruction,
+            mode: s.files_go,
+            file_names: s.files.iter().map(|file| file.name.clone()).collect(),
+            unsaved: self.undo_unsaved_paths(),
+        };
+        let revision = self.library_read_revision;
+        let owner = s.id;
+        let group_file = commit.group.file.clone();
+        let deliver = move |app: &mut Self, present: bool, result| {
+            app.file_task_written(owner, &group_file, revision, present, result);
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            let result = commit.run(&mut *self.recycle);
+            deliver(self, true, result);
+        } else if self.start_split_work(move || {
+            let result = commit.run(&mut crate::recycle::SystemBin);
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                deliver(app, present, result);
+            }))
+        }) {
+            if let Some(task) = self.task.as_mut() {
+                task.filing = true;
             }
-            // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
-            // the library folder itself, where the reader would take it for a library file.
-            if plan.iter().any(|p| {
-                !matches!(p.copy, copy_in::Copy::Stays { .. })
-                    && p.target()
-                        .parent()
-                        .is_some_and(|d| super::library_write::same_folder(d, &library))
-            }) {
-                self.task_say(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY);
-                return;
-            }
-            match copy_in::write(&plan, &library, &group.home) {
-                Ok(written) => {
-                    for (t, p) in targets.iter_mut().zip(&plan) {
-                        t.0 = p.target().to_path_buf();
-                    }
-                    // A file whose very bytes are in the group's folder already, and listed
-                    // there, is not listed a second time (Fable's review of C1).
-                    let listed = |path: &Path| {
-                        self.docs
-                            .library
-                            .entries()
-                            .any(|(_, e)| crate::library_pane::same_note(&e.path, path))
-                    };
-                    let keep: Vec<bool> = plan
-                        .iter()
-                        .map(|p| {
-                            !(matches!(p.copy, copy_in::Copy::There { .. }) && listed(p.target()))
-                        })
-                        .collect();
-                    let mut k = keep.iter();
-                    targets.retain(|_| k.next().copied().unwrap_or(true));
-                    if targets.is_empty() {
-                        copy_in::take_back(&written);
-                        self.task_say(
-                            "Nothing was added: the library lists every one of these files already.",
-                        );
-                        self.redraw();
-                        return;
-                    }
-                    copies = Some((plan, written));
-                }
-                Err(why) => {
-                    // Nothing was added, and what was copied is taken away again.
-                    self.task_say(&format!("Nothing was added to the library: {why}."));
-                    self.redraw();
-                    return;
-                }
-            }
+            self.task_say("Adding the files…");
         }
-        // The links as the library file will hold them, each title cleaned as every writer
-        // cleans it, so the file reads back as exactly its old notes plus these.
-        let links: Vec<runs::Link> = targets
-            .iter()
-            .map(|(path, title, sections)| {
-                let link = crate::library_pane::link_path(&base, path);
-                let title = title.trim().replace(['[', ']'], "");
-                runs::Link {
-                    line: mdshared_app::library::link_line(&title, &link),
-                    path: link,
-                    title,
-                    sections: sections.clone(),
-                }
-            })
-            .collect();
-        match self.task_file_links(&group, &base, &links) {
-            Ok((before, created)) => {
-                // The run's record, so "AI runs…" can undo it (the pictures plan, section 14):
-                // made after the add, since a run of links writes nothing it could leave half
-                // made; a record that cannot be written is said, and the links stay.
-                let home = mdshared_app::library::parse(&before, &base)
-                    .home
-                    .unwrap_or_else(|| group.home.clone());
-                // The reach undo will see (Fable's review of C2, nit): the group's folder as its
-                // file declares it now, not as the lines were parsed.
-                let reach_home = runs::undo_home(&group.file, &library);
-                let rec_group = runs::Group {
-                    name: group.name.clone(),
-                    file: group.file.clone(),
-                    created,
-                    home,
-                };
-                // "Move them in" (phase C2, D-210): what goes from where it was is decided now,
-                // with the lines in, and written into the record before any of it is done.
-                // A file or a note a tab holds with changes not saved is not changed from under
-                // it (Fable's review of C2, 3).
-                let mut moving_plan = None;
-                let mut not_moved = None;
-                let made = match &copies {
-                    Some((plan, written)) if moving => {
-                        let unsaved: Vec<PathBuf> = self
-                            .docs
-                            .tabs
-                            .iter()
-                            .filter(|d| d.modified())
-                            .filter_map(|d| d.path.clone())
-                            .collect();
-                        let mp = mdedit_core::moves::copy_in::move_plan(
-                            plan,
-                            written,
-                            &library,
-                            &reach_home,
-                            &unsaved,
-                        );
-                        match runs::move_in_record(
-                            &library,
-                            &instruction,
-                            rec_group.clone(),
-                            &links,
-                            &before,
-                            written,
-                            &mp,
-                        ) {
-                            Ok(made) => {
-                                moving_plan = Some(mp);
-                                Ok(made)
-                            }
-                            // A record that could not be read back would leave the move with no
-                            // undo: the files are copied in only, and the copies' record is
-                            // written (Fable's review of C2, 2).
-                            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
-                                not_moved = Some(mp.none(mdedit_core::moves::copy_in::RECORD_FULL));
-                                runs::copies_record(
-                                    &library,
-                                    &instruction,
-                                    rec_group,
-                                    &links,
-                                    &before,
-                                    written,
-                                )
-                            }
-                            Err(e) => Err(e),
+    }
+
+    fn file_task_written(
+        &mut self,
+        owner: u64,
+        group_file: &Path,
+        revision: u64,
+        present: bool,
+        result: Result<FileTaskWritten, FileTaskRefusal>,
+    ) {
+        let task = self.task.as_mut().filter(|task| task.id == owner);
+        let present = present && task.is_some();
+        if let Some(task) = task {
+            task.filing = false;
+            if task.notice.as_deref() == Some("Adding the files…") {
+                task.notice = None;
+            }
+            task.tick += 1;
+        }
+        match result {
+            Ok(written) => {
+                if let Some(task) = self.task.as_mut().filter(|task| task.id == owner) {
+                    for i in written.rows {
+                        if let Some(file) = task.files.get_mut(i) {
+                            file.done = true;
+                            file.ticked = false;
                         }
                     }
-                    Some((_, written)) => runs::copies_record(
-                        &library,
-                        &instruction,
-                        rec_group,
-                        &links,
-                        &before,
-                        written,
-                    ),
-                    None => runs::links_record(&library, &instruction, rec_group, &links, &before),
-                };
-                self.library_load();
-                self.library_rows();
-                self.task_close();
-                if let Some((path, _, sections)) = targets.first() {
-                    self.library_show_link(&group.file, sections, path);
                 }
-                let n = links.len();
-                let what = if n == 1 {
-                    "1 file".to_string()
+                self.library_after_disk_change(written.read.filter(|_| present), revision);
+                self.workflow_refresh_tabs();
+                if present {
+                    self.task_close();
+                    if let Some((path, sections)) = written.first {
+                        self.library_show_link(group_file, &sections, &path);
+                    }
+                }
+                if written.recorded {
+                    self.docs.set_toast(&written.message);
                 } else {
-                    format!("{n} files")
-                };
-                // The originals go last, once the record holds them: the library's notes that
-                // lead to them first, then each original to the Recycle Bin. A record that could
-                // not be written moves nothing: the files are copied in.
-                let moved_out = moving_plan.as_ref().map(|mp| {
-                    mdedit_core::moves::copy_in::move_out(
-                        mp,
-                        &mut crate::recycle::Through(&mut *self.recycle),
-                    )
-                });
-                if let Some(out) = &moved_out {
-                    if !out.relinked.is_empty() {
-                        self.library_load();
-                        self.library_rows();
-                    }
-                    // A tab on a moved original or a rewritten note says so now, not at the next
-                    // look at the disk (Fable's review of C2, nit).
-                    if !out.relinked.is_empty() || !out.removed.is_empty() {
-                        self.docs.check_changed();
-                    }
-                }
-                let copied = copies.as_ref().map(|(plan, written)| {
-                    match (moving_plan.as_ref(), moved_out.as_ref(), not_moved.as_ref()) {
-                        (Some(mp), Some(out), _) => task_ui::moved_text(plan, mp, out),
-                        (_, _, Some(none)) => task_ui::moved_text(
-                            plan,
-                            none,
-                            &mdedit_core::moves::copy_in::MoveOut::default(),
-                        ),
-                        _ => task_ui::copied_text(plan, written),
-                    }
-                });
-                match made {
-                    Ok(_) => self.docs.set_toast(&match copied {
-                        Some(c) => format!(
-                            "Added {what} to the library in {}: {c}. AI runs\u{2026} can undo it.",
-                            group.name
-                        ),
-                        None => format!(
-                            "Added {what} to the library in {}. AI runs\u{2026} can undo it.",
-                            group.name
-                        ),
-                    }),
-                    Err(e) => self.docs.fail_toast(&format!(
-                        "Added {what} to the library in {}, but its record could not be written \
-                         ({e}), so AI runs\u{2026} cannot undo it.",
-                        group.name
-                    )),
+                    self.docs.fail_toast(&written.message);
                 }
             }
-            Err(why) => {
-                // Nothing was written: the window stays, for the owner to put it right, and the
-                // copies made for the lines are taken away again.
-                if let Some((_, written)) = &copies {
-                    mdedit_core::moves::copy_in::take_back(written);
+            Err(refused) => {
+                if present {
+                    if let Some(task) = self.task.as_mut() {
+                        for (i, name) in refused.names {
+                            if let Some(slot) = task.copy_names.get_mut(i) {
+                                *slot = name;
+                            }
+                        }
+                    }
+                    self.task_say(&refused.message);
+                } else {
+                    self.docs.fail_toast(&refused.message);
                 }
-                self.task_say(&why);
             }
         }
         self.redraw();
@@ -3679,59 +3898,6 @@ impl App {
             });
         if let Some(at) = at {
             self.ui.library.set_cur(start + 1 + at);
-        }
-    }
-
-    /// Writes File them's links into the group's library file in one write: a new group's file
-    /// made whole by one exclusive create, from the library's template; a group the library has
-    /// through the window's gate, refused while a tab holds it unsaved, a byte order mark kept and
-    /// a file that is not UTF-8 left alone (W1, RB3). Gives the file's text before the links and
-    /// whether the run made the file; `Err` is what the toast says, with nothing written.
-    fn task_file_links(
-        &mut self,
-        group: &task_ui::Group,
-        base: &Path,
-        links: &[runs::Link],
-    ) -> Result<(String, bool), String> {
-        use super::library_write::Wrote;
-        use crate::commands::strings;
-        self.library_file_free(&group.file)?;
-        if !group.file.exists() {
-            let stem = group
-                .file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| group.name.clone());
-            let template =
-                mdshared_app::library::new_group_with_home(&group.name, Some(Path::new(&stem)))
-                    .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
-            let new = runs::with_links_added(&template, links);
-            if !runs::check_links_added(
-                &mdshared_app::library::parse(&template, base),
-                &mdshared_app::library::parse(&new, base),
-                links,
-                base,
-            ) {
-                return Err(strings::library_failed(
-                    "the new group would not read back as these notes",
-                ));
-            }
-            std::fs::create_dir_all(base)
-                .and_then(|()| mdshared_app::files::create_new(&group.file, new.as_bytes()))
-                .map_err(|e| strings::library_failed(&e.to_string()))?;
-            return Ok((template, true));
-        }
-        let (before, _) = super::library_write::library_text(&group.file)
-            .map_err(|why| strings::library_failed(&why))?;
-        match self.library_attempt_at(
-            &group.file,
-            base,
-            |text| Some(runs::with_links_added(text, links)),
-            |old, new| runs::check_links_added(old, new, links, base),
-        ) {
-            Wrote::Done => Ok((before, false)),
-            Wrote::Nothing => Err("The library file was not changed.".to_string()),
-            Wrote::Refused(why) => Err(why),
         }
     }
 
@@ -3855,6 +4021,10 @@ impl App {
     /// A plan opened from the task window closed: the window comes back and the file's place
     /// says whether the plan was written.
     pub(super) fn task_plan_done(&mut self, written: bool) {
+        self.task_plan_complete(written, true);
+    }
+
+    pub(super) fn task_plan_complete(&mut self, written: bool, continue_run: bool) {
         let Some(index) = self.task_plan.take() else {
             return;
         };
@@ -3877,6 +4047,10 @@ impl App {
             f.ticked = false;
         }
         t.tick += 1;
+        if !continue_run {
+            self.task_parked = Some(t);
+            return;
+        }
         let more = written && t.task == TaskKind::Split && !t.taking_part().is_empty();
         self.task = Some(t);
         // Settings may have changed while the window was parked behind the plan.
@@ -5691,7 +5865,7 @@ impl App {
             TaskKind::Rewrite => "Make the method clearer, not longer.",
             TaskKind::Parts => "Each recipe to the note of its dish.",
         });
-        if name == "files-plan" {
+        if matches!(name, "files-plan" | "files-adding") {
             demo_plan(s);
         }
         if name == "files-plan-nogroup" {
@@ -5949,6 +6123,10 @@ impl App {
                 .unwrap_or_default();
             let label = s.primary_label();
             s.notice = Some(changed_since_sent(&name, &label));
+        }
+        if name == "files-adding" {
+            s.filing = true;
+            s.notice = Some("Adding the files…".into());
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -6255,7 +6433,7 @@ pub(super) fn task_read(
     library: Option<PathBuf>,
     known: HashSet<String>,
     room: usize,
-    held: usize,
+    mut held: HashSet<String>,
     probe_when_small: bool,
     fold: bool,
     cancel: &dyn Fn() -> bool,
@@ -6282,6 +6460,7 @@ pub(super) fn task_read(
             folders.push(path);
         }
     }
+    let mut room = room;
     for path in direct {
         if cancel() {
             return TaskAdd::default();
@@ -6289,10 +6468,16 @@ pub(super) fn task_read(
         if add.explicit.len() == task_ui::FILES_MAX {
             break;
         }
-        known.borrow_mut().insert(path_key(&path));
-        add.explicit.push(probe.file(&path));
+        let key = path_key(&path);
+        if known.borrow_mut().insert(key.clone()) {
+            if !held.remove(&key) {
+                room = room.saturating_sub(1);
+            }
+            add.explicit.push(probe.file(&path));
+        }
     }
-    let room = room.saturating_sub(add.explicit.len());
+    let held_count = held.len();
+    known.borrow_mut().extend(held);
     let paths = folders;
     for path in paths {
         if cancel() {
@@ -6349,7 +6534,7 @@ pub(super) fn task_read(
             add.empty.push(folder_name(&path));
         }
     }
-    if probe_when_small && walked.len() + add.explicit.len() + held <= task_ui::ASK_FILES {
+    if probe_when_small && walked.len() + add.explicit.len() + held_count <= task_ui::ASK_FILES {
         add.probed = true;
         add.reads = walked.len() + add.explicit.len();
         add.files = walked.iter().map(|p| probe.file(p)).collect();

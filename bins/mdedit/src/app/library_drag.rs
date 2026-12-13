@@ -305,26 +305,29 @@ impl App {
             } else {
                 (read, None)
             };
-            let deliver: super::disk_scan::WindowRead = Box::new(move |app| {
-                if app.docs.library.dir == library.dir {
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                if let Some(why) = notice {
+                    app.docs.fail_toast(&why);
+                }
+                if app.docs.library.dir == library.dir && present {
                     app.library_accept_order(order, stamp);
-                    if let Some(why) = notice {
-                        app.docs.fail_toast(&why);
-                    }
                     app.docs.rearrange_library();
                     app.library_build();
                     app.ui
                         .library
                         .follow(RowId::Fold(held.to_string_lossy().into_owned()));
-                    app.redraw();
+                } else {
+                    app.library_after_disk_change(None, u64::MAX);
                 }
-            });
-            deliver
+                app.redraw();
+            }))
         };
         if self.split_runs_inline() || self.args.shot.is_some() {
-            work()(self);
+            if let super::plan_write::SplitWork::ListingEdited(deliver) = work() {
+                deliver(self, true);
+            }
         } else {
-            self.start_split_work(move || super::plan_write::SplitWork::ListingEdited(work()));
+            self.start_split_work(work);
         }
     }
 

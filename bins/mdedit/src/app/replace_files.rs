@@ -88,6 +88,24 @@ impl App {
         self.workflow_refresh_tabs();
     }
 
+    pub(super) fn deliver_workflow_outcome(&mut self, outcome: Outcome, present: bool) {
+        if present {
+            self.show_workflow_outcome(outcome);
+        } else {
+            let detail = outcome.rows.iter().find_map(|row| match row {
+                crate::replace_ui::OutRow::Failed { name, why } => Some(format!("{name}: {why}")),
+                _ => None,
+            });
+            if let Some(detail) = detail {
+                self.docs
+                    .fail_toast(&format!("{}. {detail}", outcome.title));
+            } else {
+                self.docs.set_toast(&outcome.title);
+            }
+            self.workflow_refresh_tabs();
+        }
+    }
+
     fn install_outcome(&mut self, outcome: Outcome) {
         let res = &mut self.ui.results;
         res.replace.outcome = Some(outcome);

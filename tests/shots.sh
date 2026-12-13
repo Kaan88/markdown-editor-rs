@@ -941,6 +941,8 @@ for t in "" "-dark"; do
     shot "runs-undoing$t" $th --dialog run-undo --toast "Undoing the run…"
     shot "runs-undo-group$t" $th --dialog run-undo-group
     shot "history-exit-pending$t" $th --toast "~Finishing saved instruction changes before exit…"
+    shot "history-exit-locked$t" $th --toast "!The saved instruction file is locked by another window. Retry the change, or close again to exit."
+    shot "task-files-adding$t" $th --task-demo files-adding
     # The write is underway, so Cancel and Make the plan are disabled.
     shot "parts-filing$t" $th --task-demo parts-filing
     shot "runs-undo$t" $th --dialog run-undo

@@ -2612,7 +2612,7 @@ fn split_activates_the_verified_bytes_even_if_the_path_changes_before_delivery()
     std::fs::rename(&first, first.with_extension("previous")).unwrap();
     std::fs::write(&first, "unrelated replacement").unwrap();
 
-    a.split_written(result, revision);
+    a.split_written(result, revision, true);
     let active = a.docs.active_doc().unwrap();
     assert_eq!(active.path.as_ref(), Some(&first));
     let buffer = &active
@@ -2758,7 +2758,7 @@ fn finish_returns_the_checked_marker_and_clear_rechecks_it_on_the_writer() {
         panic!("expected Finish");
     };
     std::fs::write(&marker, "newer recovery").unwrap();
-    a.run_finished(*finished);
+    a.run_finished(*finished, true);
     assert!(a.ui.runs.recovery.is_some());
     a.compose();
     press(&mut a, KeyName::Enter);
@@ -2869,4 +2869,89 @@ fn r11_another_worker_retries_the_failed_parent_flush() {
     );
     super::plan_write::make_split_library(&root).unwrap();
     assert_eq!(read(&root.join("other.md")), "another writer");
+}
+
+#[test]
+fn r13_split_rechecks_after_the_settings_round_trip() {
+    let (mut a, _, _, _) = planned("split-settings-resume");
+    a.split_background_in_test = true;
+    a.check_split_preview(super::plan::Relink::KeepTicks);
+    assert!(a.split_preview.is_some());
+    a.open_settings();
+    finish_split_preview(&mut a);
+    a.close_settings();
+    assert!(
+        a.split_preview.is_some(),
+        "the invalidated check must restart"
+    );
+    finish_split_preview(&mut a);
+    assert!(
+        !a.plan
+            .as_ref()
+            .unwrap()
+            .blocked
+            .as_deref()
+            .unwrap_or("")
+            .contains("Checking")
+    );
+}
+
+#[test]
+fn r13_split_retires_its_written_plan_after_newer_navigation() {
+    let (mut a, library, source, dir) = planned("split-stale-write");
+    a.split_background_in_test = true;
+    a.check_split_preview(super::plan::Relink::KeepTicks);
+    finish_split_preview(&mut a);
+    a.plan_write();
+    assert!(a.split_job.is_some());
+    let newer = dir.join("newer.md");
+    std::fs::write(&newer, "another tab").unwrap();
+    open_now(&mut a, &newer);
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(library.join("Trip.md").is_file());
+    assert!(source.is_file());
+    assert!(a.plan.is_none(), "the previous plan cannot stay at Writing");
+    assert!(a.ui.results.replace.outcome.is_none());
+}
+
+#[test]
+fn r13_show_refuses_a_selection_that_went_away_and_back() {
+    let (mut a, _, run) = runs_fixture("runs-selection-aba");
+    a.ui.runs.list.push(a.ui.runs.list[0].clone());
+    a.split_background_in_test = true;
+    a.run_show(&run);
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.select_run(1);
+    a.select_run(0);
+    let tabs = a.docs.tabs.len();
+    deliver(&mut a);
+    assert_eq!(a.docs.tabs.len(), tabs);
+    assert!(
+        a.ui.dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::Runs)
+    );
+}
+
+#[test]
+fn r13_split_prompt_read_cannot_undo_a_saved_prompt_update() {
+    use mdedit_core::ai::{PromptKind, parse_prompts};
+    let (mut a, _, _, _) = planned("split-old-prompt-read");
+    let path = a.ai_prompts_path().unwrap();
+    super::ai_events::save_workflow_prompt(&path, "Old split instruction", PromptKind::Split)
+        .unwrap();
+    a.split_background_in_test = true;
+    a.split_open_panel();
+    let (_, scan) = a.workflow_reads.pop().unwrap();
+    let deliver = scan.wait().unwrap();
+    let mut newer = parse_prompts("## New split instruction\nNew instruction\n");
+    newer[0].kind = PromptKind::Split;
+    a.prompt_save_completed(Some(newer));
+    deliver(&mut a);
+    assert_eq!(a.docs.ai_split_prompts[0].instruction, "New instruction");
 }

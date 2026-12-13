@@ -80,6 +80,7 @@ pub(super) fn split_cached_reader(found: &SplitFound) -> crate::plan_ui::Reader 
     Box::new(move |path| found.borrow().get(path).copied().flatten())
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Relink {
     KeepTicks,
     NewPlan,
@@ -476,6 +477,7 @@ impl App {
             })
         };
         self.split_preview = None;
+        self.split_relink = relink;
         self.split_edit = self.plan.as_ref().map(PlanEdit::of);
         if work.is_some() && blocked.is_none() {
             blocked = Some(SPLIT_CHECKING.into());
@@ -514,6 +516,10 @@ impl App {
             .take()
             .is_some_and(|origin| !origin.current(self, super::disk_scan::ReadLane::SplitPreview))
         {
+            if matches!(result, SplitPreview::Check(_)) {
+                self.split_edit = None;
+                self.resume_split_check();
+            }
             return;
         }
         match result {
@@ -565,6 +571,18 @@ impl App {
 
     /// The destination or the plan changed: work the blocked reason out again, and repaint the
     /// card when it differs (C2: the check used to be made once, when the screen opened).
+    pub(super) fn resume_split_check(&mut self) {
+        if self.ui.settings.is_none()
+            && self.split_edit.is_none()
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|screen| screen.blocked.as_deref() == Some(SPLIT_CHECKING))
+        {
+            self.check_split_preview(self.split_relink);
+        }
+    }
+
     fn plan_recheck(&mut self) {
         if let Some(screen) = self.plan.as_mut() {
             crate::plan_ui::relink_notice(screen);

@@ -974,3 +974,66 @@ fn r12_exit_waits_for_an_acknowledged_history_change_without_blocking_keys() {
     assert!(a.exit);
     assert!(texts(&kept(&dir), PromptKind::Parts).is_empty());
 }
+
+#[test]
+fn r13_a_locked_history_file_fails_then_exit_can_continue() {
+    let (mut a, dir) = open("history-held-lock", TaskKind::Parts, false);
+    a.task_history_record(TaskKind::Parts, "keep this");
+    let lock = super::disk_scan::lock_settings_file(&file(&dir)).unwrap();
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let guard = std::thread::spawn(move || {
+        let _ = release.recv_timeout(Duration::from_secs(7));
+        drop(lock);
+    });
+    a.split_background_in_test = true;
+    a.task_history_clear();
+    a.request(After::Exit);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while a.history_exit_waiting && Instant::now() < deadline {
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    let timed_out_before_unlock = !a.history_exit_waiting;
+    held.send(()).ok();
+    guard.join().unwrap();
+    assert!(
+        timed_out_before_unlock,
+        "Exit waited for the suspended holder"
+    );
+    assert!(!a.exit);
+    assert!(
+        a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("close again to exit")
+    );
+    assert_eq!(texts(&kept(&dir), PromptKind::Parts), ["keep this"]);
+    a.request(After::Exit);
+    assert!(a.exit);
+}
+
+#[test]
+fn r13_saving_from_a_departed_task_still_updates_the_shared_prompt_cache() {
+    let (mut a, _) = open("history-save-stale-task", TaskKind::File, false);
+    a.task_history_record(TaskKind::File, "Saved from the earlier task");
+    a.task_history_open();
+    assert!(!a.task.as_ref().unwrap().history.is_empty());
+    a.split_background_in_test = true;
+    let revision = a.prompt_cache_revision;
+    a.task_history_save();
+    a.task_close();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while a.history_worker.saves > 0 {
+        assert!(Instant::now() < deadline);
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    assert_ne!(a.prompt_cache_revision, revision);
+    assert!(
+        a.docs
+            .ai_file_prompts
+            .iter()
+            .any(|p| p.instruction == "Saved from the earlier task")
+    );
+}

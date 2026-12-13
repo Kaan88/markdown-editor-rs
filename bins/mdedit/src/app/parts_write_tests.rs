@@ -2467,7 +2467,7 @@ fn parts_apply_and_confirmed_undo_use_the_write_worker() {
     let super::super::super::plan_write::SplitWork::Filed(result) = work else {
         panic!("the worker must file the parts");
     };
-    c.a.parts_written(*result);
+    c.a.parts_written(*result, true);
     let path = c.report().run.clone();
     c.a.run_undo_ask(path.clone());
     let answer = c.a.undo_check.as_ref().unwrap().wait().unwrap();
@@ -2545,4 +2545,24 @@ fn r12_parts_refuses_an_unreadable_group_in_a_stable_listing() {
     c.a.parts_apply();
     c.refused("The library changed");
     assert_eq!(text(&c.src), SOURCE);
+}
+
+#[test]
+fn r13_parts_clears_filing_after_newer_navigation() {
+    let mut c = Case::new("parts-stale-filing");
+    c.a.task_open(crate::task_ui::TaskKind::Parts, Vec::new());
+    c.review(true, BREAD);
+    c.a.split_background_in_test = true;
+    c.a.parts_apply();
+    assert!(c.a.task.as_ref().unwrap().filing);
+    c.a.docs.navigation_revision = c.a.docs.navigation_revision.wrapping_add(1);
+    let until = Instant::now() + std::time::Duration::from_secs(6);
+    while c.a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        c.a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!c.a.task.as_ref().unwrap().filing);
+    assert!(c.a.parts_review.is_none());
+    assert_ne!(fs::read_to_string(&c.bread).unwrap(), BREAD);
 }

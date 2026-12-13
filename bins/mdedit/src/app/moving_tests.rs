@@ -1047,3 +1047,49 @@ fn r11_move_preview_refuses_an_ownership_scan_over_its_allowance() {
     assert!(toast(&a).contains("work limit"), "{}", toast(&a));
     assert!(a.mover.is_none());
 }
+
+#[test]
+fn r13_move_follows_open_paths_after_newer_navigation() {
+    let (mut a, l) = lib("move-newer-navigation");
+    let note = open_now(&mut a, &l.plan);
+    open_card(&mut a);
+    a.move_wait_in_test = false;
+    a.move_write();
+    assert!(a.move_busy);
+    let newer = l.dir.join("newer.md");
+    std::fs::write(&newer, "Another tab").unwrap();
+    let current = open_now(&mut a, &newer);
+    let until = Instant::now() + Duration::from_secs(6);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::yield_now();
+    }
+    assert_eq!(a.docs.active(), Some(current));
+    assert!(
+        a.docs.tabs[note]
+            .path
+            .as_ref()
+            .unwrap()
+            .ends_with("Projects/plan.md")
+    );
+    assert!(a.ui.results.replace.outcome.is_none());
+}
+
+#[test]
+fn r13_move_reports_a_stale_failure_as_a_failure() {
+    let (mut a, l) = lib("move-stale-failure");
+    open_card(&mut a);
+    a.move_wait_in_test = false;
+    std::fs::write(&l.file, "# External change\n").unwrap();
+    a.move_write();
+    open_now(&mut a, &l.plan);
+    let until = Instant::now() + Duration::from_secs(6);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::yield_now();
+    }
+    assert!(l.plan.exists());
+    assert!(toast(&a).contains("could not start"), "{}", toast(&a));
+}

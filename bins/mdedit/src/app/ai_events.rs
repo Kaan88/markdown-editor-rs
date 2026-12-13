@@ -137,11 +137,12 @@ impl App {
         }
         let path = self.ai_prompts_path();
         let expected = path.clone();
+        let revision = self.prompt_cache_revision;
         self.read_for_workflow(
             super::disk_scan::ReadLane::AiPrompts,
             move |_| read_workflow_prompts(path),
             move |app, all| {
-                if app.ai_prompts_path() != expected {
+                if app.prompt_cache_revision != revision || app.ai_prompts_path() != expected {
                     return;
                 }
                 app.apply_workflow_prompts(all);
@@ -169,7 +170,17 @@ impl App {
             self.open_popup_cached(crate::ui::PopupKind::Ai);
         }
         if rewrite_changed && self.palette_open() {
-            self.palette_synced();
+            self.palette_rebuild();
+        }
+    }
+
+    pub(super) fn prompt_save_completed(&mut self, prompts: Option<Vec<SavedPrompt>>) {
+        self.prompt_cache_revision = self.prompt_cache_revision.wrapping_add(1);
+        self.ai.prompts_stamp = None;
+        if let Some(prompts) = prompts {
+            self.apply_workflow_prompts(prompts);
+        } else {
+            self.refresh_ai_prompts();
         }
     }
 
@@ -221,8 +232,7 @@ impl App {
             },
             move |app, result| match result {
                 Ok((name, prompts)) => {
-                    app.cancel_workflow_read(super::disk_scan::ReadLane::TaskPrompts);
-                    app.apply_workflow_prompts(prompts);
+                    app.prompt_save_completed(Some(prompts));
                     let k = app.ai_panel_prompts().iter().position(|p| p.name == name);
                     if app.ai_panel_splits() == (kind == PromptKind::Split)
                         && let Some(panel) = app.ai.instruction()
@@ -236,7 +246,8 @@ impl App {
                     app.redraw();
                 }
                 Err(why) => {
-                    app.docs.set_toast(&why);
+                    app.prompt_save_completed(None);
+                    app.docs.fail_toast(&why);
                     app.redraw();
                 }
             },
@@ -375,10 +386,19 @@ impl App {
 
     pub(super) fn ai_saved(&mut self, k: usize) {
         if let Some(p) = self.docs.ai_prompts.get(k).cloned() {
+            self.ai_saved_prompt(p);
+        }
+    }
+
+    pub(super) fn ai_saved_prompt(&mut self, prompt: SavedPrompt) {
+        if self.docs.ai_prompts.contains(&prompt) {
             self.ai_start(Spec {
-                title: p.name,
-                instruction: p.instruction,
+                title: prompt.name,
+                instruction: prompt.instruction,
             });
+        } else {
+            self.docs
+                .fail_toast("That saved instruction changed. Choose it again.");
         }
     }
 

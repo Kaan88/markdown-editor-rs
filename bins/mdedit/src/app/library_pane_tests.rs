@@ -766,3 +766,25 @@ fn r12_due_notes_checks_start_a_worker_even_without_a_listing_change() {
     a.library_tick(Instant::now() + crate::library_pane::RECHECK * 2);
     assert!(a.library_job.is_some());
 }
+
+#[test]
+fn r13_slower_notes_check_does_not_immediately_start_another() {
+    let dir = scratch("notes-check-completion");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    a.split_background_in_test = true;
+    a.library_job = Some(
+        mdshared_app::job::Job::start(|| {}, |_, _| super::disk_scan::LibraryPoll::Current)
+            .unwrap(),
+    );
+    a.ui.library.checked = Some(Instant::now() - crate::library_pane::RECHECK * 2);
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.library_job.is_some() && Instant::now() < until {
+        a.library_read_take();
+        std::thread::yield_now();
+    }
+    assert!(a.library_job.is_none());
+    a.library_tick(Instant::now());
+    assert!(a.library_job.is_none(), "the cooldown starts at completion");
+}

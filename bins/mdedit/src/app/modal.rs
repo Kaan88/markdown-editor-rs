@@ -697,6 +697,7 @@ impl App {
         self.ui.hover = None;
         self.set_cursor(CursorIcon::Default);
         // A task window hidden behind Settings comes back, with what Settings changed.
+        self.resume_split_check();
         self.task_settings_closed();
         // So does an AI panel: a review as it was, an instruction naming the connection now.
         self.ai_settings_closed();

@@ -4183,7 +4183,7 @@ fn the_cap_counts_only_the_files_that_are_new() {
         None,
         known,
         2,
-        0,
+        Default::default(),
         false,
         false,
         &|| false,
@@ -4314,7 +4314,7 @@ fn a_folder_add_of_201_files_asks_before_reading_anything() {
         None,
         Default::default(),
         2_000,
-        0,
+        Default::default(),
         true,
         false,
         &|| false,
@@ -4391,7 +4391,7 @@ fn two_hundred_files_are_added_with_no_question() {
         None,
         Default::default(),
         2_000,
-        0,
+        Default::default(),
         true,
         false,
         &|| false,
@@ -4897,7 +4897,7 @@ fn a_walk_keeps_its_unreadable_folder_and_its_stop() {
         None,
         Default::default(),
         2,
-        0,
+        Default::default(),
         false,
         false,
         &|| false,
@@ -5912,7 +5912,7 @@ fn r11_task_new_group_installs_the_listing_only_after_the_write_worker() {
     let super::plan_write::SplitWork::ListingEdited(deliver) = work else {
         panic!("group not created")
     };
-    deliver(&mut app);
+    deliver(&mut app, true);
     assert_eq!(app.task.as_ref().unwrap().groups[0].name, "Worker group");
     assert!(dir.join("library/Worker group.md").is_file());
 }
@@ -6135,5 +6135,34 @@ fn r12_ai_menu_and_settings_read_prompts_after_opening() {
         a.workflow_reads
             .iter()
             .any(|(lane, _)| *lane == super::disk_scan::ReadLane::AiPrompts)
+    );
+}
+
+#[test]
+fn r13_duplicate_explicit_file_leaves_room_for_the_folders_new_file() {
+    let (mut a, dir) = open("duplicate-file-does-not-count", TaskKind::File, Vec::new());
+    let old = pasta(&dir);
+    a.task_add_paths(vec![old.clone()]);
+    let files = &mut a.task.as_mut().unwrap().files;
+    let first = files[0].clone();
+    for i in 1..crate::task_ui::FILES_MAX - 1 {
+        let mut row = first.clone();
+        row.path = dir.join(format!("already-{i}.md"));
+        files.push(row);
+    }
+    let folder = dir.join("new-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let fresh = folder.join("fresh.md");
+    std::fs::write(&fresh, "# New").unwrap();
+    a.split_background_in_test = true;
+    a.task_add_paths(vec![old, folder]);
+    read_folder(&mut a);
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path == fresh)
     );
 }

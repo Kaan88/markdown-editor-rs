@@ -105,7 +105,7 @@ impl App {
                 } else {
                     self.disk_exit = None;
                     self.docs
-                        .fail_toast(&format!("The saved instruction write failed: {why}"));
+                        .fail_toast(&format!("The saved instruction write failed: {why}. Retry the change, or close again to exit."));
                     self.redraw();
                 }
             }
@@ -331,27 +331,32 @@ impl App {
                 Ok::<_, String>((name, super::ai_events::read_workflow_prompts(Some(path))))
             },
             move |app, result| {
-                if !origin.current(app, super::disk_scan::ReadLane::History) {
-                    return;
-                }
+                let present = origin.current(app, super::disk_scan::ReadLane::History);
                 let said = match result {
                     Ok((name, prompts)) => {
-                        app.cancel_workflow_read(super::disk_scan::ReadLane::TaskPrompts);
-                        app.apply_workflow_prompts(prompts);
+                        app.prompt_save_completed(Some(prompts));
                         let prompts = app.task_prompts(task);
                         if let Some(s) = app
                             .task
                             .as_mut()
-                            .filter(|s| Some(s.id) == id && s.task == task)
+                            .filter(|s| present && Some(s.id) == id && s.task == task)
                         {
                             s.prompts = prompts;
                             s.prompt_sel = None;
                         }
                         format!("Saved as “{name}”. Edit saved prompts to rename it.")
                     }
-                    Err(why) => why,
+                    Err(why) => {
+                        app.prompt_save_completed(None);
+                        why
+                    }
                 };
-                app.task_say(&said);
+                if present {
+                    app.task_say(&said);
+                } else {
+                    app.docs.set_toast(&said);
+                    app.redraw();
+                }
             },
         );
     }

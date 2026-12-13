@@ -5875,18 +5875,27 @@ the window closes.
 
 Window reads carry the relevant navigation, library, Notes selection, dialog, Settings and
 task generations. A request can narrow that context with the submitted document, plan or
-connection. A completed write still releases its barrier, acknowledges the write and
-invalidates cached disk state if the view that requested it has changed.
+connection. A completed write always releases its barrier, reports the actual outcome,
+invalidates affected caches and updates moved tabs. Only presentation uses the captured
+generation. Document writes drain deferred AI and paste work independently of the history
+exit barrier.
 
 Saved prompts and instruction history use a lock file next to each file. The worker holds
-the lock from reading through replacement. It stages the new text and checks the original
+the lock from reading through replacement and the containing directory sync. Acquisition
+times out after three seconds. The worker stages the new text and checks the original
 entry's identity, bytes and revision immediately before publishing. A user edit that changes
 that check stays in place. Opening the AI menu and Settings uses the cached prompt lists
-and schedules a refresh. The menu is rebuilt when the saved rows change.
+and schedules a refresh. The prompt cache has a shared revision. Palette rows rebuild when
+prompts change and actions carry the instruction they display.
 
 Notes watches its listing and order on a worker. Files and tab stamps use independent
-workers, each with one pending rescan. Files rows keep the paths returned by enumeration
-after a spelling-only rename. File them checks copy names on a worker and keeps an explicit
+workers, each with one pending rescan. A valid Files result can land before its pending scan
+starts. The Notes check interval starts when its worker completes and note times match the
+listing revision. Files rows keep the paths returned by enumeration
+after a spelling-only rename and preserve native case-sensitive names. File them checks copy
+names, plans copies and publishes on workers. Starting a title edit invalidates a pending Add.
+The palette and Add this file load the library on a worker. The folder importer builds its
+plan on the walk worker, bound to the starting library. File them keeps an explicit
 file add separate from the folder question. Parts retains its submitted request card while
 the reply is being parsed and refuses an incomplete group listing. Task group creation
 checks the group's capacity before publication.

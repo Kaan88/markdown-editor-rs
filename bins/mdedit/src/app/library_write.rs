@@ -1533,17 +1533,10 @@ impl App {
             DeleteResult::Checked(work) => self.library_finish_delete(*work),
             DeleteResult::Committed(result, revision, origin) => {
                 self.delete_busy = false;
-                if !origin.current(self, super::disk_scan::ReadLane::WorkflowWrite) {
-                    self.library_after_disk_change(None, u64::MAX);
-                    self.workflow_refresh_tabs();
-                    self.docs
-                        .set_toast("The delete operation finished for the previous view.");
-                    self.resume_disk_exit();
-                    return;
-                }
+                let present = origin.current(self, super::disk_scan::ReadLane::WorkflowWrite);
                 match *result {
                     Ok((message, read)) => {
-                        self.library_after_disk_change(read, revision);
+                        self.library_after_disk_change(read.filter(|_| present), revision);
                         self.workflow_refresh_tabs();
                         self.docs.confirm_toast(&message);
                     }
@@ -1777,11 +1770,12 @@ impl App {
                 .changed
                 .then(|| crate::library_pane::read_library_for_commit(&disk.dir))
                 .flatten();
-            super::plan_write::SplitWork::ListingEdited(Box::new(move |app| {
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
                 if disk.changed {
-                    app.library_after_disk_change(read, revision);
+                    app.library_after_disk_change(read.filter(|_| present), revision);
+                    app.workflow_refresh_tabs();
                 }
-                if moved {
+                if moved && present {
                     app.ui.library.unfold_to(&to, &section);
                     app.library_build();
                     app.ui.library.follow(crate::library_pane::RowId::note(
@@ -2346,4 +2340,41 @@ mod delete_scan_tests {
                 .contains("library changed")
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn r13_stale_delete_delivers_the_real_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = super::library_write_tests::app_in(dir.path());
+    use super::disk_scan::{ReadLane, WindowOrigin};
+    let origin = Box::new(WindowOrigin::of(&app, ReadLane::WorkflowWrite));
+    app.delete_busy = true;
+    app.delete_job = Some(
+        app.delete_worker
+            .start(
+                "check-delete-result",
+                || {},
+                move |_| {
+                    DeleteResult::Committed(
+                        Box::new(Err("The approved file changed. It was kept.".into())),
+                        0,
+                        origin,
+                    )
+                },
+            )
+            .unwrap(),
+    );
+    app.docs.go_to_or_wait(1, 1);
+    app.docs.navigation_revision = app.docs.navigation_revision.wrapping_add(1);
+    let until = Instant::now() + Duration::from_secs(5);
+    while app.delete_busy {
+        assert!(Instant::now() < until);
+        app.library_take_delete();
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        app.docs.toast_line().unwrap().text,
+        "The approved file changed. It was kept."
+    );
 }

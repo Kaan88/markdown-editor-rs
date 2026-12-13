@@ -126,13 +126,14 @@ impl App {
 
     fn parts_apply_with(&mut self, before: impl FnMut(Step) -> Result<(), String>) {
         if let Some(commit) = self.parts_commit_input() {
-            self.parts_written(commit.run(before));
+            self.parts_written(commit.run(before), true);
         }
     }
 
     pub(in crate::app) fn parts_written(
         &mut self,
         (mut card, result): (Box<Review>, Result<WrittenParts, String>),
+        present: bool,
     ) {
         if self
             .docs
@@ -156,14 +157,30 @@ impl App {
                     library,
                     revision,
                 } = written;
-                self.task_close();
+                if present {
+                    self.task_close();
+                }
                 self.parts_refresh_tabs(&reload);
-                if let Some(read) = library {
-                    if self.ui.library.on {
-                        self.library_after_disk_change(Some(read), revision);
-                    } else if self.library_read_revision == revision {
-                        self.library_hold_read(read);
+                self.workflow_refresh_tabs();
+                self.library_after_disk_change(library.filter(|_| present), revision);
+                if !present {
+                    let message = format!("{} {}", report.title, report.warning);
+                    if let Some(failed) = report
+                        .rows
+                        .iter()
+                        .find(|row| row.status == crate::parts_ui::Status::Failed)
+                    {
+                        self.docs.fail_toast(&format!(
+                            "{} {}: {}",
+                            message.trim(),
+                            failed.name,
+                            failed.detail
+                        ));
+                    } else {
+                        self.docs.set_toast(message.trim());
                     }
+                    self.redraw();
+                    return;
                 }
                 card.owner = None;
                 card.let_go();
@@ -172,7 +189,14 @@ impl App {
                 card.report = Some(report);
                 self.full = true;
             }
-            Err(why) => card.write_error = Some(why),
+            Err(why) => {
+                if !present {
+                    self.docs.fail_toast(&why);
+                    self.redraw();
+                    return;
+                }
+                card.write_error = Some(why);
+            }
         }
         card.tick = card.tick.wrapping_add(1);
         self.parts_review = Some(card);

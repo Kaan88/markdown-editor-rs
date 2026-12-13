@@ -873,3 +873,69 @@ fn a_field_deadline_is_not_armed_while_a_list_covers_the_field() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn r13_file_them_copies_and_links_on_the_write_worker() {
+    let (mut a, dir) = planned("file-them-worker", FilesGo::Copy, "COPYNAMES");
+    a.split_background_in_test = true;
+    a.task_file_write();
+    let apply = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    apply(&mut a);
+    assert!(
+        a.disk_busy(),
+        "copy planning and writing must run on the worker"
+    );
+    assert!(a.task.as_ref().unwrap().filing);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while a.disk_busy() {
+        assert!(std::time::Instant::now() < until);
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(a.task.is_none());
+    assert!(
+        pasta_folder(&dir)
+            .join("fresh-pasta-for-sunday.md")
+            .exists()
+    );
+}
+
+#[test]
+fn r13_file_them_title_edit_invalidates_the_submitted_add() {
+    let (mut a, dir) = planned("file-them-edit-after-add", FilesGo::Copy, "COPYNAMES");
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    a.split_background_in_test = true;
+    a.task_file_write();
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::CopyNames)
+    );
+    key(&mut a, KeyName::F(2));
+    assert!(a.task.as_ref().unwrap().title_edit.is_some());
+    assert!(
+        a.workflow_reads
+            .iter()
+            .all(|(lane, _)| *lane != super::disk_scan::ReadLane::CopyNames)
+    );
+    assert!(!a.disk_busy() && !pasta_folder(&dir).exists());
+}
+
+#[test]
+fn r13_name_check_ready_before_title_edit_cannot_commit_during_it() {
+    let (mut a, dir) = planned(
+        "file-them-edit-with-ready-result",
+        FilesGo::Copy,
+        "COPYNAMES",
+    );
+    let pasta = row(&a, "pasta.md");
+    point_at(&mut a, Hit::File(pasta));
+    a.split_background_in_test = true;
+    a.task_file_write();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    key(&mut a, KeyName::F(2));
+    deliver(&mut a);
+    assert!(a.task.as_ref().unwrap().title_edit.is_some());
+    assert!(!a.disk_busy() && !pasta_folder(&dir).exists());
+}
