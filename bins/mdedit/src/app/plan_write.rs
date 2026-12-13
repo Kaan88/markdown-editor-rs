@@ -329,6 +329,7 @@ pub(super) struct FinishedRun {
 }
 
 pub(super) struct PreparedUndo {
+    origin: super::disk_scan::WindowOrigin,
     path: PathBuf,
     library: PathBuf,
     dialog: Option<DialogKind>,
@@ -944,6 +945,10 @@ impl App {
         work: impl FnOnce() -> SplitWork + Send + 'static,
     ) -> bool {
         self.dismiss_undo_check();
+        self.split_write_origin = Some(super::disk_scan::WindowOrigin::of(
+            self,
+            ReadLane::WorkflowWrite,
+        ));
         let wake = self.docs.waker();
         match self.split_worker.start(
             "write-split",
@@ -969,6 +974,19 @@ impl App {
             .and_then(super::disk_scan::Scan::take)
         {
             self.split_job = None;
+            if self
+                .split_write_origin
+                .take()
+                .is_some_and(|origin| !origin.current(self, ReadLane::WorkflowWrite))
+            {
+                self.library_after_disk_change(None, u64::MAX);
+                self.workflow_refresh_tabs();
+                self.docs
+                    .set_toast("A file operation finished for the previous view.");
+                self.resume_disk_exit();
+                self.redraw();
+                return;
+            }
             match result {
                 SplitWork::Written(written) => {
                     let (result, revision) = *written;
@@ -2156,6 +2174,7 @@ impl App {
             );
             self.undo_prepared(path, &library, question);
         } else {
+            let origin = super::disk_scan::WindowOrigin::of(self, ReadLane::UndoPrepare);
             let dialog = self.ui.dialog.as_ref().map(|d| d.kind);
             let wake = self.docs.waker();
             match self.undo_check_worker.start(
@@ -2168,6 +2187,7 @@ impl App {
                     let bin = crate::recycle::NoBin;
                     let question = prepare_undo(&path, &library, &bin, &unsaved, stop);
                     PreparedUndo {
+                        origin,
                         path,
                         library,
                         dialog,
@@ -2216,13 +2236,17 @@ impl App {
 
     pub(super) fn deliver_undo_check(&mut self, prepared: PreparedUndo) {
         let PreparedUndo {
+            origin,
             path,
             library,
             dialog,
             question,
         } = prepared;
         self.dismiss_undo_check();
-        if self.ui.settings.is_none() && self.ui.dialog.as_ref().map(|d| d.kind) == dialog {
+        if origin.current(self, ReadLane::UndoPrepare)
+            && self.ui.settings.is_none()
+            && self.ui.dialog.as_ref().map(|d| d.kind) == dialog
+        {
             self.undo_prepared(path, &library, question);
         }
     }

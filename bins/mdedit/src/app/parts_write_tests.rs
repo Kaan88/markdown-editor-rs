@@ -2522,3 +2522,27 @@ fn r11_parts_does_not_file_or_cut_when_the_listing_changes_during_its_read() {
     c.refused("The library changed");
     assert_eq!(text(&c.src), SOURCE);
 }
+
+#[test]
+fn r12_parts_refuses_an_unreadable_group_in_a_stable_listing() {
+    let mut c = Case::new("parts-incomplete-listing");
+    fs::write(&c.src, SOURCE).unwrap();
+    fs::write(
+        c.library.join("Too large.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(
+        files,
+        r#"{"parts":[{"from":3,"to":3,"new":"A new note","confidence":0.9}]}"#,
+    );
+    c.a.parts_apply();
+    c.refused("The library changed");
+    assert_eq!(text(&c.src), SOURCE);
+}

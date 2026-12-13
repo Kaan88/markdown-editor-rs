@@ -21,7 +21,7 @@ impl App {
         self.ui.hide_tip();
         self.ui.hover = None;
         self.ui.find_focused = false;
-        self.ai_load_prompts();
+        self.refresh_ai_prompts();
         // "Show this file in the notes library" is listed by whether the library has it.
         self.library_load();
         self.palette
@@ -74,7 +74,7 @@ impl App {
     }
 
     /// The entries after the query changed.
-    fn palette_synced(&mut self) {
+    pub(super) fn palette_synced(&mut self) {
         self.palette
             .sync(&self.docs, &self.ui, &mut self.macros, false);
         self.palette_changed();

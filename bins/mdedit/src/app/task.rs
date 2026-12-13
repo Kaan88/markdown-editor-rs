@@ -904,9 +904,10 @@ impl App {
         }
         let Some(s) = self.task.as_ref() else {
             self.task_queue.clear();
+            self.task_after_decline.clear();
             return;
         };
-        if self.task_queue.is_empty() {
+        if self.task_queue.is_empty() && self.task_after_decline.is_empty() {
             return;
         }
         let window = s.id;
@@ -940,10 +941,17 @@ impl App {
             .library_dir()
             .filter(|d| !d.as_os_str().is_empty() && d.is_absolute());
         let wake = self.docs.waker();
-        let paths = std::mem::take(&mut self.task_queue);
+        let mut paths = std::mem::take(&mut self.task_queue);
+        let after_decline = std::mem::take(&mut self.task_after_decline);
         let job = mdshared_app::job::Job::start(
             move || wake(Wake::Task),
             move |cancel, _progress| {
+                paths.extend(
+                    after_decline
+                        .into_iter()
+                        .take_while(|_| !cancel.cancelled())
+                        .filter(|p| p.is_file()),
+                );
                 task_read(
                     paths,
                     window,
@@ -999,7 +1007,18 @@ impl App {
     /// A read's result: its files go in, or its paths are held for the question; then the next
     /// queued read starts, or the set is answered (D-250). A read that started while the question
     /// stood and finishes after it was declined adds nothing (D-251).
-    fn task_add_result(&mut self, add: TaskAdd) {
+    fn task_add_result(&mut self, mut add: TaskAdd) {
+        if !add.explicit.is_empty() {
+            self.task_untake(add.explicit.iter().map(|file| &file.path));
+            self.task_add_apply(
+                TaskAdd {
+                    window: add.window,
+                    files: std::mem::take(&mut add.explicit),
+                    ..TaskAdd::default()
+                },
+                false,
+            );
+        }
         // Any result ends the question it was folded into, whatever it is: a stale mark must
         // never silence a later drop (D-252).
         let declined = std::mem::take(&mut self.task_declined);
@@ -1057,7 +1076,7 @@ impl App {
             s.notice = Some(empty.join(" "));
             s.tick += 1;
         }
-        if !self.task_queue.is_empty() {
+        if !self.task_queue.is_empty() || !self.task_after_decline.is_empty() {
             self.task_read_next();
             return;
         }
@@ -1070,7 +1089,7 @@ impl App {
         if self.task_job.is_some() {
             return;
         }
-        if !self.task_queue.is_empty() {
+        if !self.task_queue.is_empty() || !self.task_after_decline.is_empty() {
             self.task_read_next();
             return;
         }
@@ -1218,13 +1237,20 @@ impl App {
         // the read that runs ends (D-254).
         // Paths a read had folded into the question, or queued for it, are left out with it.
         self.task_declined = self.task_fold && self.task_job.is_some();
-        self.task_queue.clear();
+        if self.split_runs_inline() {
+            self.task_queue.clear();
+        } else {
+            self.task_after_decline.append(&mut self.task_queue);
+        }
         if let Some(s) = self.task.as_mut() {
             s.ask = None;
             if self.task_job.is_none() {
                 s.reading = None;
             }
             s.tick += 1;
+        }
+        if !self.task_after_decline.is_empty() {
+            self.task_read_next();
         }
         self.redraw();
     }
@@ -1388,6 +1414,7 @@ impl App {
             job.cancel();
         }
         self.task_queue.clear();
+        self.task_after_decline.clear();
         self.task_batch.clear();
         self.task_held = None;
         self.task_answer = None;
@@ -1704,6 +1731,7 @@ impl App {
                     if let Some(s) = self.task.as_mut() {
                         s.commit_title_edit();
                     }
+                    self.task_check_copy_names(false);
                     self.caret_reset();
                     self.redraw();
                     return;
@@ -1720,6 +1748,7 @@ impl App {
                     if let Some(s) = self.task.as_mut() {
                         s.commit_title_edit();
                     }
+                    self.task_check_copy_names(false);
                 }
                 _ => {}
             }
@@ -1947,6 +1976,52 @@ impl App {
         self.redraw();
     }
 
+    fn task_check_copy_names(&mut self, writing: bool) {
+        let Some(screen) = self.task.as_ref() else {
+            return;
+        };
+        let id = screen.id;
+        let dest = screen.group().cloned();
+        let mode = screen.files_go;
+        let input = screen.copy_name_inputs();
+        if input.is_empty() {
+            self.cancel_workflow_read(ReadLane::CopyNames);
+            if let Some(screen) = self.task.as_mut() {
+                screen.install_copy_names(Vec::new());
+            }
+            if writing {
+                self.task_file_write_checked();
+            }
+            return;
+        }
+        let expected = input.clone();
+        self.read_for_workflow(
+            ReadLane::CopyNames,
+            move |stop| input.read(stop),
+            move |app, names| {
+                let Some(screen) = app.task.as_mut().filter(|screen| {
+                    screen.id == id
+                        && screen.group() == dest.as_ref()
+                        && screen.files_go == mode
+                        && screen.copy_name_inputs() == expected
+                }) else {
+                    return;
+                };
+                let before = writing.then(|| approved_copy_names(screen));
+                screen.install_copy_names(names);
+                if let Some(before) = before {
+                    let changed = approved_copy_names(screen) != before;
+                    if changed {
+                        app.task_say(task_ui::NAMES_CHANGED);
+                    } else {
+                        app.task_file_write_checked();
+                    }
+                }
+                app.redraw();
+            },
+        );
+    }
+
     fn task_choose_dest(&mut self, k: usize) {
         let Some(s) = self.task.as_mut() else { return };
         if k < s.groups.len() {
@@ -1963,8 +2038,8 @@ impl App {
             s.focus = Focus::Instruction;
         }
         // Another group is another folder: the copies' names are looked at there (phase 5).
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.caret_reset();
         self.redraw();
     }
@@ -1997,6 +2072,8 @@ impl App {
         let Some(id) = self.task.as_ref().map(|s| s.id) else {
             return;
         };
+        let origin = super::disk_scan::WindowOrigin::of(self, ReadLane::CopyNames);
+        let approved_name = name.clone();
         let file = root.join(format!("{stem}.md"));
         let group = Group {
             name: name.clone(),
@@ -2006,12 +2083,27 @@ impl App {
         let revision = self.library_read_revision;
         let work = move || {
             let result = super::plan_write::make_split_library(&root)
-                .and_then(|()| mdshared_app::files::create_new(&file, text.as_bytes()))
+                .and_then(|()| {
+                    let count = super::plan_write::library_files(&root)?;
+                    if count >= mdshared_app::library::MAX_FILES {
+                        return Err(std::io::Error::other(
+                            "the library already has the maximum number of groups",
+                        ));
+                    }
+                    mdshared_app::files::create_new(&file, text.as_bytes())
+                })
                 .map(|()| crate::library_pane::read_library_for_commit(&root));
             super::plan_write::SplitWork::ListingEdited(Box::new(move |app| match result {
                 Ok(read) => {
+                    let current = origin.current(app, ReadLane::CopyNames);
                     app.library_after_disk_change(read, revision);
-                    let Some(s) = app.task.as_mut().filter(|s| s.id == id) else {
+                    let Some(s) = app.task.as_mut().filter(|s| {
+                        current
+                            && s.id == id
+                            && s.new_group
+                                .as_ref()
+                                .is_some_and(|field| field.text().trim() == approved_name)
+                    }) else {
                         return;
                     };
                     let i = s
@@ -2025,8 +2117,8 @@ impl App {
                     s.dest = DestChoice::Group(i);
                     s.new_group = None;
                     s.focus = Focus::Instruction;
-                    s.refresh_copy_names();
                     s.tick += 1;
+                    app.task_check_copy_names(false);
                     app.redraw();
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -2443,6 +2535,7 @@ impl App {
                         run.arranged = None;
                     }
                 }
+                self.task_check_copy_names(false);
                 self.redraw();
             }
             Hit::Options => {
@@ -2493,7 +2586,6 @@ impl App {
                 if let Some(s) = self.task.as_mut() {
                     s.files_go = go;
                     // Copied or moved, a copy is named from its title; linked, none is made.
-                    s.refresh_copy_names();
                     s.tick += 1;
                 }
                 if self.docs.prefs.ai_files != go {
@@ -2501,6 +2593,7 @@ impl App {
                     p.ai_files = go;
                     self.set_prefs(p);
                 }
+                self.task_check_copy_names(false);
                 self.redraw();
             }
             Hit::Dest => {
@@ -2945,13 +3038,11 @@ impl App {
     }
 
     fn task_parts_answer(&mut self, text: &str) {
-        let Some(pending) = self.task.as_mut().and_then(|s| {
-            s.asking = None;
-            s.parts.pending.take()
-        }) else {
-            return;
-        };
-        let Some(window) = self.task.as_ref().map(|s| s.id) else {
+        let Some((window, request, pending)) = self
+            .task
+            .as_mut()
+            .and_then(|s| Some((s.id, s.asking.as_ref()?.request, s.parts.pending.take()?)))
+        else {
             return;
         };
         if pending
@@ -2959,29 +3050,37 @@ impl App {
             .as_ref()
             .is_some_and(|expected| !self.parts_submission_current(expected))
         {
+            if let Some(s) = self.task.as_mut() {
+                s.asking = None;
+            }
             self.redraw();
             return;
         }
         let text = text.to_owned();
         self.read_for_workflow(
-            ReadLane::Parts,
+            ReadLane::PartsReply,
             move |stop| {
                 let answer = pending.input.parse_cancellable(&text, stop);
                 (pending, answer)
             },
             move |app, (pending, answer)| {
-                if app.task.as_ref().is_some_and(|s| {
+                let Some(s) = app.task.as_mut().filter(|s| {
                     s.id == window
                         && s.task == TaskKind::Parts
-                        && s.asking.is_none()
-                        && s.instruction.text().trim() == pending.input.instruction
-                }) && pending
+                        && s.asking.as_ref().is_some_and(|a| a.request == request)
+                }) else {
+                    return;
+                };
+                s.asking = None;
+                s.tick += 1;
+                if pending
                     .submission
                     .as_ref()
                     .is_none_or(|expected| app.parts_submission_current(expected))
                 {
                     app.task_parts_parsed(pending, answer);
                 }
+                app.redraw();
             },
         );
     }
@@ -3057,8 +3156,8 @@ impl App {
         }
         s.planned = true;
         s.plan_instruction = s.instruction.text().trim().to_string();
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.redraw();
     }
 
@@ -3174,8 +3273,8 @@ impl App {
         s.leave_out_unplaced();
         s.planned = true;
         s.asking = None;
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.redraw();
     }
 
@@ -3208,33 +3307,12 @@ impl App {
 
     /// "Add N to the library": links into the chosen group, each written and read back.
     pub(super) fn task_file_write(&mut self) {
-        // The folder may have changed since the plan. Compare the rows and named destinations
-        // in both directions: a previously refused row may now be able to join a Move.
-        if let Some(s) = self.task.as_mut() {
-            if s.title_edit.is_some() {
-                return;
-            }
-            let approved = |s: &TaskScreen| {
-                s.to_write()
-                    .into_iter()
-                    .map(|i| {
-                        let named = match s.copy_name(i) {
-                            task_ui::CopyName::Named(name) => {
-                                s.file_folder(i).map(|dir| dir.join(name))
-                            }
-                            _ => None,
-                        };
-                        (i, named)
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let before = approved(s);
-            s.refresh_copy_names();
-            if approved(s) != before {
-                self.task_say(task_ui::NAMES_CHANGED);
-                return;
-            }
+        if self.task.as_ref().is_some_and(|s| s.title_edit.is_none()) {
+            self.task_check_copy_names(true);
         }
+    }
+
+    fn task_file_write_checked(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
         let DestChoice::Group(group_i) = s.dest else {
             self.task_say(task_ui::CHOOSE_GROUP);
@@ -4940,6 +5018,7 @@ impl App {
 
     /// The request in flight from the task window is stopped.
     pub(super) fn task_cancel_request(&mut self) {
+        self.cancel_workflow_read(ReadLane::PartsReply);
         if let Some(s) = self.task.as_mut()
             && let Some(asking) = s.asking.take()
         {
@@ -5013,6 +5092,13 @@ impl App {
     /// The literal request text in a read-only tab. The window is parked behind it, and "AI
     /// task…" brings it back.
     pub(super) fn task_sent_tab(&mut self) {
+        if self.task.as_ref().is_some_and(|s| {
+            s.task == TaskKind::Parts && s.asking.is_some() && s.parts.pending.is_none()
+        }) {
+            self.sent_card_show();
+            return;
+        }
+
         if let Some(s) = self
             .task
             .as_ref()
@@ -5229,6 +5315,8 @@ impl App {
     pub(super) fn task_close(&mut self) {
         for lane in [
             ReadLane::Parts,
+            ReadLane::PartsReply,
+            ReadLane::CopyNames,
             ReadLane::TaskFiles,
             ReadLane::TaskOpen,
             ReadLane::TaskPrompts,
@@ -5754,7 +5842,7 @@ impl App {
                 show = Some(i);
             }
             s.leave_out_unplaced();
-            s.refresh_copy_names();
+            s.install_copy_names(s.copy_name_inputs().read(&Default::default()));
             if let Some(i) = pasta.filter(|_| name == "files-names-untitled-edit") {
                 s.start_title_edit(i);
             }
@@ -5976,6 +6064,20 @@ pub(super) fn demo_plan(s: &mut TaskScreen) {
     s.leave_out_unplaced();
 }
 
+fn approved_copy_names(screen: &TaskScreen) -> Vec<(usize, Option<PathBuf>)> {
+    screen
+        .to_write()
+        .into_iter()
+        .map(|i| {
+            let target = match screen.copy_name(i) {
+                task_ui::CopyName::Named(name) => screen.file_folder(i).map(|dir| dir.join(name)),
+                _ => None,
+            };
+            (i, target)
+        })
+        .collect()
+}
+
 /// What one read brings back from its thread: the files it probed (probe job, or a set of
 /// `ASK_FILES` or fewer), or the paths it walked and read nothing of, for the question (D-250).
 #[derive(Default)]
@@ -5984,6 +6086,7 @@ pub(super) struct TaskAdd {
     pub(super) window: u64,
     pub(super) probed: bool,
     pub(super) files: Vec<FileEntry>,
+    explicit: Vec<FileEntry>,
     /// The paths the walk found and did not read: more than `ASK_FILES` of them (D-250).
     pub(super) walked: Vec<PathBuf>,
     /// How many files this read probed: none, when the question is asked first (D-250).
@@ -6164,71 +6267,91 @@ pub(super) fn task_read(
         ..TaskAdd::default()
     };
     let mut walked: Vec<PathBuf> = Vec::new();
+    let mut explicit = HashSet::new();
+    let mut direct = Vec::new();
+    let mut folders = Vec::new();
     for path in paths {
         if cancel() {
             return TaskAdd::default();
         }
-        // Every path here is a folder (a file is read where it is dropped, in the window). One
-        // that is not there any more is walked all the same, so it is named as unreadable rather
-        // than dropped in silence (D-250).
-        if !path.is_file() {
-            let left = room.saturating_sub(walked.len());
-            if left == 0 {
-                // The window is full and the folder is not walked: the window says what it left
-                // out, even so (D-250).
-                add.notes.push(format!(
-                    "Stopped at {} files; the rest of {} was left out.",
-                    import::group_digits(task_ui::FILES_MAX),
-                    folder_name(&path)
-                ));
-                continue;
+        if path.is_file() {
+            if explicit.insert(path_key(&path)) {
+                direct.push(path);
             }
-            let wanted = |p: &Path| !known.borrow().contains(&path_key(p));
-            let found = import::walk_every(
-                &path,
-                import::EveryWalk {
-                    files: left,
-                    library: library.as_deref(),
-                    wanted: &wanted,
-                },
-                cancel,
-            );
-            // What the walk left out and what it could not open are both kept (D-251).
-            let notes_before = add.notes.len();
-            if let Some(note) = walk_stopped_note(&path, &found) {
-                add.notes.push(note);
-            }
-            if let Some(bad) = found.unreadable.first() {
-                add.notes
-                    .push(format!("Could not read {}.", folder_name(bad)));
-            }
-            let before = walked.len();
-            for file in found.files {
-                if cancel() {
-                    return TaskAdd::default();
-                }
-                if known.borrow_mut().insert(path_key(&file)) {
-                    walked.push(file);
-                }
-            }
-            // Only a folder that brings something new is one of the folders the question names.
-            if walked.len() > before {
-                add.folders += 1;
-                if add.folder.is_none() {
-                    add.folder = Some(folder_name(&path));
-                }
-            } else if add.notes.len() == notes_before {
-                // Nothing new, and nothing wrong with it: the folder speaks for itself, beside
-                // what other folders of the same read said (D-252).
-                add.empty.push(folder_name(&path));
-            }
-        } else if known.borrow_mut().insert(path_key(&path)) {
-            walked.push(path);
+        } else {
+            folders.push(path);
         }
     }
-    if probe_when_small && walked.len() + held <= task_ui::ASK_FILES {
+    for path in direct {
+        if cancel() {
+            return TaskAdd::default();
+        }
+        if add.explicit.len() == task_ui::FILES_MAX {
+            break;
+        }
+        known.borrow_mut().insert(path_key(&path));
+        add.explicit.push(probe.file(&path));
+    }
+    let room = room.saturating_sub(add.explicit.len());
+    let paths = folders;
+    for path in paths {
+        if cancel() {
+            return TaskAdd::default();
+        }
+        let left = room.saturating_sub(walked.len());
+        if left == 0 {
+            // The window is full and the folder is not walked: the window says what it left
+            // out, even so (D-250).
+            add.notes.push(format!(
+                "Stopped at {} files; the rest of {} was left out.",
+                import::group_digits(task_ui::FILES_MAX),
+                folder_name(&path)
+            ));
+            continue;
+        }
+        let wanted = |p: &Path| !known.borrow().contains(&path_key(p));
+        let found = import::walk_every(
+            &path,
+            import::EveryWalk {
+                files: left,
+                library: library.as_deref(),
+                wanted: &wanted,
+            },
+            cancel,
+        );
+        // What the walk left out and what it could not open are both kept (D-251).
+        let notes_before = add.notes.len();
+        if let Some(note) = walk_stopped_note(&path, &found) {
+            add.notes.push(note);
+        }
+        if let Some(bad) = found.unreadable.first() {
+            add.notes
+                .push(format!("Could not read {}.", folder_name(bad)));
+        }
+        let before = walked.len();
+        for file in found.files {
+            if cancel() {
+                return TaskAdd::default();
+            }
+            if known.borrow_mut().insert(path_key(&file)) {
+                walked.push(file);
+            }
+        }
+        // Only a folder that brings something new is one of the folders the question names.
+        if walked.len() > before {
+            add.folders += 1;
+            if add.folder.is_none() {
+                add.folder = Some(folder_name(&path));
+            }
+        } else if add.notes.len() == notes_before {
+            // Nothing new, and nothing wrong with it: the folder speaks for itself, beside
+            // what other folders of the same read said (D-252).
+            add.empty.push(folder_name(&path));
+        }
+    }
+    if probe_when_small && walked.len() + add.explicit.len() + held <= task_ui::ASK_FILES {
         add.probed = true;
-        add.reads = walked.len();
+        add.reads = walked.len() + add.explicit.len();
         add.files = walked.iter().map(|p| probe.file(p)).collect();
     } else {
         add.walked = walked;

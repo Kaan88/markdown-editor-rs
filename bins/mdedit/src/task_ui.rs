@@ -793,6 +793,56 @@ pub fn copy_name_note(name: &CopyName) -> Option<String> {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct CopyNames(Vec<(CopyName, Option<PathBuf>, String)>);
+
+impl CopyNames {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn read(&self, stop: &std::sync::atomic::AtomicBool) -> Vec<CopyName> {
+        let mut claimed: Vec<(&Path, usize)> = Vec::new();
+        self.0
+            .iter()
+            .enumerate()
+            .take_while(|_| crate::app::disk_scan::cancelled(stop).is_ok())
+            .map(|(i, (name, target, _))| {
+                let (CopyName::Named(name), Some(to)) = (name, target) else {
+                    return name.clone();
+                };
+                let limit = mdedit_core::moves::PATH_MAX_CHARS;
+                let why = if to.to_string_lossy().chars().count() > limit {
+                    Some(format!(
+                        "not copied: path exceeds {limit} characters · F2 renames it"
+                    ))
+                } else if let Some((_, previous)) = claimed
+                    .iter()
+                    .find(|(p, _)| mdshared_app::paths::same_path(p, to))
+                {
+                    Some(refused_why(
+                        name,
+                        &NameFault::TakenByRun(*previous),
+                        Some(&self.0[*previous].2),
+                    ))
+                } else if std::fs::symlink_metadata(to).is_ok() {
+                    Some(refused_why(name, &NameFault::There, None))
+                } else {
+                    claimed.push((to, i));
+                    None
+                };
+                why.map_or_else(
+                    || CopyName::Named(name.clone()),
+                    |why| CopyName::Refused {
+                        name: name.clone(),
+                        why,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
 /// The title the owner typed on File them's plan (F2), in a field wired as the window's others.
 #[derive(Clone, Debug)]
 pub struct TitleEdit {
@@ -1071,7 +1121,7 @@ pub struct TaskScreen {
     /// The model's answers have been read and the rows show where each file goes.
     pub planned: bool,
     /// What each file's copy is named on the plan face, by its place (phase 5): made by
-    /// [`TaskScreen::refresh_copy_names`], empty when no copy is named.
+    /// The last destination check, empty when no copy is named.
     pub copy_names: Vec<CopyName>,
     /// The title being typed on the plan face (F2), if any: `Focus::Title` is in it.
     pub title_edit: Option<TitleEdit>,
@@ -1757,83 +1807,66 @@ impl TaskScreen {
         Some(mdshared_app::library::note_folder(&g.home, sections))
     }
 
-    /// What file `i`'s copy is named, as [`TaskScreen::refresh_copy_names`] last found it.
+    /// What the last destination check found for this copy.
     pub fn copy_name(&self, i: usize) -> &CopyName {
         self.copy_names.get(i).unwrap_or(&CopyName::Own)
     }
 
-    /// Works out again what each copy on File them's plan is named, and which names are refused
-    /// (phase 5): after the plan is made, a title is renamed, a tick, the group or THE FILES
-    /// changes, and before the write. A name is taken from the title only on "Copy them in" and
-    /// "Move them in", only for a title the model gave or the owner typed, and only for a file
-    /// that is copied (one already inside the library's folder is linked where it is). It is
-    /// refused when a file of that name is in the folder (one stat, no read), or when an earlier
-    /// row that is written takes it, compared as the file system compares names.
-    pub fn refresh_copy_names(&mut self) {
+    /// Compute the plan's name candidates without touching disk.
+    pub(crate) fn copy_name_inputs(&self) -> CopyNames {
         use mdedit_core::prefs::FilesGo;
-        let before = std::mem::take(&mut self.copy_names);
         if self.task != TaskKind::File || !self.planned || self.files_go == FilesGo::Link {
-            if !before.is_empty() {
-                self.tick += 1;
-            }
-            return;
+            return CopyNames::default();
         }
-        let mut names: Vec<CopyName> = Vec::with_capacity(self.files.len());
-        let mut claimed: Vec<(PathBuf, usize)> = Vec::new();
-        for i in 0..self.files.len() {
-            let f = &self.files[i];
-            let copied = self.copy_note(i).is_some_and(|n| !n.starts_with("linked"));
-            // A file the model placed with no title (an empty one is none) keeps its own name,
-            // and its row says so, as for a title that gives no name.
-            if copied && f.title.is_none() && f.with.is_none() && self.is_placed(i) {
-                names.push(CopyName::NoName);
-                continue;
-            }
-            let title = f.title.as_deref().filter(|_| f.title_names && copied);
-            let Some(title) = title else {
-                names.push(CopyName::Own);
-                continue;
-            };
-            let Some(name) = mdedit_core::moves::copy_in::name_from_title(title, &f.path) else {
-                names.push(CopyName::NoName);
-                continue;
-            };
-            let writes =
-                f.ticked && !f.done && f.reason_for(self.task).is_none() && self.is_placed(i);
-            let Some(dir) = self.file_folder(i).filter(|_| writes) else {
-                names.push(CopyName::Named(name));
-                continue;
-            };
-            let to = dir.join(&name);
-            // Count characters the same way the copy planner does, before promising a copy.
-            let path_chars = to.to_string_lossy().chars().count();
-            let limit = mdedit_core::moves::PATH_MAX_CHARS;
-            if path_chars > limit {
-                let why = format!("not copied: path exceeds {limit} characters · F2 renames it");
-                names.push(CopyName::Refused { name, why });
-                continue;
-            }
-            if let Some((_, k)) = claimed
+        CopyNames(
+            self.files
                 .iter()
-                .find(|(t, _)| mdshared_app::paths::same_path(t, &to))
-            {
-                let other = self.files.get(*k).map(|o| o.name.as_str());
-                let why = refused_why(&name, &NameFault::TakenByRun(*k), other);
-                names.push(CopyName::Refused { name, why });
-                continue;
-            }
-            if std::fs::symlink_metadata(&to).is_ok() {
-                let why = refused_why(&name, &NameFault::There, None);
-                names.push(CopyName::Refused { name, why });
-                continue;
-            }
-            claimed.push((to, i));
-            names.push(CopyName::Named(name));
-        }
-        if names != before {
+                .enumerate()
+                .map(|(i, file)| {
+                    let copied = self.copy_note(i).is_some_and(|n| !n.starts_with("linked"));
+                    let mut target = None;
+                    let name = if copied
+                        && file.title.is_none()
+                        && file.with.is_none()
+                        && self.is_placed(i)
+                    {
+                        CopyName::NoName
+                    } else if let Some(title) =
+                        file.title.as_deref().filter(|_| file.title_names && copied)
+                    {
+                        if let Some(name) =
+                            mdedit_core::moves::copy_in::name_from_title(title, &file.path)
+                        {
+                            if file.ticked
+                                && !file.done
+                                && file.reason_for(self.task).is_none()
+                                && self.is_placed(i)
+                            {
+                                target = self.file_folder(i).map(|dir| dir.join(&name));
+                            }
+                            CopyName::Named(name)
+                        } else {
+                            CopyName::NoName
+                        }
+                    } else {
+                        CopyName::Own
+                    };
+                    (name, target, file.name.clone())
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn install_copy_names(&mut self, names: Vec<CopyName>) {
+        if self.copy_names != names {
             self.tick += 1;
+            self.copy_names = names;
         }
-        self.copy_names = names;
+    }
+
+    #[cfg(test)]
+    pub fn refresh_copy_names(&mut self) {
+        self.install_copy_names(self.copy_name_inputs().read(&Default::default()));
     }
 
     /// Closes the history list; true when it was open.
@@ -1944,7 +1977,6 @@ impl TaskScreen {
         }
         self.recount_limit();
         // A row unticked frees the name its copy took; one ticked takes it again.
-        self.refresh_copy_names();
         self.tick += 1;
     }
 
@@ -1994,7 +2026,6 @@ impl TaskScreen {
                 f.title = Some(words);
                 f.title_names = true;
             }
-            self.refresh_copy_names();
         }
         self.focus = Focus::Instruction;
         self.tick += 1;

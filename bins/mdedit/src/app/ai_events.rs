@@ -48,23 +48,22 @@ pub(super) fn save_workflow_prompt(
     if text.contains('\0') {
         return Err("The prompt contains NUL bytes and was kept out of the saved prompts.".into());
     }
-    // The file is made from its template first, so a prompt the template has is found.
-    if let Err(e) = crate::ai::ensure_prompts_file(path) {
-        return Err(format!("Could not save the prompt: {e}"));
+    use super::disk_scan::{lock_settings_file, replace_checked_text, text_revision};
+    let fail = |e| format!("Could not save the prompt: {e}");
+    let _lock = lock_settings_file(path).map_err(fail)?;
+    crate::ai::ensure_prompts_file(path).map_err(fail)?;
+    let revision = text_revision(path, PROMPTS_BYTES as usize).map_err(fail)?;
+    let bytes = revision
+        .as_ref()
+        .map_or(core_ai::PROMPTS_TEMPLATE.as_bytes(), |r| &r.bytes);
+    if bytes.contains(&0) {
+        return Err(
+            "Could not save the prompt: the saved prompts contain NUL bytes and may be UTF-16"
+                .into(),
+        );
     }
-    let file = crate::library_pane::read_regular_bounded(path, PROMPTS_BYTES as usize)
-        .and_then(|bytes| {
-            if bytes.contains(&0) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "the saved prompts contain NUL bytes and may be UTF-16",
-                ));
-            }
-            String::from_utf8(bytes)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-        })
-        .map_err(|e| format!("Could not save the prompt: {e}"))?;
-    let prompts = core_ai::parse_prompts(&file);
+    let file = std::str::from_utf8(bytes).map_err(|e| format!("Could not save the prompt: {e}"))?;
+    let prompts = core_ai::parse_prompts(file);
     if let Some(p) = prompts
         .iter()
         .find(|p| p.kind == kind && p.instruction.trim() == text)
@@ -77,7 +76,7 @@ pub(super) fn save_workflow_prompt(
         .cloned()
         .collect();
     let name = core_ai::prompt_name(text, &every);
-    let new = core_ai::append_prompt_of(&file, &name, text, kind);
+    let new = core_ai::append_prompt_of(file, &name, text, kind);
     // Written only when the list reads it back: every prompt there was, and this one.
     if new.len() as u64 > PROMPTS_BYTES {
         return Err(format!(
@@ -99,8 +98,7 @@ pub(super) fn save_workflow_prompt(
             core_ai::PROMPTS_FILE
         ));
     }
-    mdshared_app::settings::write_atomic(path, &new)
-        .map_err(|e| format!("Could not save the prompt: {e}"))?;
+    replace_checked_text(path, &revision, PROMPTS_BYTES as usize, &new).map_err(fail)?;
     Ok(name)
 }
 
@@ -132,15 +130,47 @@ impl App {
         self.apply_workflow_prompts(all);
     }
 
+    pub(super) fn refresh_ai_prompts(&mut self) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+            return;
+        }
+        let path = self.ai_prompts_path();
+        let expected = path.clone();
+        self.read_for_workflow(
+            super::disk_scan::ReadLane::AiPrompts,
+            move |_| read_workflow_prompts(path),
+            move |app, all| {
+                if app.ai_prompts_path() != expected {
+                    return;
+                }
+                app.apply_workflow_prompts(all);
+                app.ai_settings_refresh();
+                app.redraw();
+            },
+        );
+    }
+
     pub(super) fn apply_workflow_prompts(&mut self, all: Vec<SavedPrompt>) {
+        self.cancel_workflow_read(super::disk_scan::ReadLane::AiPrompts);
         let of = |kind: PromptKind| -> Vec<SavedPrompt> {
             all.iter().filter(|p| p.kind == kind).cloned().collect()
         };
-        self.docs.ai_prompts = of(PromptKind::Rewrite);
+        let rewrite = of(PromptKind::Rewrite);
+        let rewrite_changed = rewrite != self.docs.ai_prompts;
+        self.docs.ai_prompts = rewrite;
         self.docs.ai_split_prompts = of(PromptKind::Split);
         self.docs.ai_file_prompts = of(PromptKind::File);
         self.docs.ai_notes_prompts = of(PromptKind::Notes);
         self.docs.ai_parts_prompts = of(PromptKind::Parts);
+        if rewrite_changed && self.ui.popup_kind() == Some(crate::ui::PopupKind::Ai) {
+            let row = self.ui.popup.take().and_then(|popup| popup.library_row);
+            self.ui.library.menu_row = row;
+            self.open_popup_cached(crate::ui::PopupKind::Ai);
+        }
+        if rewrite_changed && self.palette_open() {
+            self.palette_synced();
+        }
     }
 
     /// Whether the instruction panel is the split's (5.2).
@@ -184,7 +214,7 @@ impl App {
             return;
         }
         let instruction = text.clone();
-        self.history_work(
+        self.history_save_work(
             move || {
                 let name = save_workflow_prompt(&path, &text, kind)?;
                 Ok::<_, String>((name, read_workflow_prompts(Some(path))))
@@ -344,7 +374,6 @@ impl App {
     }
 
     pub(super) fn ai_saved(&mut self, k: usize) {
-        self.ai_load_prompts();
         if let Some(p) = self.docs.ai_prompts.get(k).cloned() {
             self.ai_start(Spec {
                 title: p.name,
@@ -998,7 +1027,7 @@ impl App {
         let Some(scope) = self.ai_scope() else {
             return;
         };
-        self.ai_load_prompts();
+        self.refresh_ai_prompts();
         self.close_for_ai_panel();
         self.ai.panel = Some(Panel::Instruction(Instruction {
             field: crate::ui::undoable_field(),

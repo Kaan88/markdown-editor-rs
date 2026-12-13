@@ -4816,3 +4816,19 @@ flush needs evidence that survives the worker and process that created the direc
 **Overturned by.** A shared API with equivalent cancellation, receipt, and publication guarantees.
 
 **From.** Round 11 of the 1.8.0 release review.
+
+## D-394 — 2026-12-13 — Bind worker replies and serialize settings-file updates
+
+A worker result carries the generations of the UI state it can change. A newer navigation,
+selection or workflow drops the old view update. A write that already ran still reports its
+completion and invalidates cached disk state. Files and tab stamps each keep one pending
+refresh. A stalled folder cannot delay a tab's stamp. History and prompt updates acquire
+one lock per file, verify the starting revision at replacement and acknowledge pending
+mutations before Exit.
+
+**Why.** A late result can focus the wrong document or show a picker for another row. Two
+windows sharing settings can otherwise overwrite one another's additions.
+
+**Overturned by.** Shared APIs with equivalent generation, serialization and exit guarantees.
+
+**From.** Round 12 of the 1.8.0 release review.

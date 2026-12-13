@@ -5868,4 +5868,25 @@ stamps. Notes row availability and the Move to picker take fresh worker snapshot
 completions refresh visible Files folders on a worker and keep the existing expansion state.
 Task group creation and its listing refresh share a writer. Saved prompts load on task changes
 and the return from Settings. The history queue preserves submission order and stays outside the
-document-write barrier. Closing the process can stop a history write that is still pending.
+document-write barrier. Exit waits for queued mutations and a worker failure is reported before
+the window closes.
+
+### Workflow delivery and settings files
+
+Window reads carry the relevant navigation, library, Notes selection, dialog, Settings and
+task generations. A request can narrow that context with the submitted document, plan or
+connection. A completed write still releases its barrier, acknowledges the write and
+invalidates cached disk state if the view that requested it has changed.
+
+Saved prompts and instruction history use a lock file next to each file. The worker holds
+the lock from reading through replacement. It stages the new text and checks the original
+entry's identity, bytes and revision immediately before publishing. A user edit that changes
+that check stays in place. Opening the AI menu and Settings uses the cached prompt lists
+and schedules a refresh. The menu is rebuilt when the saved rows change.
+
+Notes watches its listing and order on a worker. Files and tab stamps use independent
+workers, each with one pending rescan. Files rows keep the paths returned by enumeration
+after a spelling-only rename. File them checks copy names on a worker and keeps an explicit
+file add separate from the folder question. Parts retains its submitted request card while
+the reply is being parsed and refuses an incomplete group listing. Task group creation
+checks the group's capacity before publication.

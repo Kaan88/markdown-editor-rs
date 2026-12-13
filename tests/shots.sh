@@ -940,6 +940,7 @@ for t in "" "-dark"; do
     shot "runs-checking-undo$t" $th --dialog runs --toast "Checking what Undo can remove…"
     shot "runs-undoing$t" $th --dialog run-undo --toast "Undoing the run…"
     shot "runs-undo-group$t" $th --dialog run-undo-group
+    shot "history-exit-pending$t" $th --toast "Finishing saved instruction changes before exit…"
     # The write is underway, so Cancel and Make the plan are disabled.
     shot "parts-filing$t" $th --task-demo parts-filing
     shot "runs-undo$t" $th --dialog run-undo

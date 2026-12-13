@@ -62,9 +62,54 @@ impl App {
         }
     }
 
+    pub(super) fn history_save_work<T: Send + 'static>(
+        &mut self,
+        run: impl FnOnce() -> Result<T, String> + Send + 'static,
+        apply: impl FnOnce(&mut Self, Result<T, String>) + Send + 'static,
+    ) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            apply(self, run());
+            return;
+        }
+        let wake = self.docs.waker();
+        match self.history_worker.submit(
+            move |event| wake(event),
+            run,
+            move |app, result| {
+                app.history_worker.saves -= 1;
+                if let Err(why) = &result {
+                    app.history_save_error = Some(why.clone());
+                }
+                apply(app, result);
+            },
+        ) {
+            Ok(()) => {
+                if self.history_worker.saves == 0 {
+                    self.history_save_error = None;
+                }
+                self.history_worker.saves += 1;
+            }
+            Err(e) => self.task_say(&format!("Could not start the saved instruction write: {e}")),
+        }
+    }
+
     pub(super) fn history_take_results(&mut self) {
         while let Some(apply) = self.history_worker.take() {
             apply(self);
+        }
+        if self.history_worker.saves == 0 && self.history_exit_waiting {
+            self.history_exit_waiting = false;
+            if let Some(why) = self.history_save_error.take() {
+                if self.disk_timed_exit {
+                    eprintln!("mdedit: the saved instruction write failed: {why}");
+                } else {
+                    self.disk_exit = None;
+                    self.docs
+                        .fail_toast(&format!("The saved instruction write failed: {why}"));
+                    self.redraw();
+                }
+            }
+            self.resume_disk_exit();
         }
     }
 
@@ -78,7 +123,7 @@ impl App {
         };
         let text = text.to_owned();
         let now = unix_now();
-        self.history_work(
+        self.history_save_work(
             move || record_history(&path, kind, &text, now),
             |app, result| {
                 if let Err(why) = result {
@@ -215,9 +260,13 @@ impl App {
             return;
         };
         let generation = self.history_generation;
-        self.history_work(
+        self.history_save_work(
             move || {
-                let mut h = parse_history(&history_bytes(&path)?)?;
+                use super::disk_scan::{lock_settings_file, replace_checked_text, text_revision};
+                let max = history::MAX_BYTES as usize;
+                let _lock = lock_settings_file(&path).map_err(history_unreadable)?;
+                let revision = text_revision(&path, max).map_err(history_unreadable)?;
+                let mut h = parse_history(revision.as_ref().map_or(&[], |r| &r.bytes))?;
                 let kind = task.prompt_kind();
                 let pick = match remove {
                     Some((k, text)) => {
@@ -231,7 +280,8 @@ impl App {
                         None
                     }
                 };
-                write_history(&path, &h)?;
+                replace_checked_text(&path, &revision, max, &h.to_text())
+                    .map_err(history_unreadable)?;
                 Ok::<_, String>((h.list(kind).to_vec(), pick))
             },
             move |app, result| {
@@ -273,13 +323,17 @@ impl App {
         }
         let id = self.task.as_ref().map(|s| s.id);
         self.task_history_close();
-        self.history_work(
+        let origin = super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::History);
+        self.history_save_work(
             move || {
                 let name =
                     super::ai_events::save_workflow_prompt(&path, &text, task.prompt_kind())?;
                 Ok::<_, String>((name, super::ai_events::read_workflow_prompts(Some(path))))
             },
             move |app, result| {
+                if !origin.current(app, super::disk_scan::ReadLane::History) {
+                    return;
+                }
                 let said = match result {
                     Ok((name, prompts)) => {
                         app.cancel_workflow_read(super::disk_scan::ReadLane::TaskPrompts);
@@ -446,18 +500,21 @@ fn history_display(path: &Path) -> (History, Option<String>) {
     }
 }
 
-fn write_history(path: &Path, history: &History) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    mdshared_app::settings::write_atomic(path, &history.to_text()).map_err(|e| e.to_string())
-}
-
-fn record_history(path: &Path, kind: TaskKind, text: &str, now: i64) -> Result<(), String> {
-    if let Ok(mut entries) = history_bytes(path).and_then(|bytes| parse_history(&bytes))
+pub(super) fn record_history(
+    path: &Path,
+    kind: TaskKind,
+    text: &str,
+    now: i64,
+) -> Result<(), String> {
+    use super::disk_scan::{lock_settings_file, replace_checked_text, text_revision};
+    let max = history::MAX_BYTES as usize;
+    let _lock = lock_settings_file(path).map_err(history_unreadable)?;
+    let revision = text_revision(path, max).map_err(history_unreadable)?;
+    if let Ok(mut entries) = parse_history(revision.as_ref().map_or(&[], |r| &r.bytes))
         && entries.record(kind.prompt_kind(), text, now)
     {
-        write_history(path, &entries)?;
+        replace_checked_text(path, &revision, max, &entries.to_text())
+            .map_err(history_unreadable)?;
     }
     Ok(())
 }

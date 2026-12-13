@@ -5029,6 +5029,7 @@ fn leave_them_out_keeps_an_answer_already_waiting() {
 #[test]
 fn a_file_from_the_held_folder_is_counted_once() {
     let (mut a, dir) = open("task-held-one", TaskKind::File, Vec::new());
+    a.split_background_in_test = true;
     let folder = many(&dir, "Many", 202);
     a.task_add_paths(vec![folder.clone()]);
     a.task_flush_drops();
@@ -5038,6 +5039,7 @@ fn a_file_from_the_held_folder_is_counted_once() {
         Some("Add 202 files from Many?")
     );
     a.task_add_paths(vec![folder.join("0001.md")]);
+    read_folder(&mut a);
     {
         let s = a.task.as_ref().expect("open");
         assert_eq!(s.files.len(), 1, "the file is in");
@@ -6027,4 +6029,111 @@ fn r11_filing_progress_buttons_are_disabled_and_cannot_cancel() {
     );
     app.task_act(Hit::Cancel);
     assert!(app.task.is_some());
+}
+
+#[test]
+fn r12_reply_parsing_survives_showing_the_captured_request() {
+    let (mut a, _) = parts_ready_for_enter("parts-show-while-parsing");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    assert!(a.task.as_ref().unwrap().asking.is_some());
+    a.split_background_in_test = true;
+    a.task_done(r#"{"parts":[]}"#);
+    a.task_show_sent();
+    assert!(a.sent_card_open(), "Show uses the captured request card");
+    let (lane, scan) = a.workflow_reads.pop().expect("reply parser");
+    assert!(lane == super::disk_scan::ReadLane::PartsReply);
+    scan.wait().unwrap()(&mut a);
+    assert!(a.task.as_ref().unwrap().parts.ready.is_some());
+}
+
+#[test]
+fn r12_a_task_cannot_create_a_group_past_the_library_capacity() {
+    let (mut a, dir) = open("task-overfull-group", TaskKind::Split, Vec::new());
+    let library = dir.join("library");
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(library.join(format!("Group-{i}.md")), "# Group\n").unwrap();
+    }
+    let s = a.task.as_mut().unwrap();
+    let mut field = mdshared_ui::textfield::TextField::new();
+    field.set_text("Too many");
+    s.new_group = Some(field);
+    a.split_background_in_test = true;
+    a.task_new_group_commit();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while a.disk_busy() && Instant::now() < deadline {
+        a.woken(Wake::SplitWritten);
+        std::thread::yield_now();
+    }
+    assert!(!library.join("Too many.md").exists());
+    let notice = a
+        .task
+        .as_ref()
+        .unwrap()
+        .notice
+        .as_deref()
+        .unwrap_or_default();
+    assert!(notice.contains("maximum number of groups"), "{notice}");
+}
+
+#[test]
+fn r12_a_direct_file_add_survives_declining_the_folder_on_the_worker_path() {
+    let (mut a, dir) = open("task-explicit-while-asking", TaskKind::File, Vec::new());
+    a.split_background_in_test = true;
+    let folder = many(&dir, "Many", 202);
+    a.task_add_paths(vec![folder.clone()]);
+    read_folder(&mut a);
+    assert_eq!(a.task_held.as_ref().unwrap().paths.len(), 202);
+    let file = folder.join("0001.md");
+    a.task_add_paths(vec![file.clone()]);
+    // Decline before the worker's explicit result reaches the window.
+    a.task_key(Some(KeyName::Escape), None);
+    read_folder(&mut a);
+    let screen = a.task.as_ref().unwrap();
+    assert_eq!(screen.files.len(), 1);
+    assert_eq!(screen.files[0].path, file);
+    assert!(screen.ask.is_none());
+}
+
+#[test]
+fn r12_destination_names_are_checked_for_the_approved_plan_on_a_worker() {
+    use mdedit_core::prefs::FilesGo;
+    let (mut a, dir) = open("copy-names-worker", TaskKind::File, Vec::new());
+    with_group(&mut a, "Recipes");
+    a.task_add_paths(vec![pasta(&dir)]);
+    let screen = a.task.as_mut().unwrap();
+    screen.planned = true;
+    screen.files_go = FilesGo::Copy;
+    screen.files[0].title = Some("Title".into());
+    screen.files[0].title_names = true;
+    let hit = Hit::FilesGo(FilesGo::Move);
+    a.split_background_in_test = true;
+    a.task_act(hit);
+    let (lane, scan) = a.workflow_reads.pop().expect("name worker");
+    assert!(lane == super::disk_scan::ReadLane::CopyNames);
+    let apply = scan.wait().unwrap();
+    a.task.as_mut().unwrap().dest = DestChoice::Decide;
+    apply(&mut a);
+    assert!(a.task.as_ref().unwrap().copy_names.is_empty());
+}
+
+#[test]
+fn r12_ai_menu_and_settings_read_prompts_after_opening() {
+    let (mut a, _) = open("cached-ai-menu-settings", TaskKind::Rewrite, Vec::new());
+    a.split_background_in_test = true;
+    a.open_popup(crate::ui::PopupKind::Ai);
+    assert_eq!(a.ui.popup_kind(), Some(crate::ui::PopupKind::Ai));
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::AiPrompts)
+    );
+    a.cancel_workflow_read(super::disk_scan::ReadLane::AiPrompts);
+    a.open_settings();
+    assert!(a.ui.settings.is_some());
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::AiPrompts)
+    );
 }

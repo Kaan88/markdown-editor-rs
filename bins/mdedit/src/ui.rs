@@ -1230,14 +1230,27 @@ pub(crate) struct FilesScan {
 
 pub(crate) struct FilesRead {
     rows: Vec<FileRow>,
+    expanded: std::collections::HashSet<PathBuf>,
     revision: u64,
+}
+
+fn files_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut key = mdshared_app::paths::strip_verbatim(&raw).unwrap_or_else(|| raw.into_owned());
+    if cfg!(windows) {
+        key = key.replace('/', "\\");
+    }
+    if mdshared_app::paths::NAMES_IGNORE_CASE {
+        key = key.to_lowercase();
+    }
+    key
 }
 
 impl FilesScan {
     pub(crate) fn read(self, stop: &std::sync::atomic::AtomicBool) -> FilesRead {
         fn collect(
             dir: &Path,
-            expanded: &std::collections::HashSet<PathBuf>,
+            expanded: &mut std::collections::HashMap<String, std::collections::HashSet<PathBuf>>,
             depth: u16,
             out: &mut Vec<FileRow>,
             stop: &std::sync::atomic::AtomicBool,
@@ -1249,13 +1262,34 @@ impl FilesScan {
                 shows_file: Box::new(|_| true),
             });
             single.set_root(Some(dir.to_path_buf()));
+            let mut seen = std::collections::HashSet::new();
+            let mut ambiguous = std::collections::HashSet::new();
+            if mdshared_app::paths::NAMES_IGNORE_CASE && !expanded.is_empty() {
+                for row in single.rows().iter().filter(|row| row.is_dir) {
+                    let key = files_path_key(&row.path);
+                    if expanded.contains_key(&key) && !seen.insert(key.clone()) {
+                        ambiguous.insert(key);
+                    }
+                }
+            }
             for row in single.rows() {
                 if out.len() >= 4000 || crate::app::disk_scan::cancelled(stop).is_err() {
                     break;
                 }
                 let mut row = row.clone();
                 row.depth = depth;
-                row.expanded = row.is_dir && expanded.contains(&row.path);
+                if row.is_dir && !expanded.is_empty() {
+                    let key = files_path_key(&row.path);
+                    if let Some(open) = expanded.get_mut(&key) {
+                        if open.contains(&row.path) {
+                            row.expanded = true;
+                        } else if !ambiguous.contains(&key) {
+                            open.clear();
+                            open.insert(row.path.clone());
+                            row.expanded = true;
+                        }
+                    }
+                }
                 let child = row.expanded.then(|| row.path.clone());
                 out.push(row);
                 if let Some(child) = child {
@@ -1264,9 +1298,17 @@ impl FilesScan {
             }
         }
         let mut rows = Vec::new();
-        collect(&self.root, &self.expanded, 0, &mut rows, stop);
+        let mut expanded = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+        for path in self.expanded {
+            expanded
+                .entry(files_path_key(&path))
+                .or_default()
+                .insert(path);
+        }
+        collect(&self.root, &mut expanded, 0, &mut rows, stop);
         FilesRead {
             rows,
+            expanded: expanded.into_values().flatten().collect(),
             revision: self.revision,
         }
     }
@@ -1322,9 +1364,15 @@ impl FilesTree {
         for parent in path.ancestors().skip(1) {
             if mdshared_app::paths::same_path(root, parent) {
                 let before = self.expanded.len();
-                if !parents.is_empty() {
-                    self.expanded
-                        .extend(parents.into_iter().map(Path::to_path_buf));
+                for parent in parents {
+                    if let Some(i) = self.visible(parent) {
+                        self.expanded.insert(self.rows[i].path.clone());
+                    } else {
+                        let key = files_path_key(parent);
+                        if !self.expanded.iter().any(|p| files_path_key(p) == key) {
+                            self.expanded.insert(parent.to_path_buf());
+                        }
+                    }
                 }
                 return self.expanded.len() != before;
             }
@@ -1343,7 +1391,11 @@ impl FilesTree {
     }
 
     pub(crate) fn install(&mut self, read: FilesRead) -> bool {
-        if read.revision != self.revision || read.rows == self.rows {
+        if read.revision != self.revision {
+            return false;
+        }
+        self.expanded = read.expanded;
+        if read.rows == self.rows {
             return false;
         }
         self.rows = read.rows;
@@ -2352,4 +2404,56 @@ mod popup_tests {
         assert_eq!(Act::MacroMenu.submenu(), Some(PopupKind::Macro));
         assert_eq!(Act::Theme(ThemeChoice::Dark).submenu(), None);
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn r12_following_the_old_spelling_expands_the_renamed_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("Trips");
+    let new = dir.path().join("trips");
+    let temporary = dir.path().join("rename-staging");
+    std::fs::create_dir(&old).unwrap();
+    if !new.is_dir() {
+        return; // The test runs on an insensitive volume.
+    }
+    std::fs::write(old.join("note.md"), "Note").unwrap();
+    let mut tree = FilesTree::default();
+    tree.set_root(Some(dir.path().to_owned()));
+    assert!(tree.expand_towards(&old.join("note.md")));
+    std::fs::rename(&old, &temporary).unwrap();
+    std::fs::rename(&temporary, &new).unwrap();
+    tree.refresh();
+    assert!(tree.rows()[0].expanded);
+    assert!(tree.expanded.contains(&new) && !tree.expanded.contains(&old));
+    assert!(tree.visible(&old.join("note.md")).is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn files_tree_keeps_existing_case_distinct_folders_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let upper = dir.path().join("Trips");
+    let lower = dir.path().join("trips");
+    std::fs::create_dir(&upper).unwrap();
+    if lower.is_dir() {
+        return;
+    }
+    std::fs::create_dir(&lower).unwrap();
+    std::fs::write(upper.join("note.md"), "Upper").unwrap();
+    std::fs::write(lower.join("note.md"), "Lower").unwrap();
+    let mut tree = FilesTree::default();
+    tree.set_root(Some(dir.path().to_owned()));
+    assert!(tree.expand_towards(&upper.join("note.md")));
+    tree.refresh();
+    assert!(
+        tree.rows()
+            .iter()
+            .any(|row| row.path == upper && row.expanded)
+    );
+    assert!(
+        tree.rows()
+            .iter()
+            .any(|row| row.path == lower && !row.expanded)
+    );
 }

@@ -916,13 +916,15 @@ impl App {
         if self.clipboard_image.is_some() {
             return;
         }
+        use super::disk_scan::{ReadLane, WindowOrigin};
+        let origin = WindowOrigin::of(self, ReadLane::Clipboard);
         let wake = self.docs.waker();
         match self.clipboard_worker.start(
             "clipboard-image",
             move || wake(Wake::ClipboardImage),
             move |_| platform::tiff_to_png(&tiff),
         ) {
-            Ok(scan) => self.clipboard_image = Some((scan, Box::new(finish))),
+            Ok(scan) => self.clipboard_image = Some((scan, origin, Box::new(finish))),
             Err(e) => self
                 .docs
                 .fail_toast(&format!("The image could not be converted: {e}")),
@@ -937,9 +939,12 @@ impl App {
         if let Some(png) = self
             .clipboard_image
             .as_ref()
-            .and_then(|(scan, _)| scan.take())
-            && let Some((_, finish)) = self.clipboard_image.take()
+            .and_then(|(scan, _, _)| scan.take())
+            && let Some((_, origin, finish)) = self.clipboard_image.take()
         {
+            if !origin.current(self, super::disk_scan::ReadLane::Clipboard) {
+                return;
+            }
             if let Some(png) = png {
                 finish(self, png);
             } else {
@@ -1168,7 +1173,7 @@ impl App {
     }
 
     pub(super) fn resume_disk_exit(&mut self) {
-        if self.disk_busy() {
+        if self.disk_busy() || self.history_worker.saves > 0 {
             return;
         }
         if self.ai.run.is_some() {
@@ -1185,6 +1190,10 @@ impl App {
     }
 
     pub(super) fn request(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart) && self.wait_for_history_exit() {
+            self.disk_exit = Some(after);
+            return;
+        }
         if self.disk_busy() {
             if matches!(after, After::Exit | After::Restart) {
                 self.disk_exit = Some(after);
@@ -1346,6 +1355,10 @@ impl App {
     }
 
     fn perform(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart) && self.wait_for_history_exit() {
+            self.disk_exit = Some(after);
+            return;
+        }
         if matches!(after, After::Exit | After::Restart)
             && let Some(why) = self.library_opens_closing()
         {
@@ -1413,7 +1426,22 @@ impl App {
     /// The end of a timed run (`--exit-after-ms`, `--type-steps`, `--scroll-steps`): as the user's
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
+    fn wait_for_history_exit(&mut self) -> bool {
+        if self.history_worker.saves == 0 {
+            return false;
+        }
+        self.history_exit_waiting = true;
+        self.docs
+            .set_toast("Finishing saved instruction changes before exit…");
+        self.redraw();
+        true
+    }
+
     pub(super) fn timed_exit(&mut self) {
+        if self.wait_for_history_exit() {
+            self.disk_timed_exit = true;
+            return;
+        }
         if self.disk_busy() {
             self.disk_timed_exit = true;
             return;
@@ -1577,6 +1605,13 @@ impl App {
     }
 
     pub(super) fn open_popup(&mut self, kind: PopupKind) {
+        if kind == PopupKind::Ai && self.ui.popup_kind() != Some(kind) {
+            self.refresh_ai_prompts();
+        }
+        self.open_popup_cached(kind);
+    }
+
+    pub(super) fn open_popup_cached(&mut self, kind: PopupKind) {
         if self.ui.popup_kind() == Some(kind) {
             self.ui.popup = None;
             return;
@@ -1738,10 +1773,7 @@ impl App {
             PopupKind::Convert => overlays::convert_menu(&self.docs, x, y, right),
             PopupKind::Markdown => overlays::markdown_menu(&self.docs, x, y, right),
             PopupKind::Table => overlays::table_menu(&self.docs, x, y, right),
-            PopupKind::Ai => {
-                self.ai_load_prompts();
-                overlays::ai_menu(&self.docs, x, y, right)
-            }
+            PopupKind::Ai => overlays::ai_menu(&self.docs, x, y, right),
             PopupKind::Preview => overlays::preview_menu(&self.docs, x, y, right),
             PopupKind::Eol => status::eol_menu(&self.docs, x, y),
             PopupKind::Encoding => status::encoding_menu(&self.docs, x, y),
@@ -2730,6 +2762,7 @@ impl App {
             Wake::HistoryReady => self.history_take_results(),
             Wake::WorkflowRead => self.take_workflow_read(),
             Wake::WorkflowTabs => self.take_workflow_tabs(),
+            Wake::WorkflowFiles => self.take_workflow_files(),
             Wake::SplitPrepared => self.take_split_preview(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.

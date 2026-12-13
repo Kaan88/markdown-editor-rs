@@ -312,9 +312,29 @@ pub(crate) fn read_library_for_commit(dir: &Path) -> Option<LibraryRead> {
 /// another group lists its file as a note.
 pub(crate) fn read_parts_listing(dir: &Path) -> Option<Library> {
     let order = order_stamp(dir);
-    let library = read_groups(dir);
+    let mut revisions = crate::app::disk_scan::Revisions::default();
+    let mut budget = 100_000;
+    let listing = checked_groups_with(dir, &Default::default(), &mut revisions, &mut budget);
+    let missing =
+        || matches!(dir.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let (library, absent) = match listing {
+        Ok(library) => (library, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && missing() => (
+            Library {
+                dir: dir.to_path_buf(),
+                ..Library::default()
+            },
+            true,
+        ),
+        Err(_) => return None,
+    };
     after_commit_read();
-    (!library.changed() && order == order_stamp(dir)).then_some(library)
+    ((if absent {
+        missing()
+    } else {
+        revisions.listings_current() && revisions.current()
+    }) && order == order_stamp(dir))
+    .then_some(library)
 }
 
 fn after_commit_read() {
@@ -606,6 +626,7 @@ pub struct LibraryPane {
     /// or heading when the rows are made again.
     pub cur: Option<usize>,
     cur_id: Option<RowId>,
+    pub(crate) selection_revision: u64,
     /// The cursor moved: the next frame scrolls it into view, when the pane's height is known.
     reveal_cur: bool,
     /// The left pane shows the library, not the Files tree or the function list.
@@ -1006,6 +1027,9 @@ impl LibraryPane {
     /// Puts the cursor on row `i` and has the next frame show it.
     pub fn set_cur(&mut self, i: usize) {
         if let Some(id) = self.id_at(i) {
+            if self.cur_id.as_ref() != Some(&id) {
+                self.selection_revision = self.selection_revision.wrapping_add(1);
+            }
             self.cur = Some(i);
             self.cur_id = Some(id);
             self.reveal_cur = true;

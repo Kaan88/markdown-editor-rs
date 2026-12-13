@@ -82,8 +82,11 @@ whose parent could not be flushed carries a witness across restarts. File its pa
 stable read, binds each request and retry to the submitted selection and connection, and refuses
 an unstable listing before writing. Runs, Notes menu availability, the Move to picker, and task
 prompts use independent reads. The library worker filters listed notes from groups before
-delivery. Files refreshes after writes. History writes stay ordered while the window takes
-input and can exit. See D-383, D-386, and D-393.
+delivery. Workers bind replies to the relevant tab, library, selection or workflow revision.
+The Files tree and tab stamps refresh independently, with coalesced rescans. Notes stamps
+are checked on a worker. History and saved prompts lock their own files across processes,
+recheck the original revision and finish queued writes before Exit. See D-383, D-386,
+D-393 and D-394.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm
 termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix

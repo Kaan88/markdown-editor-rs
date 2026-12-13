@@ -753,3 +753,16 @@ fn the_omitted_count_is_in_the_pane_frame_signature() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn r12_due_notes_checks_start_a_worker_even_without_a_listing_change() {
+    let dir = scratch("notes-stamp-worker");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    a.split_background_in_test = true;
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK);
+    assert!(a.library_job.is_some());
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK * 2);
+    assert!(a.library_job.is_some());
+}

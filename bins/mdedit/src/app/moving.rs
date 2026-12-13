@@ -37,8 +37,15 @@ const MOVE_PREVIEW_BUDGET: usize = 250_000;
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
-    Plan(PathBuf, Result<Box<(Plan, Revisions)>, String>),
-    Apply(Result<Box<AppliedMove>, String>),
+    Plan(
+        super::disk_scan::WindowOrigin,
+        PathBuf,
+        Result<Box<(Plan, Revisions)>, String>,
+    ),
+    Apply(
+        super::disk_scan::WindowOrigin,
+        Result<Box<AppliedMove>, String>,
+    ),
 }
 
 pub(super) struct AppliedMove {
@@ -427,13 +434,15 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
+        let origin =
+            super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::MovePreview);
         let file = file.to_owned();
         self.move_work(move |stop| {
             let mut revisions = Revisions::default();
             let mut budget = MOVE_PREVIEW_BUDGET;
             let result = move_plan_on_disk(&library, &file, stop, &mut revisions, &mut budget)
                 .map(|plan| Box::new((plan, revisions)));
-            MoveWork::Plan(library, result)
+            MoveWork::Plan(origin, library, result)
         });
     }
 
@@ -475,8 +484,9 @@ impl App {
 
     fn move_answer(&mut self, answer: MoveWork) {
         match answer {
-            MoveWork::Plan(library, result) => {
-                if self.library_dir().as_ref() != Some(&library)
+            MoveWork::Plan(origin, library, result) => {
+                if !origin.current(self, super::disk_scan::ReadLane::MovePreview)
+                    || self.library_dir().as_ref() != Some(&library)
                     || self.ui.settings.is_some()
                     || self.ui.dialog.is_some()
                     || self.plan_card_held()
@@ -496,9 +506,18 @@ impl App {
                     Err(why) => self.docs.fail_toast(&why),
                 }
             }
-            MoveWork::Apply(result) => {
+            MoveWork::Apply(origin, result) => {
                 self.move_busy = false;
                 self.move_progress = None;
+                if !origin.current(self, super::disk_scan::ReadLane::WorkflowWrite) {
+                    self.move_close();
+                    self.library_after_disk_change(None, u64::MAX);
+                    self.workflow_refresh_tabs();
+                    self.docs
+                        .set_toast("The move finished for the previous view.");
+                    self.resume_disk_exit();
+                    return;
+                }
                 self.move_finish(result.map(|result| *result));
                 self.resume_disk_exit();
             }
@@ -617,6 +636,8 @@ impl App {
         let wake = self.docs.waker();
         self.move_busy = true;
         self.move_progress = Some(progress);
+        let origin =
+            super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::WorkflowWrite);
         self.move_work(move |stop| {
             let result = (|| {
                 let mut picture_budget = MOVE_CHECK_BUDGET;
@@ -670,7 +691,7 @@ impl App {
                 }))
             })()
             .map_err(|why: String| format!("The move could not start: {why}"));
-            MoveWork::Apply(result)
+            MoveWork::Apply(origin, result)
         });
         if self.move_busy && self.move_job.is_none() {
             self.move_busy = false;

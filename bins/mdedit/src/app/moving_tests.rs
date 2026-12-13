@@ -1015,14 +1015,12 @@ fn r11_move_worker_refreshes_the_expanded_files_pane() {
     a.split_background_in_test = true;
     open_card(&mut a);
     a.move_write();
-    let (stamps, tree) = a
-        .workflow_tabs
-        .take()
-        .expect("a Files refresh was requested")
-        .wait()
-        .unwrap();
-    a.docs.apply_disk_stamps(stamps);
-    assert!(tree.is_some_and(|rows| a.ui.tree.install(rows)));
+    let wait = Instant::now() + Duration::from_secs(5);
+    while a.workflow_files.active.is_some() && Instant::now() < wait {
+        a.woken(Wake::WorkflowFiles);
+        std::thread::yield_now();
+    }
+    assert!(a.workflow_files.active.is_none());
     assert!(!a.ui.tree.rows().iter().any(|r| r.path == l.plan));
     assert!(
         a.ui.tree

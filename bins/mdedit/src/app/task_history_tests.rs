@@ -946,3 +946,31 @@ fn r11_history_is_ordered_and_leaves_the_editor_write_barrier_idle() {
         ["second instruction", "first instruction"]
     );
 }
+
+#[test]
+fn r12_exit_waits_for_an_acknowledged_history_change_without_blocking_keys() {
+    let (mut a, dir) = open("history-exit-receipt", TaskKind::Parts, false);
+    a.task_history_record(TaskKind::Parts, "one to clear");
+    a.split_background_in_test = true;
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    a.history_worker
+        .submit(
+            |_| {},
+            move || {
+                let _ = blocked.recv();
+            },
+            |_, ()| {},
+        )
+        .unwrap();
+    a.task_history_clear();
+    a.request(After::Exit);
+    assert!(!a.exit && a.history_exit_waiting && !a.disk_busy());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !a.exit && Instant::now() < deadline {
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    assert!(a.exit);
+    assert!(texts(&kept(&dir), PromptKind::Parts).is_empty());
+}

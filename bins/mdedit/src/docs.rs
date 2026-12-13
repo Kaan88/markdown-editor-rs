@@ -1636,6 +1636,7 @@ pub struct Docs {
     /// round 5, #3).
     pub unread_backups: Vec<Unsaved>,
     active: Option<usize>,
+    pub(crate) navigation_revision: u64,
     /// The pinned tab shown last, for the setting to start on it.
     last_pinned: Option<DocId>,
     /// Today's number among the days mdedit was used ([`mdshared_ui::stale`]).
@@ -1855,6 +1856,7 @@ impl Docs {
             places: Default::default(),
             unread_backups: Vec::new(),
             active: None,
+            navigation_revision: 0,
             last_pinned: None,
             day: 0,
             stale: Vec::new(),
@@ -2048,6 +2050,7 @@ impl Docs {
             focus_ms: Some(0),
         });
         let i = self.tabs.len() - 1;
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         self.active = Some(i);
         i
     }
@@ -2384,6 +2387,9 @@ impl Docs {
         {
             self.other = Some(self.tabs[a].id);
             self.other_left = !self.other_left;
+        }
+        if self.active != Some(i) {
+            self.navigation_revision = self.navigation_revision.wrapping_add(1);
         }
         self.active = Some(i);
         self.tabs[i].seen = self.day;
@@ -3508,6 +3514,7 @@ impl Docs {
             return false;
         };
         r.go_to(line, col);
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         true
     }
 

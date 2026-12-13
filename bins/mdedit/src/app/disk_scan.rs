@@ -16,6 +16,116 @@ pub(crate) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+/// The lock entry is kept so cooperating processes never open different locks.
+pub(super) fn lock_settings_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing settings filename"))?
+        .to_os_string();
+    name.push(".lock");
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing settings folder"))?;
+    std::fs::create_dir_all(parent)?;
+    let path = parent.join(name);
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(io::Error::other("the settings lock is not a regular file"));
+    }
+    file.lock()?;
+    let (at, _) = crate::library_pane::open_regular_own(&path)?;
+    if crate::docs::file_identity(&file)? != crate::docs::file_identity(&at)? {
+        return Err(io::Error::other("the settings lock changed"));
+    }
+    Ok(file)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct TextRevision {
+    pub identity: crate::docs::FileIdentity,
+    pub bytes: Vec<u8>,
+    modified: std::time::SystemTime,
+}
+
+pub(super) fn text_revision(path: &Path, max: usize) -> io::Result<Option<TextRevision>> {
+    match crate::library_pane::open_regular_own(path) {
+        Ok((file, meta)) => Ok(Some(TextRevision {
+            identity: crate::docs::file_identity(&file)?,
+            bytes: crate::library_pane::read_open_regular(&file, &meta, max)?,
+            modified: meta.modified()?,
+        })),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn replace_checked_text(
+    path: &Path,
+    expected: &Option<TextRevision>,
+    max: usize,
+    text: &str,
+) -> io::Result<()> {
+    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing settings folder"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(text.as_bytes())?;
+    if expected.is_some() {
+        let (file, meta) = crate::library_pane::open_regular_own(path)?;
+        if meta.permissions().readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the settings file is read-only",
+            ));
+        }
+        if expected.as_ref().is_none_or(|revision| {
+            crate::docs::file_identity(&file).ok() != Some(revision.identity)
+        }) {
+            return Err(io::Error::other(
+                "the settings file changed while it was being updated",
+            ));
+        }
+        temp.as_file().set_permissions(meta.permissions())?;
+    }
+    temp.as_file().sync_all()?;
+    #[cfg(test)]
+    BEFORE_TEXT_REPLACE.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    if text_revision(path, max)? != *expected {
+        return Err(io::Error::other(
+            "the settings file changed while it was being updated",
+        ));
+    }
+    if expected.is_some() {
+        temp.persist(path)?;
+    } else {
+        temp.persist_noclobber(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_TEXT_REPLACE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) struct Scan<T> {
     stop: Arc<AtomicBool>,
     result: mpsc::Receiver<T>,
@@ -130,6 +240,7 @@ pub(super) struct HistoryWorker {
     jobs: Option<mpsc::Sender<Task>>,
     ready: Option<mpsc::Receiver<WindowRead>>,
     deliver: Option<mpsc::Sender<WindowRead>>,
+    pub(super) saves: usize,
 }
 
 impl HistoryWorker {
@@ -181,11 +292,165 @@ pub(super) enum ReadLane {
     TaskPrompts,
     TaskFiles,
     Parts,
+    PartsReply,
+    CopyNames,
+    AiPrompts,
     SplitPrompts,
     LibraryMenu,
     LibraryMove,
     NoteOpen,
     RecycleBin,
+    SplitPreview,
+    UndoPrepare,
+    MovePreview,
+    DeletePrepare,
+    WorkflowWrite,
+    History,
+    #[cfg(target_os = "macos")]
+    Clipboard,
+}
+
+/// A read carries the generations of the surfaces it can change. The
+/// callback can further narrow this to its plan, record, or submitted options.
+#[derive(PartialEq, Eq)]
+pub(super) struct WindowOrigin {
+    navigation: Option<(u64, Option<mdedit_highlight::DocId>)>,
+    library: Option<(u64, Option<PathBuf>)>,
+    notes: Option<(u64, Option<crate::library_pane::RowId>)>,
+    task: Option<(u64, Option<crate::task_ui::TaskKind>)>,
+    dialog: Option<Option<u64>>,
+    settings: Option<(u64, bool)>,
+    runs: Option<(u64, usize, u64, bool)>,
+    library_root: Option<Option<PathBuf>>,
+}
+
+impl WindowOrigin {
+    fn capture(app: &super::App, lane: ReadLane) -> Self {
+        use ReadLane::*;
+        #[cfg(target_os = "macos")]
+        let clipboard = lane == Clipboard;
+        #[cfg(not(target_os = "macos"))]
+        let clipboard = false;
+        let task = clipboard
+            || matches!(
+                lane,
+                TaskOpen
+                    | TaskPrompts
+                    | TaskFiles
+                    | Parts
+                    | PartsReply
+                    | CopyNames
+                    | SplitPrompts
+                    | SplitPreview
+                    | MovePreview
+                    | DeletePrepare
+                    | WorkflowWrite
+                    | History
+            );
+        let navigation = clipboard
+            || matches!(
+                lane,
+                TaskOpen
+                    | LibraryMenu
+                    | LibraryMove
+                    | NoteOpen
+                    | Runs
+                    | SplitPreview
+                    | UndoPrepare
+                    | MovePreview
+                    | DeletePrepare
+                    | WorkflowWrite
+            );
+        let library = matches!(
+            lane,
+            TaskOpen
+                | LibraryMenu
+                | LibraryMove
+                | NoteOpen
+                | SplitPreview
+                | MovePreview
+                | DeletePrepare
+                | UndoPrepare
+                | CopyNames
+        );
+        let notes = matches!(
+            lane,
+            LibraryMenu | LibraryMove | NoteOpen | MovePreview | DeletePrepare
+        );
+        let dialog = clipboard
+            || matches!(
+                lane,
+                NoteOpen
+                    | Runs
+                    | TaskOpen
+                    | LibraryMove
+                    | RecycleBin
+                    | UndoPrepare
+                    | SplitPreview
+                    | MovePreview
+                    | DeletePrepare
+                    | WorkflowWrite
+            );
+        let settings = clipboard
+            || matches!(
+                lane,
+                NoteOpen
+                    | Runs
+                    | TaskOpen
+                    | LibraryMove
+                    | AiPrompts
+                    | SplitPrompts
+                    | UndoPrepare
+                    | SplitPreview
+                    | MovePreview
+                    | DeletePrepare
+                    | WorkflowWrite
+            );
+        let runs = matches!(lane, Runs | UndoPrepare);
+        Self {
+            navigation: navigation.then(|| {
+                (
+                    app.docs.navigation_revision,
+                    app.docs.active_doc().map(|doc| doc.id),
+                )
+            }),
+            library: library.then(|| (app.library_read_revision, app.library_dir())),
+            notes: notes.then(|| {
+                (
+                    app.ui.library.selection_revision,
+                    app.ui.library.cur.and_then(|i| app.ui.library.id_at(i)),
+                )
+            }),
+            task: task.then(|| (app.task_seq, app.task.as_ref().map(|screen| screen.task))),
+            dialog: dialog.then(|| app.ui.dialog.as_ref().map(|d| d.serial)),
+            settings: settings.then(|| (app.motion.settings_serial, app.ui.settings.is_some())),
+            runs: runs.then_some((
+                app.runs_generation,
+                app.ui.runs.sel,
+                app.ui.results.replace.generation,
+                app.ui.results.open,
+            )),
+            library_root: matches!(
+                lane,
+                Runs | SplitPreview
+                    | UndoPrepare
+                    | MovePreview
+                    | DeletePrepare
+                    | WorkflowWrite
+                    | CopyNames
+                    | SplitPrompts
+            )
+            .then(|| app.library_dir()),
+        }
+    }
+
+    pub(super) fn of(app: &super::App, lane: ReadLane) -> Self {
+        Self::capture(app, lane)
+    }
+
+    pub(super) fn current(&self, app: &super::App, lane: ReadLane) -> bool {
+        *self == Self::capture(app, lane)
+    }
 }
 
 impl<T: Send + 'static> Scan<T> {
@@ -213,7 +478,54 @@ impl<T: Send + 'static> Scan<T> {
     }
 }
 
-pub(super) type WorkflowRefresh = (Vec<crate::docs::DiskStamp>, Option<crate::ui::FilesRead>);
+pub(super) enum LibraryPoll {
+    Current,
+    Read(Box<crate::library_pane::LibraryRead>),
+    Retry,
+}
+
+/// One active scan and one request to rescan the newest state.
+pub(super) struct Refresh<T> {
+    pub(super) active: Option<Scan<T>>,
+    pending: bool,
+    worker: Worker,
+}
+
+impl<T> Default for Refresh<T> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            pending: false,
+            worker: Worker::default(),
+        }
+    }
+}
+
+impl<T: Send + 'static> Refresh<T> {
+    fn coalesce(&mut self) -> bool {
+        if self.active.is_some() {
+            self.pending = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn start(
+        &mut self,
+        name: &str,
+        wake: impl FnOnce() + Send + 'static,
+        read: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    ) {
+        self.active = self.worker.start(name, wake, read).ok();
+    }
+
+    fn result(&mut self) -> Option<(T, bool)> {
+        let result = self.active.as_ref()?.take()?;
+        self.active = None;
+        Some((result, std::mem::take(&mut self.pending)))
+    }
+}
 
 impl super::App {
     pub(super) fn cancel_workflow_read(&mut self, lane: ReadLane) {
@@ -232,12 +544,17 @@ impl super::App {
             return;
         }
         let wake = self.docs.waker();
+        let origin = WindowOrigin::of(self, lane);
         match Scan::spawn(
             "read-workflow",
             move || wake(super::Wake::WorkflowRead),
             move |stop| {
                 let result = read(stop);
-                let deliver: WindowRead = Box::new(move |app| apply(app, result));
+                let deliver: WindowRead = Box::new(move |app| {
+                    if origin.current(app, lane) {
+                        apply(app, result);
+                    }
+                });
                 Some(deliver)
             },
         ) {
@@ -261,37 +578,73 @@ impl super::App {
     }
 
     pub(super) fn workflow_refresh_tabs(&mut self) {
+        self.request_tab_stamps();
+        self.workflow_refresh_files();
+    }
+
+    fn request_tab_stamps(&mut self) {
         if self.split_runs_inline() || self.args.shot.is_some() {
             self.docs.check_changed();
-            self.ui.tree.refresh();
+            return;
+        }
+        if self.workflow_tabs.coalesce() {
             return;
         }
         let tracked = self.docs.tracked_paths();
-        let files = self.ui.tree.scan();
-        let wake = self.docs.waker();
-        self.workflow_tabs = None;
-        if let Ok(job) = Scan::spawn(
-            "refresh-written-tabs",
-            move || wake(super::Wake::WorkflowTabs),
-            move |stop| {
-                let tree = files.map(|files| files.read(stop));
-                cancelled(stop).ok()?;
-                Some((crate::docs::read_disk_stamps(tracked), tree))
-            },
-        ) {
-            self.workflow_tabs = Some(job);
+        if tracked.is_empty() {
+            return;
         }
+        let wake = self.docs.waker();
+        self.workflow_tabs.start(
+            "refresh-tab-stamps",
+            move || wake(super::Wake::WorkflowTabs),
+            move |_| crate::docs::read_disk_stamps(tracked),
+        );
+    }
+
+    pub(super) fn workflow_refresh_files(&mut self) {
+        if self.ui.tree.root().is_none() {
+            return;
+        }
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if self.ui.tree.refresh() {
+                self.redraw();
+            }
+            return;
+        }
+        if self.workflow_files.coalesce() {
+            return;
+        }
+        let Some(files) = self.ui.tree.scan() else {
+            return;
+        };
+        let wake = self.docs.waker();
+        self.workflow_files.start(
+            "refresh-files-tree",
+            move || wake(super::Wake::WorkflowFiles),
+            move |stop| files.read(stop),
+        );
     }
 
     pub(super) fn take_workflow_tabs(&mut self) {
-        if let Some((stamps, tree)) = self.workflow_tabs.as_ref().and_then(Scan::take) {
-            self.workflow_tabs = None;
+        if let Some((stamps, pending)) = self.workflow_tabs.result() {
             self.docs.apply_disk_stamps(stamps);
-            if tree.is_some_and(|tree| self.ui.tree.install(tree)) {
+            if pending {
+                self.request_tab_stamps();
+            }
+        }
+    }
+
+    pub(super) fn take_workflow_files(&mut self) {
+        if let Some((tree, pending)) = self.workflow_files.result() {
+            if !pending && self.ui.tree.install(tree) {
                 if let Some(path) = self.last_active.clone() {
                     self.scroll_to_active_file(&path);
                 }
                 self.redraw();
+            }
+            if pending {
+                self.workflow_refresh_files();
             }
         }
     }
@@ -791,5 +1144,196 @@ mod workflow_tests {
         );
         release.send(()).unwrap();
         assert!(was_cancelled.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod round12_tests {
+    use super::*;
+    use crate::app::{
+        Wake,
+        files_tests::{app, open_now},
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn r12_file_notifications_coalesce_while_tab_stamps_bypass_a_stalled_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.md");
+        std::fs::write(&path, "# Before").unwrap();
+        let mut a = app();
+        a.ui.tree.set_root(Some(dir.path().to_owned()));
+        open_now(&mut a, &path);
+        a.split_background_in_test = true;
+        let first = a.ui.tree.scan().unwrap();
+        let (release, stalled) = mpsc::channel::<()>();
+        let (started, entered) = mpsc::channel();
+        a.workflow_files.start(
+            "stalled-tree-test",
+            || {},
+            move |stop| {
+                started.send(()).unwrap();
+                let _ = stalled.recv_timeout(Duration::from_secs(12));
+                first.read(stop)
+            },
+        );
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for _ in 0..20 {
+            a.woken(Wake::Files);
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            a.woken(Wake::WorkflowTabs);
+            if a.docs.active_doc().is_some_and(|doc| doc.missing) {
+                break;
+            }
+            assert!(Instant::now() < until, "tab status waited behind Files");
+            std::thread::yield_now();
+        }
+        assert!(a.workflow_files.active.is_some() && a.workflow_files.pending);
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while a.workflow_files.active.is_some() {
+            a.woken(Wake::WorkflowFiles);
+            assert!(
+                Instant::now() < until,
+                "the one pending refresh was not taken"
+            );
+            std::thread::yield_now();
+        }
+        assert!(a.ui.tree.rows().is_empty());
+    }
+
+    #[test]
+    fn r12_focus_gain_requests_the_files_tree_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app();
+        a.ui.tree.set_root(Some(dir.path().to_owned()));
+        a.split_background_in_test = true;
+        std::fs::write(dir.path().join("recent.md"), "New").unwrap();
+        a.on_window_event(winit::event::WindowEvent::Focused(true));
+        assert!(a.workflow_files.active.is_some());
+        assert!(
+            a.ui.tree.rows().is_empty(),
+            "the tree read ran on the window"
+        );
+    }
+
+    #[test]
+    fn r12_prompt_save_rechecks_the_user_edited_file_before_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ai-prompts.md");
+        std::fs::write(&file, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+        let changed = file.clone();
+        BEFORE_TEXT_REPLACE.set(Some(Box::new(move || {
+            std::fs::write(changed, "# Outside edit\n").unwrap();
+        })));
+        let result = super::super::ai_events::save_workflow_prompt(
+            &file,
+            "Leave external changes intact",
+            mdedit_core::ai::PromptKind::Rewrite,
+        );
+        assert!(result.unwrap_err().contains("changed"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "# Outside edit\n");
+    }
+
+    #[test]
+    fn r12_settings_lock_serializes_prompt_and_history_merges_between_processes() {
+        let mode = std::env::var("MDEDIT_R12_MERGE_CHILD").ok();
+        if let Some(mode) = mode {
+            let root = PathBuf::from(std::env::var_os("MDEDIT_R12_MERGE_ROOT").unwrap());
+            let (kind, which) = mode.split_once(':').unwrap();
+            let first = which == "first";
+            let file = root.join(if kind == "prompt" {
+                "ai-prompts.md"
+            } else {
+                "prompt-history.txt"
+            });
+            std::fs::write(root.join(format!("{kind}-{which}-started")), "").unwrap();
+            let signal = root.join(format!("{kind}-{which}"));
+            let release = root.join(format!("{kind}-release"));
+            BEFORE_TEXT_REPLACE.set(Some(Box::new(move || {
+                std::fs::write(signal, "").unwrap();
+                if first {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !release.exists() {
+                        assert!(Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            })));
+            if kind == "prompt" {
+                super::super::ai_events::save_workflow_prompt(
+                    &file,
+                    &format!("Unique test instruction {which}"),
+                    mdedit_core::ai::PromptKind::Rewrite,
+                )
+                .unwrap();
+            } else if kind == "clear" && which == "second" {
+                let mut a = app();
+                a.session_path = Some(root.join("settings.ini"));
+                a.task_open(crate::task_ui::TaskKind::Parts, Vec::new());
+                a.task_history_clear();
+                assert!(a.task.as_ref().unwrap().notice.is_none());
+            } else {
+                super::super::task_history::record_history(
+                    &file,
+                    crate::task_ui::TaskKind::Parts,
+                    if kind == "clear" {
+                        "first before clear"
+                    } else {
+                        which
+                    },
+                    123,
+                )
+                .unwrap();
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let spawn = |kind, which| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::disk_scan::round12_tests::r12_settings_lock_serializes_prompt_and_history_merges_between_processes"])
+                .env("MDEDIT_R12_MERGE_CHILD", format!("{kind}:{which}"))
+                .env("MDEDIT_R12_MERGE_ROOT", path)
+                .stdout(std::process::Stdio::null())
+                .spawn().unwrap()
+        };
+        for (kind, file) in [
+            ("prompt", "ai-prompts.md"),
+            ("history", "prompt-history.txt"),
+            ("clear", "prompt-history.txt"),
+        ] {
+            let mut first = spawn(kind, "first");
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.join(format!("{kind}-first")).exists() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut second = spawn(kind, "second");
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.join(format!("{kind}-second-started")).exists() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            let second_entered = path.join(format!("{kind}-second")).exists();
+            std::fs::write(path.join(format!("{kind}-release")), "").unwrap();
+            let first_ok = first.wait().unwrap().success();
+            let second_ok = second.wait().unwrap().success();
+            assert!(
+                !second_entered && first_ok && second_ok,
+                "{kind} merged without holding its lock"
+            );
+            let text = std::fs::read_to_string(path.join(file)).unwrap();
+            if kind == "clear" {
+                let history = mdedit_core::prompt_history::History::parse(&text);
+                assert!(history.list(mdedit_core::ai::PromptKind::Parts).is_empty());
+            } else {
+                assert!(text.contains("first") && text.contains("second"));
+            }
+        }
     }
 }

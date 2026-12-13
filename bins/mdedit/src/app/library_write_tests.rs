@@ -2465,3 +2465,68 @@ fn r11_library_snapshot_already_excludes_groups_listed_as_notes() {
     a.library_hold_read(read);
     assert_eq!(a.docs.library.groups.len(), 1);
 }
+
+#[test]
+fn r12_go_to_line_cannot_activate_a_group_after_newer_navigation() {
+    let (mut a, l) = lib("go-to-line-navigation");
+    open_now(&mut a, &l.taxes);
+    open_now(&mut a, &l.last);
+    let earlier = a.docs.active().unwrap();
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::GoToLine, 1);
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("line worker")
+        .1
+        .wait()
+        .unwrap();
+    a.docs.activate(0);
+    a.docs.activate(earlier);
+    deliver(&mut a);
+    assert_eq!(a.docs.active(), Some(earlier));
+    assert!(
+        a.docs
+            .tabs
+            .iter()
+            .all(|doc| doc.path.as_ref() != Some(&l.file))
+    );
+}
+
+#[test]
+fn r12_move_picker_is_discarded_after_a_newer_selection() {
+    let (mut a, _) = lib("move-picker-selection");
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::MoveTo, 2);
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("picker worker")
+        .1
+        .wait()
+        .unwrap();
+    a.ui.library.set_cur(4);
+    a.ui.library.set_cur(2);
+    deliver(&mut a);
+    assert!(a.palette.open.is_none() && a.ui.library.moving.is_none());
+}
+
+#[test]
+fn r12_adding_the_open_file_writes_and_refreshes_on_the_library_worker() {
+    let (mut a, l) = lib("add-open-worker");
+    let path = l.dir.join("Unlisted.md");
+    std::fs::write(&path, "# New note\n").unwrap();
+    open_now(&mut a, &path);
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::AddOpen, 0);
+    assert!(a.disk_busy());
+    assert_eq!(a.docs.library.entries().count(), 2);
+    let wait = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < wait {
+        a.woken(Wake::SplitWritten);
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert!(read(&l.file).contains("New note"));
+    assert_eq!(a.docs.library.entries().count(), 3);
+}

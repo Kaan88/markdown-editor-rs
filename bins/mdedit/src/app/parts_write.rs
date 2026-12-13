@@ -685,7 +685,7 @@ impl PartsCommit {
         let folder = source.path.parent().map(canonical_or_absolute);
         let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
         let listing = crate::library_pane::read_parts_listing(library).ok_or_else(|| {
-            "The library changed while checking where the new notes go. Try Apply again".to_string()
+            "The library changed or could not be read in full while checking where the new notes go. Try Apply again".to_string()
         })?;
         for (g, e) in listing.entries() {
             let place = (g.file.clone(), e.sections.clone());

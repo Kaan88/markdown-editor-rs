@@ -385,6 +385,8 @@ impl App {
         &mut self,
         work: impl FnOnce() -> SplitPreview + Send + 'static,
     ) -> bool {
+        use super::disk_scan::{ReadLane, WindowOrigin};
+        self.split_preview_origin = Some(WindowOrigin::of(self, ReadLane::SplitPreview));
         let wake = self.docs.waker();
         self.split_preview = None;
         match self.split_preview_worker.start(
@@ -507,6 +509,13 @@ impl App {
             return;
         };
         self.split_preview = None;
+        if self
+            .split_preview_origin
+            .take()
+            .is_some_and(|origin| !origin.current(self, super::disk_scan::ReadLane::SplitPreview))
+        {
+            return;
+        }
         match result {
             SplitPreview::Open(input) if !self.plan_card_held() && !self.disk_busy() => {
                 self.open_split_preview(input);

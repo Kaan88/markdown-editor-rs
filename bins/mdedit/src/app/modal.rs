@@ -522,12 +522,18 @@ impl App {
         self.end_held();
         self.ai.wipe_key_draft();
         self.ai.key_error = None;
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+        }
         let pages = self.settings_pages();
         let mut form = Form::new("Settings", pages);
         // The page last shown this run; the keyboard starts in the list.
         form.show_page(self.ui.settings_page);
         self.motion.settings_serial = self.motion.settings_serial.wrapping_add(1);
         self.ui.settings = Some(form);
+        if !self.split_runs_inline() && self.args.shot.is_none() {
+            self.refresh_ai_prompts();
+        }
         self.ai_settings_needs();
         self.modal_changed();
     }
@@ -604,7 +610,6 @@ impl App {
             &look,
             offer_default,
         );
-        self.ai_load_prompts();
         let at = pages
             .iter()
             .position(|p| p.name == UPDATES)

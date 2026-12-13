@@ -258,6 +258,7 @@ pub enum Wake {
     WorkflowRead,
     HistoryReady,
     WorkflowTabs,
+    WorkflowFiles,
     SplitPrepared,
     /// The function list of a document is made.
     Outline,
@@ -350,6 +351,7 @@ type PartsFrame = (u64, Option<(bool, Option<Rect>)>, bool);
 #[cfg(target_os = "macos")]
 type ClipboardImage = (
     disk_scan::Scan<Option<Vec<u8>>>,
+    disk_scan::WindowOrigin,
     Box<dyn FnOnce(&mut App, Vec<u8>)>,
 );
 
@@ -524,6 +526,7 @@ struct App {
     /// Folder paths waiting for the read that runs to finish, and the drop being gathered: one
     /// read at a time, so no drop is lost and one question covers them all (D-250).
     task_queue: Vec<PathBuf>,
+    task_after_decline: Vec<PathBuf>,
     task_batch: Vec<PathBuf>,
     /// The file whose split plan is open from the task window.
     task_plan: Option<usize>,
@@ -569,11 +572,16 @@ struct App {
     delete_busy: bool,
     split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
     split_worker: disk_scan::Worker,
+    split_write_origin: Option<disk_scan::WindowOrigin>,
+    split_preview_origin: Option<disk_scan::WindowOrigin>,
     history_worker: disk_scan::HistoryWorker,
+    history_exit_waiting: bool,
+    history_save_error: Option<String>,
     history_generation: u64,
     workflow_reads: Vec<(disk_scan::ReadLane, disk_scan::Scan<disk_scan::WindowRead>)>,
     runs_generation: u64,
-    workflow_tabs: Option<disk_scan::Scan<disk_scan::WorkflowRefresh>>,
+    workflow_tabs: disk_scan::Refresh<Vec<crate::docs::DiskStamp>>,
+    workflow_files: disk_scan::Refresh<crate::ui::FilesRead>,
     undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
     undo_check_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
@@ -594,7 +602,7 @@ struct App {
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
     library_read_revision: u64,
-    library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
+    library_job: Option<mdshared_app::job::Job<disk_scan::LibraryPoll>>,
     /// The notes' times read on a thread after a read on the event loop, which takes none
     /// (`library_times_start`): the folder they are of, and the times.
     library_times_job: Option<mdshared_app::job::Job<Option<library::TimesRead>>>,
@@ -793,6 +801,7 @@ impl App {
             task_declined: false,
             task_probing: false,
             task_queue: Vec::new(),
+            task_after_decline: Vec::new(),
             task_batch: Vec::new(),
             task_plan: None,
             task_record: None,
@@ -828,11 +837,16 @@ impl App {
             delete_busy: false,
             split_job: None,
             split_worker: disk_scan::Worker::default(),
+            split_write_origin: None,
+            split_preview_origin: None,
             history_worker: disk_scan::HistoryWorker::default(),
+            history_exit_waiting: false,
+            history_save_error: None,
             history_generation: 0,
             workflow_reads: Vec::new(),
             runs_generation: 0,
-            workflow_tabs: None,
+            workflow_tabs: Default::default(),
+            workflow_files: Default::default(),
             undo_check: None,
             undo_check_worker: disk_scan::Worker::default(),
             split_preview: None,
@@ -3045,7 +3059,7 @@ impl App {
         self.last_active = active.clone();
         if let Some(path) = active {
             if self.ui.tree.visible(&path).is_none() && self.ui.tree.expand_towards(&path) {
-                self.workflow_refresh_tabs();
+                self.workflow_refresh_files();
             }
             self.scroll_to_active_file(&path);
         }
@@ -3866,10 +3880,8 @@ impl App {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.update_shadow(Some(focused));
-                if focused && self.ui.tree.refresh() {
-                    self.redraw();
-                }
                 if focused {
+                    self.workflow_refresh_files();
                     self.motion.refresh();
                     self.focus_gained();
                 } else {

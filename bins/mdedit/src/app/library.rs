@@ -185,10 +185,22 @@ impl App {
     /// Reads the library on its own thread; the rows on screen stay as they are until a result
     /// is taken. One read at a time: a caller that finds one running waits for its result.
     pub(super) fn library_start_read(&mut self) {
-        self.library_read_revision = self.library_read_revision.wrapping_add(1);
+        self.library_read_start(false);
+    }
+
+    fn library_read_start(&mut self, check_stamps: bool) {
+        if self.library_job.is_some() {
+            return;
+        }
+        if !check_stamps {
+            self.library_read_revision = self.library_read_revision.wrapping_add(1);
+        }
         let Some(dir) = self.library_dir() else {
             return;
         };
+        let stamp = check_stamps.then(|| self.docs.library_stamp.clone());
+        let order_stamp = self.docs.library_order_stamp;
+        let opened_stamp = self.docs.library_opened_stamp;
         let since = self.docs.library_times_serial;
         let wake = self.docs.waker();
         let started = mdshared_app::job::Job::start(
@@ -196,14 +208,25 @@ impl App {
             move |cancel, _progress| {
                 // The read itself cannot be cut short, so the flag is looked at before it and
                 // after: a read the pane no longer wants is dropped rather than handed back.
+                use super::disk_scan::LibraryPoll;
                 if cancel.cancelled() {
-                    return None;
+                    return LibraryPoll::Retry;
                 }
-                // The notes' times and the sort are read here too: a look at every note's file
-                // is as long as the read itself, and never paid on the event loop.
+                if stamp.is_some_and(|stamp| {
+                    stamp.dir == dir
+                        && !stamp.changed()
+                        && crate::library_pane::order_stamp(&dir) == order_stamp
+                        && crate::library_pane::opened_stamp(&dir) == opened_stamp
+                }) {
+                    return LibraryPoll::Current;
+                }
                 let mut read = crate::library_pane::read_library(&dir);
                 read.since = since;
-                (!cancel.cancelled() && !read.changed()).then_some(read)
+                if !cancel.cancelled() && !read.changed() {
+                    LibraryPoll::Read(Box::new(read))
+                } else {
+                    LibraryPoll::Retry
+                }
             },
         );
         match started {
@@ -240,10 +263,12 @@ impl App {
             return;
         };
         self.library_job = None;
-        if let Some(Some(read)) = read {
-            self.library_accept_checked(read);
-        } else {
-            self.ui.library.checked = None;
+        match read {
+            Some(super::disk_scan::LibraryPoll::Read(read)) => {
+                self.library_accept_checked(*read);
+            }
+            Some(super::disk_scan::LibraryPoll::Current) => {}
+            Some(super::disk_scan::LibraryPoll::Retry) | None => self.ui.library.checked = None,
         }
         self.library_times_log_trim();
     }
@@ -645,6 +670,10 @@ impl App {
             return;
         }
         self.ui.library.checked = Some(now);
+        if !self.split_runs_inline() && self.args.shot.is_none() {
+            self.library_read_start(true);
+            return;
+        }
         // The first list is read here, once, as it always was; every later re-read is a job.
         if self.docs.library_stamp.dir.as_os_str().is_empty() {
             let before = self.docs.library.groups.len();
@@ -917,25 +946,63 @@ impl App {
         // place, through `files::replace`, a byte order mark kept. A file that is not UTF-8 text,
         // is too large, or that changed while it was read, is left alone. A missing
         // group is created exclusively (audit 4, RB3, D3, F17 and D-353).
-        let dir = self.docs.library.dir.clone();
-        let title = match library::put::put_note(file, section, &path, &dir) {
-            Ok(title) => title,
-            Err(e) => {
-                let name = file
-                    .file_name()
-                    .unwrap_or(file.as_os_str())
-                    .to_string_lossy();
-                let why = match e {
-                    library::put::PutError::Changed => {
-                        format!("{name} changed while you were adding the note. Try again.")
-                    }
-                    e => format!("Could not add the note to {name} because {e}."),
-                };
-                self.docs.fail_toast(&why);
-                return;
-            }
+        if self.disk_busy() {
+            return;
+        }
+        let Some(dir) = self.library_dir() else {
+            return;
         };
-        self.library_load();
+        let revision = self.library_read_revision;
+        let origin = super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::NoteOpen);
+        let file = file.to_owned();
+        let section = section.to_vec();
+        let work = move || {
+            let result = library::put::put_note(&file, &section, &path, &dir)
+                .map(|title| (title, crate::library_pane::read_library_for_commit(&dir)));
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app| {
+                let (title, read) = match result {
+                    Ok(written) => written,
+                    Err(e) => {
+                        let name = file
+                            .file_name()
+                            .unwrap_or(file.as_os_str())
+                            .to_string_lossy();
+                        let why = match e {
+                            library::put::PutError::Changed => {
+                                format!("{name} changed while you were adding the note. Try again.")
+                            }
+                            e => format!("Could not add the note to {name} because {e}."),
+                        };
+                        app.docs.fail_toast(&why);
+                        return;
+                    }
+                };
+                let current = origin.current(app, super::disk_scan::ReadLane::NoteOpen);
+                if app.library_dir().as_ref() != Some(&dir) {
+                    return;
+                }
+                if !app.ui.library.on && revision == app.library_read_revision {
+                    if let Some(read) = read {
+                        app.library_hold_read(read);
+                    }
+                } else {
+                    app.library_after_disk_change(read, revision);
+                }
+                if current {
+                    app.library_put_done(&file, &section, &title);
+                }
+            }))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(apply) = work() {
+                apply(self);
+            }
+        } else {
+            self.start_split_work(work);
+        }
+    }
+
+    fn library_put_done(&mut self, file: &Path, section: &[String], title: &str) {
         // The pane's rows are made from the library, so they are made again now, with what is
         // folded above the new note opened: it shows at once, not after a fold and an unfold.
         // A name being typed there goes with them, and the keyboard back to the text rather
@@ -957,7 +1024,7 @@ impl App {
             .map(|g| g.name.clone())
             .unwrap_or_default();
         self.docs
-            .confirm_toast(&strings::library_added(&title, &group));
+            .confirm_toast(&strings::library_added(title, &group));
     }
 
     /// The library file "Edit a library file" opens without asking: the group of the row last

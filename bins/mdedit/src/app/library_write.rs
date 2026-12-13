@@ -181,6 +181,7 @@ pub(super) const DELETE_LISTING_CHANGED: &str =
 type DeleteSnapshot = (DeleteApproval, String, usize, Revisions);
 
 pub(super) struct DeleteWork {
+    origin: super::disk_scan::WindowOrigin,
     dir: PathBuf,
     approved: Option<DeleteApproval>,
     result: Result<DeleteSnapshot, String>,
@@ -190,7 +191,7 @@ type DeleteCommit = Result<(String, Option<crate::library_pane::LibraryRead>), S
 
 pub(super) enum DeleteResult {
     Checked(Box<DeleteWork>),
-    Committed(Box<DeleteCommit>, u64),
+    Committed(Box<DeleteCommit>, u64, Box<super::disk_scan::WindowOrigin>),
 }
 
 fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteSnapshot, String> {
@@ -671,6 +672,7 @@ impl App {
             return;
         }
         self.ui.library.cursor = self.ui.library.group_file(i);
+        self.ui.library.set_cur(i);
         use super::disk_scan::{ReadLane, cancelled};
         self.cancel_workflow_read(ReadLane::LibraryMenu);
         self.render_library_row_menu(i, &row, x, y, cues, false);
@@ -861,6 +863,7 @@ impl App {
             }
             (LibAct::AddOpen, Kind::Group | Kind::Section) => self.library_put(file, &section),
             (LibAct::MoveTo, Kind::Note { path, line, .. }) => {
+                self.ui.library.set_cur(i);
                 let Some(dir) = self.library_dir() else {
                     return;
                 };
@@ -1491,6 +1494,8 @@ impl App {
         let Some(dir) = self.library_delete_dir(&file) else {
             return;
         };
+        let origin =
+            super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::DeletePrepare);
         let wake = self.docs.waker();
         self.delete_job = None;
         match self.delete_worker.start(
@@ -1499,6 +1504,7 @@ impl App {
             move |stop| {
                 let result = delete_snapshot(&dir, &file, stop);
                 DeleteResult::Checked(Box::new(DeleteWork {
+                    origin,
                     dir,
                     approved,
                     result,
@@ -1525,8 +1531,16 @@ impl App {
     fn library_accept_delete(&mut self, result: DeleteResult) {
         match result {
             DeleteResult::Checked(work) => self.library_finish_delete(*work),
-            DeleteResult::Committed(result, revision) => {
+            DeleteResult::Committed(result, revision, origin) => {
                 self.delete_busy = false;
+                if !origin.current(self, super::disk_scan::ReadLane::WorkflowWrite) {
+                    self.library_after_disk_change(None, u64::MAX);
+                    self.workflow_refresh_tabs();
+                    self.docs
+                        .set_toast("The delete operation finished for the previous view.");
+                    self.resume_disk_exit();
+                    return;
+                }
                 match *result {
                     Ok((message, read)) => {
                         self.library_after_disk_change(read, revision);
@@ -1553,7 +1567,10 @@ impl App {
     }
 
     fn library_finish_delete(&mut self, work: DeleteWork) {
-        if self.library_dir().as_ref() != Some(&work.dir)
+        if !work
+            .origin
+            .current(self, super::disk_scan::ReadLane::DeletePrepare)
+            || self.library_dir().as_ref() != Some(&work.dir)
             || self.ui.dialog.is_some()
             || self.ui.settings.is_some()
             || self.task_is_open()
@@ -1577,6 +1594,10 @@ impl App {
                 let wake = self.docs.waker();
                 self.delete_busy = true;
                 let revision = self.library_read_revision;
+                let origin = super::disk_scan::WindowOrigin::of(
+                    self,
+                    super::disk_scan::ReadLane::WorkflowWrite,
+                );
                 match self.delete_worker.start(
                     "library-delete",
                     move || wake(Wake::LibraryDeleteChecked),
@@ -1589,6 +1610,7 @@ impl App {
                                 )
                             })),
                             revision,
+                            Box::new(origin),
                         )
                     },
                 ) {
@@ -2308,6 +2330,10 @@ mod delete_scan_tests {
         let approved = delete_revision(&group).unwrap();
         std::fs::write(&other, "# Other\n- [Work](Work.md)\n").unwrap();
         a.library_finish_delete(DeleteWork {
+            origin: crate::app::disk_scan::WindowOrigin::of(
+                &a,
+                crate::app::disk_scan::ReadLane::DeletePrepare,
+            ),
             dir: library,
             approved: Some(approved),
             result,
