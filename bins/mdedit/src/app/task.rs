@@ -5926,7 +5926,7 @@ impl App {
                 s.files_go = mdedit_core::prefs::FilesGo::Move;
             }
         }
-        if name.starts_with("files-names") {
+        if name.starts_with("files-names") || name == "files-adding" {
             // A copy named from its title (phase 5): "Copy them in" into a group whose folder
             // is `fixtures/task-demo-library/Recipes`, where `Pasta/fresh-pasta.md` is already.
             // `files-names` names each copy from the title the model gave it (the PDF keeps its
