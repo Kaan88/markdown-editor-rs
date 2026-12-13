@@ -15,7 +15,7 @@ use mdedit_core::ai::Connection;
 use std::sync::Once;
 
 const ENGINE: &str = r##"#!/bin/sh
-echo '{"ev":"hello","version":2,"engine":"fake"}'
+echo '{"ev":"hello","version":2,"engine":"fake","stop_signal":true}'
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
@@ -101,6 +101,8 @@ while IFS= read -r line; do
     *'"op":"run"'*)
       echo "{\"ev\":\"delta\",\"id\":$id,\"chars\":7}"
       printf '%s\n' "{\"ev\":\"done\",\"id\":$id,\"text\":\"# Done\\n\"}";;
+    *'"op":"key_clear"'*)
+      echo "{\"ev\":\"key\",\"id\":$id,\"stored\":false}";;
     *'"op":"key_has"'*)
       echo "{\"ev\":\"key\",\"id\":$id,\"slot\":\"claude-api\",\"stored\":true}";;
     *'"op":"models"'*)
@@ -1500,4 +1502,28 @@ fn a_dropped_client_lets_the_engine_end_by_itself() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(status.success(), "it ended by itself: {status:?}");
+}
+
+#[test]
+fn turning_off_waits_for_engine_exit_and_keeps_a_queued_key_clear() {
+    engine();
+    let mut a = app();
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    let wake = a.docs.waker();
+    let slot = "claude-api";
+    a.ai.keys.insert(slot.into(), true);
+    a.ai.ask(
+        &wake,
+        crate::ai::Ask::Key(slot.into()),
+        serde_json::json!({"op":"key_clear","slot":slot}),
+    )
+    .unwrap();
+    let mut prefs = a.docs.prefs.clone();
+    prefs.ai_connection = Connection::Off;
+    a.set_prefs(prefs);
+    assert!(a.ai.stopping(), "Off waits for the engine's exit event");
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert!(!a.ai.stopping());
+    assert_eq!(a.ai.keys.get(slot), Some(&false));
 }

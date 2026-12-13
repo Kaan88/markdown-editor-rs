@@ -21,7 +21,7 @@ mod sse;
 
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use proto::{Fail, Out, Request};
@@ -29,7 +29,7 @@ use proto::{Fail, Out, Request};
 /// A run in progress, so `cancel` can stop it.
 #[derive(Clone, Default)]
 pub struct Job {
-    pub cancelled: Arc<AtomicBool>,
+    transport: Arc<AtomicU8>,
     /// The CLI process of a run, killed on cancel.
     pub child: Arc<Mutex<Option<std::process::Child>>>,
     /// Called once, by the sender, as the request leaves: a run with pictures says `sent` then,
@@ -39,9 +39,12 @@ pub struct Job {
 
 pub type OnSend = Box<dyn FnOnce() + Send>;
 
+const STARTED: u8 = 1;
+const CANCELLED: u8 = 2;
+
 impl Job {
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.transport.load(Ordering::Acquire) & CANCELLED != 0
     }
 
     /// The request is leaving: what was waiting for it is told, once.
@@ -52,14 +55,47 @@ impl Job {
         }
     }
 
+    /// The final gate after all credentials and request bytes have been prepared. A shutdown
+    /// publishes its signal independently of stdin, so a line already in the pipe cannot
+    /// admit a new transport after that signal. The guard covers the synchronous transport.
+    pub fn send_with<T>(&self, notify: bool, send: impl FnOnce() -> T) -> Result<T, Fail> {
+        if self.is_cancelled() || stopping() {
+            return Err(Fail::new("cancelled", "Cancelled."));
+        }
+        if notify {
+            self.sending();
+        }
+        if stopping()
+            || self
+                .transport
+                .compare_exchange(0, STARTED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(Fail::new("cancelled", "Cancelled."));
+        }
+        let result = if stopping() {
+            Err(Fail::new("cancelled", "Cancelled."))
+        } else {
+            Ok(send())
+        };
+        self.transport.fetch_and(!STARTED, Ordering::Release);
+        result
+    }
+
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.transport.fetch_or(CANCELLED, Ordering::AcqRel);
         if let Ok(mut c) = self.child.lock()
             && let Some(c) = c.as_mut()
         {
             let _ = c.kill();
         }
     }
+}
+
+fn stopping() -> bool {
+    std::env::var_os("MDEDIT_AI_STOP_FILE").is_some_and(|p| {
+        !std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 type Jobs = Arc<Mutex<HashMap<u64, Job>>>;
@@ -104,6 +140,17 @@ fn main() {
 static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn handle(req: Request, out: &Out, jobs: &Jobs) {
+    if stopping()
+        && matches!(
+            &req,
+            Request::Run { .. }
+                | Request::Models { .. }
+                | Request::Detect { .. }
+                | Request::Prepare { .. }
+        )
+    {
+        return;
+    }
     match req {
         Request::Hello => out.send(proto::hello()),
         Request::Cancel { id } => {

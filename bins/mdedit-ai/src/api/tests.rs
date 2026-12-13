@@ -525,3 +525,29 @@ fn a_run_cancelled_before_it_is_sent_reaches_no_server() {
     );
     assert_eq!(r.err().map(|f| f.kind), Some("cancelled"));
 }
+
+#[test]
+fn cancelling_at_the_send_boundary_reaches_no_openai_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let job = Job::default();
+    let cancel = job.clone();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || cancel.cancel()));
+    let result = run_openai(
+        &format!("http://127.0.0.1:{port}/v1"),
+        "",
+        "test-model",
+        "",
+        "Rules.",
+        "Trip notes",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert_eq!(result.err().map(|f| f.kind), Some("cancelled"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

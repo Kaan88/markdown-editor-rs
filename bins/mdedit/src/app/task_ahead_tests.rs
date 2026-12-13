@@ -132,6 +132,61 @@ fn release_known_turning_off_cancels_an_ahead_request_already_promoted() {
 }
 
 #[test]
+fn changing_model_or_effort_cancels_a_promoted_request() {
+    for model in [true, false] {
+        let (mut a, _, _) = edit_each(
+            "ahead-promoted-model-effort",
+            &[("a.md", PASTA), ("b.md", "AHEADHANG\n")],
+        );
+        let conn = a.docs.prefs.ai_connection;
+        a.task_run();
+        wait(&mut a, |a| reviewed(a) == Some(0));
+        apply_file_review(&mut a);
+        let id = a.task.as_ref().unwrap().promoted.unwrap();
+        a.ai_open_settings();
+        let mut prefs = a.docs.prefs.clone();
+        if model {
+            prefs.set_ai_model(conn, "other-model");
+        } else {
+            prefs.set_ai_effort(conn, "high");
+        }
+        a.set_prefs(prefs);
+        assert!(a.task.as_ref().unwrap().promoted.is_none());
+        assert!(a.ai.answered(id, false).is_none());
+    }
+}
+
+#[test]
+fn removing_the_active_custom_provider_cancels_a_promoted_request() {
+    let (mut a, _, _) = edit_each(
+        "ahead-promoted-provider-removed",
+        &[("a.md", PASTA), ("b.md", "AHEADHANG\n")],
+    );
+    let mut prefs = a.docs.prefs.clone();
+    prefs.ai_connection = Connection::OpenAi;
+    prefs.ai_preset = "custom".into();
+    prefs.ai_customs = [1111, 2222]
+        .into_iter()
+        .map(|port| mdedit_core::ai::CustomProvider {
+            name: format!("Provider {port}"),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: "same-model".into(),
+            effort: String::new(),
+        })
+        .collect();
+    a.set_prefs(prefs);
+    a.task_run();
+    wait(&mut a, |a| reviewed(a) == Some(0));
+    apply_file_review(&mut a);
+    let id = a.task.as_ref().unwrap().promoted.unwrap();
+    a.ai_open_settings();
+    a.ai_settings_action(super::modal::AI_CUSTOM_REMOVE);
+    assert!(a.task.as_ref().unwrap().promoted.is_none());
+    assert!(a.ai.answered(id, false).is_none());
+    assert!(a.docs.prefs.ai_url().contains("2222"));
+}
+
+#[test]
 fn the_next_file_is_asked_for_while_one_is_reviewed_and_opens_without_a_wait() {
     let (mut a, dir, paths) = edit_each(
         "ahead-next",

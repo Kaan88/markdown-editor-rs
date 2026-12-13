@@ -253,7 +253,7 @@ impl Out {
 }
 
 pub fn hello() -> Value {
-    json!({"ev": "hello", "version": VERSION, "engine": env!("CARGO_PKG_VERSION")})
+    json!({"ev": "hello", "version": VERSION, "engine": env!("CARGO_PKG_VERSION"), "stop_signal": true})
 }
 
 pub fn delta(id: u64, chars: usize) -> Value {

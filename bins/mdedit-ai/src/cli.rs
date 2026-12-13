@@ -199,12 +199,14 @@ fn run(
     if job.is_cancelled() {
         return Err(Fail::new("cancelled", "Cancelled."));
     }
-    let mut child = command(&program)
+    let mut command = command(&program);
+    command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = job
+        .send_with(false, || command.spawn())?
         .map_err(|e| start_fail(cli, &program, e))?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -215,7 +217,7 @@ fn run(
     // two always sees the other.
     {
         let mut c = job.child.lock().unwrap_or_else(|e| e.into_inner());
-        if job.is_cancelled() {
+        if job.is_cancelled() || crate::stopping() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Fail::new("cancelled", "Cancelled."));

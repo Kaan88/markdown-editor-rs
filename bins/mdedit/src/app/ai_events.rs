@@ -659,6 +659,10 @@ impl App {
                         settings = true;
                     }
                     Some(Ask::Key(_)) => {
+                        if self.ai.stopping() {
+                            self.docs
+                                .fail_toast(&format!("The API key change failed: {message}"));
+                        }
                         self.ai.key_error = Some(message);
                         settings = true;
                     }
@@ -709,8 +713,15 @@ impl App {
                 Event::Ended(why) => {
                     // Read in its place: what the engine answered before it ended was read
                     // above as answers (review of #54, 10).
-                    self.ai.ended();
-                    self.ai_engine_stopped(&why);
+                    let stopping = self.ai.stopping();
+                    if self.ai.ended() {
+                        self.docs.fail_toast(
+                            "The AI engine stopped before confirming the API key change.",
+                        );
+                    }
+                    if !stopping {
+                        self.ai_engine_stopped(&why);
+                    }
                     settings = true;
                 }
             }
@@ -1720,7 +1731,7 @@ impl App {
                 action: Some(BarAction::TryAgain),
                 severity: Severity::Warning,
             }),
-            "settings" | "settings-error" => self.ai_open_settings(),
+            "settings" | "settings-error" | "settings-stopping" => self.ai_open_settings(),
             // A rewrite of the open document by the file `<name>-after.md` beside it, with some
             // changes unticked: the shots of the review's list and its preview (5.5).
             "review-hunks"
