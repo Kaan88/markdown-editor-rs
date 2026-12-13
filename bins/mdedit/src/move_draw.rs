@@ -321,6 +321,7 @@ impl MoveCard {
         }
         let left = g.card.x + PAD;
         let mut limit = x - 8.0;
+        let mut language_notice = false;
         if let Some(reason) = self
             .progress
             .or(problem.as_deref())
@@ -331,7 +332,8 @@ impl MoveCard {
                 reason == LIBRARY_WRITE_BUSY || reason == RUN_WRITE_BUSY
             });
             let w = if let Some((english, turkish)) = halves {
-                let room = (limit - left - 80.0).max(0.0);
+                language_notice = true;
+                let room = (limit - left).max(0.0);
                 let w = p
                     .measure(Face::Ui, 12.5, english)
                     .max(p.measure(Face::Ui, 12.5, turkish))
@@ -369,6 +371,11 @@ impl MoveCard {
             };
             limit -= w + 16.0;
         }
+        let max = (limit - left).max(0.0);
+        if language_notice && max < 150.0 {
+            // Keep the retry instructions readable while space beside the buttons is tight.
+            return;
+        }
         let total = self.plan.rows.len();
         let cannot = total - self.movable();
         let mut line = format!(
@@ -379,7 +386,6 @@ impl MoveCard {
         if cannot > 0 {
             line.push_str(&format!(" \u{00B7} {cannot} cannot move"));
         }
-        let max = (limit - left).max(0.0);
         p.text(Face::Ui, 13.0, left, footer.y + 26.0, &line, pal.text, max);
         p.text(
             Face::Ui,

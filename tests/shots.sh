@@ -1055,6 +1055,7 @@ for t in "" "-dark"; do
     shot "move-picture-check-limit$t" $th --move-demo picture-check-limit
     shot "move-apply-check-limit$t" $th --move-demo apply-check-limit
     shot "move-library-busy$t" $th --move-demo library-busy
+    shot "move-library-busy-narrow$t" $th --size 520x600 --move-demo library-busy
     shot "move-legacy-review-kept$t" $th --move-demo legacy-review-kept
     shot "move-legacy-review-edits$t" $th --move-demo legacy-review-edits
     shot "move-legacy-return-folder$t" $th --move-demo legacy-return-folder
