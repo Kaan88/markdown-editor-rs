@@ -2,7 +2,9 @@
 //! tick boxes, the list's arithmetic, the scrollbar and the buttons are the ones the split's plan
 //! card draws with, so the two cards read as one family.
 
-use crate::move_ui::{Geo, MHit, MoveCard, aside, from_to, name, subtitle, title, why};
+use crate::move_ui::{
+    Geo, MHit, MoveCard, OWNERSHIP_LIMIT, aside, from_to, name, subtitle, title, why,
+};
 use mdshared_ui::check::{TICK, Tick, draw_tick};
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::overlay::{
@@ -358,8 +360,12 @@ impl MoveCard {
             12.0,
             left,
             footer.y + 48.0,
-            "Moves each ticked file and rewrites its line in the library. Nothing is copied over or replaced.",
-            pal.muted,
+            if self.ownership_limit_hit {
+                OWNERSHIP_LIMIT
+            } else {
+                "Moves each ticked file and rewrites its line in the library. Nothing is copied over or replaced."
+            },
+            if self.ownership_limit_hit { pal.warn } else { pal.muted },
             max,
         );
     }

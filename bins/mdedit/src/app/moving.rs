@@ -226,25 +226,31 @@ impl CheckedDisk {
             self.pictures_verified = self.revisions.picture_inputs_within_limit();
         }
         if picture {
-            self.picture_budget = self
-                .picture_budget
-                .checked_sub(self.revisions.picture_check_cost())
-                .filter(|_| self.pictures_verified)
-                .ok_or_else(|| std::io::Error::other(PICTURE_CHECK_LIMIT))?;
-        }
-        if (!self.checked || picture) && (self.stale || !self.revisions.bindings_current()) {
-            return Err(std::io::Error::other(if picture {
-                CARRY_CHANGED
-            } else {
-                PLAN_CHANGED
-            }));
+            if !self.pictures_verified || self.picture_budget == 0 {
+                return Err(std::io::Error::other(PICTURE_CHECK_LIMIT));
+            }
+            if self.stale
+                || !self
+                    .revisions
+                    .bindings_with_budget(&mut self.picture_budget)
+            {
+                return Err(std::io::Error::other(if self.picture_budget == 0 {
+                    PICTURE_CHECK_LIMIT
+                } else {
+                    CARRY_CHANGED
+                }));
+            }
+        } else if !self.checked && (self.stale || !self.revisions.bindings_current()) {
+            return Err(std::io::Error::other(PLAN_CHANGED));
         }
         self.checked = true;
         Ok(())
     }
 
     fn changed(&mut self, paths: &[(&Path, bool)]) {
-        self.stale |= !self.revisions.changed(paths);
+        if !self.carried.is_empty() && !self.stale {
+            self.stale = !self.revisions.changed(paths, &mut self.picture_budget);
+        }
     }
 }
 
@@ -309,6 +315,16 @@ impl Files for CheckedDisk {
         self.changed(&[(path, false)]);
         Ok(())
     }
+}
+
+fn picture_size_notice(outcome: &mut Outcome) {
+    outcome.rows.insert(
+        0,
+        crate::replace_ui::OutRow::Skipped {
+            name: "Carrying pictures".into(),
+            why: crate::move_ui::OWNERSHIP_LIMIT.into(),
+        },
+    );
 }
 
 impl App {
@@ -405,7 +421,9 @@ impl App {
                 match result {
                     Ok(checked) => {
                         let (plan, revisions) = *checked;
-                        self.move_open(MoveCard::new(plan));
+                        let mut card = MoveCard::new(plan);
+                        card.ownership_limit_hit = revisions.ownership_limit_hit;
+                        self.move_open(card);
                         self.move_revision = Some(Arc::new(revisions));
                     }
                     Err(why) => self.docs.fail_toast(&why),
@@ -643,7 +661,11 @@ impl App {
         }
         self.library_after_disk_change(read, revision);
         let bases = crate::move_ui::bases(&card.plan);
-        self.show_outcome(Outcome::moved(&report, &bases, &kept));
+        let mut outcome = Outcome::moved(&report, &bases, &kept);
+        if card.ownership_limit_hit {
+            picture_size_notice(&mut outcome);
+        }
+        self.show_outcome(outcome);
         self.redraw();
     }
 
@@ -759,8 +781,15 @@ impl App {
             }
             return false;
         }
-        if matches!(name, "results" | "picture-check-limit") {
-            let plan = crate::move_ui::demo_plan();
+        if matches!(
+            name,
+            "results" | "picture-check-limit" | "picture-size-report"
+        ) {
+            let plan = if name == "picture-size-report" {
+                crate::move_ui::demo_picture_size_limit()
+            } else {
+                crate::move_ui::demo_plan()
+            };
             let library = plan.library.clone();
             let ticked: Vec<&moves::Row> = plan.rows.iter().filter(|r| r.ticked).collect();
             let mut report = moves::Report {
@@ -830,7 +859,11 @@ impl App {
                 })
                 .collect();
             let bases = crate::move_ui::bases(&plan);
-            self.show_outcome(Outcome::moved(&report, &bases, &kept));
+            let mut outcome = Outcome::moved(&report, &bases, &kept);
+            if name == "picture-size-report" {
+                picture_size_notice(&mut outcome);
+            }
+            self.show_outcome(outcome);
             self.redraw();
             return true;
         }
@@ -859,7 +892,7 @@ mod picture_checks {
         let mut revisions = Revisions::default();
         revisions.watch(&note).unwrap();
         revisions.note_bytes(&note, text);
-        let picture_budget = 2 * revisions.picture_check_cost();
+        let picture_budget = 2;
         let mut files = CheckedDisk {
             inner: disk(),
             revisions,
@@ -883,5 +916,31 @@ mod picture_checks {
                 .contains("work limit")
         );
         assert!(disk_scan::DURING_HASH.take().is_some());
+    }
+    #[test]
+    fn picture_checks_charge_non_markdown_entries_on_each_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("first.png");
+        for i in 0..20 {
+            std::fs::write(dir.path().join(format!("{i}.png")), b"").unwrap();
+        }
+        let mut revisions = Revisions::default();
+        assert!(revisions.watch_directory(dir.path()).unwrap().is_empty());
+        let mut files = CheckedDisk {
+            inner: disk(),
+            revisions,
+            carried: [picture.clone()].into_iter().collect(),
+            copying: None,
+            checked: false,
+            stale: false,
+            pictures_verified: false,
+            picture_budget: 23,
+        };
+        assert!(files.check(Some(&picture)).is_ok());
+        assert_eq!(files.picture_budget, 2);
+        assert_eq!(
+            files.check(Some(&picture)).unwrap_err().to_string(),
+            PICTURE_CHECK_LIMIT
+        );
     }
 }

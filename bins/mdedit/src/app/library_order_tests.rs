@@ -849,3 +849,17 @@ fn gap_untitled_note_does_not_wait_for_a_fifo_writer() {
         assert_eq!(read.groups[0].entries[0].title, "stream.md");
     });
 }
+
+#[test]
+fn a_move_snapshot_cannot_replace_an_order_accepted_after_the_snapshot() {
+    let (mut a, l) = Two::new("library-order-after-move");
+    let saved = crate::library_pane::read_library_for_commit(&l.lib).unwrap();
+    let revision = a.library_read_revision;
+    std::fs::write(l.lib.join(FILE), "[library]\nsort=name\n").unwrap();
+    a.ui.library.checked = None;
+    a.library_tick(Instant::now());
+    assert_eq!(a.docs.library_order.sort, Sort::Name);
+    a.library_after_disk_change(Some(saved), revision);
+    assert_eq!(a.docs.library_order.sort, Sort::Name);
+    assert!(a.library_job.is_some());
+}

@@ -10,11 +10,93 @@ use super::*;
 use crate::keys::Key as PlanKey;
 use crate::plan_ui::{Act, Dest, Init, PlanScreen, headings_of, split_reader};
 use mdedit_core::encoding::Encoding;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+pub(super) type Found = HashMap<PathBuf, Option<crate::plan_ui::Found>>;
+pub(super) type SplitFound = Rc<RefCell<Found>>;
+pub(super) const SPLIT_CHECKING: &str = "Checking note names and the destination…";
+
+#[derive(PartialEq, Eq)]
+pub(super) struct PlanEdit {
+    dest: Dest,
+    level: u8,
+    notes: Vec<NoteEdit>,
+    rest: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct NoteEdit {
+    title: String,
+    sections: Vec<String>,
+    first: usize,
+    last: usize,
+    shift: u8,
+    title_added: bool,
+    ticked: bool,
+}
+
+impl PlanEdit {
+    pub(super) fn of(screen: &PlanScreen) -> Self {
+        Self {
+            dest: screen.dest.clone(),
+            level: screen.plan.level(),
+            notes: screen
+                .plan
+                .notes()
+                .iter()
+                .map(|note| NoteEdit {
+                    title: note.title().to_owned(),
+                    sections: note.sections().to_vec(),
+                    first: note.first_line(),
+                    last: note.last_line(),
+                    shift: note.heading_shift(),
+                    title_added: note.title_added(),
+                    ticked: note.ticked(),
+                })
+                .collect(),
+            rest: screen.plan.rest_ticked(),
+        }
+    }
+}
+
+pub(super) fn collect_split_names<T>(
+    check: impl FnOnce(crate::plan_ui::Reader) -> T,
+) -> (T, Found) {
+    let found = Rc::new(RefCell::new(HashMap::new()));
+    let cache = found.clone();
+    let disk = split_reader();
+    let result = check(Box::new(move |path| {
+        let result = disk(path);
+        cache.borrow_mut().insert(path.to_owned(), result);
+        result
+    }));
+    let found = std::mem::take(&mut *found.borrow_mut());
+    (result, found)
+}
+
+pub(super) fn split_cached_reader(found: &SplitFound) -> crate::plan_ui::Reader {
+    let found = found.clone();
+    Box::new(move |path| found.borrow().get(path).copied().flatten())
+}
+
+pub(super) enum Relink {
+    KeepTicks,
+    NewPlan,
+}
+
 use mdshared_app::library::folder_name;
 
 pub(super) enum SplitPreview {
     Open(Result<Box<PreviewInput>, String>),
-    Check(crate::plan_ui::Dest, u64, Option<String>),
+    Check(Box<CheckedSplit>),
+    Task(Box<super::task::TaskSplit>),
+}
+
+pub(super) struct CheckedSplit {
+    edit: PlanEdit,
+    plan: mdedit_core::split::Plan,
+    found: Found,
+    blocked: Option<String>,
 }
 
 pub(super) struct PreviewInput {
@@ -25,12 +107,12 @@ pub(super) struct PreviewInput {
     stamp: mdshared_app::files::FileStamp,
     buffer: mdedit_core::Buffer,
     encoding: Option<String>,
-    utf8: bool,
+    disk_encoding: Encoding,
     root: PathBuf,
     groups: Vec<Dest>,
     library_revision: u64,
     read: Option<crate::library_pane::LibraryRead>,
-    found: std::collections::HashMap<PathBuf, Option<crate::plan_ui::Found>>,
+    found: Found,
     len: u64,
     sha256: String,
 }
@@ -60,13 +142,26 @@ impl PreviewInput {
         if bytes.len() as u64 != size {
             return Err(stale());
         }
-        if self.utf8 {
-            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-            let mut held = String::with_capacity(self.buffer.len_bytes());
-            self.buffer.text(0..self.buffer.len_bytes(), &mut held);
-            if body != held.as_bytes() {
-                return Err(stale());
+        let mut held = String::with_capacity(self.buffer.len_bytes());
+        self.buffer.text(0..self.buffer.len_bytes(), &mut held);
+        let matches = match self.disk_encoding {
+            Encoding::Utf8 | Encoding::Utf8Bom => {
+                let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                body == held.as_bytes()
             }
+            encoding => {
+                let loaded = mdedit_core::load::load_bytes(
+                    &bytes,
+                    &mdedit_core::load::LoadOptions {
+                        forced: Some(encoding),
+                        ..Default::default()
+                    },
+                );
+                !loaded.info.lossy && !loaded.info.has_nul && loaded.buffer.rope() == held.as_str()
+            }
+        };
+        if !matches {
+            return Err(stale());
         }
         self.len = size;
         self.sha256 = mdshared_app::update::sha256_hex(&bytes);
@@ -88,16 +183,13 @@ impl PreviewInput {
                 }
             })
             .collect();
-        self.read = (!read.changed()).then_some(read);
-        let found = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
-        let cache = found.clone();
-        let disk = split_reader();
-        drop(self.make_screen(Box::new(move |path| {
-            let result = disk(path);
-            cache.borrow_mut().insert(path.to_owned(), result);
-            result
-        })));
-        self.found = std::mem::take(&mut *found.borrow_mut());
+        self.found = collect_split_names(|reader| drop(self.make_screen(reader))).1;
+        if read.changed() {
+            return Err(
+                "The library changed while preparing Split. Open the split plan again.".into(),
+            );
+        }
+        self.read = Some(read);
         Ok(Box::new(self))
     }
 
@@ -146,7 +238,11 @@ impl App {
     }
 
     /// Opens `screen` over the window.
-    pub(super) fn plan_open(&mut self, mut screen: PlanScreen) {
+    pub(super) fn plan_open(&mut self, screen: PlanScreen) {
+        self.plan_open_cached(screen, self.split_found.clone());
+    }
+
+    pub(super) fn plan_open_cached(&mut self, mut screen: PlanScreen, names: SplitFound) {
         if self.palette_open() {
             self.close_palette();
         }
@@ -158,8 +254,10 @@ impl App {
         screen.resize(w, h);
         screen.scale = self.scale;
         self.split_preview = None;
+        self.split_found = names;
+        self.split_edit = None;
         self.plan = Some(screen);
-        self.check_split_preview();
+        self.check_split_preview(Relink::KeepTicks);
         self.plan_parked = None;
         self.caret_reset();
         self.redraw();
@@ -210,7 +308,7 @@ impl App {
                 Encoding::Utf8 | Encoding::Utf8Bom => None,
                 e => Some(format!("{}, written as UTF-8", e.label())),
             },
-            utf8: matches!(ready.info.encoding, Encoding::Utf8 | Encoding::Utf8Bom),
+            disk_encoding: ready.info.encoding,
             root,
             groups: Vec::new(),
             library_revision: self.library_read_revision,
@@ -226,7 +324,10 @@ impl App {
         self.start_split_preview(move || SplitPreview::Open(input.prepare()))
     }
 
-    fn open_split_preview(&mut self, prepared: Result<Box<PreviewInput>, String>) -> bool {
+    pub(super) fn open_split_preview(
+        &mut self,
+        prepared: Result<Box<PreviewInput>, String>,
+    ) -> bool {
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
             Err(why) => {
@@ -244,33 +345,34 @@ impl App {
         {
             return false;
         }
-        if prepared.library_revision == self.library_read_revision
-            && let Some(read) = prepared.read.take()
-        {
+        if prepared.library_revision != self.library_read_revision {
+            self.docs.fail_toast(
+                "The library changed while preparing Split. Open the split plan again.",
+            );
+            self.redraw();
+            return false;
+        }
+        if let Some(read) = prepared.read.take() {
             self.library_read_revision = self.library_read_revision.wrapping_add(1);
             self.docs.hold_library_read(read);
         }
-        let found = std::mem::take(&mut prepared.found);
-        let found = std::cell::RefCell::new(found);
-        let reader = split_reader();
-        // The first construction uses the worker's probes. Later local plan edits
-        // use the pinned card's bounded preview reader; Write always checks anew.
-        let mut screen = prepared.make_screen(Box::new(move |path| {
-            found
-                .borrow_mut()
-                .remove(path)
-                .unwrap_or_else(|| reader(path))
-        }));
+        let names = Rc::new(RefCell::new(std::mem::take(&mut prepared.found)));
+        let reader = if self.split_runs_inline() {
+            split_reader()
+        } else {
+            split_cached_reader(&names)
+        };
+        let mut screen = prepared.make_screen(reader);
         screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
         screen.recycle = Some(crate::plan_ui::RecycleBox {
             wanted: false,
             refused: self.recycle.refusal(&prepared.path),
         });
-        self.plan_open(screen);
+        self.plan_open_cached(screen, names);
         true
     }
 
-    fn start_split_preview(
+    pub(super) fn start_split_preview(
         &mut self,
         work: impl FnOnce() -> SplitPreview + Send + 'static,
     ) -> bool {
@@ -294,7 +396,7 @@ impl App {
         }
     }
 
-    pub(super) fn check_split_preview(&mut self) {
+    pub(super) fn check_split_preview(&mut self, relink: Relink) {
         let Some(screen) = self
             .plan
             .as_ref()
@@ -302,35 +404,85 @@ impl App {
         else {
             return;
         };
-        let blocked = super::plan_write::plan_blocked(self, screen);
-        let check = if blocked.is_none() && !(cfg!(test) && self.split_runs_inline()) {
-            super::plan_write::split_check_input(screen)
-                .ok()
-                .map(|(request, rest)| (screen.dest.clone(), screen.source.clone(), request, rest))
-        } else {
+        let mut blocked = super::plan_write::plan_blocked(self, screen);
+        let work = if self.split_runs_inline() {
             None
+        } else {
+            let edit = PlanEdit::of(screen);
+            let plan = screen.plan.clone();
+            let source = screen.source.clone();
+            let dest = screen.dest.clone();
+            let root = screen.root().to_owned();
+            // The provisional names on the card are made by a cache-only reader.
+            // Resolve names again on the worker before checking the resulting request.
+            Some(move || {
+                let ((plan, blocked), found) = collect_split_names(|reader| {
+                    let mut checked = PlanScreen::new(Init {
+                        doc: plan.document().clone(),
+                        name: &source.name,
+                        path: source.path.as_deref(),
+                        headings: &[],
+                        level: Some(plan.level()),
+                        encoding: None,
+                        dest,
+                        groups: Vec::new(),
+                        root,
+                        reader,
+                    });
+                    checked.source = source;
+                    checked.plan = plan;
+                    checked.rest = checked.plan.rest();
+                    checked.retarget();
+                    if matches!(relink, Relink::NewPlan) {
+                        if checked.dest.is_new {
+                            crate::plan_ui::relink_new_group(&mut checked);
+                        } else {
+                            for (index, target) in checked.targets.iter().enumerate() {
+                                if target.already {
+                                    checked.plan.set_ticked(index, false);
+                                }
+                            }
+                            checked.retarget();
+                        }
+                    }
+                    let blocked = super::plan_write::split_check_input(&checked)
+                        .and_then(|(mut request, rest)| {
+                            super::plan_write::plan_check_on_disk(
+                                &checked.source,
+                                &mut request,
+                                rest,
+                            )
+                        })
+                        .err();
+                    (checked.plan, blocked)
+                });
+                SplitPreview::Check(Box::new(CheckedSplit {
+                    edit,
+                    plan,
+                    found,
+                    blocked,
+                }))
+            })
         };
+        self.split_preview = None;
+        self.split_edit = self.plan.as_ref().map(PlanEdit::of);
+        if work.is_some() && blocked.is_none() {
+            blocked = Some(SPLIT_CHECKING.into());
+        }
         if let Some(screen) = self.plan.as_mut() {
             screen.blocked = blocked;
             screen.blocked_for = Some(screen.dest.clone());
             screen.tick += 1;
         }
-        self.split_preview = None;
-        if let Some((dest, source, mut request, rest)) = check
-            && let Some(screen) = self.plan.as_ref()
+        if let Some(work) = work
+            && !self.start_split_preview(work)
+            && let Some(screen) = self.plan.as_mut()
         {
-            let tick = screen.tick;
-            self.start_split_preview(move || {
-                SplitPreview::Check(
-                    dest,
-                    tick,
-                    super::plan_write::plan_check_on_disk(&source, &mut request, rest).err(),
-                )
-            });
+            screen.blocked = Some("The Split destination could not be checked.".into());
         }
     }
 
-    fn split_runs_inline(&self) -> bool {
+    pub(super) fn split_runs_inline(&self) -> bool {
         #[cfg(test)]
         return !self.split_background_in_test;
         #[cfg(not(test))]
@@ -350,16 +502,41 @@ impl App {
             SplitPreview::Open(input) if !self.plan_card_held() && !self.disk_busy() => {
                 self.open_split_preview(input);
             }
-            SplitPreview::Check(dest, tick, blocked) if !self.disk_busy() => {
-                if let Some(screen) = self
+            SplitPreview::Check(result) => {
+                let CheckedSplit {
+                    edit,
+                    plan,
+                    found,
+                    blocked,
+                } = *result;
+                if self
                     .plan
-                    .as_mut()
-                    .filter(|screen| screen.dest == dest && screen.tick == tick)
+                    .as_ref()
+                    .is_some_and(|screen| PlanEdit::of(screen) != edit)
                 {
-                    screen.blocked = screen.blocked.take().or(blocked);
-                    screen.tick += 1;
+                    self.check_split_preview(Relink::KeepTicks);
+                    return;
+                }
+                if let Some(screen) = self.plan.as_mut() {
+                    *self.split_found.borrow_mut() = found;
+                    screen.plan = plan;
+                    let edited = screen.edited;
+                    screen.set_dest(screen.dest.clone());
+                    screen.edited = edited;
+                    crate::plan_ui::relink_notice(screen);
+                }
+                if let Some(screen) = self.plan.as_ref() {
+                    let blocked = super::plan_write::plan_blocked(self, screen).or(blocked);
+                    self.split_edit = Some(PlanEdit::of(screen));
+                    if let Some(screen) = self.plan.as_mut() {
+                        screen.blocked = blocked;
+                        screen.tick += 1;
+                    }
                     self.redraw();
                 }
+            }
+            SplitPreview::Task(task) if !self.plan_card_held() && !self.disk_busy() => {
+                self.task_split_prepared(*task);
             }
             _ => {}
         }
@@ -378,10 +555,20 @@ impl App {
         if screen.source.path.is_none() {
             return;
         }
-        if screen.blocked_for.as_ref() == Some(&screen.dest) {
+        let edit = PlanEdit::of(screen);
+        if self.split_edit.as_ref() == Some(&edit) {
             return;
         }
-        self.check_split_preview();
+        let relink = if self
+            .split_edit
+            .as_ref()
+            .is_some_and(|old| old.level != edit.level)
+        {
+            Relink::NewPlan
+        } else {
+            Relink::KeepTicks
+        };
+        self.check_split_preview(relink);
     }
 
     /// Closes the screen; a plan that was changed is kept to be shown again.
@@ -628,7 +815,7 @@ impl App {
             self.plan_bin_report_demo(name);
             return true;
         }
-        let sample = if name == "split-writing" {
+        let sample = if matches!(name, "split-writing" | "split-checking") {
             "split"
         } else {
             name
@@ -637,6 +824,8 @@ impl App {
             Some(mut screen) => {
                 if name == "split-writing" {
                     super::plan_write::split_writing(&mut screen);
+                } else if name == "split-checking" {
+                    screen.blocked = Some(SPLIT_CHECKING.into());
                 } else if name == "split-group-limit" {
                     screen.blocked = Some(super::plan_write::split_group_limit(6));
                 } else if name != "split-relink" {

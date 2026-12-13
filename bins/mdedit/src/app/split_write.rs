@@ -95,10 +95,38 @@ fn keep_mode(path: &Path) -> io::Result<std::fs::Permissions> {
 }
 
 fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    SYNC_DIRECTORY.with(|hook| {
+        if let Some(check) = hook.borrow().as_ref() {
+            check(path);
+        }
+    });
     #[cfg(unix)]
-    std::fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+            .sync_all()?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_DATA,
+        };
+        let file = std::fs::File::options()
+            .write(true)
+            .access_mode(FILE_WRITE_DATA)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(io::Error::other("the directory entry changed"));
+        }
+        file.sync_all()?;
+    }
     Ok(())
 }
 
@@ -294,7 +322,36 @@ fn publish_batch<'a>(
     if staged.is_empty() {
         return Ok(());
     }
-    checkpoint.save(record)?;
+    if let Err(error) = checkpoint.save(record) {
+        for (_, note, draft) in staged {
+            let clean = || -> io::Result<()> {
+                if draft.stage.canonicalize()? != draft.stage {
+                    return Err(io::Error::other("the staging folder changed"));
+                }
+                let (file, _) = crate::library_pane::open_regular_own(&draft.path)?;
+                verify_owned(&file, &draft.receipt).map_err(io::Error::other)?;
+                drop(file);
+                if draft.stage.canonicalize()? != draft.stage {
+                    return Err(io::Error::other("the staging folder changed"));
+                }
+                let (current, _) = crate::library_pane::open_regular_own(&draft.path)?;
+                if creation_identity(&current)? != draft.receipt.text {
+                    return Err(io::Error::other("the draft changed"));
+                }
+                drop(current);
+                std::fs::remove_file(&draft.path)?;
+                std::fs::remove_dir(&draft.stage)
+            };
+            if let Err(e) = clean() {
+                report.note_failures.push(Failure {
+                    path: note.path.clone(),
+                    why: kept(&draft.stage, e).to_string(),
+                });
+            }
+        }
+        return Err(error);
+    }
+    let mut synced = std::collections::HashSet::new();
     let mut unmade = Vec::new();
     for (index, note, draft) in staged {
         let publish = || {
@@ -306,10 +363,14 @@ fn publish_batch<'a>(
                 return Err(io::Error::other("the note or staging folder changed"));
             }
             drop(file);
-            crate::docs::move_no_replace(&draft.path, &note.path)
+            crate::docs::move_no_replace(&draft.path, &note.path)?;
+            Ok::<_, io::Error>(())
         };
         match publish() {
             Ok(()) => {
+                if let Some(parent) = draft.stage.parent() {
+                    synced.insert(parent.to_owned());
+                }
                 report.notes_written.push(note.path.clone());
                 written.push(note);
                 if let Err(e) = std::fs::remove_dir(&draft.stage) {
@@ -338,6 +399,10 @@ fn publish_batch<'a>(
     record
         .originals
         .retain(|receipt| !unmade.contains(&&receipt.path));
+    for dir in synced {
+        sync_dir(&dir)
+            .map_err(|e| io::Error::other(format!("Could not sync {}: {e}", dir.display())))?;
+    }
     Ok(())
 }
 
@@ -537,6 +602,7 @@ pub(super) fn write(
     source: &crate::plan_ui::Source,
     group_created: bool,
     gate: &mut dyn Gate,
+    openable: &mut Vec<PathBuf>,
 ) -> Report {
     let mut report = Report::default();
     let root = comparable(&req.library);
@@ -629,6 +695,17 @@ pub(super) fn write(
         }
     };
 
+    let home_current = || {
+        let (text, _) = super::library_write::library_text(&req.group.file)?;
+        let parsed = mdshared_app::library::parse(&text, &req.library);
+        super::plan_write::check_split_home(req, &parsed)
+    };
+    if let Err(why) = home_current() {
+        report.close_error = Some(why);
+        report.record = Some(record);
+        return report;
+    }
+
     for folder in &req.folders {
         let mut missing = Vec::new();
         for dir in folder
@@ -663,8 +740,27 @@ pub(super) fn write(
             });
         }
     }
+    let mut dirs = std::collections::HashSet::new();
+    for dir in &record.folders {
+        dirs.insert(dir.as_path());
+        dirs.extend(dir.parent());
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in dirs {
+        if let Err(e) = dir.canonicalize().and_then(|path| sync_dir(&path)) {
+            report.folder_failures.push(Failure {
+                path: dir.to_owned(),
+                why: format!("Could not sync the new folder: {e}"),
+            });
+        }
+    }
     if let Err(e) = checkpoint.save(&record) {
         report.close_error = Some(e.to_string());
+        report.record = Some(record);
+        return report;
+    }
+    if !report.folder_failures.is_empty() {
         report.record = Some(record);
         return report;
     }
@@ -673,6 +769,11 @@ pub(super) fn write(
     let batches = std::iter::once(&req.notes[..first]).chain(req.notes[first..].chunks(128));
     let mut start = 0;
     for batch in batches {
+        if let Err(why) = home_current() {
+            report.close_error = Some(why);
+            report.record = Some(record);
+            return report;
+        }
         if let Err(e) = publish_batch(
             batch,
             start,
@@ -713,6 +814,7 @@ pub(super) fn write(
             report.notes_written.retain(|path| path != &note.path);
             report.notes_present.retain(|path| path != &note.path);
         } else {
+            openable.push(note.path.clone());
             links.push(Link::new(note));
         }
     }
@@ -776,6 +878,7 @@ pub(super) fn recycle_source(
     report: &mut Report,
     req: &Request,
     bin: &mut dyn crate::recycle::RecycleBin,
+    openable: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     if !report.closed
         || !report.note_failures.is_empty()
@@ -800,23 +903,54 @@ pub(super) fn recycle_source(
     }
     let mut checkpoint = Checkpoint::open(path, &req.library, record).map_err(|e| e.to_string())?;
     let mut revisions = super::disk_scan::Revisions::default();
+    revisions.watch(&req.source).map_err(|e| e.to_string())?;
+    revisions
+        .watch_target(&req.source)
+        .map_err(|e| e.to_string())?;
+    let (source, meta) =
+        crate::library_pane::open_regular_own(&req.source).map_err(|e| e.to_string())?;
+    let source_id = crate::docs::file_identity(&source).map_err(|e| e.to_string())?;
+    let size = usize::try_from(record.source.len).map_err(|e| e.to_string())?;
+    let bytes =
+        crate::library_pane::read_open_regular(&source, &meta, size).map_err(|e| e.to_string())?;
+    if bytes.len() != size || sha256_hex(&bytes) != record.source.sha256 {
+        return Err("the source changed since the notes were cut from it".into());
+    }
+    drop(source);
+    let mut output_failure = None;
     for note in &req.notes {
-        revisions.watch(&note.path).map_err(|e| e.to_string())?;
-        revisions
-            .watch_target(&note.path)
-            .map_err(|e| e.to_string())?;
-        let checked = if let Some(receipt) = record
-            .originals
-            .iter()
-            .find(|receipt| receipt.path == note.path && receipt.text.starts_with(CREATED))
-        {
-            crate::library_pane::open_regular_own(&note.path)
-                .map_err(|e| e.to_string())
-                .and_then(|(file, _)| verify_owned(&file, receipt))
-        } else {
-            verify(&note.path, &note.text)
-        };
-        checked.map_err(|why| format!("{} changed: {why}", note.path.display()))?;
+        let checked = (|| -> Result<(), String> {
+            revisions.watch(&note.path).map_err(|e| e.to_string())?;
+            revisions
+                .watch_target(&note.path)
+                .map_err(|e| e.to_string())?;
+            let (file, meta) =
+                crate::library_pane::open_regular_own(&note.path).map_err(|e| e.to_string())?;
+            if crate::docs::file_identity(&file).map_err(|e| e.to_string())? == source_id {
+                return Err("this note is also the source file".into());
+            }
+            if let Some(receipt) = record
+                .originals
+                .iter()
+                .find(|receipt| receipt.path == note.path && receipt.text.starts_with(CREATED))
+            {
+                verify_owned(&file, receipt)?;
+            } else {
+                let bytes = crate::library_pane::read_open_regular(&file, &meta, note.text.len())
+                    .map_err(|e| e.to_string())?;
+                if bytes != note.text.as_bytes() {
+                    return Err("does not read back the same".into());
+                }
+            }
+            Ok(())
+        })();
+        if let Err(why) = checked {
+            openable.retain(|path| *path != note.path);
+            output_failure.get_or_insert_with(|| format!("{}: {why}", note.path.display()));
+        }
+    }
+    if let Some(why) = output_failure {
+        return Err(why);
     }
     revisions
         .watch(&req.group.file)
@@ -834,6 +968,7 @@ pub(super) fn recycle_source(
         ));
     }
     let parsed = mdshared_app::library::parse(&text, &req.library);
+    super::plan_write::check_split_home(req, &parsed)?;
     if !req.notes.iter().all(|note| {
         parsed.entries.iter().any(|entry| {
             mdshared_app::paths::same_path(&entry.path, &note.path)
@@ -855,18 +990,27 @@ pub(super) fn recycle_source(
             req.group.file.display()
         ));
     }
-    let size = usize::try_from(record.source.len).map_err(|e| e.to_string())?;
-    revisions.watch(&req.source).map_err(|e| e.to_string())?;
-    revisions
-        .watch_target(&req.source)
-        .map_err(|e| e.to_string())?;
-    let bytes = read_regular_own_path(&req.source, size).map_err(|e| e.to_string())?;
-    if bytes.len() != size || sha256_hex(&bytes) != record.source.sha256 {
-        return Err("the source changed since the notes were cut from it".into());
-    }
     if !revisions.current() {
+        openable.clear();
         return Err("the notes or their listing changed before recycling".into());
     }
+    // Source bytes were checked on the same handle that supplied the identity.
+    // Check them once more after the output and listing reads.
+    let (source, meta) =
+        crate::library_pane::open_regular_own(&req.source).map_err(|e| e.to_string())?;
+    let bytes =
+        crate::library_pane::read_open_regular(&source, &meta, size).map_err(|e| e.to_string())?;
+    if crate::docs::file_identity(&source).map_err(|e| e.to_string())? != source_id
+        || bytes.len() != size
+        || sha256_hex(&bytes) != record.source.sha256
+    {
+        return Err("the source changed before recycling".into());
+    }
+    if !revisions.bindings_current() {
+        openable.clear();
+        return Err("the notes or their listing changed before recycling".into());
+    }
+    drop(source);
     bin.recycle(&req.source)?;
     record.source.recycled = true;
     if let Err(e) = checkpoint.save(record) {
@@ -910,7 +1054,11 @@ pub(super) fn note_done(record_path: &Path, state: &str) -> io::Result<()> {
 type PathHook = std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>>;
 
 #[cfg(test)]
+type SyncHook = std::cell::RefCell<Option<Box<dyn Fn(&Path)>>>;
+
+#[cfg(test)]
 thread_local! {
+    pub(super) static SYNC_DIRECTORY: SyncHook = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_DISPOSE_MOVE: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_DISPOSE: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_CHECKPOINT: PathHook = const { std::cell::Cell::new(None) };

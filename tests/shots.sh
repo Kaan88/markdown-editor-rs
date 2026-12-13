@@ -439,6 +439,7 @@ for t in "" "-dark"; do
     shot "settings-ai-stopping$t" $th --ai-demo settings-stopping "$fx/sample.rs"
     shot "settings-ai-shutdown-failed$t" $th --ai-demo settings-shutdown-failed "$fx/sample.rs"
     shot "plan-split-writing$t" $th --plan-demo split-writing "$fx/sample.rs"
+    shot "plan-split-checking$t" $th --plan-demo split-checking "$fx/sample.rs"
     shot "settings-ai-rewrite$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-rewrite "$fx/sample.rs"
     # The task window's page: what opens after a run (D-211) and its limits (D-203).
     shot "settings-ai-tasks$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-tasks "$fx/sample.rs"
@@ -1027,6 +1028,8 @@ for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     shot "move-notes$t" $th --move-demo move
+    shot "move-picture-size-limit$t" $th --move-demo picture-size-limit
+    shot "move-picture-size-report$t" $th --move-demo picture-size-report
     shot "move-checking$t" $th --move-demo checking
     shot "move-writing$t" $th --move-demo moving
     shot "move-ownership-changed$t" $th --move-demo ownership-changed

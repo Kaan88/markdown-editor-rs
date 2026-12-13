@@ -383,6 +383,82 @@ mod record_tests {
     }
 }
 
+pub(super) struct TaskSplit {
+    window: u64,
+    index: usize,
+    path: PathBuf,
+    name: String,
+    root: PathBuf,
+    groups: Vec<crate::plan_ui::Dest>,
+    choice: DestChoice,
+    dest: crate::plan_ui::Dest,
+    library_revision: u64,
+    result: Result<TaskSplitSource, String>,
+}
+
+struct TaskSplitSource {
+    buffer: mdedit_core::Buffer,
+    headings: Vec<mdedit_core::split::Heading>,
+    encoding: Option<String>,
+    len: u64,
+    sha256: String,
+    found: super::plan::Found,
+}
+
+impl TaskSplit {
+    fn prepare(mut self, load: mdedit_core::load::LoadOptions) -> Self {
+        self.result = (|| {
+            let bytes =
+                crate::library_pane::read_regular_own_path(&self.path, task_ui::ADD_MAX as usize)
+                    .map_err(|e| format!("{} could not be read: {e}", self.path.display()))?;
+            let loaded = mdedit_core::load::load_bytes(&bytes, &load);
+            if loaded.info.lossy || loaded.info.has_nul {
+                return Err(crate::commands::strings::split_lossy(&self.name));
+            }
+            let encoding = match loaded.info.encoding {
+                mdedit_core::encoding::Encoding::Utf8
+                | mdedit_core::encoding::Encoding::Utf8Bom => None,
+                e => Some(format!("{}, written as UTF-8", e.label())),
+            };
+            let mut source = TaskSplitSource {
+                headings: crate::plan_ui::headings_of(&loaded.buffer),
+                buffer: loaded.buffer,
+                encoding,
+                len: bytes.len() as u64,
+                sha256: mdshared_app::update::sha256_hex(&bytes),
+                found: Default::default(),
+            };
+            source.found =
+                super::plan::collect_split_names(|reader| drop(self.screen(&source, reader))).1;
+            Ok(source)
+        })();
+        self
+    }
+
+    fn screen(
+        &self,
+        source: &TaskSplitSource,
+        reader: crate::plan_ui::Reader,
+    ) -> crate::plan_ui::PlanScreen {
+        let mut screen = crate::plan_ui::PlanScreen::new(crate::plan_ui::Init {
+            doc: mdedit_core::split::document(&source.buffer),
+            name: &self.name,
+            path: Some(&self.path),
+            headings: &source.headings,
+            level: None,
+            encoding: source.encoding.clone(),
+            dest: self.dest.clone(),
+            groups: self.groups.clone(),
+            root: self.root.clone(),
+            reader,
+        });
+        crate::plan_ui::relink_new_group(&mut screen);
+        screen.source.len = source.len;
+        screen.source.sha256.clone_from(&source.sha256);
+        screen
+    }
+}
+
 impl App {
     pub(super) fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
         use core_ai::PromptKind;
@@ -3400,24 +3476,6 @@ impl App {
         let Some(root) = self.library_dir() else {
             return;
         };
-        // Never more than the window takes: the file may have grown since it was added
-        // (release review 1.8.0, High 4).
-        let bytes =
-            match crate::library_pane::read_regular_bounded(&path, task_ui::ADD_MAX as usize) {
-                Ok(b) => b,
-                Err(e) => {
-                    self.task_say(&format!("{} could not be read: {e}", path.display()));
-                    return;
-                }
-            };
-        let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
-        if loaded.info.lossy || loaded.info.has_nul {
-            let said = crate::commands::strings::split_lossy(&s.files[index].name);
-            self.task_say(&said);
-            return;
-        }
-        let buffer = loaded.buffer;
-        let headings = crate::plan_ui::headings_of(&buffer);
         let name = s.files[index].name.clone();
         let stem = Path::new(&name)
             .file_stem()
@@ -3441,41 +3499,70 @@ impl App {
                 .cloned(),
         };
         let dest = dest.unwrap_or_else(|| crate::plan_ui::Dest::new(&root, &stem, true));
-        let encoding = match loaded.info.encoding {
-            mdedit_core::encoding::Encoding::Utf8 | mdedit_core::encoding::Encoding::Utf8Bom => {
-                None
-            }
-            e => Some(format!("{}, written as UTF-8", e.label())),
-        };
-        let mut screen = crate::plan_ui::PlanScreen::new(crate::plan_ui::Init {
-            doc: mdedit_core::split::document(&buffer),
-            name: &name,
-            path: Some(&path),
-            headings: &headings,
-            level: None,
-            encoding,
-            dest,
+        let task = TaskSplit {
+            window: s.id,
+            index,
+            path,
+            name,
+            root,
             groups,
-            root: root.clone(),
-            reader: crate::plan_ui::split_reader(),
-        });
-        crate::plan_ui::relink_new_group(&mut screen);
-        screen.source.len = bytes.len() as u64;
-        screen.source.sha256 = mdshared_app::update::sha256_hex(&bytes);
+            choice: s.dest.clone(),
+            dest,
+            library_revision: self.library_read_revision,
+            result: Err(String::new()),
+        };
+        let load = self.docs.load_options();
+        if self.split_runs_inline() {
+            self.task_split_prepared(task.prepare(load));
+        } else {
+            self.start_split_preview(move || {
+                super::plan::SplitPreview::Task(Box::new(task.prepare(load)))
+            });
+        }
+    }
+
+    pub(super) fn task_split_prepared(&mut self, mut task: TaskSplit) {
+        let Some(s) = self.task.as_ref().filter(|s| {
+            s.id == task.window
+                && s.task == TaskKind::Split
+                && s.dest == task.choice
+                && s.taking_part().into_iter().next() == Some(task.index)
+                && s.files.get(task.index).is_some_and(|f| f.path == task.path)
+        }) else {
+            return;
+        };
+        if task.library_revision != self.library_read_revision
+            || self.library_dir().as_ref() != Some(&task.root)
+        {
+            self.task_say("The library changed while preparing Split. Try Cut into notes again.");
+            return;
+        }
+        let mut source = match std::mem::replace(&mut task.result, Err(String::new())) {
+            Ok(source) => source,
+            Err(why) => {
+                self.task_say(&why);
+                return;
+            }
+        };
+        let names = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut source.found)));
+        let reader = if self.split_runs_inline() {
+            crate::plan_ui::split_reader()
+        } else {
+            super::plan::split_cached_reader(&names)
+        };
+        let mut screen = task.screen(&source, reader);
         screen.ai_offer = self.ai_conn() != Connection::Off;
         screen.recycle = Some(crate::plan_ui::RecycleBox {
             wanted: false,
             refused: Some(crate::plan_ui::RECYCLE_ONE_DOCUMENT.to_string()),
         });
-        screen.blocked = super::plan_write::plan_blocked(self, &screen);
-        screen.blocked_for = Some(screen.dest.clone());
         let instruction = s.instruction.text().trim().to_string();
         // The window is parked behind the plan: a folder being read and a question waiting are
         // stopped with it, so neither hangs on a window that is not in front (D-250).
         self.task_add_forget();
         self.task_parked = self.task.take();
-        self.task_plan = Some(index);
-        self.plan_open(screen);
+        self.task_plan = Some(task.index);
+        self.plan_open_cached(screen, names);
         if !instruction.is_empty() && self.ai_conn() != Connection::Off {
             let before = self.ai.split.as_ref().map(|r| r.id);
             self.split_start(Spec {

@@ -9,6 +9,10 @@ use std::io::{self, Read, Write};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -413,6 +417,70 @@ fn wait_macos_descendants(tracked: Vec<MacProcess>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Owns the prompt and joins its writer, even when a helper keeps the pipe's
+/// read end after the provider exits. Unix uses a nonblocking write end.
+struct InputPump {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InputPump {
+    fn start(
+        mut pipe: impl Write + Send + 'static,
+        text: String,
+        sent: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("provider-input".into())
+            .spawn(move || {
+                let mut bytes = text.as_bytes();
+                while !bytes.is_empty() {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match pipe.write(bytes) {
+                        Ok(0) => return,
+                        Ok(count) => bytes = &bytes[count..],
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => return,
+                    }
+                }
+                sent();
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for InputPump {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::IO::CancelSynchronousIo;
+            // Repeat until the writer observes stop. A single cancellation can
+            // come just before the writer enters WriteFile.
+            while !thread.is_finished() {
+                // SAFETY: the join handle owns the live thread handle.
+                unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let _ = thread.join();
+    }
+}
+
 /// What a run of a CLI gave: its JSON lines are read by `line`, which returns the text so far
 /// for progress.
 fn run(
@@ -440,23 +508,13 @@ fn run(
     })?;
     let mut stdout = pipe_ready(job, stdout)?;
     let mut stderr = pipe_ready(job, stderr)?;
-    // A full stdin pipe must not stop the worker from draining the provider's output.
-    let text = stdin_text.to_string();
-    let (wrote, write_done) = std::sync::mpsc::channel();
+    // The prompt writer must stop on every exit route, including a failed
+    // pipe read or a successful wrapper that leaves a helper running.
+    let stdin = pipe_ready(job, stdin)?;
     let sender = job.clone();
-    std::thread::Builder::new()
-        .name("provider-input".into())
-        .spawn(move || {
-            if stdin.is_some_and(|mut input| {
-                input
-                    .write_all(text.as_bytes())
-                    .and_then(|()| input.flush())
-                    .is_ok()
-            }) {
-                sender.sending();
-            }
-            let _ = wrote.send(());
-        })
+    let _input = stdin
+        .map(|pipe| InputPump::start(pipe, stdin_text.to_owned(), move || sender.sending()))
+        .transpose()
         .map_err(|e| stop_after_pipe_error(job, e))?;
     let mut error_text = Vec::new();
     let mut row = Vec::new();
@@ -499,7 +557,6 @@ fn run(
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    let _ = write_done.recv_timeout(Duration::from_millis(100));
     Ok((status, stderr_text(error_text)))
 }
 
@@ -1063,4 +1120,66 @@ fn cancelling_detection_stops_the_registered_version_process() {
     worker.join().unwrap();
     assert!(job.child.lock().unwrap().is_none());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn input_pump_stops_with_a_full_pipe_and_open_reader() {
+    struct WatchedWriter(std::io::PipeWriter, Arc<AtomicBool>);
+
+    impl Write for WatchedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl Drop for WatchedWriter {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::Release);
+        }
+    }
+
+    let (mut read, write) = std::io::pipe().unwrap();
+    let (finished, done) = std::sync::mpsc::channel();
+    let sent = Arc::new(AtomicBool::new(false));
+    let signal = sent.clone();
+    let released = Arc::new(AtomicBool::new(false));
+    let watch = released.clone();
+    let thread = std::thread::spawn(move || {
+        let write = pipe_ready(&Job::default(), Some(write))
+            .ok()
+            .flatten()
+            .unwrap();
+        let pump = InputPump::start(
+            WatchedWriter(write, watch),
+            "x".repeat(1024 * 1024),
+            move || {
+                signal.store(true, Ordering::Release);
+            },
+        )
+        .unwrap();
+        // Let the pump begin writing while the original reader is still open.
+        std::thread::sleep(Duration::from_millis(80));
+        drop(pump);
+        finished.send(()).unwrap();
+    });
+    let mut first = [0];
+    read.read_exact(&mut first).unwrap();
+    assert_eq!(first, [b'x']);
+    let stopped = done.recv_timeout(Duration::from_secs(3));
+    let released_while_open = released.load(Ordering::Acquire);
+    drop(read);
+    thread.join().unwrap();
+    assert!(
+        released_while_open,
+        "the writer kept the prompt and pipe after the wrapper exited"
+    );
+    assert!(
+        stopped.is_ok(),
+        "the writer remained blocked while the reader was open"
+    );
+    assert!(!sent.load(Ordering::Acquire));
 }

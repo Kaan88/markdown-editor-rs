@@ -216,13 +216,14 @@ impl Gate for SplitGate<'_> {
 
 pub(super) struct WrittenSplit {
     request: Request,
-    report: runs::Report,
+    pub(super) report: runs::Report,
+    openable: Vec<PathBuf>,
     read: Option<crate::library_pane::LibraryRead>,
-    recycled: Option<Result<Vec<String>, String>>,
+    pub(super) recycled: Option<Result<Vec<String>, String>>,
     log_warning: Option<String>,
 }
 
-fn split_on_disk(
+pub(super) fn split_on_disk(
     mut request: Request,
     source: crate::plan_ui::Source,
     rest: Option<String>,
@@ -240,7 +241,9 @@ fn split_on_disk(
             request.group.created = false;
         }
         let mut gate = SplitGate(&request.library);
-        let mut report = super::split_write::write(&request, &source, group_created, &mut gate);
+        let mut openable = Vec::new();
+        let mut report =
+            super::split_write::write(&request, &source, group_created, &mut gate, &mut openable);
         if let Some(why) = &report.start_error {
             let why = why.strip_prefix("The run could not start: ").unwrap_or(why);
             return Err(if group_created {
@@ -258,7 +261,9 @@ fn split_on_disk(
                 hook();
             }
         });
-        let binned = bin.map(|bin| super::split_write::recycle_source(&mut report, &request, bin));
+        let binned = bin.map(|bin| {
+            super::split_write::recycle_source(&mut report, &request, bin, &mut openable)
+        });
         let log_warning = report.record_path.as_deref().and_then(|path| {
             let record = report.record.as_ref()?;
             let state = if record.source.recycled {
@@ -294,6 +299,7 @@ fn split_on_disk(
         Ok(WrittenSplit {
             request,
             report,
+            openable,
             read,
             recycled,
             log_warning,
@@ -327,6 +333,15 @@ impl App {
         let Some(screen) = self.plan.as_ref() else {
             return;
         };
+        if !self.split_runs_inline() {
+            if self.split_edit.as_ref() != Some(&super::plan::PlanEdit::of(screen)) {
+                self.check_split_preview(super::plan::Relink::KeepTicks);
+                return;
+            }
+            if screen.blocked.is_some() {
+                return;
+            }
+        }
         let (request, rest) = match plan_request(screen).and_then(|(request, rest)| {
             self.library_file_free(&request.group.file)?;
             self.library_file_free(&request.source)?;
@@ -406,6 +421,7 @@ impl App {
         let WrittenSplit {
             request,
             report,
+            openable,
             read,
             recycled,
             log_warning,
@@ -483,11 +499,22 @@ impl App {
             );
         }
         self.show_outcome(outcome);
-        self.open_notes_of(&report, &request);
+        if let Some(first) = report
+            .notes_written
+            .iter()
+            .chain(&report.notes_present)
+            .find(|path| openable.contains(path))
+        {
+            self.open_note_row(&request, first);
+        }
         // The first note in a tab (pictures plan 4.4); the preview is left as it was. Split them
         // over several files in the task window is one run per file: only the first run's
         // note opens, not one tab per file.
-        if let Some(first) = report.notes_written.first().cloned()
+        if let Some(first) = report
+            .notes_written
+            .iter()
+            .find(|path| openable.contains(path))
+            .cloned()
             && !later_of_window
         {
             self.open_after_run(&first, false);
@@ -532,7 +559,7 @@ fn plan_request(screen: &PlanScreen) -> Result<(Request, Option<String>), String
             from_source: text.clone(),
             text,
             title: note.title().to_string(),
-            link_path: crate::library_pane::link_path(&root, &target.path),
+            link_path: PathBuf::new(),
             sections: note.sections().to_vec(),
             ranges: vec![(note.first_line(), note.last_line())],
             heading_shift: note.heading_shift(),
@@ -556,7 +583,7 @@ fn plan_request(screen: &PlanScreen) -> Result<(Request, Option<String>), String
             from_source: text.clone(),
             text,
             title,
-            link_path: crate::library_pane::link_path(&root, &path),
+            link_path: PathBuf::new(),
             sections: Vec::new(),
             ranges: screen
                 .rest
@@ -624,7 +651,6 @@ fn resolve_rest(req: &mut Request, stem: Option<String>) -> Result<(), String> {
         let folder = library::note_folder(&req.group.home, &[]);
         let taken: Vec<_> = notes.iter().map(|note| note.path.clone()).collect();
         let (path, already) = free_or_same(&folder, &stem, &rest.text, &taken)?;
-        rest.link_path = crate::library_pane::link_path(&req.library, &path);
         rest.path = path;
         rest.already = already;
     }
@@ -633,18 +659,29 @@ fn resolve_rest(req: &mut Request, stem: Option<String>) -> Result<(), String> {
 
 /// Only the window can know whether a tab has unsaved changes.
 pub(super) fn plan_blocked(app: &App, screen: &PlanScreen) -> Option<String> {
-    let (req, _rest) = match plan_request(screen) {
-        Ok(request) => request,
-        Err(why) => return Some(why),
+    if screen.totals.notes == 0 {
+        return Some("nothing is ticked.".into());
+    }
+    let group = if screen.dest.is_new {
+        let Some(stem) = file_stem_for(&screen.dest.name) else {
+            return Some("the group has no name.".into());
+        };
+        screen.root().join(format!("{stem}.md"))
+    } else {
+        screen.dest.file.clone()
     };
+    let source = screen.source.path.as_deref()?;
     let local = app
-        .library_file_free(&req.group.file)
-        .and_then(|()| app.library_file_free(&req.source))
+        .library_file_free(&group)
+        .and_then(|()| app.library_file_free(source))
         .err();
     #[cfg(test)]
     if !app.split_background_in_test {
-        let mut req = req;
-        return local.or_else(|| plan_check_on_disk(&screen.source, &mut req, _rest).err());
+        return local.or_else(|| {
+            plan_request(screen)
+                .and_then(|(mut req, rest)| plan_check_on_disk(&screen.source, &mut req, rest))
+                .err()
+        });
     }
     local
 }
@@ -659,7 +696,32 @@ pub(super) fn plan_check_on_disk(
     rest: Option<String>,
 ) -> Result<(), String> {
     resolve_rest(req, rest)?;
+    for note in &mut req.notes {
+        note.link_path = crate::library_pane::link_path(&req.library, &note.path);
+    }
     plan_preflight_on_disk(source, req)
+}
+
+pub(super) fn check_split_home(req: &Request, parsed: &library::Parsed) -> Result<(), String> {
+    let name = parsed.name.as_deref().unwrap_or_else(|| {
+        req.group
+            .file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+    });
+    let canonical = mdshared_app::paths::canonical_or_absolute;
+    let home = parsed
+        .home
+        .clone()
+        .unwrap_or_else(|| req.library.join(library::folder_name(name)));
+    if canonical(&home) != canonical(&req.group.home) {
+        return Err(format!(
+            "{} changed its home folder. Open the split plan again.",
+            shown(&req.group.file)
+        ));
+    }
+    Ok(())
 }
 
 fn plan_preflight_on_disk(source: &crate::plan_ui::Source, req: &Request) -> Result<(), String> {
@@ -735,6 +797,9 @@ fn plan_preflight_on_disk(source: &crate::plan_ui::Source, req: &Request) -> Res
         }
     };
     let parsed = library::parse(&group_text, library);
+    if !req.group.created {
+        check_split_home(req, &parsed)?;
+    }
     // The library's own 2,000.
     if parsed.entries.len().saturating_add(req.notes.len()) > library::MAX_ENTRIES {
         return Err(format!(
@@ -899,30 +964,30 @@ fn lock_undo_recovery(path: &Path) -> std::io::Result<std::fs::File> {
 impl App {
     /// Opens the Notes pane on the group the report names, its cursor on the first note written.
     pub(super) fn open_notes_of(&mut self, report: &runs::Report, request: &Request) {
-        if report.notes() == 0 {
-            return;
-        }
-        self.ui.panes.files = true;
-        self.ui.set_pane_face(PaneFace::Notes);
-        let Some(first) = report
+        if let Some(first) = report
             .notes_written
             .first()
             .or_else(|| report.notes_present.first())
-            .cloned()
-        else {
-            return;
-        };
+        {
+            self.open_note_row(request, first);
+        }
+    }
+
+    fn open_note_row(&mut self, request: &Request, first: &Path) {
+        self.ui.panes.files = true;
+        self.ui.set_pane_face(PaneFace::Notes);
         let section = request
             .notes
             .iter()
-            .find(|n| same_path(&n.path, &first))
+            .find(|n| same_path(&n.path, first))
             .map(|n| n.sections.clone())
             .unwrap_or_default();
         self.ui.library.unfold_to(&request.group.file, &section);
         self.library_build();
-        self.ui
-            .library
-            .follow(RowId::note(key_of(&request.group.file, &section), first));
+        self.ui.library.follow(RowId::note(
+            key_of(&request.group.file, &section),
+            first.to_owned(),
+        ));
     }
 }
 

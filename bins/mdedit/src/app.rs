@@ -567,6 +567,8 @@ struct App {
     split_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
     split_preview_worker: disk_scan::Worker,
+    split_found: plan::SplitFound,
+    split_edit: Option<plan::PlanEdit>,
     #[cfg(test)]
     split_background_in_test: bool,
     disk_exit: Option<After>,
@@ -811,6 +813,8 @@ impl App {
             split_worker: disk_scan::Worker::default(),
             split_preview: None,
             split_preview_worker: disk_scan::Worker::default(),
+            split_found: Default::default(),
+            split_edit: None,
             #[cfg(test)]
             split_background_in_test: false,
             disk_exit: None,

@@ -1940,7 +1940,7 @@ fn split_neither_follows_an_activity_log_symlink_nor_waits_for_a_fifo() {
     assert!(super::split_write::note_done(&record, "done").is_err());
     assert_eq!(std::fs::read(other).unwrap(), b"keep");
     std::fs::remove_file(&log).unwrap();
-    crate::library_pane::test_read::while_fifo(&log, || {
+    crate::library_pane::test_read::with_fifo(&log, || {
         assert!(super::split_write::note_done(&record, "done").is_err());
     });
 }
@@ -1973,4 +1973,307 @@ fn split_reports_a_skipped_activity_log_and_still_finishes() {
     let report = a.ui.results.replace.outcome.as_ref().unwrap();
     assert!(report.rows.iter().any(|row| matches!(row,
         crate::replace_ui::OutRow::Skipped { name, why } if name == "Split activity log" && why.contains(".done"))));
+}
+
+#[test]
+fn split_keeps_a_source_that_is_its_own_verified_output() {
+    use mdedit_core::runs::{Group, NewNote, Request};
+    let dir = scratch("split-source-as-output");
+    let library = dir.join("library");
+    let home = library.join("Trip");
+    std::fs::create_dir_all(&home).unwrap();
+    let path = home.join("trip.md");
+    let text = "# Trip\n\nJournal.\n";
+    std::fs::write(&path, text).unwrap();
+    let group = library.join("Trip.md");
+    std::fs::write(&group, "# Trip\n\nhome: Trip\n").unwrap();
+    let req = Request {
+        library,
+        source: path.clone(),
+        instruction: String::new(),
+        sent: None,
+        group: Group {
+            file: group.clone(),
+            home,
+            name: "Trip".into(),
+            created: false,
+        },
+        folders: Vec::new(),
+        notes: vec![NewNote {
+            path: path.clone(),
+            title: "Trip".into(),
+            text: text.into(),
+            from_source: text.into(),
+            link_path: PathBuf::new(),
+            sections: Vec::new(),
+            ranges: vec![(1, 3)],
+            heading_shift: 0,
+            title_added: false,
+            already: true,
+        }],
+        pictures: Vec::new(),
+    };
+    let mut bin = crate::recycle::FolderBin::new(&dir.join("bin"));
+    let result = super::plan_write::split_on_disk(
+        req,
+        crate::plan_ui::Source {
+            name: "trip.md".into(),
+            lines: 3,
+            bytes: text.len(),
+            len: text.len() as u64,
+            sha256: mdshared_app::update::sha256_hex(text.as_bytes()),
+            path: Some(path.clone()),
+            encoding: None,
+        },
+        None,
+        Some(&mut bin),
+    )
+    .unwrap();
+    assert_eq!(
+        result.report.notes_present.as_slice(),
+        std::slice::from_ref(&path)
+    );
+    let reason = result.recycled.unwrap().unwrap_err();
+    assert!(
+        reason.contains("trip.md") && reason.contains("source file"),
+        "{reason}"
+    );
+    assert_eq!(read(&path), text);
+    assert!(bin.calls.borrow().is_empty());
+}
+
+#[test]
+fn split_refuses_same_stamp_replacement_in_the_open_documents_encoding() {
+    let dir = scratch("split-stale-utf16");
+    let mut a = app_in(&dir);
+    let source = dir.join("Trip.md");
+    let encode = |text: &str| -> Vec<u8> {
+        [0xff, 0xfe]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect()
+    };
+    let original = encode(FLAT);
+    let replacement = encode(&FLAT.replace("the river", "the beach"));
+    assert_eq!(original.len(), replacement.len());
+    std::fs::write(&source, &original).unwrap();
+    open_now(&mut a, &source);
+    assert!(
+        a.plan_open_active(),
+        "matching UTF-16 should open: {}",
+        toast(&a)
+    );
+    a.plan_close();
+    let stamp = source.metadata().unwrap().modified().unwrap();
+    std::fs::write(&source, &replacement).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(!a.plan_open_active());
+    assert!(a.plan.is_none());
+    assert_eq!(std::fs::read(source).unwrap(), replacement);
+}
+
+#[test]
+fn split_failed_batch_cleans_only_its_drafts_and_opens_no_unverified_note() {
+    let (mut a, library, source, _) = planned("split-failed-batch-staging");
+    let home = library.join("Trip/Tokyo");
+    let inspect = home.clone();
+    super::split_write::AFTER_PUBLISH.set(Some(Box::new(move |_| {
+        super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(move |record| {
+            assert!(std::fs::read_dir(inspect).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".mdedit-split-")
+            }));
+            crate::docs::move_no_replace(record, &record.with_extension("previous")).unwrap();
+            std::fs::write(record, b"foreign record").unwrap();
+        })));
+    })));
+    a.plan_write();
+    assert!(home.join("asakusa.md").is_file());
+    assert!(!home.join("nara.md").exists());
+    assert!(std::fs::read_dir(home).unwrap().flatten().all(|e| {
+        !e.file_name()
+            .to_string_lossy()
+            .starts_with(".mdedit-split-")
+    }));
+    assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&source));
+}
+
+#[test]
+fn split_never_automatically_opens_an_output_rejected_at_recycle() {
+    let (mut a, library, source, dir) = planned("split-recycle-no-open");
+    let first = library.join("Trip/Tokyo/asakusa.md");
+    let second = library.join("Trip/Tokyo/nara.md");
+    let bin = crate::recycle::FolderBin::new(&dir.join("bin"));
+    let calls = bin.calls.clone();
+    a.recycle = Box::new(bin);
+    let screen = a.plan.as_mut().unwrap();
+    screen.recycle.as_mut().unwrap().refused = None;
+    screen.recycle.as_mut().unwrap().wanted = true;
+    screen.plan.set_rest_ticked(true);
+    screen.set_dest(screen.dest.clone());
+    assert!(screen.recycle_on());
+    let replaced = first.clone();
+    super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
+        std::fs::remove_file(&replaced).unwrap();
+        std::fs::write(replaced, "replacement").unwrap();
+    })));
+    a.plan_write();
+    assert!(calls.borrow().is_empty() && source.is_file());
+    assert_eq!(read(&first), "replacement");
+    assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&second));
+}
+
+#[test]
+fn split_syncs_new_parents_and_published_entries_before_finishing() {
+    let (mut a, library, _, _) = planned("split-sync-output-parents");
+    let paths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let synced = paths.clone();
+    super::split_write::SYNC_DIRECTORY.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path| {
+            let path = mdshared_app::paths::canonical_or_absolute(path);
+            synced
+                .borrow_mut()
+                .push((path.clone(), path.join("nara.md").is_file()));
+        }))
+    });
+    a.plan_write();
+    super::split_write::SYNC_DIRECTORY.with(|hook| hook.borrow_mut().take());
+    let home = mdshared_app::paths::canonical_or_absolute(&library.join("Trip"));
+    let synced = paths.borrow();
+    assert!(synced.contains(&(home.clone(), false)), "{synced:?}");
+    assert!(synced.contains(&(home.join("Tokyo"), true)), "{synced:?}");
+    assert!(read(&library.join("Trip.md")).contains("[Nara]"));
+}
+
+#[test]
+fn split_refuses_a_group_home_changed_after_preview() {
+    let dir = scratch("split-changed-home");
+    let mut a = app_in(&dir);
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let group = library.join("Trip.md");
+    std::fs::write(&group, "# Trip\n\nhome: Original\n").unwrap();
+    let source = dir.join("Trip.md");
+    std::fs::write(&source, FLAT).unwrap();
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    std::fs::write(&group, "# Trip\n\nhome: Changed\n").unwrap();
+    a.plan_write();
+    assert!(
+        toast(&a).contains("changed its home folder"),
+        "{}",
+        toast(&a)
+    );
+    assert!(!library.join("Original").exists());
+    assert!(!library.join("Changed").exists());
+}
+
+fn finish_split_preview(a: &mut App) {
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while a.split_preview.is_some() {
+        a.take_split_preview();
+        assert!(Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn split_destination_uses_worker_candidates_and_keeps_a_refusal_after_selection() {
+    let dir = scratch("split-worker-destination");
+    let mut a = app_in(&dir);
+    let library = dir.join("library");
+    let home = library.join("Other");
+    std::fs::create_dir_all(&home).unwrap();
+    let group = library.join("Other.md");
+    std::fs::write(group, "# Other\n\nhome: Other\n").unwrap();
+    let source = dir.join("Trip.md");
+    std::fs::write(&source, FLAT).unwrap();
+    open_now(&mut a, &source);
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    finish_split_preview(&mut a);
+    let screen = a.plan.as_mut().unwrap();
+    let dest = screen
+        .groups
+        .iter()
+        .find(|g| g.name == "Other")
+        .unwrap()
+        .clone();
+    // The file is present before the destination changes. The provisional row
+    // must use the cache, and the check must still run after a selection redraw.
+    std::fs::write(home.join("asakusa.md"), screen.plan.note_text(0)).unwrap();
+    screen.set_dest(dest);
+    assert!(!screen.targets[0].already);
+    std::fs::write(&source, "different source").unwrap();
+    a.check_split_preview(super::plan::Relink::KeepTicks);
+    a.plan.as_mut().unwrap().select(1);
+    finish_split_preview(&mut a);
+    let screen = a.plan.as_ref().unwrap();
+    assert!(screen.targets[0].already);
+    assert_eq!(screen.sel, 1);
+    assert!(
+        screen
+            .blocked
+            .as_deref()
+            .unwrap()
+            .contains("has changed since this plan was made")
+    );
+}
+
+#[test]
+fn cut_into_notes_prepares_the_task_source_on_the_worker() {
+    let dir = scratch("split-task-worker");
+    let mut a = app_in(&dir);
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    let source = dir.join("Trip.md");
+    std::fs::write(&source, FLAT).unwrap();
+    a.task_open(crate::task_ui::TaskKind::Split, vec![source]);
+    a.split_background_in_test = true;
+    a.task_split_start();
+    assert!(a.task.is_some() && a.plan.is_none() && a.split_preview.is_some());
+    finish_split_preview(&mut a);
+    assert!(a.task.is_none() && a.plan.is_some());
+}
+
+#[test]
+fn split_refuses_a_preview_superseded_by_a_library_read() {
+    let (mut a, library, _, _) = planned("split-preview-superseded");
+    a.plan_close();
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    let super::plan::SplitPreview::Open(ready) = a.split_preview.take().unwrap().wait().unwrap()
+    else {
+        panic!("the Split preview did not return");
+    };
+    assert!(ready.is_ok());
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("Trip.md"), "# Trip\n\nhome: Changed\n").unwrap();
+    a.library_rows();
+    assert!(!a.open_split_preview(ready));
+    assert!(a.plan.is_none());
+    assert!(toast(&a).contains("library changed"), "{}", toast(&a));
+}
+
+#[test]
+fn split_resolves_group_link_paths_in_disk_preflight() {
+    let (a, library, _, _) = planned("split-preflight-link-paths");
+    let screen = a.plan.as_ref().unwrap();
+    let (mut req, rest) = super::plan_write::split_check_input(screen).unwrap();
+    assert!(
+        req.notes
+            .iter()
+            .all(|note| note.link_path.as_os_str().is_empty())
+    );
+    super::plan_write::plan_check_on_disk(&screen.source, &mut req, rest).unwrap();
+    assert!(
+        req.notes
+            .iter()
+            .all(|note| { note.link_path == crate::library_pane::link_path(&library, &note.path) })
+    );
 }

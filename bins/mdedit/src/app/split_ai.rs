@@ -375,18 +375,7 @@ impl App {
 
     /// The notes changed under the same group: what blocks the write is worked out again.
     fn split_recheck(&mut self) {
-        let Some(screen) = self.plan.as_ref() else {
-            return;
-        };
-        if screen.source.path.is_none() {
-            return;
-        }
-        let blocked = super::plan_write::plan_blocked(self, screen);
-        if let Some(screen) = self.plan.as_mut() {
-            screen.blocked = blocked;
-            screen.blocked_for = Some(screen.dest.clone());
-            screen.tick += 1;
-        }
+        self.check_split_preview(super::plan::Relink::NewPlan);
     }
 
     /// A split's request failed, or the engine ended.

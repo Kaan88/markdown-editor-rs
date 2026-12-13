@@ -127,6 +127,7 @@ pub(crate) struct Revisions {
     targets: HashMap<PathBuf, Target>,
     directories: HashMap<PathBuf, HashSet<PathBuf>>,
     groups: Option<(PathBuf, HashSet<PathBuf>)>,
+    pub(crate) ownership_limit_hit: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -216,11 +217,20 @@ impl Target {
     }
 }
 
-fn markdown_members(path: &Path) -> io::Result<HashSet<PathBuf>> {
+fn charge(budget: &mut usize) -> io::Result<()> {
+    *budget = budget
+        .checked_sub(1)
+        .ok_or_else(|| io::Error::other("directory check budget exhausted"))?;
+    Ok(())
+}
+
+fn markdown_members(path: &Path, budget: &mut usize) -> io::Result<HashSet<PathBuf>> {
+    charge(budget)?;
     let mut result = HashSet::new();
     match std::fs::read_dir(path) {
         Ok(entries) => {
             for (i, entry) in entries.enumerate() {
+                charge(budget)?;
                 if i >= 20_000 {
                     return Err(io::Error::other("directory has too many entries"));
                 }
@@ -290,19 +300,22 @@ impl Revisions {
         Self::bytes_current(&self.listings) && self.current()
     }
 
-    fn group_dir_current(&self) -> bool {
+    fn group_dir_current(&self, budget: &mut usize) -> bool {
         let Some((dir, expected)) = &self.groups else {
             return true;
         };
         // Group names are a separate part of the proof. Timestamp granularity can hide
         // a new entry even when all of the previously read groups are unchanged.
+        if charge(budget).is_err() {
+            return false;
+        }
         let Ok(read) = std::fs::read_dir(dir) else {
             return false;
         };
         let mut found = HashSet::new();
         for (i, entry) in read.enumerate() {
             let Ok(entry) = entry else { return false };
-            if i >= 20_000 {
+            if charge(budget).is_err() || i >= 20_000 {
                 return false;
             }
             let path = entry.path();
@@ -342,7 +355,8 @@ impl Revisions {
     }
 
     pub(crate) fn watch_directory(&mut self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        let names = markdown_members(path)?;
+        let mut budget = usize::MAX;
+        let names = markdown_members(path, &mut budget)?;
         let mut paths: Vec<_> = names.iter().cloned().collect();
         paths.sort();
         self.directories.insert(path.to_owned(), names);
@@ -351,7 +365,7 @@ impl Revisions {
 
     /// Update only what this mutation accounts for. In particular a new Markdown file in a
     /// watched parent still invalidates ownership after an unrelated rename in that directory.
-    pub(super) fn changed(&mut self, paths: &[(&Path, bool)]) -> bool {
+    pub(super) fn changed(&mut self, paths: &[(&Path, bool)], budget: &mut usize) -> bool {
         let mut parents = HashSet::new();
         for &(path, present) in paths {
             if !present {
@@ -385,7 +399,7 @@ impl Revisions {
         }
         for (parent, names) in &self.directories {
             if parents.contains(parent.as_path())
-                && !markdown_members(parent).is_ok_and(|found| found == *names)
+                && !markdown_members(parent, budget).is_ok_and(|found| found == *names)
             {
                 return false;
             }
@@ -417,37 +431,27 @@ impl Revisions {
         size <= crate::move_carry::OWNERSHIP_BYTES_MAX
     }
 
-    pub(super) fn picture_check_cost(&self) -> usize {
-        self.paths
-            .len()
-            .saturating_add(self.targets.len())
-            .saturating_add(
-                self.directories
-                    .values()
-                    .map(|entries| entries.len().max(1))
-                    .sum::<usize>(),
-            )
-            .saturating_add(self.groups.as_ref().map_or(1, |(_, entries)| entries.len()))
-    }
-
     pub(crate) fn current(&self) -> bool {
         Self::bytes_current(&self.notes) && self.bindings_current()
     }
 
     pub(super) fn bindings_current(&self) -> bool {
-        self.group_dir_current()
+        let mut budget = usize::MAX;
+        self.bindings_with_budget(&mut budget)
+    }
+
+    pub(super) fn bindings_with_budget(&self, budget: &mut usize) -> bool {
+        self.group_dir_current(budget)
             && self
                 .directories
                 .iter()
-                .all(|(p, names)| markdown_members(p).is_ok_and(|now| now == *names))
-            && self
-                .paths
-                .iter()
-                .all(|(p, rev)| Revision::read(p).is_ok_and(|now| now == *rev))
-            && self
-                .targets
-                .iter()
-                .all(|(p, rev)| Target::read(p).is_ok_and(|now| now == *rev))
+                .all(|(p, names)| markdown_members(p, budget).is_ok_and(|now| now == *names))
+            && self.paths.iter().all(|(p, rev)| {
+                charge(budget).is_ok() && Revision::read(p).is_ok_and(|now| now == *rev)
+            })
+            && self.targets.iter().all(|(p, rev)| {
+                charge(budget).is_ok() && Target::read(p).is_ok_and(|now| now == *rev)
+            })
     }
 }
 
@@ -471,7 +475,8 @@ mod tests {
         revisions.note_bytes(&before, text);
         std::fs::rename(&before, &after).unwrap();
         revisions.note_copied(&before, &after);
-        assert!(revisions.changed(&[(&before, false), (&after, true)]));
+        let mut budget = usize::MAX;
+        assert!(revisions.changed(&[(&before, false), (&after, true)], &mut budget));
         assert!(revisions.current());
         std::fs::write(after, b"![An image](owned.png)").unwrap();
         assert!(!revisions.current());
@@ -487,7 +492,8 @@ mod tests {
         revisions.watch_directory(dir.path()).unwrap();
         std::fs::rename(&before, &after).unwrap();
         std::fs::write(dir.path().join("new-reader.md"), "![](picture.png)").unwrap();
-        assert!(!revisions.changed(&[(&before, false), (&after, true)]));
+        let mut budget = usize::MAX;
+        assert!(!revisions.changed(&[(&before, false), (&after, true)], &mut budget));
         assert!(!revisions.current());
     }
 

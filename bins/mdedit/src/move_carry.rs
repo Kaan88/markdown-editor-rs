@@ -95,14 +95,18 @@ struct Users {
 
 impl Users {
     /// Reads `files` (each once, a missing one passed over) for their links.
-    pub fn read(files: &[PathBuf], stop: &AtomicBool, revisions: &mut Revisions) -> Users {
+    fn read(
+        files: &[PathBuf],
+        stop: &AtomicBool,
+        revisions: &mut Revisions,
+        mut remaining: usize,
+    ) -> Users {
         let mut users = Users {
             links: HashMap::new(),
             names: HashMap::new(),
             complete: true,
         };
         let mut seen = HashSet::new();
-        let mut remaining = OWNERSHIP_BYTES_MAX;
         for file in files {
             if stop.load(Ordering::Acquire) {
                 users.complete = false;
@@ -137,9 +141,16 @@ impl Users {
                 }
                 Ok(_) => {}
             }
-            let Ok(bytes) = read_regular_bounded(file, TEXT_MAX.min(remaining)) else {
-                users.complete = false;
-                continue;
+            let bytes = match read_regular_bounded(file, TEXT_MAX.min(remaining)) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    users.complete = false;
+                    if remaining < TEXT_MAX && e.kind() == std::io::ErrorKind::FileTooLarge {
+                        revisions.ownership_limit_hit = true;
+                        break;
+                    }
+                    continue;
+                }
             };
             remaining -= bytes.len();
             revisions.note_bytes(file, &bytes);
@@ -272,7 +283,7 @@ pub fn carry_checked(
             return;
         }
     }
-    let mut index = Users::read(&users, stop, revisions);
+    let mut index = Users::read(&users, stop, revisions, OWNERSHIP_BYTES_MAX);
     index.complete &= complete;
     let runs_dir = canon(&plan.library.join(runs::RUNS_DIR));
     // Every name the plan already takes, so two files never go to one.
@@ -371,4 +382,17 @@ pub fn carry_checked(
         }
         row.carry = Some(carry);
     }
+}
+
+#[test]
+fn ownership_scan_names_the_size_limit_when_it_can_no_longer_read_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("a.md");
+    let last = dir.path().join("b.md");
+    std::fs::write(&first, "abcd").unwrap();
+    std::fs::write(&last, "efgh").unwrap();
+    let mut revisions = Revisions::default();
+    let index = Users::read(&[first, last], &AtomicBool::new(false), &mut revisions, 6);
+    assert!(!index.complete);
+    assert!(revisions.ownership_limit_hit);
 }

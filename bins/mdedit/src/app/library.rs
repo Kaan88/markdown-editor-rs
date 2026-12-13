@@ -703,6 +703,7 @@ impl App {
         if order == self.docs.library_order {
             return;
         }
+        self.library_read_abandon();
         self.docs.library_order = order;
         self.docs.rearrange_library();
         self.library_build();

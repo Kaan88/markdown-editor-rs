@@ -4729,3 +4729,27 @@ A request stays registered until its worker reports the result of cancellation. 
 termination reaches the editor even if the original request was dismissed. The CLI reads only
 bytes ready on its pipes and closes the read ends on wrapper exit. The detached Unix helper
 limitation in D-382 still applies.
+
+## D-386 — 2026-12-13 — Bind Split checks to the approved plan and source
+
+Split verifies the source in its original encoding. A task Split plans directly from its
+bounded read. Destination edits use cached names on the card while the worker resolves new
+candidates, computes group link paths and checks the current home. A result follows the
+plan edits that made it. Pointer and selection changes leave it valid. A note can open
+automatically after read-back and only if any later recycling check still approves it.
+A note that is also the source, including an alias with the same file identity, prevents
+recycling. Failed batch checkpoints remove proved drafts and report anything left. Split
+synchronizes new directory entries as well as the run checkpoint before closing a published
+run. If the filesystem refuses a directory sync, it keeps
+the source and reports the failure.
+
+## D-387 — 2026-12-13 — Count every directory entry checked for picture ownership
+
+The Move allowance includes names skipped while reading directories and names seen again
+after a move. If the ownership scan reaches its byte limit, the Move card and report
+explain that pictures stay where they are and their relative links are updated. Accepting
+a new library order invalidates outstanding library snapshots.
+
+The provider's input pump stops and releases the prompt when the wrapper exits. Unix
+writes through a nonblocking pipe. Windows cancels a pending synchronous write on the
+pump thread. The engine joins the pump before finishing the request.
