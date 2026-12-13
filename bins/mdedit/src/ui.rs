@@ -1363,6 +1363,7 @@ impl FilesTree {
             })
     }
 
+    /// Opens the ancestors of a file under this root for the next listing.
     pub(crate) fn expand_towards(&mut self, path: &Path) -> bool {
         let Some(root) = self.root() else {
             return false;
@@ -1381,7 +1382,10 @@ impl FilesTree {
                         }
                     }
                 }
-                return self.expanded.len() != before;
+                if self.expanded.len() != before {
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                return true;
             }
             parents.push(parent);
         }

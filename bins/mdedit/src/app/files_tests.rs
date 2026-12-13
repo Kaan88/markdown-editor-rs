@@ -1189,6 +1189,119 @@ fn the_results_panel_takes_the_keyboard_moves_its_row_and_gives_it_back() {
 }
 
 #[test]
+fn r16_f4_in_both_directions_keeps_working_after_results_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    for in_files in [false, true] {
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        open_now(&mut a, &file);
+        a.ui.find.set_text("foo");
+        a.command(if in_files {
+            C::FindInFiles
+        } else {
+            C::FindInTabs
+        });
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        a.focus_results();
+        assert_eq!(a.ui.results.selected, Some(1));
+        a.command(C::CloseResults);
+
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 8..11);
+        a.mods.shift = true;
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 0..3);
+        assert!(!a.ui.results.open && a.text_focused());
+    }
+}
+
+fn wait_for_files_refresh(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.workflow_files.active.is_some() {
+        assert!(Instant::now() < until, "the Files refresh did not finish");
+        a.woken(Wake::WorkflowFiles);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn r16_a_files_refresh_keeps_the_users_scroll_position() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("note-{i}.md")), "A note").unwrap();
+    }
+    let active = dir.path().join("z.md");
+    std::fs::write(&active, "Active note").unwrap();
+    let mut a = app();
+    a.set_folder(dir.path().to_path_buf());
+    a.ui.panes.files_view = 2.0 * panes::ROW;
+    a.ui.panes.files_content = a.ui.tree.rows().len() as f32 * panes::ROW;
+    open_now(&mut a, &active);
+    a.follow_active_file();
+    assert!(a.ui.panes.files_scroll > 0.0);
+    assert!(a.ui.panes.scroll_by(-a.ui.panes.files_content));
+    assert_eq!(a.ui.panes.files_scroll, 0.0);
+
+    let added = dir.path().join("new.md");
+    std::fs::write(&added, "New note from another program").unwrap();
+    a.split_background_in_test = true;
+    a.woken(Wake::Files);
+    assert!(a.workflow_files.active.is_some());
+    wait_for_files_refresh(&mut a);
+    assert!(a.ui.tree.visible(&added).is_some());
+    assert_eq!(a.ui.panes.files_scroll, 0.0);
+}
+
+#[test]
+fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("root-{i}.md")), "A root note").unwrap();
+        std::fs::write(notes.join(format!("note-{i}.md")), "A note").unwrap();
+    }
+    let active = notes.join("z.md");
+    std::fs::write(&active, "Active note").unwrap();
+    for (user_scrolled, switched_back) in [(false, false), (true, false), (false, true)] {
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        a.ui.panes.files_view = 2.0 * panes::ROW;
+        a.ui.panes.files_content = a.ui.tree.rows().len() as f32 * panes::ROW;
+        let first = open_now(&mut a, &notes.join("note-7.md"));
+        a.split_background_in_test = true;
+        a.workflow_refresh_files();
+        a.follow_active_file();
+        let last = open_now(&mut a, &active);
+        a.follow_active_file();
+        assert!(a.pending_files_reveal.is_some());
+        assert!(a.ui.tree.visible(&active).is_none());
+        if user_scrolled {
+            assert!(a.ui.panes.scroll_by(panes::ROW));
+        }
+        if switched_back {
+            a.docs.activate(first);
+            a.docs.activate(last);
+        }
+        wait_for_files_refresh(&mut a);
+        assert!(a.ui.tree.visible(&active).is_some());
+        if user_scrolled {
+            assert_eq!(a.ui.panes.files_scroll, panes::ROW);
+        } else if switched_back {
+            assert_eq!(a.ui.panes.files_scroll, 0.0);
+        } else {
+            assert!(a.ui.panes.files_scroll > panes::ROW);
+        }
+    }
+}
+
+#[test]
 fn results_of_an_edited_tab_are_stale_at_once_and_true_again_after_a_search() {
     let dir = scratch("results-follow");
     std::fs::write(dir.join("a.txt"), "foo\nbar\nfoo\n").unwrap();

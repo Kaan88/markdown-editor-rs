@@ -586,7 +586,8 @@ struct App {
     workflow_reads: Vec<(disk_scan::ReadLane, disk_scan::Scan<disk_scan::WindowRead>)>,
     runs_generation: u64,
     workflow_tabs: disk_scan::Refresh<Vec<crate::docs::DiskStamp>>,
-    workflow_files: disk_scan::Refresh<crate::ui::FilesRead>,
+    workflow_files: disk_scan::Refresh<disk_scan::FilesUpdate>,
+    pending_files_reveal: Option<disk_scan::FilesReveal>,
     undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
     undo_check_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
@@ -859,6 +860,7 @@ impl App {
             runs_generation: 0,
             workflow_tabs: Default::default(),
             workflow_files: Default::default(),
+            pending_files_reveal: None,
             undo_check: None,
             undo_check_worker: disk_scan::Worker::default(),
             split_preview: None,
@@ -3071,8 +3073,14 @@ impl App {
             return;
         }
         self.last_active = active.clone();
+        self.pending_files_reveal = None;
         if let Some(path) = active {
             if self.ui.tree.visible(&path).is_none() && self.ui.tree.expand_towards(&path) {
+                self.pending_files_reveal = Some(disk_scan::FilesReveal {
+                    path: path.clone(),
+                    navigation: self.docs.navigation_revision,
+                    scroll: self.ui.panes.files_scroll,
+                });
                 self.workflow_refresh_files();
             }
             self.scroll_to_active_file(&path);

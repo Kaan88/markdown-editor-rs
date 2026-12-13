@@ -87,8 +87,10 @@ The Files tree and tab stamps refresh independently, with coalesced rescans. Not
 are checked on a worker. History and saved prompts lock their own files across processes,
 recheck the original revision and finish queued writes before Exit. See D-383, D-386,
 D-393, D-394, D-395 and D-396. Workers always apply the disk outcome and gate presentation on the current view.
-Replace All retires search rows and their refreshes when its report appears. Close waits
-for Replace All and Undo replace. File them refreshes an open folder search after moving files.
+Replace All retires search rows and their refreshes when its report appears. Closing the Results
+panel keeps matches for F4 and Shift+F4. Close waits for Replace All and Undo replace.
+File them refreshes an open folder search after moving files. Background Files updates keep
+the user's scroll position. Only an active-file reveal can ask its worker to scroll.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm
 termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix
@@ -160,12 +162,16 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 These findings cover `main` and the 1.8.0 release branch. D-397 sets the release bar.
 
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
-- Compare can pause the window while canonicalizing the chosen file on the window thread.
 - File them can retarget a source tab to a destination already owned by another open tab.
+- Find in Open Tabs can keep old offsets when File them moves an open note and a picture-name collision rewrites a link above a match.
+- Renaming an open file in Explorer and then opening it by the new name can leave two tabs for the same path.
+- Compare with saved reads the whole saved file on the window thread, and Compare with file resolves the picked path there. A slow disk can stall the window while either operation runs.
+- When a picked comparison file finishes loading, Compare can take focus from Find if Find was opened in the meantime.
 - A folder import that creates a group over 1 MiB can read that group back as empty.
 - A prompt-save acknowledgment can suppress a newer prompt read that is still waiting to be delivered.
 - The stalled-save exit notice can be replaced or disappear before a second Close exits without saving the session.
-- When a picked comparison file finishes loading, Compare can take focus from Find if Find was opened in the meantime.
+- Split Undo sends the verified note to the bin from `.mdedit-split-undo-*`, so the bin's Restore puts it back in that staging folder (D-383).
+- The HTTP picture byte count includes only requests that received a response confirming transmission (D-382).
 - **Two programs writing one library file** (release review, High 2): mdedit reads the file
   again just before it replaces it, so a write by mdview (or a sync client) is lost only if it
   lands in the instant between that read and the rename. No lock is shared between the apps.

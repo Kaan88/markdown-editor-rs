@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
+pub(super) struct FilesReveal {
+    pub(super) path: PathBuf,
+    pub(super) navigation: u64,
+    pub(super) scroll: f32,
+}
+
+pub(super) type FilesUpdate = (crate::ui::FilesRead, Option<FilesReveal>);
+
 pub(crate) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
     if stop.load(Ordering::Acquire) {
         return Err(io::Error::new(
@@ -687,9 +695,11 @@ impl super::App {
 
     pub(super) fn workflow_refresh_files(&mut self) {
         if self.ui.tree.root().is_none() {
+            self.pending_files_reveal = None;
             return;
         }
         if self.split_runs_inline() || self.args.shot.is_some() {
+            self.pending_files_reveal = None;
             if self.ui.tree.refresh() {
                 self.redraw();
             }
@@ -701,11 +711,12 @@ impl super::App {
         let Some(files) = self.ui.tree.scan() else {
             return;
         };
+        let reveal = self.pending_files_reveal.take();
         let wake = self.docs.waker();
         self.workflow_files.start(
             "refresh-files-tree",
             move || wake(super::Wake::WorkflowFiles),
-            move |stop| files.read(stop),
+            move |stop| (files.read(stop), reveal),
         );
     }
 
@@ -722,10 +733,14 @@ impl super::App {
     }
 
     pub(super) fn take_workflow_files(&mut self) {
-        if let Some((tree, pending)) = self.workflow_files.result() {
+        if let Some(((tree, reveal), pending)) = self.workflow_files.result() {
             if self.ui.tree.install(tree) {
-                if let Some(path) = self.last_active.clone() {
-                    self.scroll_to_active_file(&path);
+                if let Some(reveal) = reveal
+                    && self.docs.navigation_revision == reveal.navigation
+                    && self.docs.active_doc().and_then(|d| d.path.as_ref()) == Some(&reveal.path)
+                    && self.ui.panes.files_scroll == reveal.scroll
+                {
+                    self.scroll_to_active_file(&reveal.path);
                 }
                 self.redraw();
             }
@@ -1268,7 +1283,7 @@ mod round12_tests {
             move |stop| {
                 started.send(()).unwrap();
                 let _ = stalled.recv_timeout(Duration::from_secs(12));
-                first.read(stop)
+                (first.read(stop), None)
             },
         );
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1505,7 +1520,7 @@ mod round13_tests {
                 let snapshot = scan.read(stop);
                 read.send(()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(5));
-                snapshot
+                (snapshot, None)
             },
         );
         taken.recv_timeout(Duration::from_secs(4)).unwrap();

@@ -1975,6 +1975,7 @@ impl App {
         self.ui.tree.set_root(Some(dir));
         self.ui.panes.files_scroll = 0.0;
         self.last_active = None;
+        self.pending_files_reveal = None;
         self.library_read_abandon();
         self.ui.set_pane_face(PaneFace::Files);
     }

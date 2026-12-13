@@ -1618,8 +1618,9 @@ Cancel button, which stops between files (the files written stay written and are
 Then the panel shows the report: changed files with their counts, replaced, skipped and failed
 with the reasons. "Undo replace" is enabled until the next search or replace, the folder closes,
 or the program ends; its tip says how many files can still be undone. The report retires the
-search's rows, indexes and pending tab refreshes together. Tabs whose files changed are checked
-by the tab-stamp worker. A tab with unsaved changes was left out of the plan and keeps its text.
+search's rows, indexes and pending tab refreshes together. Closing the Results panel retains the
+matches for F4 and Shift+F4 and stops pending searches and refreshes. The tab-stamp worker checks
+tabs whose files changed. A tab with unsaved changes was left out of the plan and keeps its text.
 Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The
 existing Cancel button still stops the batch between files. After File them moves notes, an
 open Find in Files search retires its old results and searches the same folder and query again.

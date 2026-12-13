@@ -245,6 +245,7 @@ impl Results {
     pub fn retire_matches(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.rx = None;
+        self.invalidate_refreshes();
         self.state = State::Idle;
         self.rows.clear();
         self.by_path.clear();
@@ -255,12 +256,15 @@ impl Results {
         self.load = None;
         self.tab_order.clear();
         self.stale_files = 0;
-        self.epoch += 1;
-        self.refreshed.lock().unwrap().clear();
         (self.hits, self.files) = (0, 0);
         self.scroll = 0.0;
         self.selected = None;
         self.generation += 1;
+    }
+
+    fn invalidate_refreshes(&mut self) {
+        self.epoch += 1;
+        self.refreshed.lock().unwrap().clear();
     }
 
     fn reset(&mut self, what: &str, place: String) {
@@ -771,9 +775,19 @@ impl Results {
             return;
         }
         self.replace.clear();
-        self.retire_matches();
+        self.cancel.store(true, Ordering::Relaxed);
+        self.rx = None;
+        self.invalidate_refreshes();
+        if matches!(self.state, State::Running { .. }) {
+            self.state = State::Done {
+                skipped: 0,
+                truncated: false,
+                cancelled: true,
+            };
+        }
         self.open = false;
         self.focused = false;
+        self.generation += 1;
     }
 
     /// Gives the panel the keyboard, or takes it away.
