@@ -512,11 +512,19 @@ fn relinking_reuses_one_exit_wait_and_drops_the_old_subscription() {
     let next: Arc<Callback> = Arc::new(move || called.send(2).unwrap());
     assert!(Wait::new("shared-exit-test".into(), move || wait.recv().is_ok()).subscribe(&first));
     drop(first);
+    let (second, unexpected) = std::sync::mpsc::channel();
     assert!(
-        Wait::new("shared-exit-test".into(), || panic!(
-            "a second operating-system wait started"
-        ))
+        Wait::new("shared-exit-test".into(), move || {
+            let _ = second.send(());
+            false
+        })
         .subscribe(&next)
+    );
+    assert!(
+        unexpected
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_err(),
+        "a second operating-system wait started"
     );
     exited.send(()).unwrap();
     assert_eq!(
