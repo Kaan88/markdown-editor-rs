@@ -54,22 +54,62 @@ pub(super) fn lock_settings_file(path: &Path) -> io::Result<std::fs::File> {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct TextRevision {
-    pub identity: crate::docs::FileIdentity,
-    pub bytes: Vec<u8>,
+struct TextStamp {
+    identity: crate::docs::FileIdentity,
+    len: u64,
     modified: std::time::SystemTime,
+    readonly: bool,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(windows)]
+    changed: Option<i64>,
+}
+
+impl TextStamp {
+    fn of(file: &std::fs::File, meta: &std::fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            identity: crate::docs::file_identity(file)?,
+            len: meta.len(),
+            modified: meta.modified()?,
+            readonly: meta.permissions().readonly(),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(windows)]
+            changed: windows_change_time(file).ok(),
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct TextRevision {
+    stamp: TextStamp,
+    pub bytes: Vec<u8>,
 }
 
 pub(super) fn text_revision(path: &Path, max: usize) -> io::Result<Option<TextRevision>> {
-    match crate::library_pane::open_regular_own(path) {
-        Ok((file, meta)) => Ok(Some(TextRevision {
-            identity: crate::docs::file_identity(&file)?,
-            bytes: crate::library_pane::read_open_regular(&file, &meta, max)?,
-            modified: meta.modified()?,
-        })),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    let (file, meta) = match crate::library_pane::open_regular_own(path) {
+        Ok(pair) => pair,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let stamp = TextStamp::of(&file, &meta)?;
+    let bytes = crate::library_pane::read_open_regular(&file, &meta, max)?;
+    #[cfg(test)]
+    AFTER_TEXT_READ.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    // A sync may have replaced the name while the descriptor was being read.
+    let (current, meta) = crate::library_pane::open_regular_own(path)?;
+    if TextStamp::of(&current, &meta)? != stamp || bytes.len() as u64 != meta.len() {
+        return Err(io::Error::other(
+            "the settings file changed while it was read",
+        ));
     }
+    Ok(Some(TextRevision { stamp, bytes }))
 }
 
 pub(super) fn replace_checked_text(
@@ -93,7 +133,7 @@ pub(super) fn replace_checked_text(
             ));
         }
         if expected.as_ref().is_none_or(|revision| {
-            crate::docs::file_identity(&file).ok() != Some(revision.identity)
+            crate::docs::file_identity(&file).ok() != Some(revision.stamp.identity)
         }) {
             return Err(io::Error::other(
                 "the settings file changed while it was being updated",
@@ -124,6 +164,7 @@ pub(super) fn replace_checked_text(
 #[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_TEXT_REPLACE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static AFTER_TEXT_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) struct Scan<T> {
@@ -706,11 +747,19 @@ impl Revision {
 
 #[cfg(windows)]
 fn change_time(path: &Path) -> io::Result<(crate::docs::FileIdentity, i64)> {
+    let (file, _) = crate::library_pane::open_regular(path)?;
+    Ok((
+        crate::docs::file_identity(&file)?,
+        windows_change_time(&file)?,
+    ))
+}
+
+#[cfg(windows)]
+fn windows_change_time(file: &std::fs::File) -> io::Result<i64> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
     };
-    let (file, _) = crate::library_pane::open_regular(path)?;
     let mut info = FILE_BASIC_INFO::default();
     // SAFETY: the handle is live and info is the writable buffer for this information class.
     if unsafe {
@@ -729,7 +778,7 @@ fn change_time(path: &Path) -> io::Result<(crate::docs::FileIdentity, i64)> {
             "the filesystem does not provide a file change time",
         ));
     }
-    Ok((crate::docs::file_identity(&file)?, info.ChangeTime))
+    Ok(info.ChangeTime)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1236,6 +1285,32 @@ mod round12_tests {
         );
         assert!(result.unwrap_err().contains("changed"));
         assert_eq!(std::fs::read_to_string(file).unwrap(), "# Outside edit\n");
+    }
+
+    #[test]
+    fn r12_prompt_save_rechecks_the_path_after_reading_the_final_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ai-prompts.md");
+        std::fs::write(&file, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+        let replacement = dir.path().join("replacement.md");
+        std::fs::write(&replacement, "# Synced after read\n").unwrap();
+        let changed = file.clone();
+        BEFORE_TEXT_REPLACE.set(Some(Box::new(move || {
+            AFTER_TEXT_READ.set(Some(Box::new(move || {
+                std::fs::remove_file(&changed).unwrap();
+                std::fs::rename(replacement, changed).unwrap();
+            })));
+        })));
+        let result = super::super::ai_events::save_workflow_prompt(
+            &file,
+            "Protect the replacement",
+            mdedit_core::ai::PromptKind::Rewrite,
+        );
+        assert!(result.unwrap_err().contains("changed"));
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            "# Synced after read\n"
+        );
     }
 
     #[test]
