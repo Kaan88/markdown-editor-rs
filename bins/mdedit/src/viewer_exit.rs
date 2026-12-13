@@ -172,17 +172,52 @@ pub(crate) fn observe(settings: &Path) -> Option<Wait> {
 #[cfg(windows)]
 fn listener_pid(port: u16) -> Option<u32> {
     use windows_sys::Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, FreeLibrary, HMODULE, NO_ERROR},
         NetworkManagement::IpHelper::{
-            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+            MIB_TCPROW_OWNER_PID, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_LISTENER,
         },
         Networking::WinSock::AF_INET,
+        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     };
+    struct Module(HMODULE);
+
+    impl Drop for Module {
+        fn drop(&mut self) {
+            // SAFETY: this releases the successful LoadLibraryExW call below exactly once.
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+
+    // Looking up the listener is the only user of IP Helper. Keep it off the launch path.
+    // SAFETY: the constant is NUL-terminated and the search is restricted to System32.
+    let module = unsafe {
+        LoadLibraryExW(
+            windows_sys::w!("iphlpapi.dll"),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    let module = Module(module);
+    // SAFETY: module is loaded and the symbol name is NUL-terminated.
+    let address = unsafe { GetProcAddress(module.0, c"GetExtendedTcpTable".as_ptr().cast()) }?;
+    type GetTable = unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *mut u32,
+        i32,
+        u32,
+        TCP_TABLE_CLASS,
+        u32,
+    ) -> u32;
+    // SAFETY: the named System32 entry point has this signature, and module outlives each call.
+    let get_table: GetTable = unsafe { std::mem::transmute(address) };
     let mut bytes = 0;
     let family = u32::from(AF_INET);
     let class = TCP_TABLE_OWNER_PID_LISTENER;
     // SAFETY: null buffer queries the required size.
-    if unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut bytes, 0, family, class, 0) }
+    if unsafe { get_table(std::ptr::null_mut(), &mut bytes, 0, family, class, 0) }
         != ERROR_INSUFFICIENT_BUFFER
     {
         return None;
@@ -193,9 +228,7 @@ fn listener_pid(port: u16) -> Option<u32> {
         }
         let mut data = vec![0u32; (bytes as usize).div_ceil(4)];
         // SAFETY: data is aligned and has at least bytes writable bytes.
-        match unsafe {
-            GetExtendedTcpTable(data.as_mut_ptr().cast(), &mut bytes, 0, family, class, 0)
-        } {
+        match unsafe { get_table(data.as_mut_ptr().cast(), &mut bytes, 0, family, class, 0) } {
             ERROR_INSUFFICIENT_BUFFER => continue,
             NO_ERROR => {
                 let size = size_of::<MIB_TCPROW_OWNER_PID>() / size_of::<u32>();

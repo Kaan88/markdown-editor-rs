@@ -4651,6 +4651,7 @@ them on macOS. The writer must preserve exact paths or verified identities there
 ## D-378 — 2026-12-13 — Observe the linked viewer's lifetime
 
 Replaces D-374's four-second probes. On Windows, identify the viewer process from the instance
-listener and wait on its process handle. On Unix, block on the listener's lifetime lock. The
+listener and wait on its process handle. The editor loads Windows IP Helper only when it looks
+for that listener. On Unix, block on the listener's lifetime lock. The
 courier attempts to attach at startup and when an update is received. The existing bounded
 focus and input checks cover a viewer whose lifetime cannot be observed.
