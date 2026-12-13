@@ -1648,6 +1648,7 @@ impl App {
             if approved.identity == current.identity && approved.bytes == current.bytes {
                 drop(approved);
                 let wake = self.docs.waker();
+                let turn = self.library_opens.writer_turn();
                 self.delete_busy = true;
                 let revision = self.library_read_revision;
                 let origin = super::disk_scan::WindowOrigin::of(
@@ -1658,6 +1659,9 @@ impl App {
                     "library-delete",
                     move || wake(Wake::LibraryDeleteChecked),
                     move |_| {
+                        let _turn = turn
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         DeleteResult::Committed(
                             Box::new(on_disk_writer(|| {
                                 delete_commit(current, &name, &revisions).map(|message| {
@@ -1734,7 +1738,19 @@ impl App {
                     return false;
                 }
             };
-        self.library_show_delete(delete_commit(approval, &group, &revisions))
+        let result = {
+            let turn = self.library_opens.writer_turn();
+            #[cfg(test)]
+            let _turn = turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(not(test))]
+            let Ok(_turn) = turn.try_lock() else {
+                return self.library_show_delete(Err(strings::LIBRARY_WRITE_BUSY.into()));
+            };
+            delete_commit(approval, &group, &revisions)
+        };
+        self.library_show_delete(result)
     }
 
     fn library_show_delete(&mut self, result: Result<String, String>) -> bool {
