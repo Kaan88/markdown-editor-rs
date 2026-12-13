@@ -4624,3 +4624,30 @@ confirmation. Split rechecks the on-disk group count before writing even to an e
 destination. A new split group starts with matching files selected. The writer verifies their
 bytes and lists them without overwriting them, including after the previous group file was
 deleted. **From.** The 1.8.0 release gate.
+
+## D-376 — 2026-12-13 — AI Off waits for the engine and keeps credential work
+
+Extends D-372. Preferences invalidate requests ahead and promoted requests when their effective
+connection, endpoint, model or effort changes. Off signals the engine independently of its stdin,
+withdraws queued provider work and closes stdin after queued credential mutations. The engine
+prepares request bytes before the transport admission check. Settings shows shutdown in progress
+until the engine has exited. If it exits before acknowledging a key change, mdedit reports that.
+The greeting advertises support for the independent signal.
+
+## D-377 — 2026-12-13 — Approvals use checked worker snapshots
+
+Extends D-373 and D-375. Delete checks listed paths by filesystem identity on a cancellable worker.
+Its answer revalidates the selected file and checked group revisions. Windows deletes by handle.
+Unix moves into a private recovery directory, verifies what moved and restores an unexpected
+file without replacing a new arrival at the original path. Group Move cancels superseded planning
+jobs and compares the current home, note selections and ownership against the preview. It checks
+the worker's inputs before committing and before moving each carried file. Split compares and
+verifies relinked notes using bounded regular-file descriptors. The toolkit's checked move
+preflight, two-group commit, conditional run close and rewrite, and move journal still wait.
+
+## D-378 — 2026-12-13 — Observe the linked viewer's lifetime
+
+Replaces D-374's four-second probes. On Windows, identify the viewer process from the instance
+listener and wait on its process handle. On Unix, block on the listener's lifetime lock. The
+courier attempts to attach at startup and when an update is received. The existing bounded
+focus and input checks cover a viewer whose lifetime cannot be observed.

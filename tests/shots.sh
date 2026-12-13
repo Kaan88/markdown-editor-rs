@@ -431,6 +431,7 @@ for t in "" "-dark"; do
         shot "settings-$page$t" $th --dialog settings --settings-section "$page" "$fx/sample.rs"
     done
     shot "settings-ai-service$t" $th "${custom[@]}" --ai-demo settings "$fx/sample.rs"
+    shot "settings-ai-stopping$t" $th --ai-demo settings-stopping "$fx/sample.rs"
     shot "settings-ai-rewrite$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-rewrite "$fx/sample.rs"
     # The task window's page: what opens after a run (D-211) and its limits (D-203).
     shot "settings-ai-tasks$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-tasks "$fx/sample.rs"
@@ -1018,6 +1019,7 @@ for t in "" "-dark"; do
     [ -n "$t" ] && th=--dark
     shot "move-notes$t" $th --move-demo move
     shot "move-ownership-changed$t" $th --move-demo ownership-changed
+    shot "move-listing-changed$t" $th --move-demo listing-changed
     shot "move-notes-small$t" $th --size 800x600 --move-demo move
     shot "move-results$t" $th --move-demo results
 done
@@ -1068,6 +1070,8 @@ done
 for theme in light dark; do
     shot "library-delete-scan-refused-$theme" "--$theme" --library-demo delete-scan-refused "$fx/sample.rs"
     shot "library-delete-replaced-$theme" "--$theme" --library-demo delete-replaced "$fx/sample.rs"
+    shot "library-delete-recovered-$theme" "--$theme" --library-demo delete-recovered "$fx/sample.rs"
+    shot "library-delete-listing-changed-$theme" "--$theme" --library-demo delete-listing-changed "$fx/sample.rs"
     shot "library-group-limit-$theme" "--$theme" --library-demo group-limit "$fx/sample.rs"
 done
 shot library-open-log-refused-light --light --library-demo open-log-refused

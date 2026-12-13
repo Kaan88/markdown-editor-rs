@@ -225,3 +225,6 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release gate | The pane counts groups over 512, and Split explains why it cannot write. | `library-group-limit-light`, `library-group-limit-dark`, `plan-split-group-limit`, `plan-split-group-limit-dark` |
 | Release gate | A new split group selects existing notes for relinking. | `plan-split-relink`, `plan-split-relink-dark` |
 | Release gate | Move keeps its card open when the proposed carried files change. | `move-ownership-changed`, `move-ownership-changed-dark` |
+| Release review | AI service shows that engine shutdown is in progress. | `settings-ai-stopping`, `settings-ai-stopping-dark` |
+| Release review | Move keeps the card open after a change to a group listing or selected note. | `move-listing-changed`, `move-listing-changed-dark` |
+| Release review | Delete explains where a group can be recovered on Unix, or refuses when the checked listing changed. | `library-delete-recovered`, `library-delete-listing-changed` (each `-light` and `-dark`) |

@@ -63,12 +63,17 @@ Group moves use checked listings and deletion requires a complete scan. Group re
 no-replace operations. Saved prompts and note actions read bounded regular files. A failed rewrite
 keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
 
-The app checks a fresh deletion approval against the group file's identity and contents, checks
-aliases by identity, and keeps a file created before a refused write when ownership is uncertain.
-Move planning and picture indexing run off the window thread, with another ownership check on Apply.
-BOM-less UTF-16 files with NUL bytes are protected from library and saved-prompt writes. Edit each
-holds deferred Apply across Settings and reuses a detached run record on retry. The timed exit
-drains queued run checkpoints. See D-372 through D-375.
+Deletion and Move use cancellable workers for complete listings and note identities. The
+window checks the selected group and checked revisions before writing. Unix deletion retains
+the approved file at a recoverable pathname. Split checks relinked notes through bounded
+regular descriptors; File its parts checks its descriptor after the metadata guard.
+
+AI Off withdraws provider requests and waits for engine shutdown while saved key operations
+finish. Changing the effective AI service, endpoint, model or effort invalidates Edit each's
+request ahead, including a promoted request. A linked viewer's lifetime is observed without
+idle network probes. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
+from library and saved-prompt writes. Edit each holds deferred Apply across Settings and reuses
+a detached run record on retry. The timed exit drains queued run checkpoints.
 
 The shared revision is `9d016e82`. The release still waits for the toolkit work in D-364 through
 D-367 and D-373, including move journal recovery, plus verification of the combined branch.

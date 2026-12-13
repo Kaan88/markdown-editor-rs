@@ -5760,3 +5760,22 @@ The shots show the marked row with the source preview where there is room, the m
 clear its mark, and the mixed report, each wide and at 520 px in both themes. The review tests exercise
 both controls, a reassigned part, the source preview, duplicate parts, and mixed and all-copy
 apply and undo.
+
+## 109. Release review of disk approvals and engine shutdown
+
+Split reads matching files and final read-back bytes through bounded regular-file descriptors.
+The app uses the pinned record format and existing library gate. Delete builds its alias index on
+a cancellable worker and rechecks group revisions on confirmation. On Unix a private recovery
+directory retains the verified file. If a rename moved a replacement, mdedit puts it back without
+overwriting a new file at the original path, or reports where the replacement was retained.
+
+Move attaches the group's revision and proposed home to the preview. Apply checks the complete
+listing and re-derives the approved rows and picture ownership off the window thread. The write
+checks those revisions before starting and checks ownership inputs at each carried file. Exact
+paths distinguish names that differ by case. File identities also identify aliases of one object.
+
+AI Off signals the engine outside its request pipe. Provider sends check the shutdown signal and
+job state after request serialization. Local credential changes can drain, and Settings waits for
+engine exit before showing the completed Off state. The linked viewer's exit wakes mdedit through
+an OS lifetime wait instead of a periodic loopback connection. macOS image paste checks native
+data length before copying and reads TIFF dimensions before asking AppKit to rasterize it.
