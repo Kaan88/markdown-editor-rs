@@ -726,6 +726,7 @@ rfolder
 shot replace-files-dialog-dark --dark --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-dialog "$data/rfolder/sample.rs"
 rfolder
 shot replace-files-report --light --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-report "$data/rfolder/sample.rs"
+rfolder
 shot replace-files-report-dark --dark --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-report "$data/rfolder/sample.rs"
 if ! "$list"; then rm -rf "$data/rfolder"; fi
 
