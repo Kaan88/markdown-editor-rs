@@ -244,6 +244,11 @@ impl Out {
         Out(Arc::new(Mutex::new(Box::new(std::io::stdout()))))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_writer(writer: impl Write + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(writer))))
+    }
+
     pub fn send(&self, v: Value) {
         if let Ok(mut w) = self.0.lock() {
             let _ = writeln!(w, "{v}");
@@ -253,7 +258,7 @@ impl Out {
 }
 
 pub fn hello() -> Value {
-    json!({"ev": "hello", "version": VERSION, "engine": env!("CARGO_PKG_VERSION")})
+    json!({"ev": "hello", "version": VERSION, "engine": env!("CARGO_PKG_VERSION"), "stop_signal": true})
 }
 
 pub fn delta(id: u64, chars: usize) -> Value {

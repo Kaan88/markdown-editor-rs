@@ -753,3 +753,70 @@ fn the_omitted_count_is_in_the_pane_frame_signature() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn r12_due_notes_checks_start_a_worker_even_without_a_listing_change() {
+    let dir = scratch("notes-stamp-worker");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    a.split_background_in_test = true;
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK);
+    assert!(a.library_job.is_some());
+    a.library_tick(Instant::now() + crate::library_pane::RECHECK * 2);
+    assert!(a.library_job.is_some());
+}
+
+#[test]
+fn r13_slower_notes_check_does_not_immediately_start_another() {
+    let dir = scratch("notes-check-completion");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    a.split_background_in_test = true;
+    a.library_job = Some(
+        mdshared_app::job::Job::start(|| {}, |_, _| super::disk_scan::LibraryPoll::Current)
+            .unwrap(),
+    );
+    a.ui.library.checked = Some(Instant::now() - crate::library_pane::RECHECK * 2);
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.library_job.is_some() && Instant::now() < until {
+        a.library_read_take();
+        std::thread::yield_now();
+    }
+    assert!(a.library_job.is_none());
+    a.library_tick(Instant::now());
+    assert!(a.library_job.is_none(), "the cooldown starts at completion");
+}
+
+#[test]
+fn r14_a_listing_from_the_active_write_cannot_supersede_its_presentation() {
+    let dir = scratch("notes-check-active-writer");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    let revision = a.library_read_revision;
+    let library = a.library_dir().unwrap();
+    a.library_job = Some(
+        mdshared_app::job::Job::start(
+            || {},
+            move |_, _| {
+                super::disk_scan::LibraryPoll::Read(Box::new(
+                    crate::library_pane::read_library_now(&library),
+                ))
+            },
+        )
+        .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.library_job.as_ref().unwrap().running() && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    a.delete_busy = true;
+    a.library_read_take();
+    assert_eq!(a.library_read_revision, revision);
+    assert!(a.library_job.is_some());
+    a.delete_busy = false;
+    a.library_read_take();
+    assert!(a.library_job.is_none() && a.library_read_revision != revision);
+}

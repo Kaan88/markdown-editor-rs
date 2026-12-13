@@ -4441,3 +4441,477 @@ The task used to accept both a queued press and auto-repeat after an overlay clo
 Options also let the initial Enter through to the task.
 
 **From.** The live File its parts run before 1.8.0 and #61's fresh-press handling.
+
+## D-361 — 2026-12-12 — Edit each retries a briefly busy run record
+
+**Decision.** Edit each retries a contended run lock for up to 100 ms. It checks the previous
+checkpoint before retrying a state or request-total update. If it cannot close a full record,
+it leaves that record in place and refuses to write the next file. If the final close fails,
+it reports the error.
+
+**Why.** The toolkit closes the lock's descriptor when it is done. A Unix child can inherit
+the descriptor while starting, so an immediate follow-up write can find the lock busy. An
+explicit unlock in the toolkit would remove that interval.
+
+**From.** The 1.8.0 CI failures in Edit each. DESIGN 83.
+
+## D-362 — 2026-12-13 — Input stays with the screen that took it
+
+Focus loss releases the AI review and the Notes and Import cards, including the Notes plan menu
+and macOS Control-click release state. A visual block ends its selection drag as it closes.
+The preview paints a frame, selection and scrollbar only for the active tab. An outside press
+on a task popover dismisses it. Opening the keyboard palette cancels a pending picture.
+
+From the 1.8.0 gap review, items 1–4 and 12. DESIGN 72 and 83.
+
+## D-363 — 2026-12-13 — Edit each retries busy locks through the event loop
+
+This replaces the synchronous retry in D-361. An Apply retry belongs to the unchanged review.
+A busy final checkpoint can retry after the task closes. A checkpoint checks the expected record
+on every attempt and preserves the prior checkpoint on refusal. The fit check includes the new
+request totals. The app shows a checkpoint failure after the file result so that it stays visible.
+An atomic caller-revision check needs a toolkit `Record::close_if_current` that calls
+`record_revision` and `close_locked` under the same `RunLock`. Explicitly unlocking on release
+would also avoid the Unix fork inheritance interval from D-361.
+
+From the 1.8.0 gap review, items 5, 8 and 14. DESIGN 83.
+
+## D-364 — 2026-12-13 — Library reads reject special files and undo approvals expire when they change
+
+mdedit's bounded library reads open nonblocking on Unix and verify that the descriptor names a
+regular file. The sort writer also checks the pathname before handing it to the toolkit. In the
+toolkit, put the nonblocking open and descriptor check in the bounded and stable readers, and
+use those readers for the library and its order and opened log. That closes the check-to-open
+interval on those shared paths.
+
+The verified unlink gate refuses a body with a leading U+FEFF after BOM decoding. In the toolkit,
+strip the byte BOM once and use that decoded body for receipt creation, comparison and unlink
+composition. Pass the BOM separately when encoding the result. The recovery dialog remembers
+the marker and record it showed and compares them again on confirmation. In the toolkit, put a
+unique token in each intent and compare the approved token and record under `RunLock` before
+unlinking the marker. The pinned API leaves a check-to-lock interval.
+
+From the 1.8.0 gap review, items 6, 10 and 11. DESIGN 100 and 103.
+
+## D-365 — 2026-12-13 — Filing and cross-group moves keep verifiable copies
+
+mdedit refuses to cut a part whose duplicate match ignored trailing whitespace. The review can
+mark it to stay in the source. In the toolkit, compare the full line in the duplicate search and
+keep the existing line-ending handling. A copy-only run checks the source again before it saves
+the outcome. The toolkit's parts Undo must keep the old cut digest until the final source check
+succeeds, or retain it separately as the recognised retry state while marking the restore spent.
+Retiring it early leaves no recognised digest if the source reverts to the cut bytes mid-undo.
+
+A failed cross-group move takes back the insertion only when the original listing is still
+present and the destination still holds the text the move wrote. The existing partial-move
+message applies when either proof fails.
+
+From the 1.8.0 gap review, items 7, 9, 15 and 17. DESIGN 103 and 108.
+
+## D-366 — 2026-12-13 — A partial library move preserves the destination
+
+This replaces the rollback in D-365. A cross-group move captures the source row's exact
+line text and parsed entry before adding the destination. Before removing the old listing,
+it checks that row again and verifies the destination text it wrote. A refusal leaves the
+destination alone and names both groups. The pinned replace API cannot prove that a rollback
+still owns its insertion while the original listing survives. Shared coordination would
+need to cover both group files and every participating writer.
+
+For filing, amends D-365. A duplicate can supply a cut only if every whitespace-folded match
+in the destination has exact line content. The toolkit proves a non-hidden folded match but
+does not identify its location. Checking every candidate keeps a hidden exact copy from
+vouching for a non-exact visible one. The owner can mark the ambiguous part to stay in source.
+
+From the second gap review, items 1 and 2. DESIGN 103 and 108.
+
+## D-367 — 2026-12-13 — Read external text through a regular-file descriptor
+
+Instruction history strips one UTF-8 BOM before parsing. On Unix the mdedit library reader
+uses the toolkit parser over checked descriptors and reads an untitled note's first heading
+from a bounded prefix. A special file uses its filename. Edit each uses the same regular-file
+check before Apply. In the toolkit, use a nonblocking open and check its descriptor in the
+stable and bounded readers, the library title fallback, and the reopen inside `rewrite_into`.
+
+From the second gap review, items 3 and 4. DESIGN 83, 101 and 103.
+
+## D-368 — 2026-12-13 — Exit finishes pending rewrite checkpoints
+
+Extends D-363. Interactive exit or restart drains queued checkpoints within their existing
+100 ms retry windows. A refusal keeps the window open once so the warning can be read.
+Timed exit drains the same queue and reports a refusal on stderr. The opens log retains its
+separate two-second close budget. This concerns record saves already queued after a rewrite.
+
+From the second gap review, items 5 and 6. DESIGN 83.
+
+## D-369 — 2026-12-13 — Require complete listings before deleting or planning a group move
+
+A pane may show part of a library. Delete checks every group again at confirmation. An unreadable
+group or omitted entry leaves the file in place. Move reads its selected group's titles through
+checked descriptors and uses the same complete listings to decide whether another note uses a
+picture. The toolkit still owns the final move checks and writes. Group rename compares file
+identities for case aliases and asks the OS to refuse replacement at the rename itself.
+
+## D-370 — 2026-12-13 — Keep rewrite evidence when its pathname might have been reused
+
+Extends D-363 and D-368. mdedit keeps an empty rewrite record after a failed write or cancellation.
+The pinned toolkit offers no unlink operation conditional on both file identity and record revision.
+A known read-only source is refused before a record is created. Apply retries compare the review,
+its original and the approved result. The final signature allowance applies even with unchanged
+request totals.
+
+## D-371 — 2026-12-13 — Check file kinds at the action that reads them
+
+Extends D-367. Cut into notes, its request preview, plan preflight, Write the note and saved prompts
+read bounded regular files. NUL bytes in instruction history cause a read refusal so a BOM-less
+UTF-16 history survives updates. Focus loss cancels outstanding Move and Markdown-note presses.
+## D-372 — 2026-12-13 — Edit each invalidates a request ahead when Settings changes it
+
+**Decision.** Replaces D-333 point (2)'s cancellation on closing Settings. Settings still holds
+new Edit each requests until it closes. Choosing Off or a different connection drops an
+incompatible request ahead at once, including one that has advanced to the front. Model and
+effort changes invalidate a held answer or request ahead that used the old settings. A dropped
+request counts against D-333 point (5). Off withdraws queued engine requests and closes the
+engine's input so it cancels work it already accepted. A completed review remains available.
+After a connection change the front file that lost a promoted request can be sent again when
+Settings closes. **From.** The 1.8.0 release gate.
+
+## D-373 — 2026-12-13 — Release-gate write guards at toolkit 9d016e82
+
+**Decision.** Ask to delete from a fresh complete listing and require a new answer if the
+group path's file identity or bytes change. Windows verifies and deletes by handle. Group
+directory entries that resolve to a listed note are protected. File creation receipts at this
+pin do not carry an identity, so a failed follow-up leaves the pathname and reports it.
+Move reads and picture ownership are prepared off the event loop. Apply requires complete
+listings and checks carried files against a new ownership scan. Windows holds a read handle
+that excludes writes and replacement of the destination group through source removal.
+On Unix mdedit checks the destination again after writing and restores the source when its
+post-edit text still matches. The toolkit's two-group operation will replace those app paths.
+
+The pinned run writer keeps its lock and its signing code private. The app's expected-record
+check immediately precedes `Record::close`. The toolkit's expected-revision close must compare
+the caller's expected revision under the same lock that writes the record. mdedit's recovery
+clear takes the pinned run lock before it compares the record and marker. Replace it with the
+toolkit's conditional intent-clear call. Edit each checks bounded regular-file bytes immediately
+before `runs::rewrite_into`. Its final bounded open, preimage comparison and conditional replace
+belong in the toolkit with the journal. Moves still need descriptor-checked reads in the
+toolkit's preflight as well as mdedit's complete listing check.
+
+For move recovery, `mdshared_app::moves::run` must durably record each rewritten file's old and
+intended new digest and its edits before the first replacement. A checkpoint refusal must stop
+before mutation. Recovery should compare each file against both digests and the recorded
+locations, so a crash before or after each edit can be distinguished from an intervening user
+write. Undo needs its own durable intent and progress checkpoints instead of executing
+`run(..., None, ...)` and only marking the record at the end. The toolkit also needs the approved
+group home as a cleanup boundary when it is outside the library. Remove only real empty
+descendants from verified moved source paths, never the home itself. Test interruptions at
+each journal and file boundary and a move out of nested folders in an external home.
+**From.** The replacement branch review and the 1.8.0 release gate.
+
+## D-374 — 2026-12-13 — Launch checks govern companion repair and a linked preview watches for exit
+
+**Decision.** Launch can clean up previous update files locally. A launch with checks on can
+also repair a missing companion from the current version's manifest. Manual Check for updates
+can repair it with launch checks off. The preview courier checks liveness after the opening
+grace, then every four seconds while linked. Successful probes leave the event loop asleep.
+This extends D-097, D-102 and D-105 past their bounded focus and input checks.
+**From.** The 1.8.0 release gate and D-101.
+
+## D-375 — 2026-12-13 — A capped library says how many groups are omitted and a new split lists matching files
+
+**Decision.** Keep the toolkit's bound of 512 group files. The Notes pane shows how many it
+left out, independent of filtering. Delete and group Move require a complete listing at
+confirmation. Split rechecks the on-disk group count before writing even to an existing
+destination. A new split group starts with matching files selected. The writer verifies their
+bytes and lists them without overwriting them, including after the previous group file was
+deleted. **From.** The 1.8.0 release gate.
+
+## D-376 — 2026-12-13 — AI Off waits for the engine and keeps credential work
+
+Extends D-372. Preferences invalidate requests ahead and promoted requests when their effective
+connection, endpoint, model or effort changes. Off signals the engine independently of its stdin,
+withdraws queued provider work and closes stdin after queued credential mutations. The engine
+prepares request bytes before the transport admission check. Settings shows shutdown in progress
+until the engine has exited. If it exits before acknowledging a key change, mdedit reports that.
+The greeting advertises support for the independent signal.
+
+## D-377 — 2026-12-13 — Approvals use checked worker snapshots
+
+Extends D-373 and D-375. Delete checks listed paths by filesystem identity on a cancellable worker.
+Its answer revalidates the selected file and checked group revisions. Windows deletes by handle.
+Unix moves into a private recovery directory, verifies what moved and restores an unexpected
+file without replacing a new arrival at the original path. Group Move cancels superseded planning
+jobs and compares the current home, note selections and ownership against the preview. It checks
+the worker's inputs before committing and before moving each carried file. Split compares and
+verifies relinked notes using bounded regular-file descriptors. The toolkit's checked move
+preflight, two-group commit, conditional run close and rewrite, and move journal still wait. The
+pinned move writer itself folds case in destination collision checks and link remapping.
+The app's preview can distinguish two case-only picture names, but pinned Apply refuses
+them on macOS. The writer must preserve exact paths or verified identities there.
+
+## D-378 — 2026-12-13 — Observe the linked viewer's lifetime
+
+Replaces D-374's four-second probes. On Windows, identify the viewer process from the instance
+listener and wait on its process handle. The editor loads Windows IP Helper only when it looks
+for that listener. On Unix, block on the listener's lifetime lock. The
+courier attempts to attach at startup and when an update is received. The existing bounded
+focus and input checks cover a viewer whose lifetime cannot be observed.
+
+
+## D-379 — 2026-12-13 — Own the AI engine's providers through shutdown
+
+Detection and runs enter the engine's job registry before spawning a provider. On Windows
+the engine and providers enter Job Objects before their primary threads resume. On Unix the
+editor supervises the engine's process group. Off closes transport admission, drains queued
+credential changes in input order and ends only after the engine and its provider tree exit.
+An enabled connection selected during this interval looks up its settings on engine exit.
+This extends D-376.
+
+## D-380 — 2026-12-13 — Hold the Split lock from comparison through the checkpoint
+
+Split reads its source and record through bounded regular-file descriptors. At the current
+pin the app holds the toolkit run lock while it stages the signed checkpoint and replaces the
+compared record. For each new note it checkpoints its identity and digest before publishing
+the file. Split Undo preserves same-content replacements. Superseded read-only scans have one
+replaceable pending job; approved Move Apply keeps its selection fixed while the worker
+validates and commits. Delete rechecks every listed target, including missing ones, and on
+Unix keeps the group at an exclusive recovery path until the user removes it.
+
+## D-381 — 2026-12-13 — Observe one local viewer registration and bound TIFF decoding
+
+The viewer-exit wait follows the local authenticated registration. Linked tabs subscribe to
+one operating-system wait per endpoint, and unlinking drops the subscription immediately.
+The macOS TIFF paste fallback checks decoded bytes as well as compressed size and dimensions.
+It runs AppKit conversion on a worker and uses the result only for the original editing
+position or task.
+
+## D-382 — 2026-12-13 — One supervisor owns AI shutdown
+
+Refines D-379. Settings shows that shutdown is in progress as soon as AI is turned off. One
+supervisor signals cancellation, closes input, and confirms termination with a deadline. If
+it cannot confirm termination, Settings reports failure and restarting mdedit is required
+before using AI again. Windows Off terminates the engine's enclosing Job Object, including
+its provider processes. A successful provider command can leave its login browser open.
+On Unix, Off confirms the engine and signals its process group before releasing the leader's
+PID. Orderly cancellation also checks and stops known provider descendants where the OS
+allows it. A helper that leaves the group and becomes detached before it can be identified
+can outlive Off. Manage such a helper separately. Pictures count as sent after the CLI input
+write succeeds or an HTTP response verifies that the request reached the server.
+
+## D-383 — 2026-12-13 — Publish Split in signed batches and check disk approvals at disposition
+
+Extends D-377 and D-380. A worker stages and checkpoints batches of Split notes before
+publishing them. The checkpoint is signed relative to the actual library, published by
+renaming over the record entry, and refused if the record or staging directories changed.
+Undo verifies the note's identity at disposition even when its bytes match. A note sent to
+the system Recycle Bin or Trash is first verified in a private staging folder, so restoring
+it from the bin uses that folder. Delete hashes listings before its final listed-target checks.
+Move verifies note content even if a sync preserves timestamps, defers document edits during
+commit, and accepts the worker's library refresh only while it is current.
+
+## D-384 — 2026-12-13 — Keep the bounded Split adapter at the pinned toolkit revision
+
+The main branch calls the pinned toolkit writer all at once. It offers no boundary for
+checking the opened note, checkpointing its creation identity before publication, or holding
+a lock from a bounded record comparison through replacement. Keep the existing adapter and
+make staging cleanup nonrecursive. It removes proved entries or empty directories and reports
+anything left. Legacy Split records without creation evidence keep their notes. Preview
+preflight and recycling run on workers. Recycling rechecks the notes, listing and source before
+disposition. The optional activity log refuses symlinks and streams.
+
+Move bounds ownership hashing at 128 MiB and commit metadata checks at 100,000 entries. Once
+indexed, notes are checked through identity and file change time during commit. Pictures whose
+ownership cannot be confirmed stay in place. The library read generation keeps a commit
+snapshot from replacing a newer read or a recorded invalidation.
+
+## D-385 — 2026-12-13 — Confirm provider cancellation before replying
+
+A request stays registered until its worker reports the result of cancellation. An unconfirmed
+termination reaches the editor even if the original request was dismissed. The CLI reads only
+bytes ready on its pipes and closes the read ends on wrapper exit. The detached Unix helper
+limitation in D-382 still applies.
+
+## D-386 — 2026-12-13 — Bind Split checks to the approved plan and source
+
+Split verifies the source in its original encoding. A task Split plans directly from its
+bounded read. Destination edits use cached names on the card while the worker resolves new
+candidates, computes group link paths and checks the current home. A result follows the
+plan edits that made it. Pointer and selection changes leave it valid. A note can open
+automatically after read-back and only if any later recycling check still approves it.
+A note that is also the source, including an alias with the same file identity, prevents
+recycling. Failed batch checkpoints remove proved drafts and report anything left. Split
+synchronizes new directory entries as well as the run checkpoint before closing a published
+run. If the filesystem refuses a directory sync, it keeps
+the source and reports the failure.
+
+## D-387 — 2026-12-13 — Count every directory entry checked for picture ownership
+
+The Move allowance includes names skipped while reading directories and names seen again
+after a move. If the ownership scan reaches its byte limit, the Move card and report
+explain that pictures stay where they are and their relative links are updated. Accepting
+a new library order invalidates outstanding library snapshots.
+
+The provider's input pump stops and releases the prompt when the wrapper exits. Unix
+writes through a nonblocking pipe. Windows cancels a pending synchronous write on the
+pump thread. The engine joins the pump before finishing the request.
+
+## D-388 — 2026-12-13 — Activate Split's first note from the verified load
+
+The Split worker keeps each verified note's file identity and digest. It reads the first
+note through a bounded regular-file handle after the run and library refresh, and returns
+decoded bytes to the window only when both proofs match that handle. The window installs
+those bytes directly. A changed note or a tab with unsaved work is reported in the result.
+The same preview worker queries the source's Recycle Bin availability.
+
+Task Split accepts the run report and refresh before advancing to the next file. Only a
+completed publication marks a file done. Its automatic AI request uses the submitted
+instruction and connection, and is dropped when the current values differ. The link
+writer checks the approved home against the group text it composes from. Split syncs the
+parent of each new library directory, including the library root.
+
+## D-389 — 2026-12-13 — Use a cancellable provider pipe and a single Move check allowance
+
+The provider on Windows gets the read end of a synchronous pipe created by the engine,
+so the prompt writer can be cancelled if a descendant retains stdin after the wrapper
+exits. Unix uses a nonblocking writer. Move starts its existing allowance before Apply
+validation and uses it for ownership directory reads, both snapshot comparisons, and
+the checks immediately before writing. Accepting a library order, including a local
+sort or drag, cancels older reads. The Split card owns its cache and an unfocused
+startup leaves the caret interval unqueried until the timer is armed.
+
+## D-390 — 2026-12-13 — Prepare recovery before asking for Undo consent
+
+The run worker hashes Finish's notes and checks the approved Split home against the group
+text used for the new links. It prepares Undo and the Recycle Bin warning against the run's
+file identity and bytes. The window checks that revision when the user confirms and retains
+the separate approval for permanent removal. Move's existing work allowance includes the
+initial group enumeration and each link lookup in the ownership scan.
+
+## D-391 — 2026-12-13 — Make the Undo question dismissible
+
+D-390's read-only Undo preparation has its own worker slot. Escape or Close drops its result
+without waiting for disk. Confirmation runs Split Undo on the write worker, with the window's
+unsaved paths, the approved record revision and separate consent for permanent removal.
+
+## D-392 — 2026-12-13 — Check filing and recovery away from the window
+
+Split Undo names a group file it may remove permanently and refuses before the writer if a
+modified tab holds it. Finish hands the checked marker back to the window. Clearing it verifies
+the record and marker again under the run lock on the write worker. Dismissing an Undo question
+drops its worker's result and lets a new worker start if disk is still holding the old one.
+A retained directory whose parent did not flush carries its identity on the Split write worker
+until the next attempt flushes it.
+
+## D-393 — 2026-12-13 — Bind workflow results and retain a parent-flush witness
+
+A new library directory carries a synced witness until its parent's flush succeeds. A later
+window or process verifies and completes the flush before reusing the directory. Workflow
+checks follow the request that initiated them. Dismissal cancels between disk calls and
+another request can proceed while the old call returns. Parts submissions retain their
+selection, options and connection through preparation, preview and retry. Prompt history
+has its own ordered queue, so a stalled history folder cannot hold the document-write barrier.
+
+**Why.** A new listing or changed task can invalidate a pending result. A failed directory
+flush needs evidence that survives the worker and process that created the directory.
+
+**Overturned by.** A shared API with equivalent cancellation, receipt, and publication guarantees.
+
+**From.** Round 11 of the 1.8.0 release review.
+
+## D-394 — 2026-12-13 — Bind worker replies and serialize settings-file updates
+
+A worker result carries the generations of the UI state it can change. A newer navigation,
+selection or workflow drops the old view update. A write that already ran still reports its
+completion and invalidates cached disk state. Files and tab stamps each keep one pending
+refresh. A stalled folder cannot delay a tab's stamp. History and prompt updates acquire
+one lock per file, verify the starting revision at replacement and acknowledge pending
+mutations before Exit.
+
+**Why.** A late result can focus the wrong document or show a picker for another row. Two
+windows sharing settings can otherwise overwrite one another's additions.
+
+**Overturned by.** Shared APIs with equivalent generation, serialization and exit guarantees.
+
+**From.** Round 12 of the 1.8.0 release review.
+
+## D-395 — 2026-12-13 — Apply disk outcomes even after the view changes
+
+Refines D-394. A completed worker always releases its busy state and applies its disk
+outcome. That includes tab paths, cache invalidations, failures and deferred work.
+The originating view's generation governs navigation, caret changes, dialogs and list
+installation. Same-tab selection and every AI runs row change advance the generations
+used by pending navigation. Starting a title edit cancels a pending File them name check.
+
+Prompt and history writers sync the containing directory before acknowledging durability.
+They stop waiting for a held settings lock after three seconds. A failed history save leaves
+the window open so the user can retry the change or close again. History saves affect the
+exit barrier. Document writers drain deferred editor work as soon as their barrier clears.
+
+**Why.** Another file can open while a writer is busy. Its arrival cancels the old navigation
+and leaves the completed disk operation in effect. The window still needs its actual result.
+
+**From.** Round 13 of the 1.8.0 release review.
+
+## D-396 — 2026-12-13 — Keep worker outcomes bound to their files and view
+
+File them returns each recycled source and the destination proved by the move. The tabs that
+held those sources follow the destination before old-path stamps are applied. Rewritten copies
+and in-flight loads read the destination. File them uses the same effective home on its card
+and in its final link write, and adding files to a group requires that group to exist. A refused
+copy write reports paths that may remain. Drops during a write receive a refusal that survives
+the completion message.
+
+Background Notes listing delivery waits for the document writer. Compare and Add this file
+carry their originating tabs, and Replace All's confirmation also checks Results and Settings.
+The shared prompt cache accepts reads in sequence and refreshes visible Settings after installing
+a list.
+
+Exit initially waits for ordered prompt and history writes. If work is still pending after
+four seconds, the window offers another Close to exit without waiting or saving the session.
+The editor keeps existing recovery files and still asks about unsaved documents on manual
+exit. Timed exit reports the unfinished save and continues. A filesystem call already blocked
+by the OS can finish independently of this choice.
+
+**From.** Round 14 of the 1.8.0 release review. Refines D-394 and D-395.
+
+## D-397 — 2026-12-13 — Release fixes cover ordinary use, crashes and regressions
+
+**Owner, 2026-12-13.** “note findings and leave extremely unlikely issues.”
+
+**Decision.** Fix failures users can encounter with normal files and clicks, a sync client,
+two windows or both apps open, one crash or power cut, or a slow disk that still responds.
+Fix every crash or abort, data loss in ordinary use, and any regression against `main`.
+Record the remaining findings and their triggers in STATE. These include deliberate
+tampering, links or files swapped mid-operation, a stopped network share, case-sensitive
+volumes, Unicode normalization collisions, two consecutive crashes, exact-instant timing,
+and allocation failure.
+
+This replaces the 1.8.0 release brief's rule that nothing rated Medium or higher could remain,
+and defines which STATE entries hold a release under the first check in RELEASE.
+
+## D-398 — 2026-12-14 — Coordinate library changes and review legacy moves
+
+**Decision.** Adopt the release-lock toolkit at `0cb5ec49`. Group writers, sort
+order and the opened-note log use the same library lock. A move between two
+groups checks both group texts and writes the destination before removing the
+source listing. Checked Move writes a signed journal before transferring files.
+AI runs prepares and confirms Move Undo on disk workers, tied to the reviewed
+journal revision. An unsigned 1.7.x move requires a separate approval showing
+the paths and exact edits. A whole-library return also needs a folder chosen
+by the user. A file whose return would break a link is listed as kept.
+
+The same pin takes the toolkit's picture fixes. The preview uses the owned
+pixel buffer and retries a failed display update once per view or text.
+Keep the original 1.0.6 manifest parser as a test fixture so that checking
+release compatibility no longer needs a second toolkit dependency.
+
+**Limit.** Other programs that write without the lock can still act between
+the final check and the filesystem operation. An interrupted move between
+group files can leave a listing in both. Repin to the merge of toolkit PR #387
+in a separate pin-only change.
+
+## D-399 — 2026-12-14 — Ship 1.8.0 with the recorded issues
+
+**Owner, 2026-12-14.** “note unlikely to happen issues to be fixed later and go for release.”
+
+**Decision.** Ship 1.8.0 with the recorded known issues, without fixing them for this release.
+Fix them after 1.8.0. This narrows D-397 for the release.

@@ -146,11 +146,6 @@ pub fn spawn_install(
 /// The manifest is fetched before the toolkit takes the installation's lock (`Guarded` has no way
 /// to take it earlier), so a repair under another copy's lock still fetches the manifest and
 /// nothing else: no download, no write.
-pub fn repair(session: &Session) -> Result<bool, String> {
-    repair_with(session, fetch)
-}
-
-/// [`repair`] with the transport given, so a test controls every request.
 pub fn repair_with(session: &Session, fetch: shared::FetchFn) -> Result<bool, String> {
     if !missing_parts(&session.files) {
         return Ok(false);
@@ -199,36 +194,46 @@ pub enum Answer {
     Update(Event),
     /// The installation ended ([`spawn_install`]).
     Installed(Result<(), InstallError>),
-    /// A repair ran ([`repair`]).
+    /// A repair ran ([`repair_with`]).
     Repaired(Result<bool, String>),
 }
 
-/// On its own thread: at launch (`launch`), clears what an earlier update left behind; when a
-/// program beside the executable is missing, repairs it ([`repair`]) and posts how that went;
+/// On its own thread: at launch (`launch`), clears what an earlier update left behind. When
+/// `allow_repair` is set, restores missing companion programs and posts how that went.
 /// then, when `look` says so, looks for a newer version (`Some(manual)`) and posts the answer.
 /// `session` is `None` for a copy that cannot update itself: then only the look runs.
 pub fn spawn_look(
     session: Option<Session>,
     launch: bool,
+    allow_repair: bool,
     look: Option<bool>,
     post: impl Fn(Answer) + Send + 'static,
 ) {
     let _ = std::thread::Builder::new()
         .name("mdedit-update".into())
-        .spawn(move || {
-            if let Some(session) = &session {
-                if launch {
-                    session.guarded.clean_up();
-                }
-                if missing_parts(&session.files) {
-                    post(Answer::Repaired(repair(session)));
-                }
-            }
-            if let Some(manual) = look {
-                let result = shared::check(&APP, &fetch);
-                post(Answer::Update(Event::Checked { manual, result }));
-            }
-        });
+        .spawn(move || look_now(session, launch, allow_repair, look, fetch, post));
+}
+
+fn look_now(
+    session: Option<Session>,
+    launch: bool,
+    allow_repair: bool,
+    look: Option<bool>,
+    fetch: shared::FetchFn,
+    post: impl Fn(Answer),
+) {
+    if let Some(session) = &session {
+        if launch {
+            session.guarded.clean_up();
+        }
+        if allow_repair && missing_parts(&session.files) {
+            post(Answer::Repaired(repair_with(session, fetch)));
+        }
+    }
+    if let Some(manual) = look {
+        let result = shared::check(&APP, &fetch);
+        post(Answer::Update(Event::Checked { manual, result }));
+    }
 }
 
 /// `--check-update`: looks for a newer version as the application would and prints the answer.
@@ -258,6 +263,31 @@ pub fn check_and_print() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_known_missing_companions_are_repaired_only_when_allowed() {
+        let dir = std::env::temp_dir().join(format!("mdedit-repair-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = dir.join("mdedit.exe");
+        std::fs::write(&app, "app").unwrap();
+        let session = session_of(Files {
+            app,
+            engine: Some(dir.join("mdview-engine.exe")),
+            extras: vec![dir.join("mdedit-ai.exe")],
+        });
+        let answers = std::cell::RefCell::new(Vec::new());
+        let post = |answer| answers.borrow_mut().push(answer);
+        look_now(Some(session.clone()), true, false, None, no_network, post);
+        assert!(answers.borrow().is_empty(), "launch checks are disabled");
+        if mdshared_app::update::Platform::current().is_some() {
+            let refused = |_: &str, _: usize, _: Duration| Err("test transport".into());
+            look_now(Some(session), true, true, None, refused, post);
+            assert!(
+                matches!(&answers.borrow()[..], [Answer::Repaired(Err(e))] if e == "test transport")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_application_is_described_to_the_updater() {
@@ -327,7 +357,7 @@ mod tests {
             engine: None,
             extras: vec![],
         };
-        assert_eq!(repair(&session_of(files)), Ok(false));
+        assert_eq!(repair_with(&session_of(files), no_network), Ok(false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -375,7 +405,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     fn no_network(_: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
         Err("no network in a test".into())
     }

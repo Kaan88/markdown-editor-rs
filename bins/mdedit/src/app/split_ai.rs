@@ -143,7 +143,22 @@ impl App {
             self.redraw();
             return;
         }
-        self.ai_load_prompts();
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+        } else {
+            let path = self.ai_prompts_path();
+            let revision = self.issue_prompt_read();
+            self.read_for_workflow(
+                super::disk_scan::ReadLane::SplitPrompts,
+                move |_stop| super::ai_events::read_workflow_prompts(path),
+                move |app, prompts| {
+                    if app.plan_behind.is_some() && app.accept_prompt_read(revision, prompts) {
+                        app.ai.tick += 1;
+                        app.redraw();
+                    }
+                },
+            );
+        }
         self.plan_behind = self.plan.take();
         let via = self.ai_via();
         self.ai.panel = Some(Panel::Instruction(Instruction {
@@ -168,7 +183,7 @@ impl App {
     /// The plan screen the split panel stood in front of comes back.
     pub(super) fn split_panel_closed(&mut self) {
         if let Some(screen) = self.plan_behind.take() {
-            self.plan_open(screen);
+            self.plan_resume(screen);
         }
     }
 
@@ -354,6 +369,7 @@ impl App {
             &known,
         );
         screen.set_ai_plan(plan, AiCut { dropped, ..cut });
+        crate::plan_ui::relink_new_group(screen);
         self.split_recheck();
     }
 
@@ -374,18 +390,7 @@ impl App {
 
     /// The notes changed under the same group: what blocks the write is worked out again.
     fn split_recheck(&mut self) {
-        let Some(screen) = self.plan.as_ref() else {
-            return;
-        };
-        if screen.source.path.is_none() {
-            return;
-        }
-        let blocked = super::plan_write::plan_blocked(self, screen);
-        if let Some(screen) = self.plan.as_mut() {
-            screen.blocked = blocked;
-            screen.blocked_for = Some(screen.dest.clone());
-            screen.tick += 1;
-        }
+        self.check_split_preview(super::plan::Relink::NewPlan);
     }
 
     /// A split's request failed, or the engine ended.

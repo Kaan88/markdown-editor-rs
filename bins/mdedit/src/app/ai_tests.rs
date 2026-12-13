@@ -15,7 +15,7 @@ use mdedit_core::ai::Connection;
 use std::sync::Once;
 
 const ENGINE: &str = r##"#!/bin/sh
-echo '{"ev":"hello","version":2,"engine":"fake"}'
+echo '{"ev":"hello","version":2,"engine":"fake","stop_signal":true}'
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
@@ -101,6 +101,8 @@ while IFS= read -r line; do
     *'"op":"run"'*)
       echo "{\"ev\":\"delta\",\"id\":$id,\"chars\":7}"
       printf '%s\n' "{\"ev\":\"done\",\"id\":$id,\"text\":\"# Done\\n\"}";;
+    *'"op":"key_clear"'*)
+      echo "{\"ev\":\"key\",\"id\":$id,\"stored\":false}";;
     *'"op":"key_has"'*)
       echo "{\"ev\":\"key\",\"id\":$id,\"slot\":\"claude-api\",\"stored\":true}";;
     *'"op":"models"'*)
@@ -204,6 +206,23 @@ fn without_review_the_result_goes_in_at_once() {
     assert!(a.ai.panel.is_none());
     // The file's line breaks are kept.
     assert_eq!(text(&a), "# Done\r\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_ai_answer_waits_for_move_before_editing_the_document() {
+    let (mut a, dir) = ai_app("words\n");
+    a.docs.prefs.ai_review = false;
+    a.command(C::AiFix);
+    a.move_busy = true;
+    // Let the fake engine finish and queue its answer while the commit owns the tabs.
+    a.ai.break_input();
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert_eq!(text(&a), "words\n");
+    a.move_busy = false;
+    a.resume_disk_exit();
+    assert_eq!(text(&a), "# Done\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -686,6 +705,24 @@ fn a_closed_document_keeps_its_result_to_copy() {
 /// What is typed in the instruction box is saved as a prompt (Ctrl+S, or Save prompt), named by
 /// its first words, and listed at once; the same text again is not saved twice.
 #[test]
+fn release_gate_bomless_utf16_saved_prompts_are_left_byte_for_byte() {
+    let dir = scratch("bomless-utf16-saved-prompts");
+    let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+        let bytes: Vec<_> = "# Prompts\n".encode_utf16().flat_map(encode).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let why = super::ai_events::save_workflow_prompt(
+            &path,
+            "A new prompt",
+            mdedit_core::ai::PromptKind::Rewrite,
+        )
+        .expect_err("NUL text is not UTF-8 prompts");
+        assert!(why.contains("NUL"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn the_instruction_is_saved_as_a_prompt() {
     let (mut a, dir) = ai_app("text\n");
     a.session_path = Some(dir.join("session.ini"));
@@ -1067,6 +1104,7 @@ fn a_rename_follows_through_and_needs_no_file_on_disk() {
     a.ui.results.rows.push(crate::results::Row::File {
         path: Some(file.clone()),
         doc: None,
+        disk: None,
         name: "notes.txt".into(),
         count: 1,
         more: false,
@@ -1471,12 +1509,12 @@ fn a_dropped_client_lets_the_engine_end_by_itself() {
         assert!(Instant::now() < until, "the engine did not greet");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let child = client.child_for_test();
+    let reaped = client.status_for_test();
     drop(client);
     let until = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Ok(mut c) = child.lock()
-            && let Ok(Some(status)) = c.try_wait()
+        if let Ok(reaped) = reaped.lock()
+            && let Some(status) = *reaped
         {
             break status;
         }
@@ -1484,4 +1522,76 @@ fn a_dropped_client_lets_the_engine_end_by_itself() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(status.success(), "it ended by itself: {status:?}");
+}
+
+#[test]
+fn turning_off_waits_for_engine_exit_and_keeps_a_queued_key_clear() {
+    engine();
+    let mut a = app();
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    let wake = a.docs.waker();
+    let slot = "claude-api";
+    a.ai.keys.insert(slot.into(), true);
+    a.ai.ask(
+        &wake,
+        crate::ai::Ask::Key(slot.into()),
+        serde_json::json!({"op":"key_clear","slot":slot}),
+    )
+    .unwrap();
+    let mut prefs = a.docs.prefs.clone();
+    prefs.ai_connection = Connection::Off;
+    a.set_prefs(prefs);
+    assert!(a.ai.stopping(), "Off waits for the engine's exit event");
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert!(!a.ai.stopping());
+    assert_eq!(a.ai.keys.get(slot), Some(&false));
+}
+
+#[test]
+fn settings_restarts_the_lookup_when_ai_is_reenabled_during_shutdown() {
+    engine();
+    let mut a = app();
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    a.open_settings();
+    assert!(a.ai.has_engine());
+    let mut prefs = a.docs.prefs.clone();
+    prefs.ai_connection = Connection::Off;
+    a.set_prefs(prefs.clone());
+    assert!(a.ai.stopping());
+    prefs.ai_connection = Connection::ClaudeApi;
+    a.set_prefs(prefs);
+    a.ai_settings_needs();
+    assert!(a.ai.key_error.is_none());
+    assert!(!a.ai.has_engine());
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert!(
+        a.ai.has_engine(),
+        "the exit event restarts the Settings lookup"
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while !a.ai.keys.values().any(|&stored| stored) {
+        assert!(Instant::now() < until);
+        a.ai_wake();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn r13_deferred_ai_answer_drains_while_history_is_still_saving() {
+    let (mut a, dir) = ai_app("words\n");
+    a.docs.prefs.ai_review = false;
+    a.command(C::AiFix);
+    a.move_busy = true;
+    a.history_worker.saves = 1;
+    a.ai.break_input();
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert_eq!(text(&a), "words\n");
+    a.move_busy = false;
+    a.resume_disk_exit();
+    assert_eq!(text(&a), "# Done\n");
+    assert_eq!(a.history_worker.saves, 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

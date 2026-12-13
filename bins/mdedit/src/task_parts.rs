@@ -3,7 +3,7 @@
 
 use super::{FileEntry, FileKind, TaskScreen};
 use mdedit_core::{buffer::Buffer, split::Heading};
-use mdshared_app::{files, parts};
+use mdshared_app::parts;
 use mdshared_ui::dropdown::Dropdown;
 use std::path::PathBuf;
 
@@ -100,6 +100,14 @@ pub struct Pending {
     pub request: parts::Request,
     pub retried: bool,
     pub sent: mdshared_app::runs::Sent,
+    pub submission: Option<PartsSubmission>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PartsSubmission {
+    pub window: u64,
+    pub selection: PartsRead,
+    pub connection: (serde_json::Value, String, String),
 }
 
 /// A parked card's setup key and summary. Its plan and snapshots live only in the card.
@@ -177,23 +185,26 @@ impl Snapshot {
         }
     }
 
-    fn read(file: &FileEntry, limit: usize) -> Result<Self, String> {
-        let fail = |why: &str| format!("{}: {why}. Nothing was sent.", file.name);
-        let meta = std::fs::symlink_metadata(&file.path)
+    fn read(path: &std::path::Path, name: &str, limit: usize) -> Result<Self, String> {
+        let fail = |why: &str| format!("{name}: {why}. Nothing was sent.");
+        let meta = std::fs::symlink_metadata(path)
             .map_err(|e| fail(&format!("could not be read: {e}")))?;
         if !meta.is_file() {
             return Err(fail("not a file"));
         }
-        let loaded = files::read_stable(&file.path, limit).map_err(|e| match e {
-            files::LoadError::TooLarge => fail(&format!(
-                "too long for one request: {} KB of {} KB",
-                meta.len().div_ceil(1000),
-                limit / 1000
-            )),
-            _ => fail(&e.to_string()),
+        let bytes = crate::library_pane::read_regular_stable(path, limit).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                fail(&format!(
+                    "too long for one request: {} KB of {} KB",
+                    meta.len().div_ceil(1000),
+                    limit / 1000
+                ))
+            } else {
+                fail(&e.to_string())
+            }
         })?;
-        let text = String::from_utf8(loaded.bytes)
-            .map_err(|_| fail("not UTF-8: save it as UTF-8 first"))?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| fail("not UTF-8: save it as UTF-8 first"))?;
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if body.is_empty() || body.contains('\0') {
             return Err(fail(if body.is_empty() {
@@ -202,7 +213,7 @@ impl Snapshot {
                 "not a text file"
             }));
         }
-        Ok(Self::new(file.path.clone(), file.name.clone(), text))
+        Ok(Self::new(path.to_owned(), name.to_owned(), text))
     }
 
     fn note(&self) -> parts::Note<'_> {
@@ -214,40 +225,84 @@ impl Snapshot {
     }
 }
 
-impl PartsInput {
-    pub fn read(s: &TaskScreen) -> Result<Self, String> {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PartsRead {
+    source: (PathBuf, String),
+    notes: Vec<(PathBuf, String)>,
+    limit: usize,
+    take: bool,
+    instruction: String,
+}
+
+impl PartsRead {
+    pub(crate) fn capture(s: &TaskScreen) -> Result<Self, String> {
         let source = s
             .parts
             .source()
             .and_then(|i| s.files.get(i))
             .ok_or(CHOOSE_SOURCE)?;
-        // No note ticked is a run too: only the source is sent, and every part goes to a new
-        // note (D-308's plan, 3.1).
-        let ids = s.taking_part();
-        let limit = s.limits.rewrite_bytes;
-        let source = Snapshot::read(source, limit)?;
-        let notes: Vec<_> = ids
+        let notes = s
+            .taking_part()
             .into_iter()
             .take(parts::MAX_NOTES)
-            .filter_map(|i| s.files.get(i))
-            .map(|f| Snapshot::read(f, limit))
-            .collect::<Result<_, _>>()?;
-        // A second spelling of the source must never be numbered as a destination.
-        let source_path = mdshared_app::paths::canonical_or_absolute(&source.path);
-        if notes.iter().any(|n| {
-            mdshared_app::paths::same_path(
-                &source_path,
-                &mdshared_app::paths::canonical_or_absolute(&n.path),
-            )
-        }) {
-            return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
-        }
+            .filter_map(|i| s.files.get(i).map(|f| (f.path.clone(), f.name.clone())))
+            .collect();
         Ok(Self {
-            source,
+            source: (source.path.clone(), source.name.clone()),
             notes,
+            limit: s.limits.rewrite_bytes,
             take: s.parts.take,
             instruction: s.instruction.text().trim().into(),
         })
+    }
+
+    pub(crate) fn still_selected(&self, screen: &TaskScreen) -> bool {
+        Self::capture(screen).is_ok_and(|current| current == *self)
+    }
+
+    pub(crate) fn read(self) -> Result<PartsInput, String> {
+        self.read_cancellable(&std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn read_cancellable(
+        self,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<PartsInput, String> {
+        let check = || crate::app::disk_scan::cancelled(stop).map_err(|e| e.to_string());
+        check()?;
+        let source = Snapshot::read(&self.source.0, &self.source.1, self.limit)?;
+        let notes: Vec<_> = self
+            .notes
+            .iter()
+            .map(|(path, name)| {
+                check()?;
+                Snapshot::read(path, name, self.limit)
+            })
+            .collect::<Result<_, _>>()?;
+        check()?;
+        // A second spelling of the source must never be numbered as a destination.
+        let source_path = mdshared_app::paths::canonical_or_absolute(&source.path);
+        for note in &notes {
+            check()?;
+            if mdshared_app::paths::same_path(
+                &source_path,
+                &mdshared_app::paths::canonical_or_absolute(&note.path),
+            ) {
+                return Err("The same file is both the source and a destination. Untick the destination. Nothing was sent.".into());
+            }
+        }
+        Ok(PartsInput {
+            source,
+            notes,
+            take: self.take,
+            instruction: self.instruction,
+        })
+    }
+}
+
+impl PartsInput {
+    pub fn read(s: &TaskScreen) -> Result<Self, String> {
+        PartsRead::capture(s)?.read()
     }
 
     pub fn request(&self, instruction: &str) -> Result<parts::Request, String> {
@@ -261,19 +316,32 @@ impl PartsInput {
     /// The answer read with new notes, against the names in the source's folder as they are
     /// now: the plan is made once, and the folder is listed once for it.
     pub fn parse(&self, answer: &str) -> Result<parts::Plan, parts::Fault> {
-        self.parse_in(answer, &folder_names(&self.source.path))
+        self.parse_cancellable(answer, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn parse_cancellable(
+        &self,
+        answer: &str,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<parts::Plan, parts::Fault> {
+        self.parse_in(
+            answer,
+            &folder_names_while(&self.source.path, || {
+                !stop.load(std::sync::atomic::Ordering::Acquire)
+            }),
+        )
     }
 
     /// [`PartsInput::parse`] against the names given, for a demo whose files are not on disk.
     pub fn parse_in(&self, answer: &str, folder: &[String]) -> Result<parts::Plan, parts::Fault> {
         let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
-        parts::parse_new(answer.as_bytes(), self.source.note(), &notes, folder)
+        parts::parse_new_exact(answer.as_bytes(), self.source.note(), &notes, folder)
     }
 }
 
 /// The names of the files and folders beside `source`, names only, at most [`FOLDER_NAMES`].
 /// A folder that cannot be listed gives none: the write refuses a taken name all the same.
-pub fn folder_names(source: &std::path::Path) -> Vec<String> {
+fn folder_names_while(source: &std::path::Path, mut keep: impl FnMut() -> bool) -> Vec<String> {
     let Some(dir) = source.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return Vec::new();
     };
@@ -281,6 +349,7 @@ pub fn folder_names(source: &std::path::Path) -> Vec<String> {
         return Vec::new();
     };
     entries
+        .take_while(|_| keep())
         .filter_map(Result::ok)
         .take(FOLDER_NAMES)
         .map(|e| e.file_name().to_string_lossy().into_owned())

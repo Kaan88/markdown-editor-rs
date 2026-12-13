@@ -1189,6 +1189,366 @@ fn the_results_panel_takes_the_keyboard_moves_its_row_and_gives_it_back() {
 }
 
 #[test]
+fn r16_f4_in_both_directions_keeps_working_after_results_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    for in_files in [false, true] {
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        open_now(&mut a, &file);
+        a.ui.find.set_text("foo");
+        a.command(if in_files {
+            C::FindInFiles
+        } else {
+            C::FindInTabs
+        });
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        a.focus_results();
+        assert_eq!(a.ui.results.selected, Some(1));
+        a.command(C::CloseResults);
+
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 8..11);
+        a.mods.shift = true;
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 0..3);
+        assert!(!a.ui.results.open && a.text_focused());
+    }
+}
+
+fn wait_for_files_refresh(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.workflow_files.active.is_some() {
+        assert!(Instant::now() < until, "the Files refresh did not finish");
+        a.woken(Wake::WorkflowFiles);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn r16_a_files_refresh_keeps_the_users_scroll_position() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("note-{i}.md")), "A note").unwrap();
+    }
+    let active = dir.path().join("z.md");
+    std::fs::write(&active, "Active note").unwrap();
+    let mut a = app();
+    a.set_folder(dir.path().to_path_buf());
+    a.ui.panes.files_view = 2.0 * panes::ROW;
+    a.ui.panes.files_content = a.ui.tree.rows().len() as f32 * panes::ROW;
+    open_now(&mut a, &active);
+    a.follow_active_file();
+    assert!(a.ui.panes.files_scroll > 0.0);
+    assert!(a.ui.panes.scroll_by(-a.ui.panes.files_content));
+    assert_eq!(a.ui.panes.files_scroll, 0.0);
+
+    let added = dir.path().join("new.md");
+    std::fs::write(&added, "New note from another program").unwrap();
+    a.split_background_in_test = true;
+    a.woken(Wake::Files);
+    assert!(a.workflow_files.active.is_some());
+    wait_for_files_refresh(&mut a);
+    assert!(a.ui.tree.visible(&added).is_some());
+    assert_eq!(a.ui.panes.files_scroll, 0.0);
+}
+
+#[test]
+fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("root-{i}.md")), "A root note").unwrap();
+        std::fs::write(notes.join(format!("note-{i}.md")), "A note").unwrap();
+    }
+    let active = notes.join("z.md");
+    std::fs::write(&active, "Active note").unwrap();
+    for (read_before_expansion, user_scrolled, switched_back) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        a.ui.panes.files_view = 2.0 * panes::ROW;
+        a.ui.panes.files_content = a.ui.tree.rows().len() as f32 * panes::ROW;
+        let first = open_now(&mut a, &notes.join("note-7.md"));
+        a.split_background_in_test = true;
+        if read_before_expansion {
+            a.workflow_refresh_files();
+        }
+        a.follow_active_file();
+        let last = open_now(&mut a, &active);
+        a.follow_active_file();
+        assert!(a.pending_files_reveal.is_some());
+        assert!(a.ui.tree.visible(&active).is_none());
+        if user_scrolled {
+            assert!(a.ui.panes.scroll_by(panes::ROW));
+        }
+        if switched_back {
+            a.docs.activate(first);
+            a.docs.activate(last);
+        }
+        wait_for_files_refresh(&mut a);
+        assert!(a.ui.tree.visible(&active).is_some());
+        if user_scrolled {
+            assert_eq!(a.ui.panes.files_scroll, panes::ROW);
+        } else if switched_back {
+            assert_eq!(a.ui.panes.files_scroll, 0.0);
+        } else {
+            assert!(a.ui.panes.files_scroll > panes::ROW);
+        }
+    }
+}
+
+#[test]
+fn r17_closed_results_accept_the_disk_refresh_of_a_closed_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &file);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.results_sync(Instant::now());
+
+    std::fs::write(&file, "new line\nfoo\nbar\nfoo\n").unwrap();
+    a.request(After::CloseTab(a.docs.tabs[tab].id));
+    a.results_sync(Instant::now());
+    assert!(a.ui.results.is_stale(1) && a.docs.tabs.is_empty());
+    // The reply may already be queued, but it cannot have been delivered to the panel yet.
+    a.command(C::CloseResults);
+    pump(&mut a, |a| !a.ui.results.is_stale(1));
+
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 9..12);
+    assert!(!a.ui.results.open);
+}
+
+#[test]
+fn r17_f4_checks_a_tab_edited_after_results_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("matches.txt");
+    std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &file);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.command(C::CloseResults);
+    assert!(a.docs.edit(EditOp::Insert("new line\n"), None));
+    a.docs.select_in(tab, 0..0, None);
+
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 0..0);
+    pump(&mut a, |a| {
+        a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+    });
+    a.mods.shift = true;
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 17..20);
+    assert!(!a.ui.results.open);
+}
+
+#[test]
+fn r17_results_follow_reloaded_text_even_when_the_buffer_revision_is_reused() {
+    for in_files in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("matches.txt");
+        std::fs::write(&file, "foo\nbar\nfoo\n").unwrap();
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        let tab = open_now(&mut a, &file);
+        a.ui.find.set_text("foo");
+        a.command(if in_files {
+            C::FindInFiles
+        } else {
+            C::FindInTabs
+        });
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        assert_eq!(a.ui.results.target(2).unwrap().2, 8..11);
+        let before = a.docs.active_ready().unwrap().buffer.revision();
+        std::fs::write(&file, "new line\nfoo\nbar\nfoo\n").unwrap();
+        a.docs.check_changed();
+        assert!(a.docs.tabs[tab].is_loading());
+        press(&mut a, KeyName::F(4), None);
+        assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+        pump(&mut a, |a| {
+            a.docs.active_doc().is_some_and(|d| !d.is_loading())
+        });
+        assert_eq!(a.docs.active_ready().unwrap().buffer.revision(), before);
+
+        let now = Instant::now();
+        let due = a
+            .results_sync(now)
+            .expect("reload marks the old rows stale");
+        press(&mut a, KeyName::F(4), None);
+        assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+        a.results_sync(due);
+        pump(&mut a, |a| {
+            a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+        });
+        a.mods.shift = true;
+        press(&mut a, KeyName::F(4), None);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, 17..20);
+    }
+}
+
+#[test]
+fn r18_f4_validates_a_folder_search_hit_when_the_file_loads() {
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.txt");
+        std::fs::write(&path, "foo\nbar\nfoo\n").unwrap();
+        let mut a = app();
+        a.set_folder(dir.path().to_path_buf());
+        a.ui.find.set_text("foo");
+        a.find_in_files();
+        pump(&mut a, |a| {
+            matches!(a.ui.results.state, crate::results::State::Done { .. })
+        });
+        a.ui.results.select(1);
+        a.command(C::CloseResults);
+        assert!(a.docs.tabs.is_empty());
+        if changed {
+            std::fs::write(&path, "new line\nfoo\nbar\nfoo\n").unwrap();
+        }
+
+        press(&mut a, KeyName::F(4), None);
+        pump(&mut a, |a| a.docs.active_ready().is_some());
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        if changed {
+            assert_eq!(sel.anchor..sel.caret, 0..0);
+            assert_eq!(
+                a.docs.toast_line().unwrap().text,
+                crate::commands::strings::RESULT_CHANGED_ON_OPEN
+            );
+            // An already-open tab also has to match the disk result's revision.
+            press(&mut a, KeyName::F(4), None);
+            assert_eq!(a.docs.active_ready().unwrap().view.sel.caret, 0);
+            pump(&mut a, |a| {
+                a.ui.results.target(2).is_some_and(|t| t.2 == (17..20))
+            });
+            a.mods.shift = true;
+            press(&mut a, KeyName::F(4), None);
+            let sel = &a.docs.active_ready().unwrap().view.sel;
+            assert_eq!(sel.anchor..sel.caret, 17..20);
+        } else {
+            assert_eq!(sel.anchor..sel.caret, 8..11);
+        }
+    }
+}
+
+#[test]
+fn r19_f4_rechecks_a_match_when_results_closed_first() {
+    let (mut a, _dir, _) = close_open_tabs_hit(true);
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 6..14);
+    assert!(a.docs.toast_line().is_none());
+}
+
+#[test]
+fn r19_f4_rechecks_a_match_when_tab_closed_first() {
+    let (mut a, _dir, _) = close_open_tabs_hit(false);
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 6..14);
+    assert!(a.docs.toast_line().is_none());
+}
+
+fn close_open_tabs_hit(results_first: bool) -> (App, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    std::fs::write(&path, "first\nonly hit\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    let id = a.docs.tabs[tab].id;
+    a.ui.find.set_text("only hit");
+    a.command(C::FindInTabs);
+    assert_eq!(a.ui.results.hits, 1);
+    if results_first {
+        a.command(C::CloseResults);
+        a.request(After::CloseTab(id));
+    } else {
+        // Both close actions arrive before the event loop schedules the disk reread.
+        a.request(After::CloseTab(id));
+        a.command(C::CloseResults);
+    }
+    assert!(!a.ui.results.open && a.docs.tabs.is_empty());
+    assert!(matches!(
+        a.ui.results.match_source(1),
+        Some(crate::docs::MatchSource::Buffer(_))
+    ));
+    (a, dir, path)
+}
+
+#[test]
+fn r19_f4_rejects_an_old_offset_again_after_the_file_reopens() {
+    let (mut a, _dir, path) = close_open_tabs_hit(true);
+    std::fs::write(path, "new line\nfirst\nonly hit\n").unwrap();
+
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 0..0);
+    assert_eq!(
+        a.docs.toast_line().unwrap().text,
+        crate::commands::strings::RESULT_CHANGED_ON_OPEN
+    );
+
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(
+        sel.anchor..sel.caret,
+        0..0,
+        "F4 still cannot use the old offset"
+    );
+    pump(&mut a, |a| {
+        a.ui.results.target(1).is_some_and(|t| t.2 == (15..23))
+    });
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 15..23);
+}
+
+#[test]
+fn r18_recolouring_keeps_the_selected_search_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    std::fs::write(&path, "foo\nbar\nfoo\nbaz\nfoo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    press(&mut a, KeyName::F(4), None);
+    assert_eq!(a.ui.results.selected, Some(2));
+
+    let rust = crate::languages::by_name("Rust").unwrap();
+    assert!(a.docs.set_language(tab, rust, None, false));
+    assert_eq!(a.results_sync(Instant::now()), None);
+    press(&mut a, KeyName::F(4), None);
+    assert_eq!(a.ui.results.selected, Some(3));
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 16..19);
+}
+
+#[test]
 fn results_of_an_edited_tab_are_stale_at_once_and_true_again_after_a_search() {
     let dir = scratch("results-follow");
     std::fs::write(dir.join("a.txt"), "foo\nbar\nfoo\n").unwrap();
@@ -1295,6 +1655,41 @@ fn a_document_whose_last_match_went_gets_its_row_back_when_the_match_returns() {
         a.command(C::Undo);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r20_a_reopened_tab_returns_to_open_tabs_results_when_its_match_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    let other = dir.path().join("other.txt");
+    std::fs::write(&path, "foo\n").unwrap();
+    std::fs::write(&other, "foo\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    let old_id = a.docs.tabs[tab].id;
+    open_now(&mut a, &other);
+    a.ui.find.set_text("foo");
+    a.command(C::FindInTabs);
+    a.request(After::CloseTab(old_id));
+    a.results_sync(Instant::now());
+    results_catch_up(&mut a, |a| !a.ui.results.is_stale(1));
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let reopened = &a.docs.tabs[a.docs.active().unwrap()];
+    assert_eq!(reopened.path.as_ref(), Some(&path));
+    assert_ne!(reopened.id, old_id);
+
+    a.command(C::SelectAll);
+    a.docs.edit(EditOp::Insert("none\n"), None);
+    results_catch_up(&mut a, |a| a.ui.results.hits == 1);
+    assert_eq!(a.ui.results.target(1).unwrap().0.as_ref(), Some(&other));
+    a.command(C::Undo);
+    let due = a
+        .results_sync(Instant::now())
+        .expect("the reopened file remains in the search scope");
+    a.results_sync(due);
+    results_catch_up(&mut a, |a| a.ui.results.hits == 2);
+    assert_eq!(a.ui.results.target(1).unwrap().0, Some(path));
 }
 
 #[test]
@@ -1762,4 +2157,137 @@ fn a_change_on_disk_keeps_an_unsaved_encoding_choice() {
     assert!(d.changed_on_disk && d.modified());
     assert_eq!(d.ready().unwrap().info.encoding, Encoding::Utf16Le);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r14_compare_picker_does_not_retarget_after_a_tab_open() {
+    let dir = scratch("compare-picker-owner");
+    let a_path = dir.join("a.txt");
+    let b_path = dir.join("b.txt");
+    let picked = dir.join("picked.txt");
+    for path in [&a_path, &b_path, &picked] {
+        std::fs::write(path, "text\n").unwrap();
+    }
+    let mut a = app();
+    let tab = open_now(&mut a, &a_path);
+    let doc = a.docs.tabs[tab].id;
+    let navigation = a.docs.navigation_revision;
+    let other = open_now(&mut a, &b_path);
+    a.compare_picked(doc, navigation, &picked);
+    assert_eq!(a.docs.active(), Some(other));
+    assert!(a.compare_wait.is_none() && a.docs.tabs.len() == 2);
+    a.docs.activate(tab);
+    a.compare_picked(doc, navigation, &picked);
+    assert!(a.compare_wait.is_none() && a.docs.tabs.len() == 2);
+}
+
+fn r14_start_replace(tag: &str) -> (App, PathBuf) {
+    let dir = scratch(tag);
+    let path = dir.join("file.txt");
+    std::fs::write(&path, "foo\n").unwrap();
+    let mut a = app();
+    a.set_folder(dir.clone());
+    open_now(&mut a, &path);
+    a.ui.find.set_text("foo");
+    a.docs.find_set("foo", a.ui.options());
+    a.find_in_files();
+    pump(&mut a, |a| {
+        matches!(a.ui.results.state, crate::results::State::Done { .. })
+    });
+    a.ui.results.replace.field.set_text("bar");
+    a.split_background_in_test = true;
+    a.replace_all_in_files();
+    (a, dir)
+}
+
+#[test]
+fn r14_replace_completion_queues_tab_and_tree_refreshes() {
+    let (mut a, dir) = r14_start_replace("replace-refresh-workers");
+    pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+    a.replace_dialog_button(0);
+    pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+    assert_eq!(read(&dir, "file.txt"), "bar\n");
+    assert!(a.workflow_tabs.active.is_some() && a.workflow_files.active.is_some());
+}
+
+#[test]
+fn r14_replace_plan_cannot_open_after_settings_or_navigation() {
+    for settings in [true, false] {
+        let (mut a, _) = r14_start_replace("replace-plan-view");
+        if settings {
+            a.open_settings();
+            a.close_settings();
+        } else {
+            a.docs.select_in(a.docs.active().unwrap(), 1..2, None);
+        }
+        pump(&mut a, |a| !a.ui.results.replace.running());
+        assert!(a.ui.results.replace.confirm.is_none() && a.ui.dialog.is_none());
+    }
+}
+
+#[test]
+fn r15_edit_after_replace_report_cannot_refresh_retired_rows() {
+    let (mut a, _) = r14_start_replace("edit-after-replace-report");
+    pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+    a.replace_dialog_button(0);
+    pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.workflow_tabs.active.is_some() {
+        assert!(Instant::now() < deadline);
+        a.take_workflow_tabs();
+        std::thread::yield_now();
+    }
+    pump(&mut a, |a| {
+        a.docs.active_doc().is_some_and(|doc| !doc.is_loading()) && a.docs.active_ready().is_some()
+    });
+
+    assert!(a.docs.edit(EditOp::Insert("foo "), None));
+    let now = Instant::now();
+    if let Some(due) = a.results_sync(now) {
+        a.results_sync(due);
+        pump(&mut a, |a| a.ui.results.hits == 0);
+    }
+    a.woken(Wake::Results);
+    assert!(a.ui.results.rows.is_empty());
+    assert_eq!((a.ui.results.files, a.ui.results.hits), (0, 0));
+    assert!(a.ui.results.step(true).is_none());
+    assert!(
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .unwrap()
+            .report
+            .is_some(),
+        "the Undo receipt still belongs to the report"
+    );
+}
+
+#[test]
+fn r15_exit_waits_for_replace_apply_and_undo_reports() {
+    for undo in [false, true] {
+        let (mut a, dir) = r14_start_replace("exit-during-replace");
+        pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+        a.replace_dialog_button(0);
+        if undo {
+            pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+            a.replace_undo();
+            a.timed_exit();
+        } else {
+            a.request(After::Exit);
+        }
+        // Even if the file worker finished, the report is still on its way to the window.
+        assert!(a.ui.results.replace.busy() && !a.exit);
+        assert!(a.disk_exit.is_some() || a.disk_timed_exit);
+        pump(&mut a, |a| a.exit);
+        let result = a.ui.results.replace.outcome.as_ref().unwrap();
+        assert!(!a.ui.results.replace.busy());
+        if undo {
+            assert_eq!(read(&dir, "file.txt"), "foo\n");
+            assert!(result.title.starts_with("Put back"));
+        } else {
+            assert_eq!(read(&dir, "file.txt"), "bar\n");
+            assert_eq!(result.report.as_ref().unwrap().replacements, 1);
+        }
+    }
 }

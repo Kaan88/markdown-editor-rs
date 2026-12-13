@@ -90,6 +90,7 @@ pub struct Pane {
     /// Why the pane shows no page, when it shows none.
     pub ended: Option<String>,
     pub(crate) sent: Sent,
+    display_retry_used: bool,
     /// Requests sent and not answered yet.
     pub(crate) waiting: u32,
     /// A newer text is held back until the answer comes.
@@ -306,6 +307,7 @@ impl Pane {
             top: 0.0,
             ended: None,
             sent: Sent::default(),
+            display_retry_used: false,
             waiting: 0,
             held: false,
             asked: None,
@@ -373,6 +375,7 @@ impl Pane {
         let v = (width.max(1), height.max(1), scale.to_bits(), dark);
         if self.sent.view != Some(v) {
             self.sent.view = Some(v);
+            self.display_retry_used = false;
             self.send(Request::View {
                 width: v.0,
                 height: v.1,
@@ -406,12 +409,14 @@ impl Pane {
             self.sent.follow = None;
             self.sent.align = None;
             self.lead = Lead::Editor;
+            self.selection.clear();
             // A block answer still to come is about the old text.
             self.block = None;
             self.block_stale = true;
         }
         self.sent.doc = Some(doc);
         self.sent.version = Some(version);
+        self.display_retry_used = false;
         self.send(Request::Text {
             text: text(),
             base_dir,
@@ -452,6 +457,10 @@ impl Pane {
     /// The document whose text the page has, as last sent.
     pub fn shown(&self) -> Option<DocId> {
         self.sent.doc
+    }
+
+    pub fn has_frame_for(&self, doc: DocId) -> bool {
+        self.frame.width > 1 && self.frame_source.is_some_and(|(id, _)| id == doc)
     }
 
     /// Sends the caret's line (from 1) and byte column (from 0) when it moved.
@@ -711,7 +720,9 @@ impl Pane {
                     self.gap_due = self.gap_due.saturating_sub(u.answers);
                     self.text_due = self.text_due.saturating_sub(u.answers);
                     self.geometry_due = self.geometry_due.saturating_sub(u.answers);
-                    if let Some(rects) = u.selection.take() {
+                    if self.text_due == 0
+                        && let Some(rects) = u.selection.take()
+                    {
                         self.selection = rects;
                         // The pane is painted again by its generation.
                         self.generation += 1;
@@ -779,24 +790,48 @@ impl Pane {
                     }
                     self.server_times
                         .push(Duration::from_micros(u.micros as u64));
-                    self.first_page.get_or_insert_with(|| self.opened.elapsed());
+                    let (top, total, line) = (u.top, u.total, u.page_line());
                     let mut size = (self.frame.width, self.frame.height);
-                    if u.apply(&mut self.frame.pixels, &mut size) {
+                    let applied = u.apply_owned(&mut self.frame.pixels, &mut size);
+                    if applied && size.0 != 0 && size.1 != 0 {
+                        self.display_retry_used = false;
+                        self.first_page.get_or_insert_with(|| self.opened.elapsed());
                         (self.frame.width, self.frame.height) = size;
-                        self.frame_serial = self.frame_serial.wrapping_add(1);
                         self.frame_source = (self.text_due == 0)
                             .then(|| self.sent.doc.zip(self.sent.version))
                             .flatten();
-                        self.top = u.top;
-                        self.total = u.total;
-                        self.page_line = Some(u.line);
-                        self.generation += 1;
-                        changed = true;
+                        self.top = top;
+                        self.total = total;
+                        self.page_line = line;
                     } else {
-                        // The copy was lost (a band for another size): ask for a whole frame.
-                        self.sent.view = None;
-                        self.frame_serial = self.frame_serial.wrapping_add(1);
+                        self.frame.pixels.clear();
+                        (self.frame.width, self.frame.height) = (0, 0);
+                        self.frame_source = None;
+                        self.painted_page = None;
+                        self.presented_page = None;
+                        self.page_line = None;
+                        self.hover_due = None;
+                        self.scroll_due = None;
+                        self.task_presses.clear();
+                        self.cancel_picture();
+                        self.top = 0.0;
+                        self.total = 0.0;
+                        if !applied
+                            && !self.display_retry_used
+                            && let Some((width, height, scale, dark)) = self.sent.view
+                        {
+                            self.display_retry_used = true;
+                            self.send(Request::View {
+                                width,
+                                height,
+                                scale: f32::from_bits(scale),
+                                dark,
+                            });
+                        }
                     }
+                    self.frame_serial = self.frame_serial.wrapping_add(1);
+                    self.generation += 1;
+                    changed = true;
                 }
                 Event::Ended(why) => {
                     self.ended = Some(why);
@@ -915,6 +950,9 @@ fn start(
         .name("preview-in".into())
         .spawn(move || {
             let mut out = BufWriter::with_capacity(1 << 16, stdin);
+            if wire::advertise_full_frames(&mut out).is_err() {
+                return;
+            }
             while let Ok(req) = rx.recv() {
                 let quit = req == Request::Quit;
                 if wire::write_request(&mut out, &req).is_err() || quit {
@@ -989,7 +1027,7 @@ pub fn draw(
     let Some(pane) = pane else {
         return false;
     };
-    let shows = docs.active_doc().is_some_and(crate::app::previewable);
+    let active = docs.active_doc().filter(|doc| crate::app::previewable(doc));
     let note = |c: &mut crate::chrome::Ctx, text: &str| {
         let r = Rect::new(rect.x + 16.0, rect.y + 16.0, rect.w - 32.0, 24.0);
         c.p.text(Face::Ui, 13.0, r.x, r.cy(), text, pal.muted, r.w);
@@ -998,11 +1036,11 @@ pub fn draw(
         note(c, why);
         return false;
     }
-    if !shows {
+    let Some(doc) = active else {
         note(c, "No preview: this is not a Markdown document.");
         return false;
-    }
-    if pane.frame.width <= 1 {
+    };
+    if !pane.has_frame_for(doc.id) {
         return false;
     }
     let (x0, y0, x1, y1) = c.p.dev_rect(rect);
@@ -1199,6 +1237,67 @@ mod engine_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_preview_moves_pixels_and_retries_one_failed_frame() {
+        let (requests, sent) = mpsc::channel();
+        let (send, events) = mpsc::channel();
+        let mut pane = Pane::with_channels(requests, events, "test", Instant::now());
+        pane.set_view(2, 2, 1.0, false);
+        pane.set_text(1, (1, 1), None, || "sample".into());
+        let _ = sent.try_iter().count();
+        let pixels = vec![127; 16];
+        let allocation = pixels.as_ptr();
+        send.send(Event::Update(Update {
+            width: 2,
+            height: 2,
+            pixels,
+            answers: 3,
+            line: 2.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(pane.poll());
+        assert_eq!(pane.frame.pixels.as_ptr(), allocation);
+        assert_eq!(pane.page_line, Some(2.0));
+
+        for first in [true, false] {
+            // The band has dimensions that cannot be applied to the retained frame.
+            send.send(Event::Update(Update {
+                width: 3,
+                height: 2,
+                band: Some((0, 1)),
+                pixels: vec![0; 12],
+                answers: 1,
+                ..Default::default()
+            }))
+            .unwrap();
+            assert!(pane.poll());
+            assert!(pane.frame.pixels.is_empty());
+            assert!(pane.frame_source.is_none());
+            assert!(pane.page_line.is_none());
+            assert_eq!(
+                sent.try_recv().ok(),
+                first.then_some(Request::View {
+                    width: 2,
+                    height: 2,
+                    scale: 1.0,
+                    dark: false
+                })
+            );
+        }
+        send.send(Event::Update(Update {
+            line: 40.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(pane.poll());
+        assert!(pane.page_line.is_none());
+        assert!(
+            sent.try_recv().is_err(),
+            "an explicit empty frame does not request replay"
+        );
+    }
 
     /// Waits for every answer the pane was owed, as the window's frames do.
     fn settle(p: &mut Pane) {

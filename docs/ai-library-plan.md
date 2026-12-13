@@ -177,6 +177,12 @@ instant; there is always a baseline to compare the model's plan with; and the ex
 (plan, writer, record, undo) are proven by a deterministic input before a model is allowed near
 them. It also reorders the work, cheaply useful things first (section 8).
 
+Turning AI off stops new requests and waits for the engine and the processes mdedit
+supervises. On Windows that includes the engine's Job Object. On Unix it includes the
+engine's process group and provider descendants the engine can still identify. A Unix
+helper that leaves the group and detaches before it is identified can survive Off and
+needs to be stopped separately. A confirmation failure appears in Settings.
+
 ### 3.3 Everything an AI run creates is inside your library
 
 The redesign's decision 4 wrote a converted `.md` beside its original, which means writing into

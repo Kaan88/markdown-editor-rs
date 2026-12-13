@@ -1281,12 +1281,17 @@ fn a_message_set_while_a_toast_stands_asks_for_a_frame() {
     settle(&mut a);
     assert!(a.toast_until.is_some());
     a.docs.confirm_toast("File path copied");
+    let now = a.motion.now();
+    let serial = a.docs.toast_line().unwrap().serial;
     a.wants_frame = false;
-    a.timers(Instant::now());
+    a.timers(now);
     assert!(a.wants_frame, "the new message is drawn");
     a.compose();
+    let line = a.docs.toast_line().unwrap();
+    assert_eq!(line.serial, serial);
+    assert!(line.until > now && !a.motion.toast_unseen(Some(line), now));
     a.wants_frame = false;
-    a.timers(Instant::now());
+    a.timers(now);
     assert!(!a.wants_frame, "and asks no more once taken in");
 }
 

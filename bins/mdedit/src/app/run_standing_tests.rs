@@ -126,13 +126,14 @@ fn an_unsigned_run_reaching_outside_the_library_is_blocked_and_undo_refuses_it()
 }
 
 #[test]
-fn an_unsigned_move_is_blocked_wherever_its_files_go() {
+fn an_unsigned_move_needs_review_before_undo() {
     let m = made("standing-move", true);
     let mut record = unsigned(&m);
     record.kind = runs::Kind::Move;
     let mark = of(&record, &m.library).expect("a mark");
     assert_eq!(mark, Mark::UnsignedMove);
     assert!(mark.blocks());
+    assert!(mark.text().contains("review the move"));
     let planned = mdedit_core::moves::prepare(&record, &m.library);
     assert_eq!(
         planned.refusal.as_deref(),

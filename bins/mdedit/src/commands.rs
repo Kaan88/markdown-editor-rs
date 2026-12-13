@@ -516,6 +516,8 @@ pub mod strings {
     pub const NO_RESULTS: &str = "No results. Ctrl+Shift+F finds in files.";
     pub const RESULT_TAB_CLOSED: &str = "That tab is closed.";
     pub const RESULT_STALE: &str = "That document changed; its results are being updated.";
+    pub const RESULT_CHANGED_ON_OPEN: &str =
+        "That file changed since the search. The match was not selected.";
     pub const NO_NEXT_OCCURRENCE: &str = "There is no other place with that text to select.";
     pub const NO_BOOKMARKS: &str = "No bookmarks. Ctrl+F2 sets one on the caret's line.";
     pub const NO_BLOCK: &str = "Nothing to fold here: no lines below are indented more.";
@@ -581,7 +583,9 @@ pub mod strings {
         // person does not have.
         let kept = match notes {
             0 => "",
-            _ => " The notes it lists are kept on disk.",
+            _ => {
+                " The notes it lists are kept on disk. This removes their listings from the library."
+            }
         };
         format!(
             "The library file {file} (the group \u{201c}{group}\u{201d}) will be deleted from the library folder. {listed}{kept}"
@@ -608,7 +612,7 @@ pub mod strings {
     }
     pub fn library_move_half(title: &str, there: &str, here: &str, why: &str) -> String {
         format!(
-            "\u{201c}{title}\u{201d} is in {there} now, but it could not be taken out of {here} ({why}). It is listed in both."
+            "The move of \u{201c}{title}\u{201d} from {here} to {there} is incomplete ({why}). Check both groups."
         )
     }
     pub fn library_busy_file(name: &str) -> String {
@@ -654,6 +658,19 @@ pub mod strings {
     }
     pub fn library_failed(e: &str) -> String {
         format!("The library file could not be written: {e}")
+    }
+    pub const LIBRARY_WRITE_BUSY: &str =
+        "Library busy. Try again. / Kitaplık meşgul. Tekrar deneyin.";
+    pub const RUN_WRITE_BUSY: &str = "Run busy. Try again. / Çalıştırma meşgul. Tekrar deneyin.";
+    pub fn toolkit_write_busy(reason: &str) -> Option<&'static str> {
+        if reason.contains("The library is busy") {
+            Some(LIBRARY_WRITE_BUSY)
+        } else if reason.contains(&std::io::Error::from(std::io::ErrorKind::WouldBlock).to_string())
+        {
+            Some(RUN_WRITE_BUSY)
+        } else {
+            None
+        }
     }
     pub fn library_unsaved(name: &str) -> String {
         format!("Save or close {name} first: it has changes that are not saved.")

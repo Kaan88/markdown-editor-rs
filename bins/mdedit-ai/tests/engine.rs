@@ -1119,3 +1119,34 @@ fn a_run_that_fails_before_it_leaves_says_nothing_was_sent() {
     assert_eq!(a["ev"], "error", "{a}");
     assert_eq!(a["kind"], "bad_request", "{a}");
 }
+
+#[test]
+fn shutdown_signal_refuses_provider_work_already_claimed_by_the_editor() {
+    let (base, network) = stub(|_| (200, vec![], "{}".into()));
+    let stop = std::env::temp_dir().join(format!("mdedit-ai-engine-stop-{}", std::process::id()));
+    let _ = std::fs::remove_file(&stop);
+    let mut engine = Engine::start(&[("MDEDIT_AI_STOP_FILE", stop.to_str().unwrap())]);
+    std::fs::write(&stop, []).unwrap();
+    engine
+        .send(json!({"op":"models", "id":1, "conn":{"kind":"openai", "base_url":base, "slot":""}}));
+    engine.send(
+        json!({"op":"run", "id":2, "conn":{"kind":"openai", "base_url":base, "slot":""},
+        "model":"test", "system":"system", "prompt":"text"}),
+    );
+    engine.send(json!({"op":"hello"}));
+    let after = engine.next();
+    assert_eq!(after["ev"], "hello", "{after}");
+    // Keep stdin open until the lines have reached the engine. Otherwise EOF can cancel the
+    // jobs before a broken shutdown guard has a chance to admit them.
+    assert_eq!(
+        engine
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .unwrap_err(),
+        mpsc::RecvTimeoutError::Timeout
+    );
+    assert!(network.try_recv().is_err());
+    drop(engine.input.take());
+    assert!(engine.child.wait().unwrap().success());
+    std::fs::remove_file(stop).unwrap();
+}

@@ -480,7 +480,8 @@ fn a_group_is_pointed_at_a_folder_the_owner_already_has() {
     a.library_group_home_picked(&l.file, outside.clone());
     assert!(
         read(&l.file).contains(&format!("home: {}\n", slash(&outside))),
-        "{}",
+        "{}\n{}",
+        toast(&a),
         read(&l.file)
     );
     pick(&mut a, LibAct::NewNote, 1);
@@ -784,7 +785,7 @@ fn a_note_moved_into_another_file_stacks_its_toast() {
 }
 
 #[test]
-fn when_the_removal_fails_the_note_is_in_the_new_place_and_the_toast_says_so() {
+fn a_read_only_source_keeps_both_listings_and_explains_why() {
     let (mut a, l) = lib("libw-move-half");
     let work = l.dir.join("library").join("work.md");
     std::fs::write(&work, "# Work\n\n## Projects\n").unwrap();
@@ -813,15 +814,14 @@ fn when_the_removal_fails_the_note_is_in_the_new_place_and_the_toast_says_so() {
             "# Work\n\n## Projects\n- [Taxes 2026]({})\n",
             slash(&l.taxes)
         ),
-        "the target was written first"
+        "the destination keeps the inserted listing"
     );
     assert_eq!(read(&l.file), l.text(), "the old place is as it was");
     let said = toast(&a);
     assert!(
-        said.contains("is in Work now")
-            && said.contains("could not be taken out")
+        said.contains("is incomplete")
             && said.contains("read-only")
-            && said.contains("both"),
+            && said.contains("Check both groups"),
         "{said}"
     );
     let _ = std::fs::remove_dir_all(&l.dir);
@@ -1456,6 +1456,131 @@ fn the_notes_a_deleted_library_file_listed_are_still_on_disk() {
 }
 
 #[test]
+fn release_gate_delete_asks_again_after_a_replacement_or_edit() {
+    for replacement in [true, false] {
+        let (mut a, l) = lib("delete-revision");
+        pick(&mut a, LibAct::DeleteFile, 0);
+        if replacement {
+            std::fs::rename(&l.file, l.dir.join("before.md")).unwrap();
+            std::fs::write(&l.file, l.text()).unwrap();
+        } else {
+            std::fs::write(&l.file, "# Current group\n").unwrap();
+        }
+        press(&mut a, KeyName::Enter);
+        assert!(
+            l.file.is_file(),
+            "the old approval cannot delete the current file"
+        );
+        let body = &a.ui.dialog.as_ref().unwrap().subject;
+        assert!(body.contains("The file changed"), "{body}");
+        press(&mut a, KeyName::Enter);
+        assert!(!l.file.exists(), "the renewed approval can delete it");
+    }
+}
+
+#[test]
+fn release_gate_a_different_alias_cannot_hide_that_a_group_is_a_note() {
+    let (mut a, l) = lib("delete-alias-name");
+    let alias = l.dir.join("alias.md");
+    #[cfg(windows)]
+    std::fs::hard_link(&l.file, &alias).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&l.file, &alias).unwrap();
+    std::fs::write(
+        l.file.with_file_name("links.md"),
+        "# Links\n- [Note](../alias.md)\n",
+    )
+    .unwrap();
+    assert!(!a.library_delete_file(&l.file));
+    assert!(l.file.is_file());
+    assert!(toast(&a).contains("is a note in Links"));
+}
+
+#[test]
+fn release_gate_unlinked_note_is_kept_after_a_failed_library_write() {
+    use super::library_write::between;
+    let (mut a, l) = lib("new-note-lost-link");
+    let group = l.file.clone();
+    between::set(move || between::set(move || std::fs::write(group, "# Changed\n").unwrap()));
+    a.library_new_note(&l.file, &[], "Kept");
+    let said = toast(&a);
+    assert!(
+        said.contains("was kept at") && said.contains("kept.md"),
+        "{said}"
+    );
+    assert!(
+        std::path::Path::new(
+            said.trim_end_matches('.')
+                .split("was kept at ")
+                .last()
+                .unwrap()
+        )
+        .is_file()
+    );
+}
+
+#[test]
+fn release_gate_a_bomless_utf16_library_group_is_kept_byte_for_byte() {
+    let (mut a, l) = lib("group-utf16");
+    for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+        let bytes: Vec<_> = "# Work\n".encode_utf16().flat_map(encode).collect();
+        std::fs::write(&l.file, &bytes).unwrap();
+        // A rename can also stop because this fixture has no parseable UTF-8 heading.
+        // Test the writer's read guard directly so that independent refusal cannot mask it.
+        let why =
+            super::library_write::library_text(&l.file).expect_err("the writer rejects NUL text");
+        assert!(why.contains("UTF-8"), "{why}");
+        a.library_rename_group(&l.file, "New name");
+        assert_eq!(std::fs::read(&l.file).unwrap(), bytes);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn pin_move_reports_when_windows_keeps_the_source_after_the_destination_write() {
+    let (mut a, l) = lib("move-locked-destination");
+    let work = l.file.with_file_name("work.md");
+    std::fs::write(&work, "# Work\n## Projects\n").unwrap();
+    // The source can be read but cannot be replaced while another Windows process holds it.
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&l.file)
+        .unwrap();
+    assert!(!a.library_move(
+        &l.file,
+        5,
+        "Taxes 2026",
+        &l.taxes,
+        &work,
+        &["Projects".into()]
+    ));
+    drop(held);
+    assert_eq!(read(&l.file), l.text());
+    assert!(read(&work).contains("[Taxes 2026]"), "{}", toast(&a));
+    assert!(toast(&a).contains("incomplete"), "{}", toast(&a));
+}
+
+#[test]
+fn release_known_delete_confirmation_uses_the_current_group_listing() {
+    let (mut a, l) = lib("delete-current-listing");
+    let old = read(&l.file);
+    std::fs::write(&l.file, format!("{old}\n- [New note](new-note.md)\n")).unwrap();
+    pick(&mut a, LibAct::DeleteFile, 0);
+    let body = &a.ui.dialog.as_ref().unwrap().subject;
+    assert!(
+        body.contains("lists 3 notes") && body.contains("kept on disk"),
+        "{body}"
+    );
+    assert!(
+        body.contains("removes their listings from the library"),
+        "{body}"
+    );
+}
+
+#[test]
 fn the_question_about_a_library_file_says_its_name_and_how_many_notes_it_lists() {
     let (mut a, l) = lib("libw-delete-count");
     let none = l.dir.join("library").join("empty.md");
@@ -1906,6 +2031,52 @@ fn a_move_across_files_by_a_stale_line_writes_neither_file() {
     let _ = std::fs::remove_dir_all(&l.dir);
 }
 
+#[test]
+fn a_source_revision_change_refuses_a_move_before_either_write() {
+    let (mut a, l) = lib("libw-move-rollback");
+    let work = l.dir.join("library").join("work.md");
+    let destination = "# Work\r\n\r\n## Projects\r\n";
+    std::fs::write(&work, destination).unwrap();
+    let changed_source = format!("\n{}", read(&l.file));
+    let file = l.file.clone();
+    let changed = changed_source.clone();
+    super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
+
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&work), destination);
+    assert_eq!(read(&l.file), changed_source);
+    assert!(toast(&a).contains("original listing changed"));
+}
+
+#[test]
+fn a_move_does_not_discard_a_concurrent_title_edit_on_the_source_row() {
+    let (mut a, l) = lib("libw-move-concurrent-title");
+    let work = l.dir.join("library").join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let changed_source = read(&l.file).replace("[Taxes 2026]", "[Tax records]");
+    let file = l.file.clone();
+    let changed = changed_source.clone();
+    super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
+
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&l.file), changed_source);
+    assert_eq!(read(&work), "# Work\n");
+    assert!(toast(&a).contains("original listing changed"));
+}
+
+#[test]
+fn a_move_leaves_the_source_if_the_reviewed_destination_changes() {
+    let (mut a, l) = lib("libw-move-concurrent-destination");
+    let work = l.dir.join("library").join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let edited = work.clone();
+    super::library_write::between::set(move || std::fs::write(edited, "# Updated Work\n").unwrap());
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(read(&l.file), l.text());
+    assert_eq!(read(&work), "# Updated Work\n");
+    assert!(toast(&a).contains("destination changed"));
+}
+
 /// Review of #53, F5, and #368's opt-in: a note moved into another group's file is written
 /// there as it was written, its link kept (`%20`, brackets, angle brackets), not rebuilt from
 /// its title and path; at the end of a section and above a note alike.
@@ -1944,6 +2115,38 @@ fn a_note_moved_between_groups_is_written_there_as_it_was_written() {
         assert!(!read(&l.file).contains("trip"), "{}", read(&l.file));
         let _ = std::fs::remove_dir_all(&l.dir);
     }
+}
+
+#[test]
+fn pin_library_worker_retries_a_busy_cross_group_edit() {
+    use mdshared_app::library::LibraryLock;
+    let (mut a, l) = lib("move-busy-worker");
+    let root = l.file.parent().unwrap();
+    let work = root.join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let lock = LibraryLock::try_acquire(root).unwrap();
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(toast(&a), crate::commands::strings::LIBRARY_WRITE_BUSY);
+    assert_eq!(read(&work), "# Work\n");
+    assert_eq!(read(&l.file), l.text());
+
+    a.split_background_in_test = true;
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert!(
+        a.split_job.is_some(),
+        "the busy edit stays with the disk worker"
+    );
+    std::thread::sleep(Duration::from_millis(70));
+    assert!(a.split_job.as_ref().unwrap().take().is_none());
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < deadline, "{}", toast(&a));
+        a.split_take_written();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(read(&work).contains("[Taxes 2026]"), "{}", toast(&a));
+    assert!(!read(&l.file).contains("[Taxes 2026]"));
 }
 
 #[test]
@@ -2079,4 +2282,342 @@ fn renaming_a_library_file_never_replaces_a_file_made_at_its_name_meanwhile() {
     assert_eq!(read(&other), before);
     assert!(!l.file.exists());
     let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn gap_delete_rechecks_oversize_groups_at_confirmation() {
+    let (mut a, l) = lib("gap-delete-oversize");
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some());
+    let folder = l.file.parent().unwrap();
+    std::fs::write(
+        folder.join("unread.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}
+
+#[test]
+fn gap_delete_rechecks_omitted_groups_at_confirmation() {
+    let (mut a, l) = lib("gap-delete-omitted");
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some());
+    let folder = l.file.parent().unwrap();
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(folder.join(format!("z{i:03}.md")), "# Group\n").unwrap();
+    }
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}
+
+#[test]
+fn gap_case_rename_uses_disk_identity_and_preserves_existing_files() {
+    let dir = scratch("gap-case-rename");
+    // A Windows test machine can provide an empty NTFS directory with per-directory case
+    // sensitivity enabled. Run the same command there and on the default filesystem.
+    let mut roots = vec![dir.clone()];
+    if let Some(base) = std::env::var_os("MDEDIT_CASE_TEST_DIR") {
+        roots.push(PathBuf::from(base).join(dir.file_name().unwrap()));
+    }
+    for (n, root) in roots.iter().enumerate() {
+        let library = root.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let source = library.join("personal.md");
+        let to = library.join("PERSONAL.md");
+        let before = "# Personal\n";
+        std::fs::write(&source, before).unwrap();
+        let mut a = app_in(root);
+        a.command(C::ToggleLibraryPane);
+        match std::fs::File::create_new(&to) {
+            Ok(mut other) => {
+                use std::io::Write;
+                other.write_all(b"# Other file\n").unwrap();
+                drop(other);
+                assert!(!crate::docs::same_file_identity(&source, &to).unwrap());
+                a.library_rename_file(&source, "PERSONAL");
+                assert_eq!(read(&source), before);
+                assert_eq!(read(&to), "# Other file\n");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                assert_eq!(n, 0, "the supplied test filesystem must distinguish case");
+                assert!(crate::docs::same_file_identity(&source, &to).unwrap());
+                a.library_rename_file(&source, "PERSONAL");
+                assert!(
+                    std::fs::read_dir(to.parent().unwrap())
+                        .unwrap()
+                        .any(|e| e.unwrap().file_name() == "PERSONAL.md")
+                );
+                assert_eq!(read(&to), before);
+            }
+            Err(e) => panic!("could not set up rename: {e}"),
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn gap_delete_refuses_a_group_with_a_hidden_entry() {
+    let (mut a, l) = lib("gap-delete-entry-cap");
+    let group = l.file.with_file_name("other.md");
+    let full = "- <elsewhere.md>\n".repeat(mdshared_app::library::MAX_ENTRIES);
+    std::fs::write(&group, &full).unwrap();
+    pick(&mut a, LibAct::DeleteFile, 0);
+    assert!(a.ui.dialog.is_some(), "an exactly full group is readable");
+    std::fs::write(group, format!("{full}- <personal.md>\n")).unwrap();
+    press(&mut a, KeyName::Enter);
+    assert_eq!(read(&l.file), l.text());
+    assert!(toast(&a).contains("checked in full"));
+}
+
+#[test]
+fn moving_a_listing_between_case_distinct_groups_uses_both_files() {
+    use std::io::Write;
+    let (mut a, l) = lib("libw-case-groups");
+    let library = l.dir.join("library");
+    let upper = library.join("Work.md");
+    let lower = library.join("work.md");
+    let note = library.join("note.md");
+    std::fs::write(&note, "# Note\n").unwrap();
+    std::fs::write(&upper, "# Upper\n- [Note](note.md)\n").unwrap();
+    let Ok(mut file) = std::fs::File::create_new(&lower) else {
+        return;
+    };
+    file.write_all(b"# Lower\n").unwrap();
+    drop(file);
+    assert!(
+        a.library_move_before(&upper, 2, "Note", &note, &lower, &[], None),
+        "{}",
+        toast(&a)
+    );
+    assert!(!read(&upper).contains("note.md"));
+    assert!(read(&lower).contains("[Note](note.md)"));
+}
+
+#[test]
+fn a_listing_move_checks_and_writes_on_the_worker() {
+    let (mut a, l) = lib("libw-move-worker");
+    a.split_background_in_test = true;
+    a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &l.file, &[]);
+    assert!(a.split_job.is_some());
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    let parsed = mdshared_app::library::parse(&read(&l.file), &l.dir.join("library"));
+    assert!(
+        parsed
+            .entries
+            .iter()
+            .any(|e| e.title == "Taxes 2026" && e.sections.is_empty())
+    );
+    let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn r11_row_menu_checks_add_open_availability_only_on_the_worker() {
+    let (mut a, l) = lib("row-menu-add-worker");
+    let open = l.dir.join("unlisted.md");
+    std::fs::write(&open, "# Unlisted\n").unwrap();
+    open_now(&mut a, &open);
+    a.split_background_in_test = true;
+    a.library_row_menu(0, 20.0, 20.0, false);
+    let enabled = |a: &App| {
+        a.ui.popup
+            .as_ref()
+            .unwrap()
+            .root()
+            .items
+            .iter()
+            .find(|item| item.id == Act::Library(LibAct::AddOpen, 0))
+            .unwrap()
+            .enabled
+    };
+    assert!(!enabled(&a));
+    let apply = a
+        .workflow_reads
+        .pop()
+        .expect("the availability worker")
+        .1
+        .wait()
+        .unwrap();
+    apply(&mut a);
+    assert!(enabled(&a));
+}
+
+#[test]
+fn r11_move_to_picker_loads_its_destinations_on_a_worker() {
+    let (mut a, l) = lib("move-to-picker-worker");
+    let file = l.file.with_file_name("brand-new.md");
+    std::fs::write(&file, "# Brand new\n").unwrap();
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::MoveTo, 2);
+    assert!(a.ui.library.moving.is_none());
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("the picker worker")
+        .1
+        .wait()
+        .unwrap();
+    deliver(&mut a);
+    assert!(a.ui.library.moving.is_some());
+    assert!(a.docs.library.groups.iter().any(|group| group.file == file));
+}
+
+#[test]
+fn r11_library_snapshot_already_excludes_groups_listed_as_notes() {
+    let (mut a, l) = lib("library-filter-before-delivery");
+    let listed = l.file.with_file_name("a-note.md");
+    std::fs::write(&listed, "# Just a note\n").unwrap();
+    std::fs::write(&l.file, format!("{}\n- [Note](a-note.md)\n", l.text())).unwrap();
+    let dir = l.file.parent().unwrap().to_owned();
+    let read = std::thread::spawn(move || crate::library_pane::read_library_now(&dir))
+        .join()
+        .unwrap();
+    assert_eq!(read.library.groups.len(), 1);
+    a.library_hold_read(read);
+    assert_eq!(a.docs.library.groups.len(), 1);
+}
+
+#[test]
+fn r12_go_to_line_cannot_activate_a_group_after_newer_navigation() {
+    let (mut a, l) = lib("go-to-line-navigation");
+    open_now(&mut a, &l.taxes);
+    open_now(&mut a, &l.last);
+    let earlier = a.docs.active().unwrap();
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::GoToLine, 1);
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("line worker")
+        .1
+        .wait()
+        .unwrap();
+    a.docs.activate(0);
+    a.docs.activate(earlier);
+    deliver(&mut a);
+    assert_eq!(a.docs.active(), Some(earlier));
+    assert!(
+        a.docs
+            .tabs
+            .iter()
+            .all(|doc| doc.path.as_ref() != Some(&l.file))
+    );
+}
+
+#[test]
+fn r12_move_picker_is_discarded_after_a_newer_selection() {
+    let (mut a, _) = lib("move-picker-selection");
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::MoveTo, 2);
+    let deliver = a
+        .workflow_reads
+        .pop()
+        .expect("picker worker")
+        .1
+        .wait()
+        .unwrap();
+    a.ui.library.set_cur(4);
+    a.ui.library.set_cur(2);
+    deliver(&mut a);
+    assert!(a.palette.open.is_none() && a.ui.library.moving.is_none());
+}
+
+#[test]
+fn r12_adding_the_open_file_writes_and_refreshes_on_the_library_worker() {
+    let (mut a, l) = lib("add-open-worker");
+    let path = l.dir.join("Unlisted.md");
+    std::fs::write(&path, "# New note\n").unwrap();
+    open_now(&mut a, &path);
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::AddOpen, 0);
+    assert!(a.disk_busy());
+    assert_eq!(a.docs.library.entries().count(), 2);
+    let wait = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < wait {
+        a.woken(Wake::SplitWritten);
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert!(read(&l.file).contains("New note"));
+    assert_eq!(a.docs.library.entries().count(), 3);
+}
+
+#[test]
+fn r13_go_to_line_cannot_preempt_same_tab_result_navigation() {
+    let (mut a, l) = lib("go-to-line-new-search-result");
+    let current = open_now(&mut a, &l.taxes);
+    a.split_background_in_test = true;
+    pick(&mut a, LibAct::GoToLine, 1);
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    // Search-result delivery uses this entry point after activating the already-active tab.
+    a.docs.select_in(current, 1..3, None);
+    deliver(&mut a);
+    assert_eq!(a.docs.active(), Some(current));
+    assert_eq!(a.docs.active_ready().unwrap().view.sel.range(), 1..3);
+}
+
+#[test]
+fn r13_add_to_library_and_palette_load_their_snapshots_on_workers() {
+    let (mut a, l) = lib("palette-library-worker");
+    let path = l.dir.join("New.md");
+    std::fs::write(&path, "# New").unwrap();
+    open_now(&mut a, &path);
+    a.split_background_in_test = true;
+    a.library_add();
+    assert!(
+        a.palette.open.is_none(),
+        "the Add picker is waiting for the worker"
+    );
+    let (lane, job) = a.workflow_reads.pop().unwrap();
+    assert!(lane == super::disk_scan::ReadLane::PaletteLibrary);
+    job.wait().unwrap()(&mut a);
+    assert!(a.palette.open.is_some());
+    a.close_palette();
+    a.open_palette(">");
+    assert!(a.palette.open.is_some());
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| { *lane == super::disk_scan::ReadLane::PaletteLibrary })
+    );
+}
+
+#[test]
+fn r14_add_picker_does_not_replace_a_newer_palette() {
+    let (mut a, l) = lib("add-late-picker");
+    let note = l.dir.join("New.md");
+    std::fs::write(&note, "# A").unwrap();
+    open_now(&mut a, &note);
+    a.split_background_in_test = true;
+    a.library_add();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.open_languages();
+    let serial = a.palette.open.as_ref().unwrap().serial;
+    deliver(&mut a);
+    assert_eq!(a.palette.open.as_ref().unwrap().serial, serial);
+}
+
+#[test]
+fn r14_add_destination_uses_the_original_tab_after_an_open() {
+    let (mut a, l) = lib("add-picker-tab");
+    let note = l.dir.join("Original.md");
+    let newer = l.dir.join("Newer.md");
+    std::fs::write(&note, "# Original").unwrap();
+    std::fs::write(&newer, "# Newer").unwrap();
+    open_now(&mut a, &note);
+    a.library_add();
+    let target = a.palette.open.as_ref().unwrap().target(0).unwrap().clone();
+    open_now(&mut a, &newer);
+    a.run_target(target);
+    let text = read(&l.file);
+    assert!(text.contains("[Original]"));
+    assert!(!text.contains("[Newer]"));
 }

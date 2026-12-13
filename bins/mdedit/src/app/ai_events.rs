@@ -33,10 +33,79 @@ struct Scope {
     label: String,
 }
 
+pub(super) fn read_workflow_prompts(path: Option<PathBuf>) -> Vec<SavedPrompt> {
+    path.map_or_else(Vec::new, |path| {
+        crate::ai::read_prompts(&path, PROMPTS_BYTES as usize)
+    })
+}
+
+pub(super) fn save_workflow_prompt(
+    path: &Path,
+    text: &str,
+    kind: PromptKind,
+) -> Result<String, String> {
+    let text = text.trim();
+    if text.contains('\0') {
+        return Err("The prompt contains NUL bytes and was kept out of the saved prompts.".into());
+    }
+    use super::disk_scan::{lock_settings_file, replace_checked_text, text_revision};
+    let fail = |e| format!("Could not save the prompt: {e}");
+    let _lock = lock_settings_file(path).map_err(fail)?;
+    crate::ai::ensure_prompts_file(path).map_err(fail)?;
+    let revision = text_revision(path, PROMPTS_BYTES as usize).map_err(fail)?;
+    let bytes = revision
+        .as_ref()
+        .map_or(core_ai::PROMPTS_TEMPLATE.as_bytes(), |r| &r.bytes);
+    if bytes.contains(&0) {
+        return Err(
+            "Could not save the prompt: the saved prompts contain NUL bytes and may be UTF-16"
+                .into(),
+        );
+    }
+    let file = std::str::from_utf8(bytes).map_err(|e| format!("Could not save the prompt: {e}"))?;
+    let prompts = core_ai::parse_prompts(file);
+    if let Some(p) = prompts
+        .iter()
+        .find(|p| p.kind == kind && p.instruction.trim() == text)
+    {
+        return Err(format!("Already saved as “{}”.", p.name));
+    }
+    let every: Vec<_> = prompts
+        .iter()
+        .filter(|p| matches!(p.kind, PromptKind::Rewrite | PromptKind::Split) || p.kind == kind)
+        .cloned()
+        .collect();
+    let name = core_ai::prompt_name(text, &every);
+    let new = core_ai::append_prompt_of(file, &name, text, kind);
+    // Written only when the list reads it back: every prompt there was, and this one.
+    if new.len() as u64 > PROMPTS_BYTES {
+        return Err(format!(
+            "The prompt was not saved: {} would be over {} KB. Remove some prompts first.",
+            core_ai::PROMPTS_FILE,
+            PROMPTS_BYTES / 1024
+        ));
+    }
+    let back = core_ai::parse_prompts(&new);
+    let before = prompts;
+    let reads_back = back.len() == before.len() + 1
+        && back[..before.len()] == before[..]
+        && back
+            .last()
+            .is_some_and(|p| p.name == name && p.instruction == text && p.kind == kind);
+    if !reads_back {
+        return Err(format!(
+            "The prompt was not saved: the end of {} would not read as a prompt (a code block left open?). Edit saved prompts to fix it.",
+            core_ai::PROMPTS_FILE
+        ));
+    }
+    replace_checked_text(path, &revision, PROMPTS_BYTES as usize, &new).map_err(fail)?;
+    Ok(name)
+}
+
 impl App {
     // ---- saved prompts -------------------------------------------------------------------------
 
-    fn ai_prompts_path(&self) -> Option<PathBuf> {
+    pub(super) fn ai_prompts_path(&self) -> Option<PathBuf> {
         self.snippets_path()
             .map(|p| p.with_file_name(core_ai::PROMPTS_FILE))
     }
@@ -53,17 +122,82 @@ impl App {
         }
         self.ai.prompts_stamp = Some(stamp);
         let all = match (path, stamp) {
-            (Some(p), Some((_, len))) if len <= PROMPTS_BYTES => crate::ai::read_prompts(&p),
+            (Some(p), Some((_, len))) if len <= PROMPTS_BYTES => {
+                crate::ai::read_prompts(&p, PROMPTS_BYTES as usize)
+            }
             _ => Vec::new(),
         };
+        let ticket = self.issue_prompt_read();
+        self.accept_prompt_read(ticket, all);
+    }
+
+    pub(super) fn issue_prompt_read(&mut self) -> u64 {
+        self.prompt_read_sequence = self.prompt_read_sequence.wrapping_add(1);
+        self.prompt_read_sequence
+    }
+
+    pub(super) fn accept_prompt_read(&mut self, ticket: u64, prompts: Vec<SavedPrompt>) -> bool {
+        if ticket <= self.prompt_cache_revision {
+            return false;
+        }
+        self.prompt_cache_revision = ticket;
+        self.apply_workflow_prompts(prompts);
+        true
+    }
+
+    pub(super) fn refresh_ai_prompts(&mut self) {
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+            return;
+        }
+        let path = self.ai_prompts_path();
+        let expected = path.clone();
+        let revision = self.issue_prompt_read();
+        self.read_for_workflow(
+            super::disk_scan::ReadLane::AiPrompts,
+            move |_| read_workflow_prompts(path),
+            move |app, all| {
+                if app.ai_prompts_path() == expected && app.accept_prompt_read(revision, all) {
+                    app.redraw();
+                }
+            },
+        );
+    }
+
+    pub(super) fn apply_workflow_prompts(&mut self, all: Vec<SavedPrompt>) {
         let of = |kind: PromptKind| -> Vec<SavedPrompt> {
             all.iter().filter(|p| p.kind == kind).cloned().collect()
         };
-        self.docs.ai_prompts = of(PromptKind::Rewrite);
+        let rewrite = of(PromptKind::Rewrite);
+        let rewrite_changed = rewrite != self.docs.ai_prompts;
+        self.docs.ai_prompts = rewrite;
         self.docs.ai_split_prompts = of(PromptKind::Split);
         self.docs.ai_file_prompts = of(PromptKind::File);
         self.docs.ai_notes_prompts = of(PromptKind::Notes);
         self.docs.ai_parts_prompts = of(PromptKind::Parts);
+        if rewrite_changed && self.ui.popup_kind() == Some(crate::ui::PopupKind::Ai) {
+            let row = self.ui.popup.take().and_then(|popup| popup.library_row);
+            self.ui.library.menu_row = row;
+            self.open_popup_cached(crate::ui::PopupKind::Ai);
+        }
+        if rewrite_changed && self.palette_open() {
+            self.palette_rebuild();
+        }
+        self.ai_settings_refresh();
+    }
+
+    pub(super) fn prompt_save_completed(&mut self, prompts: Option<Vec<SavedPrompt>>) {
+        self.prompt_cache_revision = self.issue_prompt_read();
+        self.ai.prompts_stamp = None;
+        if let Some(prompts) = prompts {
+            self.apply_workflow_prompts(prompts);
+        } else {
+            self.refresh_ai_prompts();
+        }
+    }
+
+    pub(super) fn prompt_save_snapshot(&mut self, ticket: u64, prompts: Vec<SavedPrompt>) {
+        self.prompt_save_completed((ticket > self.prompt_cache_revision).then_some(prompts));
     }
 
     /// Whether the instruction panel is the split's (5.2).
@@ -97,108 +231,61 @@ impl App {
         } else {
             PromptKind::Rewrite
         };
-        match self.ai_save_prompt_of(&text, kind) {
-            Ok(name) => {
-                let k = self.ai_panel_prompts().iter().position(|p| p.name == name);
-                if let Some(i) = self.ai.instruction() {
-                    i.selected = k;
-                }
-                self.docs.confirm_toast(&format!(
-                    "Saved as \u{201c}{name}\u{201d}. Edit saved prompts to rename it."
-                ));
-            }
-            Err(why) => self.docs.set_toast(&why),
-        }
-    }
-
-    /// The saved prompts of `kind`, as last read.
-    fn ai_prompts_of(&self, kind: PromptKind) -> &[SavedPrompt] {
-        match kind {
-            PromptKind::Rewrite => &self.docs.ai_prompts,
-            PromptKind::Split => &self.docs.ai_split_prompts,
-            PromptKind::File => &self.docs.ai_file_prompts,
-            PromptKind::Notes => &self.docs.ai_notes_prompts,
-            PromptKind::Parts => &self.docs.ai_parts_prompts,
-            PromptKind::Other => &[],
-        }
-    }
-
-    /// `text` at the end of the saved prompts file as a prompt of `kind`, under a name made of
-    /// its first words: the name, or what to say when it was not saved. The file is made from
-    /// its template first when there is none, and written only when it reads back. The task
-    /// window's "Save this one…" (D-312) and the instruction panel's Save prompt both come here.
-    pub(super) fn ai_save_prompt_of(
-        &mut self,
-        text: &str,
-        kind: PromptKind,
-    ) -> Result<String, String> {
-        let text = text.trim();
         let Some(path) = self.ai_prompts_path() else {
-            return Err("There is no folder for the saved prompts file.".to_string());
+            self.docs
+                .set_toast("There is no folder for the saved prompts file.");
+            return;
         };
+        if let Err(why) = self.ai_prompt_can_save(&path) {
+            self.docs.set_toast(&why);
+            return;
+        }
+        let instruction = text.clone();
+        let ticket = self.issue_prompt_read();
+        self.history_save_work(
+            move || {
+                let name = save_workflow_prompt(&path, &text, kind)?;
+                Ok::<_, String>((name, read_workflow_prompts(Some(path))))
+            },
+            move |app, result| match result {
+                Ok((name, prompts)) => {
+                    app.prompt_save_snapshot(ticket, prompts);
+                    let k = app.ai_panel_prompts().iter().position(|p| p.name == name);
+                    if app.ai_panel_splits() == (kind == PromptKind::Split)
+                        && let Some(panel) = app.ai.instruction()
+                        && panel.field.text().trim() == instruction
+                    {
+                        panel.selected = k;
+                    }
+                    app.docs.confirm_toast(&format!(
+                        "Saved as “{name}”. Edit saved prompts to rename it."
+                    ));
+                    app.redraw();
+                }
+                Err(why) => {
+                    app.prompt_save_completed(None);
+                    app.docs.fail_toast(&why);
+                    app.redraw();
+                }
+            },
+        );
+    }
+
+    pub(super) fn ai_prompt_can_save(&self, path: &Path) -> Result<(), String> {
         // Open in a tab with changes not saved: writing the file under them would be lost to
         // the tab's next save (audit 1 round 5).
         if self.docs.tabs.iter().any(|d| {
             d.modified()
                 && d.path
                     .as_deref()
-                    .is_some_and(|p| mdshared_app::paths::same_path(p, &path))
+                    .is_some_and(|p| mdshared_app::paths::same_path(p, path))
         }) {
             return Err(format!(
                 "Save or close {} first: it has changes that are not saved.",
                 core_ai::PROMPTS_FILE
             ));
         }
-        // The file is made from its template first, so a prompt the template has is found.
-        if let Err(e) = crate::ai::ensure_prompts_file(&path) {
-            return Err(format!("Could not save the prompt: {e}"));
-        }
-        self.ai_load_prompts();
-        if let Some(p) = self
-            .ai_prompts_of(kind)
-            .iter()
-            .find(|p| p.instruction.trim() == text)
-        {
-            return Err(format!("Already saved as \u{201c}{}\u{201d}.", p.name));
-        }
-        let file = mdshared_app::files::read_bounded(&path, PROMPTS_BYTES as usize)
-            .and_then(|bytes| {
-                String::from_utf8(bytes)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-            })
-            .map_err(|e| format!("Could not save the prompt: {e}"))?;
-        let mut every = self.docs.ai_prompts.clone();
-        every.extend(self.docs.ai_split_prompts.iter().cloned());
-        if !matches!(kind, PromptKind::Rewrite | PromptKind::Split) {
-            every.extend(self.ai_prompts_of(kind).iter().cloned());
-        }
-        let name = core_ai::prompt_name(text, &every);
-        let new = core_ai::append_prompt_of(&file, &name, text, kind);
-        // Written only when the list reads it back: every prompt there was, and this one.
-        if new.len() as u64 > PROMPTS_BYTES {
-            return Err(format!(
-                "The prompt was not saved: {} would be over {} KB. Remove some prompts first.",
-                core_ai::PROMPTS_FILE,
-                PROMPTS_BYTES / 1024
-            ));
-        }
-        let back = core_ai::parse_prompts(&new);
-        let before = core_ai::parse_prompts(&file);
-        let reads_back = back.len() == before.len() + 1
-            && back[..before.len()] == before[..]
-            && back
-                .last()
-                .is_some_and(|p| p.name == name && p.instruction == text && p.kind == kind);
-        if !reads_back {
-            return Err(format!(
-                "The prompt was not saved: the end of {} would not read as a prompt (a code block left open?). Edit saved prompts to fix it.",
-                core_ai::PROMPTS_FILE
-            ));
-        }
-        mdshared_app::settings::write_atomic(&path, &new)
-            .map_err(|e| format!("Could not save the prompt: {e}"))?;
-        self.ai_load_prompts();
-        Ok(name)
+        Ok(())
     }
 
     pub(super) fn ai_edit_prompts(&mut self) {
@@ -315,12 +402,20 @@ impl App {
     }
 
     pub(super) fn ai_saved(&mut self, k: usize) {
-        self.ai_load_prompts();
         if let Some(p) = self.docs.ai_prompts.get(k).cloned() {
+            self.ai_saved_prompt(p);
+        }
+    }
+
+    pub(super) fn ai_saved_prompt(&mut self, prompt: SavedPrompt) {
+        if self.docs.ai_prompts.contains(&prompt) {
             self.ai_start(Spec {
-                title: p.name,
-                instruction: p.instruction,
+                title: prompt.name,
+                instruction: prompt.instruction,
             });
+        } else {
+            self.docs
+                .fail_toast("That saved instruction changed. Choose it again.");
         }
     }
 
@@ -497,6 +592,14 @@ impl App {
     }
 
     /// The bar for a failed run.
+    fn ai_termination_failure(&mut self, text: String) {
+        self.ai_set_bar(Bar {
+            text,
+            action: None,
+            severity: Severity::Error,
+        });
+    }
+
     pub(super) fn ai_failed(&mut self, kind: &str, message: String, retry_after: Option<u64>) {
         let action = match kind {
             "cancelled" => return,
@@ -522,6 +625,10 @@ impl App {
     // ---- the engine's answers ----------------------------------------------------------------
 
     pub(super) fn ai_wake(&mut self) {
+        if self.disk_busy() && self.ai.run.is_some() {
+            // A direct AI result can edit a tab without opening a review.
+            return;
+        }
         let mut settings = false;
         let mut needs = false;
         for e in self.ai.poll() {
@@ -646,9 +753,14 @@ impl App {
                         settings = true;
                     }
                     Some(Ask::Key(_)) => {
+                        if self.ai.stopping() {
+                            self.docs
+                                .fail_toast(&format!("The API key change failed: {message}"));
+                        }
                         self.ai.key_error = Some(message);
                         settings = true;
                     }
+                    None if kind == "termination" => self.ai_termination_failure(message),
                     None => {}
                 },
                 Event::Models { id, list } => {
@@ -693,32 +805,30 @@ impl App {
                         self.notes_sent(id, bytes, text_bytes);
                     }
                 }
+                Event::ShutdownFailed(why) => {
+                    self.ai.ended();
+                    self.ai.shutdown_failure =
+                        Some(format!("{why}. Restart mdedit before starting AI again."));
+                    self.ai_engine_stopped(&why);
+                    self.docs.fail_toast(&why);
+                    settings = true;
+                }
                 Event::Ended(why) => {
                     // Read in its place: what the engine answered before it ended was read
                     // above as answers (review of #54, 10).
-                    self.ai.ended();
-                    if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
-                        self.task_failed("ended", &why);
+                    let stopping = self.ai.stopping();
+                    if self.ai.ended() {
+                        self.docs.fail_toast(
+                            "The AI engine stopped before confirming the API key change.",
+                        );
                     }
-                    self.task_ahead_ended(&why);
-                    self.notes_engine_ended(&why);
-                    if self.ai.split.is_some() {
-                        self.split_failed("ended", &why);
-                    }
-                    if self.ai.sort.is_some() {
-                        self.sort_engine_ended(&why);
-                    }
-                    let note_out = self.note.as_ref().and_then(|c| c.asking.as_ref()).is_some();
-                    if note_out {
-                        self.note_failed("ended", &why);
-                    }
-                    if self.ai.run.take().is_some() {
-                        self.docs.ai_status = None;
-                        self.ai_set_bar(Bar {
-                            text: why,
-                            action: Some(BarAction::TryAgain),
-                            severity: Severity::Error,
-                        });
+                    if stopping {
+                        if self.ai_conn() != Connection::Off && self.ui.settings.is_some() {
+                            self.ai.key_error = None;
+                            needs = true;
+                        }
+                    } else {
+                        self.ai_engine_stopped(&why);
                     }
                     settings = true;
                 }
@@ -732,6 +842,31 @@ impl App {
         }
         self.ai.tick += 1;
         self.redraw();
+    }
+
+    pub(super) fn ai_engine_stopped(&mut self, why: &str) {
+        if self.task.as_ref().is_some_and(|t| t.asking.is_some()) {
+            self.task_failed("ended", why);
+        }
+        self.task_ahead_ended(why);
+        self.notes_engine_ended(why);
+        if self.ai.split.is_some() {
+            self.split_failed("ended", why);
+        }
+        if self.ai.sort.is_some() {
+            self.sort_engine_ended(why);
+        }
+        if self.note.as_ref().and_then(|c| c.asking.as_ref()).is_some() {
+            self.note_failed("ended", why);
+        }
+        if self.ai.run.take().is_some() {
+            self.docs.ai_status = None;
+            self.ai_set_bar(Bar {
+                text: why.into(),
+                action: Some(BarAction::TryAgain),
+                severity: Severity::Error,
+            });
+        }
     }
 
     /// Why `original` at `start..end` of document `doc` cannot be replaced now, if it cannot.
@@ -929,7 +1064,7 @@ impl App {
         let Some(scope) = self.ai_scope() else {
             return;
         };
-        self.ai_load_prompts();
+        self.refresh_ai_prompts();
         self.close_for_ai_panel();
         self.ai.panel = Some(Panel::Instruction(Instruction {
             field: crate::ui::undoable_field(),
@@ -1678,6 +1813,19 @@ impl App {
                 "Claude API did not accept the key (401). Check it in Settings.".into(),
                 None,
             ),
+            "provider-termination" => self.ai_termination_failure(
+                "Could not confirm the provider stopped. A helper was still running.".into(),
+            ),
+            "bar-url-refused" => self.ai_failed(
+                "bad_request",
+                "The base URL must start with https://, or with http:// only for a server on this computer.".into(),
+                None,
+            ),
+            "bar-redirect-refused" => self.ai_failed(
+                "http",
+                "Local server answered 302: the server has moved. Put its new address in Settings › AI.".into(),
+                None,
+            ),
             "bar-info" => self.ai_set_bar(Bar {
                 text: "AI is off. Choose a connection in Settings \u{203A} AI to rewrite with it."
                     .into(),
@@ -1694,7 +1842,7 @@ impl App {
                 action: Some(BarAction::TryAgain),
                 severity: Severity::Warning,
             }),
-            "settings" | "settings-error" => self.ai_open_settings(),
+            "settings" | "settings-error" | "settings-stopping" | "settings-shutdown-failed" => self.ai_open_settings(),
             // A rewrite of the open document by the file `<name>-after.md` beside it, with some
             // changes unticked: the shots of the review's list and its preview (5.5).
             "review-hunks"

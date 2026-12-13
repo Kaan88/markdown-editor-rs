@@ -7,13 +7,14 @@
 //! * `target/dist/<version>/`      tools\release.ps1 on Windows (Windows only)
 //!
 //! `mdedit-update.txt` (format 1) is what mdedit up to 1.0.6 reads on Windows and Linux, and 1.1 on
-//! Linux: it is read here with 1.0.6's shared updater (`mdshared-app-106`) and with this one.
+//! Linux: it is read here with the frozen 1.0.6 manifest reader and with this one.
 //! `mdedit-update-2.txt` (format 2) is what 1.1 reads on Windows: it must list the AI engine, and
 //! 1.0.6's reader must refuse it (that is why there are two). Both platforms are checked whatever
 //! this runs on.
 
 use mdshared_app::update::{Platform, UpdateManifest, Version, newer, verify_sha256_file};
-use mdshared_app_106::update as old;
+#[path = "fixtures/update_106.rs"]
+pub mod old;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

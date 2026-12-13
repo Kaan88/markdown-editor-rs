@@ -14,7 +14,7 @@ use mdedit_highlight::DocId;
 use mdshared_ui::gfx::Rect;
 use mdshared_ui::textfield::TextField;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -98,6 +98,7 @@ pub enum Event {
     },
     /// The engine ended, could not start or did not answer.
     Ended(String),
+    ShutdownFailed(String),
 }
 
 /// What the engine said a picture would be sent as (`picture` event, protocol 2).
@@ -288,13 +289,102 @@ pub fn parse_event(line: &str) -> Option<Event> {
 
 /// The running engine: a writer thread for requests, a reader thread for events.
 pub struct Client {
-    input: Sender<String>,
+    input: Sender<EngineInput>,
+    supervisor: Sender<Supervisor>,
+    stopping: bool,
+    unsent: Arc<Mutex<HashSet<u64>>>,
     events: Receiver<Event>,
     #[cfg(test)]
     end_queued: Receiver<()>,
-    child: Arc<Mutex<Child>>,
+    #[cfg(test)]
+    admission_for_test: PathBuf,
+    #[cfg(test)]
+    status: Arc<Mutex<Option<std::process::ExitStatus>>>,
     /// The protocol version the engine's greeting said; 0 until it came.
     version: Arc<std::sync::atomic::AtomicU32>,
+}
+
+struct StopSignal(PathBuf);
+
+impl StopSignal {
+    fn new() -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("mdedit-ai-{}-{nonce}", std::process::id()));
+            let builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                let mut builder = builder;
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&dir) {
+                Ok(()) => {
+                    let signal = Self(dir);
+                    std::fs::File::create_new(signal.admission())?;
+                    return Ok(signal);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn admission(&self) -> PathBuf {
+        self.0.join("admission")
+    }
+
+    fn signal(&self) -> std::io::Result<()> {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.admission())?;
+        lock.try_lock()?;
+        std::fs::File::create_new(self.path()).map(drop)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("stop")
+    }
+}
+
+impl Drop for StopSignal {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.path());
+        let _ = std::fs::remove_file(self.admission());
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+struct EngineInput {
+    /// A request can still be withdrawn until the writer claims it. Control lines have no ID.
+    request: Option<u64>,
+    line: String,
+}
+
+fn write_engine_input(
+    mut out: impl Write,
+    rx: Receiver<EngineInput>,
+    unsent: &Mutex<HashSet<u64>>,
+) {
+    while let Ok(input) = rx.recv() {
+        if input
+            .request
+            .is_some_and(|id| !unsent.lock().unwrap().remove(&id))
+        {
+            continue;
+        }
+        if writeln!(out, "{}", input.line)
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 impl Client {
@@ -309,98 +399,115 @@ impl Client {
             .find(|p| p.is_file())
         else {
             return Err(
-                "The AI engine (mdedit-ai) is missing from mdedit's folder. An updated copy fetches it                  at its next start; otherwise reinstall mdedit."
+                    "The AI engine (mdedit-ai) is missing from mdedit's folder. Check for updates to restore it, or reinstall mdedit."
                     .into(),
             );
         };
-        let mut cmd = Command::new(&path);
-        cmd.stdin(Stdio::piped())
+        Self::start_command(Command::new(&path), wake)
+    }
+
+    fn start_command(mut cmd: Command, wake: Waker) -> Result<Client, String> {
+        let stop = StopSignal::new().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let admission_for_test = stop.admission();
+        cmd.env("MDEDIT_AI_STOP_FILE", stop.path())
+            .env("MDEDIT_AI_ADMISSION", stop.admission())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW: the engine is a console program; no console flashes up.
-            cmd.creation_flags(0x0800_0000);
-        }
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = crate::process_tree::Tree::spawn(&mut cmd, true)
             .map_err(|e| format!("The AI engine could not be started: {e}"))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
+            let _ = tree.end(&mut child);
             return Err("The AI engine could not be started.".into());
         };
-        let child = Arc::new(Mutex::new(child));
-        let (input, rx) = mpsc::channel::<String>();
+        let (input, rx) = mpsc::channel();
+        let unsent = Arc::new(Mutex::new(HashSet::new()));
+        let queued = unsent.clone();
         let (tx, events) = mpsc::channel::<Event>();
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("ai-in".into())
             .spawn(move || {
-                let mut out = stdin;
-                while let Ok(line) = rx.recv() {
-                    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
-                        break;
-                    }
+                if ready_rx.recv_timeout(HELLO).is_ok() {
+                    write_engine_input(stdin, rx, &queued);
                 }
-                // Dropping stdin here ends the engine.
             })
             .map_err(|e| e.to_string())?;
-        let (hello_tx, hello_rx) = mpsc::channel::<()>();
-        let (tx2, wake2, watch) = (tx.clone(), wake.clone(), child.clone());
-        std::thread::Builder::new()
-            .name("ai-wait".into())
-            .spawn(move || {
-                if hello_rx.recv_timeout(HELLO).is_err() {
-                    if let Ok(mut c) = watch.lock() {
-                        let _ = c.kill();
-                    }
-                    let _ = tx2.send(Event::Ended("The AI engine did not start.".into()));
-                    wake2(Wake::Ai);
-                }
-            })
-            .ok();
-        let reaper = child.clone();
+        let (supervisor, notices) = mpsc::channel();
+        let reader = supervisor.clone();
         let version = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let said = version.clone();
-        #[cfg(test)]
-        let (end_queued_tx, end_queued) = mpsc::channel();
+        let publish = tx.clone();
+        let wake_reader = wake.clone();
         std::thread::Builder::new()
             .name("ai-out".into())
             .spawn(move || {
-                let mut hello = Some(hello_tx);
+                let mut ready = Some(ready_tx);
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     if let Some(n) = hello_version(&line) {
-                        said.store(n, std::sync::atomic::Ordering::Release);
-                        if let Some(h) = hello.take() {
-                            let _ = h.send(());
+                        if let Some(ready) = ready.take() {
+                            let coordinated = serde_json::from_str::<Value>(&line)
+                                .ok()
+                                .and_then(|v| v["stop_signal"].as_bool())
+                                .unwrap_or(false);
+                            if reader.send(Supervisor::Hello(coordinated, ready)).is_err() {
+                                break;
+                            }
+                            said.store(n, std::sync::atomic::Ordering::Release);
                         }
                         continue;
                     }
                     if let Some(e) = parse_event(&line) {
-                        if tx.send(e).is_err() {
-                            return;
+                        if publish.send(e).is_err() {
+                            break;
                         }
-                        wake(Wake::Ai);
+                        wake_reader(Wake::Ai);
                     }
                 }
-                if hello.is_none() {
-                    let _ = tx.send(Event::Ended("The AI engine stopped.".into()));
-                    wake(Wake::Ai);
-                    #[cfg(test)]
-                    let _ = end_queued_tx.send(());
+                let _ = reader.send(Supervisor::OutputClosed);
+            })
+            .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let (end_queued_tx, end_queued) = mpsc::channel();
+        #[cfg(test)]
+        let status = Arc::new(Mutex::new(None));
+        #[cfg(test)]
+        let reaped = status.clone();
+        std::thread::Builder::new()
+            .name("ai-supervisor".into())
+            .spawn(move || {
+                let (result, started) = supervise(&mut child, &tree, &stop, &notices);
+                #[cfg(test)]
+                if let Ok(result) = &result {
+                    *reaped.lock().unwrap() = Some(*result);
                 }
-                if let Ok(mut c) = reaper.lock() {
-                    let _ = c.wait();
-                }
+                let event = match result {
+                    Ok(_) if started => Event::Ended("The AI engine stopped.".into()),
+                    Ok(_) => Event::Ended("The AI engine did not start.".into()),
+                    Err(error) => Event::ShutdownFailed(format!(
+                        "AI shutdown could not be confirmed: {error}"
+                    )),
+                };
+                let _ = tx.send(event);
+                wake(Wake::Ai);
+                #[cfg(test)]
+                let _ = end_queued_tx.send(());
             })
             .map_err(|e| e.to_string())?;
         Ok(Client {
             input,
+            supervisor,
+            stopping: false,
+            unsent,
             events,
             #[cfg(test)]
             end_queued,
-            child,
+            #[cfg(test)]
+            admission_for_test,
+            #[cfg(test)]
+            status,
             version,
         })
     }
@@ -416,61 +523,181 @@ impl Client {
         pictures_refused_at(self.version())
     }
 
-    pub fn send(&self, v: Value) -> bool {
-        self.input.send(v.to_string()).is_ok()
+    fn send(&self, id: u64, v: Value) -> bool {
+        self.unsent.lock().unwrap().insert(id);
+        if self
+            .input
+            .send(EngineInput {
+                request: Some(id),
+                line: v.to_string(),
+            })
+            .is_ok()
+        {
+            return true;
+        }
+        self.unsent.lock().unwrap().remove(&id);
+        false
+    }
+
+    fn cancel(&self, id: u64) {
+        if !self.unsent.lock().unwrap().remove(&id) {
+            let _ = self.input.send(EngineInput {
+                request: None,
+                line: json!({"op": "cancel", "id": id}).to_string(),
+            });
+        }
+    }
+
+    fn stop(&mut self, local: &HashSet<u64>) {
+        if self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.unsent.lock().unwrap().retain(|id| local.contains(id));
+        self.close_input(true);
+    }
+
+    fn close_input(&mut self, off: bool) {
+        let input = std::mem::replace(&mut self.input, mpsc::channel().0);
+        let _ = self.supervisor.send(Supervisor::Close { input, off });
     }
 
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
 
-    /// Tests: the engine's process, to see how it ended after the client was dropped.
     #[cfg(test)]
-    pub fn child_for_test(&self) -> Arc<Mutex<Child>> {
-        self.child.clone()
+    pub fn status_for_test(&self) -> Arc<Mutex<Option<std::process::ExitStatus>>> {
+        self.status.clone()
     }
 }
 
-/// How long an engine whose input was closed is given to end by itself before it is killed:
-/// a little more than the engine gives its own work after its input ends (5 s).
+enum Supervisor {
+    Hello(bool, Sender<()>),
+    Close {
+        input: Sender<EngineInput>,
+        off: bool,
+    },
+    OutputClosed,
+}
+
 const ENGINE_END: Duration = Duration::from_secs(6);
+
+fn supervise(
+    child: &mut Child,
+    tree: &crate::process_tree::Tree,
+    stop: &StopSignal,
+    notices: &Receiver<Supervisor>,
+) -> (std::io::Result<std::process::ExitStatus>, bool) {
+    use std::time::Instant;
+    let mut coordinated = None;
+    let mut deadline = Some(Instant::now() + HELLO);
+    let mut stopping = false;
+    let mut off = false;
+    let mut output_closed = false;
+    let mut force = false;
+    loop {
+        if stopping {
+            // Observe without reaping: only after the final group signal can Unix recycle
+            // the leader's PID. A closed pipe on its own is never taken as process exit.
+            match crate::process_tree::Tree::leader_exited(child) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => return (Err(error), coordinated.is_some()),
+            }
+        }
+        let notice = match deadline {
+            Some(until) => {
+                let remaining = until.saturating_duration_since(Instant::now());
+                if force || remaining.is_zero() {
+                    break;
+                }
+                let wait = if stopping {
+                    remaining.min(Duration::from_millis(25))
+                } else {
+                    remaining
+                };
+                match notices.recv_timeout(wait) {
+                    Ok(notice) => notice,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match notices.recv() {
+                Ok(notice) => notice,
+                Err(_) => break,
+            },
+        };
+        match notice {
+            Supervisor::Hello(supports_stop, ready) => {
+                coordinated = Some(supports_stop);
+                if off && !supports_stop {
+                    force = true;
+                } else {
+                    let _ = ready.send(());
+                }
+                if !stopping {
+                    deadline = None;
+                }
+            }
+            Supervisor::Close {
+                input,
+                off: requested_off,
+            } => {
+                off = requested_off;
+                if off {
+                    let until = Instant::now() + Duration::from_millis(250);
+                    loop {
+                        match stop.signal() {
+                            Ok(()) => break,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && Instant::now() < until =>
+                            {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(_) => {
+                                force = true;
+                                break;
+                            }
+                        }
+                    }
+                    force |= coordinated == Some(false);
+                }
+                drop(input);
+                if !stopping {
+                    stopping = true;
+                    deadline = Some(Instant::now() + ENGINE_END);
+                }
+            }
+            Supervisor::OutputClosed => {
+                output_closed = true;
+                if !stopping {
+                    stopping = true;
+                    deadline = Some(Instant::now() + ENGINE_END);
+                }
+            }
+        }
+    }
+    let result = tree.end(child);
+    // The reader sends this notice after all credential results have entered the event queue.
+    // Bound the wait even if an unrelated descendant holds the pipe.
+    if result.is_ok() && !output_closed {
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Ok(notice) = notices.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if matches!(notice, Supervisor::OutputClosed) || Instant::now() >= until {
+                break;
+            }
+        }
+    }
+    (result, coordinated.is_some())
+}
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // The input is closed first: the writer thread ends with its channel and the engine
-        // reads the end of its input, on which it stops its runs, ends the command-line
-        // programs it started and removes its temporary folders. Killed at once, it did none
-        // of that: a Claude Code or Codex run went on with no parent, and a run's pictures
-        // stayed in the temp folder (release review 1.8.0, 9). It is killed only if it has not
-        // ended after [`ENGINE_END`], on a thread, so the window never waits for it; when
-        // mdedit itself ends first, the engine still reads the end of its input and ends.
-        self.input = mpsc::channel().0;
-        let child = self.child.clone();
-        let reap = move || {
-            let until = std::time::Instant::now() + ENGINE_END;
-            loop {
-                // Held by the reader thread: it is waiting for the engine's end already.
-                let Ok(mut c) = child.try_lock() else { return };
-                if !matches!(c.try_wait(), Ok(None)) {
-                    return;
-                }
-                if std::time::Instant::now() >= until {
-                    let _ = c.kill();
-                    return;
-                }
-                drop(c);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        };
-        if let Err(e) = std::thread::Builder::new()
-            .name("ai-end".into())
-            .spawn(reap)
-        {
-            // No thread to wait on: as before, so that no engine is ever left running.
-            let _ = e;
-            if let Ok(mut c) = self.child.lock() {
-                let _ = c.kill();
-            }
+        if !self.stopping {
+            self.close_input(false);
         }
     }
 }
@@ -713,6 +940,7 @@ pub struct Ai {
     client: Option<Client>,
     next: u64,
     pending: HashMap<u64, Ask>,
+    key_changes: HashSet<u64>,
     pub run: Option<Run>,
     /// A split by AI in flight (5.2).
     pub split: Option<SplitRun>,
@@ -736,6 +964,7 @@ pub struct Ai {
     /// Whether a key is stored, per slot, as last asked; and the last problem with the store.
     pub keys: HashMap<String, bool>,
     pub key_error: Option<String>,
+    pub shutdown_failure: Option<String>,
     /// The panel's clickable places, as last drawn, and the one under the pointer.
     pub hits: Vec<(Hit, Rect)>,
     pub hover: Option<Hit>,
@@ -815,6 +1044,9 @@ impl Ai {
     /// this is the one place that keeps a retry, a later step of a run or a request ahead from
     /// going out after the AI was turned off, and the engine is not started for it either.
     pub fn ask(&mut self, wake: &Waker, ask: Ask, mut req: Value) -> Result<u64, String> {
+        if let Some(failure) = &self.shutdown_failure {
+            return Err(failure.clone());
+        }
         if req.get("conn").is_some_and(Value::is_null) {
             return Err(AI_OFF.into());
         }
@@ -824,7 +1056,11 @@ impl Ai {
         self.next += 1;
         let id = self.next;
         req["id"] = id.into();
-        let sent = self.client.as_ref().is_some_and(|c| c.send(req));
+        let local = matches!(req["op"].as_str(), Some("key_set" | "key_clear"));
+        let sent = self
+            .client
+            .as_ref()
+            .is_some_and(|c| !c.stopping && c.send(id, req));
         if !sent {
             // The engine's input is gone, so it is ending. The client stays until its end is
             // read: what was asked of it before is told then, not left waiting for an answer
@@ -832,6 +1068,9 @@ impl Ai {
             return Err("The AI engine stopped.".into());
         }
         self.pending.insert(id, ask);
+        if local {
+            self.key_changes.insert(id);
+        }
         Ok(id)
     }
 
@@ -857,7 +1096,7 @@ impl Ai {
 
     #[cfg(test)]
     pub fn has_engine(&self) -> bool {
-        self.client.is_some()
+        self.client.as_ref().is_some_and(|c| !c.stopping)
     }
 
     /// How many requests are waited for.
@@ -869,6 +1108,7 @@ impl Ai {
     /// What request `id` was for, once; `None` for one already answered or cancelled.
     pub fn answered(&mut self, id: u64, last: bool) -> Option<Ask> {
         if last {
+            self.key_changes.remove(&id);
             self.pending.remove(&id)
         } else {
             self.pending.get(&id).cloned()
@@ -884,17 +1124,31 @@ impl Ai {
 
     /// The engine ended: nothing it was asked is waited for any more, and the next request
     /// starts another.
-    pub fn ended(&mut self) {
+    pub fn ended(&mut self) -> bool {
         self.client = None;
         self.pending.clear();
         self.fetching = None;
+        !std::mem::take(&mut self.key_changes).is_empty()
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.stopping)
+    }
+
+    pub fn disable(&mut self) {
+        if let Some(c) = &mut self.client {
+            c.stop(&self.key_changes);
+        }
+        self.pending.retain(|id, _| self.key_changes.contains(id));
+        self.fetching = None;
+        self.url_due = None;
     }
 
     pub fn cancel(&mut self) {
         if let Some(run) = self.run.take() {
             self.pending.remove(&run.id);
             if let Some(c) = &self.client {
-                c.send(json!({"op": "cancel", "id": run.id}));
+                c.cancel(run.id);
             }
         }
         self.cancel_split();
@@ -908,7 +1162,7 @@ impl Ai {
             for (id, _) in run.in_flight {
                 self.pending.remove(&id);
                 if let Some(c) = &self.client {
-                    c.send(json!({"op": "cancel", "id": id}));
+                    c.cancel(id);
                 }
             }
         }
@@ -928,7 +1182,7 @@ impl Ai {
     pub fn cancel_task(&mut self, id: u64) {
         self.pending.remove(&id);
         if let Some(c) = &self.client {
-            c.send(json!({"op": "cancel", "id": id}));
+            c.cancel(id);
         }
         self.tick += 1;
     }
@@ -938,7 +1192,7 @@ impl Ai {
         if let Some(run) = self.split.take() {
             self.pending.remove(&run.id);
             if let Some(c) = &self.client {
-                c.send(json!({"op": "cancel", "id": run.id}));
+                c.cancel(run.id);
             }
         }
         self.tick += 1;
@@ -948,7 +1202,7 @@ impl Ai {
     pub fn cancel_id(&mut self, id: u64) {
         self.pending.remove(&id);
         if let Some(c) = &self.client {
-            c.send(json!({"op": "cancel", "id": id}));
+            c.cancel(id);
         }
         self.tick += 1;
     }
@@ -1011,8 +1265,10 @@ pub fn conn_json(conn: Connection, prefs: &mdedit_core::prefs::Prefs) -> Value {
 }
 
 /// Reads the saved prompts at `path`; none when the file is missing.
-pub fn read_prompts(path: &Path) -> Vec<SavedPrompt> {
-    std::fs::read_to_string(path)
+pub fn read_prompts(path: &Path, max: usize) -> Vec<SavedPrompt> {
+    crate::library_pane::read_regular_bounded(path, max)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .map(|t| mdedit_core::ai::parse_prompts(&t))
         .unwrap_or_default()
 }
@@ -1025,12 +1281,145 @@ pub fn ensure_prompts_file(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, mdedit_core::ai::PROMPTS_TEMPLATE)
+    match mdshared_app::files::create_new(path, mdedit_core::ai::PROMPTS_TEMPLATE.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_known_withdrawn_requests_are_never_written_to_engine_input() {
+        use super::*;
+        let (tx, rx) = mpsc::channel();
+        let unsent = Mutex::new(HashSet::from([1, 2]));
+        for id in [1, 2] {
+            tx.send(EngineInput {
+                request: Some(id),
+                line: id.to_string(),
+            })
+            .unwrap();
+        }
+        unsent.lock().unwrap().remove(&2);
+        drop(tx);
+        let mut wire = Vec::new();
+        write_engine_input(&mut wire, rx, &unsent);
+        assert_eq!(wire, b"1\n");
+    }
+
     use super::*;
+
+    #[test]
+    fn watchdog_ends_a_child_that_closed_stdout_but_kept_running() {
+        const CHILD: &str = "MDEDIT_TEST_WATCHDOG_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::io::stdout()
+                .write_all(b"{\"ev\":\"hello\",\"version\":2}\n")
+                .unwrap();
+            std::io::stdout().flush().unwrap();
+            // This is the disposable child. Close its pipe at the OS level, with no shell
+            // process left holding a second copy, and then remain alive past the deadline.
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                let handle = std::io::stdout().as_raw_handle();
+                // SAFETY: the handle names this process's inherited stdout, used no more.
+                unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+            }
+            #[cfg(unix)]
+            // SAFETY: this process has finished writing to its inherited stdout.
+            unsafe {
+                libc::close(libc::STDOUT_FILENO)
+            };
+            std::thread::sleep(Duration::from_secs(20));
+            std::process::exit(0);
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env(CHILD, "1").args([
+            "--exact",
+            "ai::tests::watchdog_ends_a_child_that_closed_stdout_but_kept_running",
+            "--nocapture",
+        ]);
+        let client = Client::start_command(command, Arc::new(|_| {})).unwrap();
+        client
+            .end_queued
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(client.version(), 2);
+        let status = client.status_for_test();
+        drop(client);
+        let until = std::time::Instant::now() + ENGINE_END + Duration::from_secs(4);
+        loop {
+            if let Ok(status) = status.try_lock()
+                && let Some(status) = *status
+            {
+                assert!(
+                    !status.success(),
+                    "the watchdog should have killed the process"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the watchdog did not stop the engine"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn off_returns_while_the_engine_admission_lock_is_held() {
+        const HOLD: &str = "MDEDIT_TEST_SUSPENDED_ADMISSION";
+        if std::env::var_os(HOLD).is_some() {
+            println!(r#"{{"ev":"hello","version":2,"stop_signal":true}}"#);
+            std::io::stdout().flush().unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env(HOLD, "1").args([
+            "--exact",
+            "ai::tests::off_returns_while_the_engine_admission_lock_is_held",
+            "--nocapture",
+        ]);
+        let mut client = Client::start_command(command, Arc::new(|_| {})).unwrap();
+        let started = std::time::Instant::now();
+        while client.version() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&client.admission_for_test)
+            .unwrap();
+        lock.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(lock);
+        });
+        let now = std::time::Instant::now();
+        client.stop(&HashSet::new());
+        assert!(client.stopping);
+        assert!(
+            now.elapsed() < Duration::from_secs(1),
+            "Off waited for the held lock"
+        );
+        client
+            .end_queued
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(
+            client
+                .poll()
+                .into_iter()
+                .filter(|event| matches!(event, Event::Ended(_)))
+                .count(),
+            1
+        );
+        release.join().unwrap();
+    }
 
     #[test]
     fn engine_events_are_read() {

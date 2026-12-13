@@ -2,7 +2,9 @@
 //! tick boxes, the list's arithmetic, the scrollbar and the buttons are the ones the split's plan
 //! card draws with, so the two cards read as one family.
 
-use crate::move_ui::{Geo, MHit, MoveCard, aside, from_to, name, subtitle, title, why};
+use crate::move_ui::{
+    Geo, MHit, MoveCard, OWNERSHIP_LIMIT, aside, from_to, name, subtitle, title, why,
+};
 use mdshared_ui::check::{TICK, Tick, draw_tick};
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::overlay::{
@@ -302,7 +304,7 @@ impl MoveCard {
         }
         let problem = self.problem();
         for (hit, label, primary, r) in buttons {
-            if hit == MHit::Move && problem.is_some() {
+            if self.progress.is_some() || (hit == MHit::Move && problem.is_some()) {
                 disabled_button(p, pal, r, label);
             } else {
                 draw_dialog_button(
@@ -319,19 +321,60 @@ impl MoveCard {
         }
         let left = g.card.x + PAD;
         let mut limit = x - 8.0;
-        if let Some(reason) = problem.as_ref().or(self.refusal.as_ref()) {
-            let room = (limit - left - 200.0).max(0.0);
-            let w = p.measure(Face::Ui, 12.5, reason).min(room);
-            p.text(
-                Face::Ui,
-                12.5,
-                limit - w,
-                footer.y + 36.0,
-                reason,
-                pal.warn,
-                w + 2.0,
-            );
+        let mut language_notice = false;
+        if let Some(reason) = self
+            .progress
+            .or(problem.as_deref())
+            .or(self.refusal.as_deref())
+        {
+            let halves = reason.split_once(" / ").filter(|_| {
+                use crate::commands::strings::{LIBRARY_WRITE_BUSY, RUN_WRITE_BUSY};
+                reason == LIBRARY_WRITE_BUSY || reason == RUN_WRITE_BUSY
+            });
+            let w = if let Some((english, turkish)) = halves {
+                language_notice = true;
+                let room = (limit - left).max(0.0);
+                let w = p
+                    .measure(Face::Ui, 12.5, english)
+                    .max(p.measure(Face::Ui, 12.5, turkish))
+                    .min(room);
+                for (line, y) in [(english, 24.0), (turkish, 46.0)] {
+                    p.text(
+                        Face::Ui,
+                        12.5,
+                        limit - w,
+                        footer.y + y,
+                        line,
+                        pal.warn,
+                        w + 2.0,
+                    );
+                }
+                w
+            } else {
+                let room = (limit - left - 200.0).max(0.0);
+                let w = p.measure(Face::Ui, 12.5, reason).min(room);
+                let ink = if self.progress.is_some() {
+                    pal.text
+                } else {
+                    pal.warn
+                };
+                p.text(
+                    Face::Ui,
+                    12.5,
+                    limit - w,
+                    footer.y + 36.0,
+                    reason,
+                    ink,
+                    w + 2.0,
+                );
+                w
+            };
             limit -= w + 16.0;
+        }
+        let max = (limit - left).max(0.0);
+        if language_notice && max < 150.0 {
+            // Keep the retry instructions readable while space beside the buttons is tight.
+            return;
         }
         let total = self.plan.rows.len();
         let cannot = total - self.movable();
@@ -343,15 +386,18 @@ impl MoveCard {
         if cannot > 0 {
             line.push_str(&format!(" \u{00B7} {cannot} cannot move"));
         }
-        let max = (limit - left).max(0.0);
         p.text(Face::Ui, 13.0, left, footer.y + 26.0, &line, pal.text, max);
         p.text(
             Face::Ui,
             12.0,
             left,
             footer.y + 48.0,
-            "Moves each ticked file and rewrites its line in the library. Nothing is copied over or replaced.",
-            pal.muted,
+            if self.ownership_limit_hit {
+                OWNERSHIP_LIMIT
+            } else {
+                "Moves each ticked file and rewrites its line in the library. Nothing is copied over or replaced."
+            },
+            if self.ownership_limit_hit { pal.warn } else { pal.muted },
             max,
         );
     }

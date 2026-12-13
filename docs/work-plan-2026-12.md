@@ -215,3 +215,40 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | 2 | "Put in…" on a part of File its parts: the row menu, the list of places, the title field of "New note…", a name refused there, the card after a move, and the list and the move at 520 px | `parts-review-new-put-menu`, `parts-review-new-put-list`, `parts-review-new-put-field`, `parts-review-new-put-taken`, `parts-review-new-put-moved`, `parts-review-new-put-list-520`, `parts-review-new-put-moved-520` (each `-light` and `-dark`) |
 | 2 | "Put in…" shows folders for matching filenames, counts the remaining over-limit part, and credits a hand-named title to the owner | `parts-review-new-put-list-duplicates`, `parts-review-new-put-limit`, `parts-review-put-named` (each `-light` and `-dark`) |
 | 5 | File its parts shows a kept row, its menu to set or clear the mark, and the mixed report identifying kept source lines per note | `parts-review-keep`, `parts-review-keep-menu-off`, `parts-review-keep-menu`, `parts-report-keep-new` (each also `-520`, each in light and dark) |
+| Gap review | Preview waiting for another tab's first frame | `preview-switch-waiting-light`, `preview-switch-waiting-dark` |
+| Gap review | History unavailable or too large, busy rewrite and checkpoint warning | `task-history-unreadable`, `task-history-too-large`, `edit-rewrite-busy`, `edit-checkpoint-warning` (each also `-dark`) |
+| Gap review | Refused AI base URL and redirect, and a loopback server unavailable | `ai-base-url-refused`, `ai-redirect-refused`, `settings-ai-loopback-unavailable` (each also `-dark`) |
+| Gap review | Joined menu at fractional scale | `menu-main-joined-125`, `menu-main-joined-150` (each also `-dark`) |
+| Gap review | Filing guards, an incomplete cross-group move, a close checkpoint warning and a changed recovery marker | `parts-review-whitespace-match`, `parts-report-copy-source-changed`, `library-move-partial`, `edit-close-checkpoint-warning`, `undo-recovery-changed` (each also `-dark`) |
+| Gap review | Delete keeps the file when another group cannot be read in full | `library-delete-scan-refused-light`, `library-delete-scan-refused-dark` |
+| Release gate | Changed group file requires a fresh delete confirmation. The dialog explains what happens to its listings. | `library-delete-replaced-light`, `library-delete-replaced-dark` |
+| Release gate | The pane counts groups over 512, and Split explains why it cannot write. | `library-group-limit-light`, `library-group-limit-dark`, `plan-split-group-limit`, `plan-split-group-limit-dark` |
+| Release gate | A new split group selects existing notes for relinking. | `plan-split-relink`, `plan-split-relink-dark` |
+| Release gate | Move keeps its card open when the proposed carried files change. | `move-ownership-changed`, `move-ownership-changed-dark` |
+| Release review | AI service shows that engine shutdown is in progress. | `settings-ai-stopping`, `settings-ai-stopping-dark` |
+| Release review | AI service reports that shutdown could not be confirmed. | `settings-ai-shutdown-failed`, `settings-ai-shutdown-failed-dark` |
+| Release review | Split reports that its worker is writing the approved notes. | `plan-split-writing`, `plan-split-writing-dark` |
+| Release review | Split reports a skipped activity log and a source kept after its listing changed. | `plan-split-verification-report`, `plan-split-verification-report-dark` |
+| Release review | The Move report names a picture kept when verification reached its work limit. | `move-picture-check-limit`, `move-picture-check-limit-dark` |
+| Release review | AI runs shows Finish working in the background. | `runs-finishing`, `runs-finishing-dark` |
+| Release review | AI runs checks which files Undo can remove before asking for consent and shows progress after confirmation. | `runs-checking-undo`, `runs-checking-undo-dark`, `runs-undoing`, `runs-undoing-dark` |
+| Release review | Split reports that the first note changed before it could be opened. | `plan-split-open-skipped`, `plan-split-open-skipped-dark` |
+| Release review | Move leaves the selection on the card when Apply exceeds its verification allowance. | `move-apply-check-limit`, `move-apply-check-limit-dark` |
+| Release review | Split disables Write while its worker checks candidate names and the destination. | `plan-split-checking`, `plan-split-checking-dark` |
+| Release review | The Move card and report explain that the scan hit its size limit and pictures stay where they are with their links updated. | `move-picture-size-limit`, `move-picture-size-limit-dark`, `move-picture-size-report`, `move-picture-size-report-dark` |
+| Release review | The AI bar reports an unconfirmed provider termination. | `ai-provider-termination`, `ai-provider-termination-dark` |
+| Release review | Move keeps the card open after a change to a group listing or selected note. | `move-listing-changed`, `move-listing-changed-dark` |
+| Release review | Move preserves the selection and disables the buttons while the worker checks and commits. | `move-checking`, `move-checking-dark`, `move-writing`, `move-writing-dark` |
+| Release review | Unix reports the path of the recoverable group file and explains it stays there until removed. | `library-delete-recovered-light`, `library-delete-recovered-dark` |
+| Release review | A clipboard image that cannot be converted or whose editing target changed reports the reason. | `paste-image-convert-*`, `paste-image-position-*`, `paste-image-task-*` |
+| Release review | Delete explains where a group can be recovered on Unix, or refuses when the checked listing changed. | `library-delete-recovered`, `library-delete-listing-changed` (each `-light` and `-dark`) |
+| Release review | Split Undo names the group file it will permanently remove. File its parts reports the write in progress. | `runs-undo-group`, `parts-filing` (both themes) |
+| Release review | Exit waits for pending instruction changes. | `history-exit-pending` (both themes) |
+| Release review | File them is adding the approved files on its worker. | `task-files-adding` (both themes) |
+| Release review | Exit is available again after an instruction file lock times out. | `history-exit-locked` (both themes) |
+| Release review | A stalled instruction save offers waiting or another Close. | `history-exit-stalled` (both themes) |
+| Release review | Files dropped during File them publication are left out and reported. | `task-files-drop-during-write` (both themes) |
+| Release review | Folder import publishes the approved files in the background. | `import-adding` (both themes) |
+| Release review | Replace All shows its report and Undo replace after clearing the search. | `replace-files-report`, `replace-files-report-dark` |
+| Release review | Opening a result from a changed file explains why no match was selected. | `result-changed-on-open` (both themes) |
+| Toolkit pin | Move reports a busy library in English and Turkish, including at 520 px. Legacy Undo asks for a return folder and reviews the return paths, exact edits and notes kept to preserve links. | `move-library-busy`, `move-library-busy-narrow`, `move-legacy-return-folder`, `move-legacy-review-kept`, `move-legacy-review-edits` (both themes) |

@@ -284,27 +284,52 @@ impl App {
     /// another window may have chosen a sort or moved a group since, and that is kept. A sort
     /// that is no longer the manual one moves nothing (review of #53, F3).
     pub(super) fn library_move_group(&mut self, held: &Path, before: Option<&Path>) {
-        let dir = self.docs.library.dir.clone();
-        let stamp = library_pane::order_stamp(&dir);
-        let read = library_pane::read_order(&dir);
-        let mut order = read.clone();
-        if read.sort != mdshared_app::library::order::Sort::Manual {
-            self.docs.library_order = read;
-            self.docs.library_order_stamp = stamp;
-            self.docs
-                .fail_toast(crate::commands::strings::LIBRARY_SORT_CHANGED);
-        } else if order.move_group(&self.docs.library, held, before) {
-            self.library_commit_order(&dir, stamp, &read, &order);
-        } else {
-            self.docs.library_order = read;
-            self.docs.library_order_stamp = stamp;
+        if self.disk_busy() {
+            return;
         }
-        self.docs.rearrange_library();
-        self.library_build();
-        self.ui
-            .library
-            .follow(RowId::Fold(held.to_string_lossy().into_owned()));
-        self.redraw();
+        let library = self.docs.library.clone();
+        let held = held.to_owned();
+        let before = before.map(Path::to_owned);
+        let work = move || {
+            let dir = &library.dir;
+            let stamp = library_pane::order_stamp(dir);
+            let read = library_pane::read_order(dir);
+            let mut order = read.clone();
+            let (order, notice) = if read.sort != mdshared_app::library::order::Sort::Manual {
+                (
+                    read,
+                    Some(crate::commands::strings::LIBRARY_SORT_CHANGED.to_owned()),
+                )
+            } else if order.move_group(&library, &held, before.as_deref()) {
+                super::library_write::commit_order_on_disk(dir, &read, &order)
+            } else {
+                (read, None)
+            };
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                let busy = notice.as_deref() == Some(crate::commands::strings::LIBRARY_WRITE_BUSY);
+                if let Some(why) = notice {
+                    app.docs.fail_toast(&why);
+                }
+                if app.docs.library.dir == library.dir && present && !busy {
+                    app.library_accept_order(order, stamp);
+                    app.docs.rearrange_library();
+                    app.library_build();
+                    app.ui
+                        .library
+                        .follow(RowId::Fold(held.to_string_lossy().into_owned()));
+                } else {
+                    app.library_after_disk_change(None, u64::MAX);
+                }
+                app.redraw();
+            }))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(deliver) = work() {
+                deliver(self, true);
+            }
+        } else {
+            self.start_split_work(work);
+        }
     }
 
     /// `--library-demo drag`: the notes pane with a note held over another heading, for a shot;

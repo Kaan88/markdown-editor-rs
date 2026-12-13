@@ -357,3 +357,34 @@ fn a_tab_that_holds_its_file_with_crlf_and_a_bom_opens_a_plan() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_checks_the_open_descriptor_after_the_source_stamp() {
+    let dir = scratch("split-source-after-stamp");
+    let source = dir.join("Trip.md");
+    std::fs::write(&source, "# One\n\ntext\n\n# Two\n\nmore\n").unwrap();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    open_now(&mut a, &source);
+    let replace = source.clone();
+    super::plan::BEFORE_SOURCE_READ.set(Some(Box::new(move || {
+        #[cfg(windows)]
+        crate::library_pane::test_read::refuse_next(replace);
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&replace).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(replace)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    })));
+    #[cfg(windows)]
+    assert!(!a.plan_open_active());
+    #[cfg(unix)]
+    crate::library_pane::test_read::while_fifo(&source, || assert!(!a.plan_open_active()));
+    assert!(a.plan.is_none());
+}

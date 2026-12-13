@@ -5,6 +5,8 @@ use crate::{
     parts_ui::{Files, Hit},
     replace_ui::OutRow,
 };
+use mdshared_app::parts::Check;
+use mdshared_app::update::sha256_hex;
 use std::fs;
 
 const SOURCE: &str =
@@ -12,6 +14,39 @@ const SOURCE: &str =
 const PASTA: &str = "\u{feff}# Pasta\r\n\r\nBoil gently.\r\n";
 const BREAD: &str = "# Bread\n\nRest the dough.\n";
 const ANSWER: &str = r#"{"parts":[{"from":3,"to":3,"note":0,"confidence":1},{"from":7,"to":7,"note":1,"heading":"Starter care","confidence":1}]}"#;
+
+#[test]
+fn release_gate_parts_checks_the_opened_note_before_writing_it() {
+    let c = Case::new("parts-descriptor");
+    let file = snapshot(&c.pasta, PASTA);
+    #[cfg(windows)]
+    {
+        let path = c.pasta.clone();
+        descriptor_tests::AFTER_METADATA.set(Some(Box::new(move || {
+            crate::library_pane::test_read::refuse_next(path);
+        })));
+        assert!(checked_write(&file, "# Updated\n").is_err());
+    }
+    #[cfg(unix)]
+    {
+        let path = c.pasta.clone();
+        descriptor_tests::AFTER_METADATA.set(Some(Box::new(move || {
+            fs::remove_file(&path).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        })));
+        crate::library_pane::test_read::while_fifo(&c.pasta, || {
+            assert!(checked_write(&file, "# Updated\n").is_err());
+        });
+    }
+    #[cfg(windows)]
+    assert_eq!(text(&c.pasta), PASTA);
+}
 
 struct Case {
     a: App,
@@ -831,6 +866,94 @@ fn a_stale_record_refuses_sealing_before_any_source_write() {
 }
 
 #[test]
+fn a_copy_run_cannot_close_done_when_the_source_changed_during_the_writes() {
+    let mut c = Case::new("parts-copy-source-changed");
+    c.review(false, BREAD);
+    c.a.parts_apply_with(|step| {
+        if step == Step::SaveOutcome {
+            fs::write(&c.src, "# Revised while filing\n").unwrap();
+        }
+        Ok(())
+    });
+    let disk = record(&c.library).record;
+    assert_eq!(disk.state, runs::State::Writing);
+    assert!(disk.originals[0].written.is_empty());
+    assert_eq!(text(&c.src), "# Revised while filing\n");
+    assert!(c.report().warning.contains("changed since it was read"));
+}
+
+#[test]
+fn a_whitespace_insensitive_duplicate_cannot_cut_a_hard_break() {
+    let mut c = Case::new("parts-hard-break-duplicate");
+    let with_break = "# Loose\n\nFirst line  \nSecond line.\n";
+    let without_break = "# Destination\n\nFirst line\nSecond line.\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, with_break),
+            notes: vec![snapshot(&c.pasta, without_break)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    let part = &c.a.parts_review.as_ref().unwrap().plan.parts()[0];
+    assert!(part.ticked && !part.checks.contains(&Check::AlreadyThere));
+    c.a.parts_apply();
+    assert!(!text(&c.src).contains("First line"));
+    let actual = text(&c.pasta);
+    assert!(actual.contains(without_break));
+    assert!(actual.contains("First line  \nSecond line."));
+}
+
+#[test]
+fn extra_trailing_space_in_the_visible_destination_cannot_prove_a_cut() {
+    let mut c = Case::new("parts-destination-whitespace");
+    let source = "# Loose\n\nFirst line\nSecond line.\n";
+    // The exact copy is inside a fence. Only the whitespace-folded copy is visible to the proof.
+    let destination =
+        "# Destination\n\n```\nFirst line\nSecond line.\n```\n\nFirst line  \nSecond line.\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, source),
+            notes: vec![snapshot(&c.pasta, destination)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    assert!(
+        !c.a.parts_review.as_ref().unwrap().plan.parts()[0]
+            .checks
+            .contains(&Check::AlreadyThere)
+    );
+    c.a.parts_apply();
+    assert!(!text(&c.src).contains("First line"));
+    let actual = text(&c.pasta);
+    assert!(actual.contains(destination));
+    assert_eq!(actual.matches("First line\nSecond line.").count(), 2);
+}
+
+#[test]
+fn an_exact_duplicate_with_trailing_space_can_be_cut() {
+    let mut c = Case::new("parts-exact-whitespace");
+    let source = "# Loose\n\nFirst line  \nSecond line.\n";
+    let destination = "# Destination\r\n\r\nFirst line  \r\nSecond line.\r\n";
+    c.open(
+        Files {
+            source: snapshot(&c.src, source),
+            notes: vec![snapshot(&c.pasta, destination)],
+            take: true,
+            instruction: "File this.".into(),
+        },
+        r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
+    );
+    c.a.parts_apply();
+    assert!(c.a.parts_review.as_ref().unwrap().report.is_some());
+    assert!(!text(&c.src).contains("First line"));
+    assert_eq!(text(&c.pasta), destination);
+}
+
+#[test]
 fn a_failed_note_with_the_run_text_keeps_its_original_and_prevents_the_source_write() {
     let mut c = Case::new("parts-run-failed-note-with-output");
     c.review(true, BREAD);
@@ -1438,8 +1561,8 @@ fn the_link_step_refuses_a_group_past_what_the_reader_takes() {
     // Filled to 20 bytes short of the limit: the note's line is longer than that.
     let head = text(&group);
     let room = mdshared_app::library::MAX_FILE_BYTES - 20 - head.len();
-    let mut pad = line.repeat(room / line.len());
-    pad.push_str(&"x".repeat(room - pad.len() - 1));
+    let mut pad = line.repeat((room - 1) / line.len());
+    pad.push_str(&"x".repeat(room - 1 - pad.len()));
     pad.push('\n');
     fs::write(&group, format!("{head}{pad}")).unwrap();
     c.a.library_rows();
@@ -2102,8 +2225,8 @@ fn pin_final_undo_refuses_a_rewritten_record_even_if_its_plan_is_the_same() {
 
     c.undo_enter();
 
-    let out = c.a.ui.results.replace.outcome.as_ref().unwrap();
-    assert!(out.title.contains("undo plan changed"), "{}", out.title);
+    let why = c.a.docs.toast_line().unwrap().text;
+    assert!(why.contains("record changed"), "{why}");
     assert!(c.new_note().is_file());
     assert_eq!(text(&c.src), filed_source);
 }
@@ -2297,4 +2420,152 @@ fn undo_is_refused_while_the_library_file_of_a_new_note_has_unsaved_changes() {
     assert!(c.new_note().exists(), "the new note stays");
     assert_eq!((text(&c.src), text(&c.pasta), text(&group)), after);
     assert_ne!(record(&c.library).record.state, runs::State::Undone);
+}
+
+#[test]
+fn parts_undo_recovery_shot_requires_the_marker_dialog() {
+    let mut case = Case::new("parts-undo-recovery-shot");
+    let app = &mut case.a;
+    app.args.shot = Some(case.dir.join("recovery.png"));
+    app.split_background_in_test = true;
+    assert!(app.parts_demo("parts-undo-recovery-new"));
+    assert!(
+        app.ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo)
+    );
+    assert!(app.ui.runs.recovery.is_some());
+}
+
+#[test]
+fn parts_undo_keeps_the_missing_paths_read_by_the_preparation_worker() {
+    let mut c = Case::new("parts-undo-worker-gone");
+    c.review(false, BREAD);
+    c.a.parts_apply();
+    let path = c.report().run.clone();
+    fs::write(&c.pasta, PASTA).unwrap();
+    fs::remove_file(&c.bread).unwrap();
+    c.a.split_background_in_test = true;
+    c.a.run_undo_ask(path);
+    let answer = c.a.undo_check.as_ref().unwrap().wait().unwrap();
+    fs::write(&c.bread, BREAD).unwrap();
+    c.a.deliver_undo_check(answer);
+    let (_, sentence, _) = c.a.ui.runs.undo.as_ref().unwrap();
+    assert!(
+        sentence.contains(&format!("Gone or unreadable: {}.", c.bread.display())),
+        "{sentence}"
+    );
+}
+
+#[test]
+fn parts_apply_and_confirmed_undo_use_the_write_worker() {
+    let mut c = Case::new("parts-apply-and-undo-worker");
+    c.review(true, BREAD);
+    c.a.split_background_in_test = true;
+    c.a.parts_apply();
+    let done = c.a.split_job.as_ref().unwrap().wait();
+    let work = done.expect("the Parts write finished");
+    c.a.split_job = None;
+    let super::super::super::plan_write::SplitWork::Filed(result) = work else {
+        panic!("the worker must file the parts");
+    };
+    c.a.parts_written(*result, true);
+    let path = c.report().run.clone();
+    c.a.run_undo_ask(path.clone());
+    let answer = c.a.undo_check.as_ref().unwrap().wait().unwrap();
+    c.a.deliver_undo_check(answer);
+    assert!(!c.a.run_undo(path));
+    assert!(c.a.split_job.is_some());
+    let until = Instant::now() + std::time::Duration::from_secs(8);
+    while c.a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        c.a.split_take_written();
+        std::thread::yield_now();
+    }
+    c.all_original();
+}
+
+#[test]
+fn r11_parts_does_not_file_or_cut_when_the_listing_changes_during_its_read() {
+    let mut c = Case::new("parts-unstable-listing");
+    fs::write(&c.src, SOURCE).unwrap();
+    let group = c.library.join("Group.md");
+    fs::write(
+        &group,
+        format!("# Group\n- [From](<{}>)\n", c.src.display()),
+    )
+    .unwrap();
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(
+        files,
+        r#"{"parts":[{"from":3,"to":3,"new":"A new note","confidence":0.9}]}"#,
+    );
+    assert!(
+        c.a.parts_review
+            .as_ref()
+            .unwrap()
+            .plan
+            .new_notes()
+            .next()
+            .is_some()
+    );
+    let changed = group.clone();
+    crate::library_pane::AFTER_COMMIT_READ.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            fs::write(changed, "# A changed listing\n").unwrap();
+        })))
+    });
+    c.a.parts_apply();
+    c.refused("The library changed");
+    assert_eq!(text(&c.src), SOURCE);
+}
+
+#[test]
+fn r12_parts_refuses_an_unreadable_group_in_a_stable_listing() {
+    let mut c = Case::new("parts-incomplete-listing");
+    fs::write(&c.src, SOURCE).unwrap();
+    fs::write(
+        c.library.join("Too large.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    let files = Files {
+        source: snapshot(&c.src, SOURCE),
+        notes: vec![],
+        take: true,
+        instruction: "File the recipes.".into(),
+    };
+    c.open(
+        files,
+        r#"{"parts":[{"from":3,"to":3,"new":"A new note","confidence":0.9}]}"#,
+    );
+    c.a.parts_apply();
+    c.refused("The library changed");
+    assert_eq!(text(&c.src), SOURCE);
+}
+
+#[test]
+fn r13_parts_clears_filing_after_newer_navigation() {
+    let mut c = Case::new("parts-stale-filing");
+    c.a.task_open(crate::task_ui::TaskKind::Parts, Vec::new());
+    c.review(true, BREAD);
+    c.a.split_background_in_test = true;
+    c.a.parts_apply();
+    assert!(c.a.task.as_ref().unwrap().filing);
+    c.a.docs.navigation_revision = c.a.docs.navigation_revision.wrapping_add(1);
+    let until = Instant::now() + std::time::Duration::from_secs(6);
+    while c.a.split_job.is_some() {
+        assert!(Instant::now() < until);
+        c.a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!c.a.task.as_ref().unwrap().filing);
+    assert!(c.a.parts_review.is_none());
+    assert_ne!(fs::read_to_string(&c.bread).unwrap(), BREAD);
 }

@@ -3,12 +3,12 @@
 use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
-    files, moves,
+    files,
     parts::{NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
     runs::{self, PartsNewNote, PartsNote, PartsOptions, RewriteFile},
-    update::sha256_hex,
 };
+use std::io;
 
 #[cfg(test)]
 #[path = "parts_write_tests.rs"]
@@ -58,52 +58,196 @@ impl From<String> for Refusal {
     }
 }
 
+pub(in crate::app) struct WrittenParts {
+    report: Report,
+    reload: Vec<PathBuf>,
+    library: Option<crate::library_pane::LibraryRead>,
+    revision: u64,
+}
+
+struct PartsCommit {
+    card: Box<Review>,
+    library: PathBuf,
+    unsaved: Vec<PathBuf>,
+    tabs: Vec<PathBuf>,
+    revision: u64,
+}
+
 impl App {
     pub(in crate::app) fn parts_apply(&mut self) {
-        self.parts_apply_with(|_| Ok(()));
+        if self.disk_busy() {
+            return;
+        }
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.parts_apply_with(|_| Ok(()));
+        } else {
+            if let Err(why) = self.split_worker.ensure("write-split") {
+                self.docs.fail_toast(&why.to_string());
+                return;
+            }
+            if let Some(commit) = self.parts_commit_input()
+                && self.start_split_work(move || {
+                    super::super::plan_write::SplitWork::Filed(Box::new(commit.run(|_| Ok(()))))
+                })
+            {
+                if let Some(s) = self.task.as_mut() {
+                    s.filing = true;
+                }
+                self.task_say("Filing the parts…");
+            }
+        }
+    }
+
+    fn parts_commit_input(&mut self) -> Option<PartsCommit> {
+        let card = self.parts_review.as_ref()?;
+        if card.report.is_some() || card.apply_label().is_none() {
+            return None;
+        }
+        let Some(library) = self.library_dir() else {
+            if let Some(card) = self.parts_review.as_mut() {
+                card.write_error = Some(Refusal::from(strings::LIBRARY_NO_FOLDER.to_owned()).0);
+                card.tick = card.tick.wrapping_add(1);
+            }
+            self.redraw();
+            return None;
+        };
+        Some(PartsCommit {
+            card: self.parts_review.take()?,
+            library,
+            unsaved: self.undo_unsaved_paths(),
+            tabs: self
+                .docs
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.path.clone())
+                .collect(),
+            revision: self.library_read_revision,
+        })
     }
 
     fn parts_apply_with(&mut self, before: impl FnMut(Step) -> Result<(), String>) {
-        let Some(mut card) = self.parts_review.take() else {
-            return;
-        };
-        if card.report.is_none() && card.apply_label().is_some() {
-            match self.parts_commit(&card, before) {
-                Ok(report) => {
-                    // Close the setup, not the report. Its undo uses the same dialog as AI runs.
-                    self.task_close();
-                    card.owner = None;
-                    card.let_go();
-                    card.list.set_offset((0., 0.));
-                    card.layout_key = None;
-                    card.report = Some(report);
-                    self.full = true;
-                }
-                Err(why) => card.write_error = Some(why.0),
-            }
-            card.tick = card.tick.wrapping_add(1);
+        if let Some(commit) = self.parts_commit_input() {
+            self.parts_written(commit.run(before), true);
         }
+    }
+
+    pub(in crate::app) fn parts_written(
+        &mut self,
+        (mut card, result): (Box<Review>, Result<WrittenParts, String>),
+        present: bool,
+    ) {
+        if self
+            .docs
+            .toast_line()
+            .is_some_and(|line| line.text == "Filing the parts…")
+        {
+            self.docs.clear_toast();
+        }
+        if let Some(task) = self.task.as_mut().filter(|s| s.filing) {
+            task.filing = false;
+            if task.notice.as_deref() == Some("Filing the parts…") {
+                task.notice = None;
+            }
+            task.tick += 1;
+        }
+        match result {
+            Ok(written) => {
+                let WrittenParts {
+                    report,
+                    reload,
+                    library,
+                    revision,
+                } = written;
+                if present {
+                    self.task_close();
+                }
+                self.parts_refresh_tabs(&reload);
+                self.workflow_refresh_tabs();
+                self.library_after_disk_change(library.filter(|_| present), revision);
+                if !present {
+                    let message = format!("{} {}", report.title, report.warning);
+                    if let Some(failed) = report
+                        .rows
+                        .iter()
+                        .find(|row| row.status == crate::parts_ui::Status::Failed)
+                    {
+                        self.docs.fail_toast(&format!(
+                            "{} {}: {}",
+                            message.trim(),
+                            failed.name,
+                            failed.detail
+                        ));
+                    } else {
+                        self.docs.set_toast(message.trim());
+                    }
+                    self.redraw();
+                    return;
+                }
+                card.owner = None;
+                card.let_go();
+                card.list.set_offset((0., 0.));
+                card.layout_key = None;
+                card.report = Some(report);
+                self.full = true;
+            }
+            Err(why) => {
+                if !present {
+                    self.docs.fail_toast(&why);
+                    self.redraw();
+                    return;
+                }
+                card.write_error = Some(why);
+            }
+        }
+        card.tick = card.tick.wrapping_add(1);
         self.parts_review = Some(card);
         self.redraw();
     }
 
-    fn parts_commit(
-        &mut self,
-        card: &Review,
+    pub(in crate::app) fn parts_refresh_tabs(&mut self, paths: &[PathBuf]) {
+        for i in 0..self.docs.tabs.len() {
+            let tab = &self.docs.tabs[i];
+            if !tab.has_changes() && tab.path.as_ref().is_some_and(|p| paths.contains(p)) {
+                self.docs.start_load(i);
+            }
+        }
+    }
+}
+
+pub(in crate::app) fn parts_reload_paths(written: &[PathBuf], tabs: &[PathBuf]) -> Vec<PathBuf> {
+    tabs.iter()
+        .filter(|tab| {
+            written
+                .iter()
+                .any(|path| crate::recycle::same_file(tab, path))
+        })
+        .cloned()
+        .collect()
+}
+
+impl PartsCommit {
+    fn run(
+        self,
+        before: impl FnMut(Step) -> Result<(), String>,
+    ) -> (Box<Review>, Result<WrittenParts, String>) {
+        let result = self.write(before).map_err(|why| why.0);
+        (self.card, result)
+    }
+
+    fn write(
+        &self,
         mut before: impl FnMut(Step) -> Result<(), String>,
-    ) -> Result<Report, Refusal> {
-        let library = self
-            .library_dir()
-            .ok_or_else(|| strings::LIBRARY_NO_FOLDER.to_owned())?;
-        let plan = &card.plan;
-        let input = &card.files;
+    ) -> Result<WrittenParts, Refusal> {
+        let library = &self.library;
+        let plan = &self.card.plan;
+        let input = &self.card.files;
         let source = &input.source;
         // Validate the exact input to the request (including BOM and unticked snapshots).
         // Only destinations with ticked parts belong in the record/cap.
         for file in std::iter::once(source).chain(&input.notes) {
             verify_bytes(file)
                 .map_err(|why| Refusal(format!("{why} Nothing was written. Ask again.")))?;
-            self.parts_file_free(&file.path)?;
+            parts_file_free(&file.path, &self.unsaved)?;
         }
         let mut destinations = Vec::new();
         let mut note_records = Vec::new();
@@ -141,12 +285,12 @@ impl App {
         // the pane holds may be from before another program listed the source, or took its
         // line out, and the notes would be linked where the source no longer is, or not at
         // all (release review 1.8.0, 11).
-        if plan.new_notes().next().is_some() {
-            self.library_changed();
-        }
-        // The new notes: beside the source, listed where the library lists the source (3.4).
-        let (mut making, mut listed_in, mut unlisted) =
-            self.parts_new_notes(plan, source, &library, card.group.as_deref())?;
+        let new_notes = plan.new_notes().next().is_some();
+        let (mut making, mut listed_in, mut unlisted) = if new_notes {
+            self.parts_new_notes(plan, source, library, self.card.group.as_deref())?
+        } else {
+            (Vec::new(), None, None)
+        };
         // A library file that is also the source or a sent note is not written by the link
         // step: it would be written under "Leave it whole", or under a note's own write
         // (review of #51, 15). The notes are made, not listed, and the report says so.
@@ -195,9 +339,9 @@ impl App {
         let source_record = original(source, &source.text);
         before(Step::Start)?;
         let (run, mut record) = runs::start_parts_with_kept(
-            &library,
+            library,
             &input.instruction,
-            card.sent.clone(),
+            self.card.sent.clone(),
             &source_record,
             &note_records,
             PartsOptions {
@@ -236,7 +380,7 @@ impl App {
             });
             let lines = line_count(&m.edit.text);
             let (status, detail) = match attempt {
-                Ok(()) => match record.mark_note_made(&run, &library, &m.path) {
+                Ok(()) => match record.mark_note_made(&run, library, &m.path) {
                     Ok(()) => {
                         receipts.push(m.edit.placed.clone());
                         counts.0 += m.parts;
@@ -305,17 +449,20 @@ impl App {
             let mut links_written = 0;
             let added = before(Step::Links).and_then(|()| {
                 let mut after_links = || before(Step::LinksWritten);
-                let mut gate = crate::app::plan_write::PlanGate::new(self, library.clone());
-                gate.after_links = Some(&mut after_links);
+                let mut gate = PartsLinks {
+                    library,
+                    unsaved: &self.unsaved,
+                    after_links: &mut after_links,
+                    written: 0,
+                };
                 let result = record
-                    .link_made_notes(&run, &library, &mut gate)
+                    .link_made_notes(&run, library, &mut gate)
                     .map_err(|e| e.to_string());
-                links_written = gate.links_written;
+                links_written = gate.written;
                 result
             });
             match added {
                 Ok(linked) => {
-                    self.library_rows();
                     let listed: Vec<&str> = linked
                         .iter()
                         .filter_map(|l| l.file_name()?.to_str())
@@ -329,7 +476,6 @@ impl App {
                 }
                 Err(why) => {
                     let listing = if links_written > 0 {
-                        self.library_rows();
                         let added = crate::import_ui::count(links_written, "link", "links");
                         format!(
                             "Added {added} to {group}, but the run record could not track those links"
@@ -441,14 +587,15 @@ impl App {
                 // cutting the source, and closing this run.
                 record.write_parts_source(
                     &run,
-                    &library,
+                    library,
                     record_body(text, source_record.bom),
                     &failed,
                 )
             } else {
                 // Leave the source untouched (it may be read-only). There is no source
                 // write to protect, and close refuses if undo changed the record meanwhile.
-                record.save_parts_outcome(&run, &library, &source_record.before, &failed)
+                verify_bytes(source)?;
+                record.save_parts_outcome(&run, library, &source_record.before, &failed)
             }
             .map_err(|e| record_update_error(e, &failed))
         });
@@ -475,8 +622,8 @@ impl App {
                     .originals
                     .first()
                     .is_some_and(|o| !o.written.is_empty())
-                    && files::read_stable(&source.path, text.len())
-                        .is_ok_and(|actual| actual.bytes == text.as_bytes()))
+                    && crate::library_pane::read_regular_own_path(&source.path, text.len())
+                        .is_ok_and(|actual| actual == text.as_bytes()))
         });
         if let Err(why) = &commit {
             let what = if source_written.is_some() {
@@ -509,18 +656,29 @@ impl App {
             detail,
         });
         if commit.is_ok() && !cuts {
-            record.state = runs::State::Done;
-            if let Err(why) = record.close(&run, &library) {
+            let mut done = record.clone();
+            done.state = runs::State::Done;
+            let closed = runs::load_with_revision(&run, library)
+                .filter(|(saved, _)| saved.to_json(library) == record.to_json(library))
+                .ok_or_else(|| io::Error::other("The run record changed. Review it again."))
+                .and_then(|(_, revision)| done.close_if_revision(&run, library, &revision));
+            if let Err(why) = closed {
                 warnings.push(format!("The record could not be marked done: {why}."));
             }
         }
-        self.parts_refresh_tabs(&written);
-        Ok(Report {
-            title: report_title(counts),
-            warning: warnings.join(" "),
-            rows,
-            run,
-            undo_refusal: None,
+        Ok(WrittenParts {
+            report: Report {
+                title: report_title(counts),
+                warning: warnings.join(" "),
+                rows,
+                run,
+                undo_refusal: None,
+            },
+            reload: parts_reload_paths(&written, &self.tabs),
+            library: new_notes
+                .then(|| crate::library_pane::read_library_for_commit(library))
+                .flatten(),
+            revision: self.revision,
         })
     }
 
@@ -540,7 +698,10 @@ impl App {
     ) -> Result<NewNotes, Refusal> {
         let folder = source.path.parent().map(canonical_or_absolute);
         let mut places: Vec<(PathBuf, Vec<String>)> = Vec::new();
-        for (g, e) in self.docs.library.entries() {
+        let listing = crate::library_pane::read_parts_listing(library).ok_or_else(|| {
+            "The library changed or could not be read in full while checking where the new notes go. Try Apply again".to_string()
+        })?;
+        for (g, e) in listing.entries() {
             let place = (g.file.clone(), e.sections.clone());
             if crate::library_pane::same_note(&e.path, &source.path)
                 && group.is_none_or(|f| same_path(f, &g.file))
@@ -601,38 +762,55 @@ impl App {
         }
         Ok((making, listing.map(|(file, _)| file), unlisted))
     }
+}
 
-    pub(in crate::app) fn parts_file_free(&self, path: &Path) -> Result<(), String> {
-        let target = canonical_or_absolute(path);
-        if let Some(tab) = self.docs.tabs.iter().find(|tab| {
-            tab.has_changes()
-                && tab.path.as_deref().is_some_and(|p| {
-                    same_path(p, path) || same_path(&canonical_or_absolute(p), &target)
-                })
-        }) {
-            return Err(strings::library_unsaved(&tab.name()));
-        }
-        Ok(())
+fn parts_file_free(path: &Path, unsaved: &[PathBuf]) -> Result<(), String> {
+    if let Some(tab) = unsaved
+        .iter()
+        .find(|tab| crate::recycle::same_file(tab, path))
+    {
+        return Err(strings::library_unsaved(&tab.display().to_string()));
+    }
+    Ok(())
+}
+
+struct PartsLinks<'a> {
+    library: &'a Path,
+    unsaved: &'a [PathBuf],
+    after_links: &'a mut dyn FnMut() -> Result<(), String>,
+    written: usize,
+}
+
+impl runs::Gate for PartsLinks<'_> {
+    fn add_links(&mut self, path: &Path, links: &[runs::Link]) -> Result<(), String> {
+        self.add_links_read(path, links).map(|_| ())
     }
 
-    pub(in crate::app) fn parts_refresh_tabs(&mut self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        let paths: Vec<_> = paths.iter().map(|p| canonical_or_absolute(p)).collect();
-        // Explicitly reload even if old and new have equal length and mtime (e.g. coarse
-        // filesystem stamps). Never reload over a tab with changes not saved.
-        for i in 0..self.docs.tabs.len() {
-            let tab = &self.docs.tabs[i];
-            if !tab.has_changes()
-                && tab.path.as_deref().is_some_and(|p| {
-                    let p = canonical_or_absolute(p);
-                    paths.iter().any(|target| same_path(&p, target))
-                })
-            {
-                self.docs.start_load(i);
+    fn add_links_read(
+        &mut self,
+        path: &Path,
+        links: &[runs::Link],
+    ) -> Result<Option<runs::LinksAdded>, String> {
+        parts_file_free(path, self.unsaved)?;
+        let result = super::super::plan_write::add_links_on_disk(path, links, self.library, None)?;
+        self.written = links.len();
+        #[cfg(test)]
+        super::super::plan_write::AFTER_LINKS.with(|slot| {
+            if let Some(after) = slot.borrow_mut().take() {
+                after();
             }
-        }
+        });
+        (self.after_links)()?;
+        Ok(result)
+    }
+
+    fn remove_links(
+        &mut self,
+        _: &Path,
+        _: &[runs::LinkRemoval],
+        _: &[Vec<String>],
+    ) -> Result<(), String> {
+        Err("Filing only adds links.".into())
     }
 }
 
@@ -662,8 +840,11 @@ fn verify_bytes(file: &File) -> Result<(), String> {
     if !meta.is_file() || meta.len() != file.text.len() as u64 {
         return Err(changed());
     }
-    let loaded = files::read_stable(&file.path, file.text.len()).map_err(|_| changed())?;
-    if sha256_hex(&loaded.bytes) != sha256_hex(file.text.as_bytes()) {
+    #[cfg(test)]
+    descriptor_tests::after_metadata();
+    let loaded = crate::library_pane::read_regular_own_path(&file.path, file.text.len())
+        .map_err(|_| changed())?;
+    if loaded != file.text.as_bytes() {
         return Err(changed());
     }
     Ok(())
@@ -683,9 +864,16 @@ fn check_writable(file: &File) -> Result<(), String> {
 
 fn checked_write(file: &File, after: &str) -> Result<(), String> {
     verify_bytes(file)?;
-    if after != file.text && moves::rewrite_note(&file.path, &file.text, after).is_err() {
-        // The checked writer re-reads before replacing. Explain its failure in this task's
-        // words without showing a path or the move command's "links were rewritten" error.
+    if after != file.text
+        && let Err(error) = super::library_write::coordinated(|| {
+            verify_bytes(file).map_err(io::Error::other)?;
+            files::replace_coordinated(&file.path, after.as_bytes())
+        })
+    {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Err(crate::commands::strings::RUN_WRITE_BUSY.into());
+        }
+        // Explain the failure in this task's words, without adding a path.
         verify_bytes(file)?;
         check_writable(file)?;
         return Err(format!("{} could not be replaced.", file.name));
@@ -770,6 +958,9 @@ fn source_edit(
 }
 
 fn record_update_error(error: std::io::Error, failed: &[PathBuf]) -> String {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return crate::commands::strings::RUN_WRITE_BUSY.into();
+    }
     let mut why = error.to_string();
     for path in failed {
         if let Some(name) = path.file_name() {
@@ -804,6 +995,29 @@ fn report_title((parts, notes, heads, new): (usize, usize, usize, usize)) -> Str
         ));
     }
     title
+}
+
+/// Only holds the scratch files a filing shot removes.
+struct PartsShotBin(PathBuf);
+
+impl crate::recycle::RecycleBin for PartsShotBin {
+    fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+        None
+    }
+
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_name().ok_or("the fixture file has no name")?;
+        std::fs::create_dir_all(&self.0).map_err(|e| e.to_string())?;
+        crate::docs::move_no_replace(path, &self.0.join(name)).map_err(|e| e.to_string())
+    }
+
+    fn open(&self) -> bool {
+        false
+    }
+
+    fn can_open(&self) -> bool {
+        false
+    }
 }
 
 /// A fixture bin that refuses the note and puts a directory in the run record's place.
@@ -858,11 +1072,17 @@ impl App {
                 )
                 .ok()?;
             }
-            let (plan, mut input) = crate::parts_ui::demo(if new {
-                "parts-report-new"
-            } else {
-                "parts-review"
-            })?;
+            let (plan, mut input) =
+                crate::parts_ui::demo(if name == "parts-review-whitespace-match" {
+                    name
+                } else if new {
+                    "parts-report-new"
+                } else {
+                    "parts-review"
+                })?;
+            if name == "parts-report-copy-source-changed" {
+                input.take = false;
+            }
             for file in std::iter::once(&mut input.source).chain(&mut input.notes) {
                 file.path = notes.join(&file.name);
                 std::fs::write(&file.path, &file.text).ok()?;
@@ -874,6 +1094,8 @@ impl App {
         };
         let paths: Vec<_> = input.notes.iter().map(|n| n.path.clone()).collect();
         let source = input.source.path.clone();
+        let system_bin =
+            std::mem::replace(&mut self.recycle, Box::new(PartsShotBin(dir.join("bin"))));
         let settings = self.settings_override.replace(dir.join("settings.ini"));
         let library_pref = std::mem::take(&mut self.docs.prefs.library_dir);
         let records = dir.join("library").join(".runs");
@@ -901,6 +1123,10 @@ impl App {
                     // An existing .runs directory has become unavailable. Keep the original
                     // fixture record separate until the writer has hit the real I/O failure.
                     std::fs::write(&records, "not a directory").map_err(|e| e.to_string())?;
+                }
+                Step::SaveOutcome if name == "parts-report-copy-source-changed" => {
+                    std::fs::write(&source, "# Edited after the run started\n")
+                        .map_err(|e| e.to_string())?;
                 }
                 Step::LinksWritten if name == "parts-report-link-record-failed-new" => {
                     std::fs::rename(&records, &parked).map_err(|e| e.to_string())?;
@@ -963,7 +1189,13 @@ impl App {
                     return false;
                 }
                 self.run_undo(path.clone());
-                if self.ui.runs.recovery.is_none() {
+                if self.ui.runs.recovery.is_none()
+                    || !self
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DialogKind::RunUndo)
+                {
                     return false;
                 }
             }
@@ -1043,8 +1275,22 @@ impl App {
                 self.recycle = bin;
             }
         }
+        self.recycle = system_bin;
         self.settings_override = settings;
         self.docs.prefs.library_dir = library_pref;
         true
+    }
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    pub(super) fn after_metadata() {
+        if let Some(hook) = AFTER_METADATA.with(|slot| slot.take()) {
+            hook();
+        }
+    }
+
+    thread_local! {
+        pub(super) static AFTER_METADATA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 }

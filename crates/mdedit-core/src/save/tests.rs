@@ -468,3 +468,16 @@ fn timing_100_mb() {
         );
     }
 }
+#[test]
+fn pin_an_existing_save_respects_the_toolkits_target_lock() {
+    let dir = TempDir::new("coordinated");
+    let path = dir.path("note.md");
+    std::fs::write(&path, "Keep this").unwrap();
+    let held = mdshared_app::files::TargetLock::try_acquire(&path).unwrap();
+    let refused = save_bytes(&path, b"New text", None).unwrap_err();
+    assert!(refused.to_string().contains("Try again"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"Keep this");
+    drop(held);
+    save_bytes(&path, b"New text", None).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"New text");
+}

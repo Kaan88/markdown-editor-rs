@@ -128,24 +128,25 @@ fn first_failure(report: &runs::Report) -> String {
 /// first and only while they are empty, and its record with the record's log, so "AI runs…"
 /// does not list as done a run that did nothing. The shared write leaves them; nothing in them
 /// is the owner's, since the run made each one.
-fn discard_empty_run(report: &runs::Report) {
-    let folders = report
-        .record
-        .as_ref()
-        .map(|r| r.folders.clone())
-        .unwrap_or_default();
-    discard_run(report.record_path.as_deref(), &folders);
+fn discard_empty_run(report: &runs::Report, library: &Path) {
+    let Some((path, expected)) = report.record_path.as_deref().zip(report.record.as_ref()) else {
+        return;
+    };
+    if let Some((record, revision)) = runs::load_with_revision(path, library)
+        && record.to_json(library) == expected.to_json(library)
+    {
+        discard_run(path, &revision, &record.folders);
+    }
 }
 
 /// [`discard_empty_run`] by its parts: the record's path, and the folders the run made, parents
 /// first as a record lists them.
-pub(super) fn discard_run(record: Option<&Path>, folders: &[PathBuf]) {
+pub(super) fn discard_run(path: &Path, revision: &runs::RecordRevision, folders: &[PathBuf]) {
+    if runs::remove_if_revision(path, revision).is_err() {
+        return;
+    }
     for folder in folders.iter().rev() {
         let _ = std::fs::remove_dir(folder);
-    }
-    if let Some(path) = record {
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(path.with_extension("done"));
     }
 }
 
@@ -320,7 +321,7 @@ impl App {
         if let Err(why) = self.library_file_free(&target.file) {
             return Some(why);
         }
-        let text = match library::read_text_bounded(&target.file) {
+        let text = match super::library_write::library_text(&target.file) {
             Ok((text, _)) => text,
             Err(e) => {
                 let name = target.file.file_name().unwrap_or(target.file.as_os_str());
@@ -587,7 +588,7 @@ impl App {
         }
         // Read no further than the length the note was made from: a longer file has changed.
         let most = usize::try_from(card.source.len).unwrap_or(usize::MAX);
-        let read = match mdshared_app::files::read_bounded(&card.source.path, most) {
+        let read = match crate::library_pane::read_regular_bounded(&card.source.path, most) {
             Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Ok(Vec::new()),
             other => other,
         };
@@ -651,7 +652,7 @@ impl App {
         // a note that was never made, and no folder it made for it (audit 4, C3).
         if report.notes() == 0 {
             let why = first_failure(&report);
-            discard_empty_run(&report);
+            discard_empty_run(&report, &root);
             return self.note_write_failed(card, &format!("The note could not be written: {why}"));
         }
         self.library_rows();

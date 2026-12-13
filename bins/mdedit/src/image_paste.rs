@@ -13,6 +13,121 @@ const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// The most image data a paste takes: a larger clipboard is not an image to put in a text file.
 pub const MAX_BYTES: usize = 64 << 20;
 
+/// Check native data length before allocating space for its copy.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn bounded_png_copy(len: usize, copy: impl FnOnce() -> Vec<u8>) -> Option<Vec<u8>> {
+    if len > MAX_BYTES {
+        return None;
+    }
+    let bytes = copy();
+    (bytes.len() == len && is_png(&bytes)).then_some(bytes)
+}
+
+/// The macOS raster fallback accepts one classic TIFF image within the bitmap budget.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn bounded_tiff(bytes: &[u8]) -> Option<()> {
+    const MAX_PIXELS: u64 = 64_000_000;
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let little = match bytes.get(..4)? {
+        b"II\x2a\0" => true,
+        b"MM\0\x2a" => false,
+        _ => return None,
+    };
+    let word = |at: usize| {
+        let n: [u8; 2] = bytes.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(n)
+        } else {
+            u16::from_be_bytes(n)
+        })
+    };
+    let long = |at: usize| {
+        let n: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(n)
+        } else {
+            u32::from_be_bytes(n)
+        })
+    };
+    let dir = usize::try_from(long(4)?).ok()?;
+    let count = usize::from(word(dir)?);
+    let entries = dir.checked_add(2)?;
+    if dir < 8 || count > 1024 || long(entries.checked_add(count * 12)?)? != 0 {
+        return None;
+    }
+    let (mut width, mut height, mut samples, mut bits, mut photometric) =
+        (None, None, None, None, None);
+    for at in (0..count).map(|i| entries + i * 12) {
+        let field = match word(at)? {
+            256 => &mut width,
+            257 => &mut height,
+            258 => {
+                if bits.is_some() || word(at + 2)? != 3 {
+                    return None;
+                }
+                let n = usize::try_from(long(at + 4)?).ok()?;
+                if !(1..=8).contains(&n) {
+                    return None;
+                }
+                let start = if n <= 2 {
+                    at + 8
+                } else {
+                    usize::try_from(long(at + 8)?).ok()?
+                };
+                let values = (0..n)
+                    .map(|i| word(start.checked_add(i * 2)?))
+                    .collect::<Option<Vec<u16>>>()?;
+                if values
+                    .iter()
+                    .any(|n| !matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64))
+                {
+                    return None;
+                }
+                bits = Some(values);
+                continue;
+            }
+            262 => &mut photometric,
+            277 => &mut samples,
+            330 => return None, // A sub-IFD can carry another raster.
+            _ => continue,
+        };
+        if field.is_some() || long(at + 4)? != 1 {
+            return None;
+        }
+        *field = Some(match word(at + 2)? {
+            3 => u32::from(word(at + 8)?),
+            4 => long(at + 8)?,
+            _ => return None,
+        });
+    }
+    let (width, height) = (u64::from(width?), u64::from(height?));
+    let pixels = width * height;
+    let samples = samples.unwrap_or(1);
+    if !(1..=8).contains(&samples) {
+        return None;
+    }
+    let (depth, highest) = match bits {
+        Some(bits) if bits.len() == samples as usize => (
+            bits.iter().map(|b| u64::from(*b)).sum::<u64>(),
+            u64::from(*bits.iter().max()?),
+        ),
+        Some(_) => return None,
+        None => (u64::from(samples), 1), // TIFF's default is one bit per sample.
+    };
+    // Allow for color expansion and aligned native rows, including very narrow images.
+    let native = if photometric.unwrap_or(1) > 1 || samples > 2 {
+        4 * highest.div_ceil(8)
+    } else {
+        1
+    };
+    let bytes_per_pixel = depth.div_ceil(8).max(native);
+    let stride = width.checked_mul(bytes_per_pixel)?.next_multiple_of(64);
+    (pixels > 0 && pixels <= MAX_PIXELS && stride.checked_mul(height)? <= MAX_BYTES as u64)
+        .then_some(())
+}
+
 /// The toast for an unsaved document: there is no folder to put the image in.
 pub const SAVE_FIRST: &str = "Save the document as a Markdown file first, then paste the image";
 
@@ -554,6 +669,85 @@ mod tests {
         );
         assert!(parse_uri_list("").is_empty());
         assert!(parse_uri_list("\u{e7}\u{e7}\u{e7}\u{e7}").is_empty());
+    }
+
+    #[test]
+    fn oversized_native_png_is_refused_before_copying() {
+        assert_eq!(
+            bounded_png_copy(MAX_BYTES + 1, || panic!("oversized PNG was copied")),
+            None
+        );
+        assert_eq!(
+            bounded_png_copy(SIGNATURE.len(), || SIGNATURE.to_vec()),
+            Some(SIGNATURE.to_vec())
+        );
+    }
+
+    #[test]
+    fn tiff_bounds_the_actual_raster_bytes() {
+        let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+        bytes.extend(4u16.to_le_bytes());
+        for (tag, kind, count, value) in [
+            (256u16, 4u16, 1u32, 8000u32),
+            (257, 4, 1, 8000),
+            (258, 3, 4, 62),
+            (277, 3, 1, 4),
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(count.to_le_bytes());
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(0u32.to_le_bytes());
+        for _ in 0..4 {
+            bytes.extend(16u16.to_le_bytes());
+        }
+        assert_eq!(bounded_tiff(&bytes), None, "RGBA16 requires 512 MB");
+        bytes[18..22].copy_from_slice(&2000u32.to_le_bytes());
+        bytes[30..34].copy_from_slice(&2000u32.to_le_bytes());
+        assert_eq!(bounded_tiff(&bytes), Some(()), "RGBA16 requires 32 MB here");
+    }
+
+    #[test]
+    fn tiff_dimensions_are_bounded_before_appkit_gets_the_data() {
+        fn tiff(little: bool, width: u32, height: u32) -> Vec<u8> {
+            let word = |n: u16| {
+                if little {
+                    n.to_le_bytes()
+                } else {
+                    n.to_be_bytes()
+                }
+            };
+            let long = |n: u32| {
+                if little {
+                    n.to_le_bytes()
+                } else {
+                    n.to_be_bytes()
+                }
+            };
+            let mut data = if little { b"II" } else { b"MM" }.to_vec();
+            data.extend(word(42));
+            data.extend(long(8));
+            data.extend(word(2));
+            for (tag, n) in [(256, width), (257, height)] {
+                data.extend(word(tag));
+                data.extend(word(4));
+                data.extend(long(1));
+                data.extend(long(n));
+            }
+            data.extend(long(0));
+            data
+        }
+        for little in [true, false] {
+            assert_eq!(bounded_tiff(&tiff(little, 8000, 8000)), Some(()));
+            assert_eq!(bounded_tiff(&tiff(little, 8001, 8000)), None);
+            assert_eq!(bounded_tiff(&tiff(little, u32::MAX, u32::MAX)), None);
+            assert_eq!(bounded_tiff(&tiff(little, 0, 1)), None);
+            let mut multipage = tiff(little, 10, 10);
+            *multipage.last_mut().unwrap() = 1;
+            assert_eq!(bounded_tiff(&multipage), None);
+            assert_eq!(bounded_tiff(&multipage[..10]), None);
+        }
     }
 
     #[test]

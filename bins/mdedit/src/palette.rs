@@ -57,14 +57,14 @@ pub enum Target {
     /// A row of the `?` list: puts this prefix in the box.
     Prefix(&'static str),
     /// A saved AI prompt, by its place in the file.
-    AiPrompt(usize),
+    AiPrompt(mdedit_core::ai::SavedPrompt),
     /// A language for the current document (`None`: plain text).
     Language(Option<mdedit_highlight::Language>),
     /// A note of the library: opened as any file is.
     Note(PathBuf),
     /// Where the open file is written in the library: a library file and the heading under it
     /// (empty for the end of the file).
-    NotePlace(PathBuf, Vec<String>),
+    NotePlace(Arc<NoteSource>, PathBuf, Vec<String>),
     /// Where the note the pane is moving goes: a library file and the heading under it.
     NoteMoveTo(PathBuf, Vec<String>),
     /// A library file, to be opened as the Markdown file it is.
@@ -150,10 +150,18 @@ pub struct Sources<'a> {
     no_rules: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSource {
+    pub doc: DocId,
+    pub path: PathBuf,
+    pub library: PathBuf,
+}
+
 pub struct PaletteState {
     pub palette: Palette,
     pub serial: u64,
     targets: Vec<Target>,
+    note_source: Option<Arc<NoteSource>>,
     /// The source the entries came from; `None` before the first.
     mode: Option<Mode>,
     /// Whether the folder's files are among the entries (only once the query has text).
@@ -190,6 +198,7 @@ impl PaletteState {
             palette,
             serial: crate::ui::overlay_serial(),
             targets: Vec::new(),
+            note_source: None,
             mode: None,
             with_files: false,
             library_search: false,
@@ -241,8 +250,11 @@ impl PaletteState {
                     self.palette.set_groups(library_groups(src.docs));
                     library(&src.docs.library, library_search)
                 }
-                Mode::LibraryAdd => library_places(src, false),
-                Mode::LibraryMove => library_places(src, true),
+                Mode::LibraryAdd => self.note_source.as_ref().map_or_else(
+                    || (Vec::new(), Vec::new()),
+                    |source| library_places(src, Some(source)),
+                ),
+                Mode::LibraryMove => library_places(src, None),
                 Mode::LibraryFiles => library_files(src),
             };
             self.targets = targets;
@@ -641,14 +653,19 @@ fn commands(src: &Sources) -> (Vec<Entry>, Vec<Target>) {
         });
     }
     let ai_on = enabled(C::AiRewrite, src.docs, src.ui, src.macro_idle);
-    for (k, p) in src.docs.ai_prompts.iter().enumerate() {
+    for p in &src.docs.ai_prompts {
         let label = format!("AI: {}", p.name);
-        push(&mut entries, &mut targets, Target::AiPrompt(k), |id| {
-            Entry::new(id, label.as_str())
-                .icon(glyph::PLAY)
-                .group(G_PLAIN)
-                .enabled(ai_on)
-        });
+        push(
+            &mut entries,
+            &mut targets,
+            Target::AiPrompt(p.clone()),
+            |id| {
+                Entry::new(id, label.as_str())
+                    .icon(glyph::PLAY)
+                    .group(G_PLAIN)
+                    .enabled(ai_on)
+            },
+        );
     }
     (entries, targets)
 }
@@ -771,7 +788,7 @@ fn library_groups(docs: &Docs) -> Vec<(u8, String)> {
 
 /// Where the open file can be written in the library: every section of every group, each
 /// group's end, and, while the library has no file at all, the first one to make.
-fn library_places(src: &Sources, moving: bool) -> (Vec<Entry>, Vec<Target>) {
+fn library_places(src: &Sources, source: Option<&Arc<NoteSource>>) -> (Vec<Entry>, Vec<Target>) {
     let (mut entries, mut targets) = (Vec::new(), Vec::new());
     let row = |entries: &mut Vec<Entry>,
                targets: &mut Vec<Target>,
@@ -779,10 +796,10 @@ fn library_places(src: &Sources, moving: bool) -> (Vec<Entry>, Vec<Target>) {
                section: &[String],
                label: String,
                hint: String| {
-        let target = if moving {
-            Target::NoteMoveTo(file.to_path_buf(), section.to_vec())
+        let target = if let Some(source) = source {
+            Target::NotePlace(source.clone(), file.to_path_buf(), section.to_vec())
         } else {
-            Target::NotePlace(file.to_path_buf(), section.to_vec())
+            Target::NoteMoveTo(file.to_path_buf(), section.to_vec())
         };
         push(entries, targets, target, |id| {
             Entry::new(id, label.as_str()).hint(hint).group(G_PLAIN)
@@ -808,7 +825,7 @@ fn library_places(src: &Sources, moving: bool) -> (Vec<Entry>, Vec<Target>) {
             strings::LIBRARY_END.to_string(),
         );
     }
-    if src.docs.library.groups.is_empty() {
+    if src.docs.library.groups.is_empty() && source.is_some() {
         let file = src
             .docs
             .library
@@ -942,6 +959,7 @@ fn help() -> (Vec<Entry>, Vec<Target>) {
 #[derive(Default)]
 pub struct Host {
     pub open: Option<PaletteState>,
+    pub generation: u64,
     /// Raised by every event the palette handles, so the overlay signature changes and the
     /// frame is drawn again (the palette does not say what changed inside).
     pub tick: u64,
@@ -952,6 +970,7 @@ pub struct Host {
 impl Host {
     /// Opens the palette on `query`, with its entries.
     pub fn open(&mut self, query: &str, docs: &Docs, ui: &Ui, macros: &mut Macros) {
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(PaletteState::new(query));
         self.sync(docs, ui, macros, true);
         self.tick += 1;
@@ -964,6 +983,7 @@ impl Host {
         state.palette.set_groups(Vec::new());
         state.fixed = Some(Mode::Languages);
         state.anchored = true;
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(state);
         self.sync(docs, ui, macros, true);
         self.tick += 1;
@@ -975,19 +995,28 @@ impl Host {
         state.palette.set_placeholder(strings::LIBRARY_PLACEHOLDER);
         state.palette.set_groups(library_groups(docs));
         state.fixed = Some(Mode::Library);
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(state);
         self.sync(docs, ui, macros, true);
         self.tick += 1;
     }
 
     /// Opens the list of places the open file can be written in the library.
-    pub fn open_library_add(&mut self, docs: &Docs, ui: &Ui, macros: &mut Macros) {
+    pub fn open_library_add(
+        &mut self,
+        source: NoteSource,
+        docs: &Docs,
+        ui: &Ui,
+        macros: &mut Macros,
+    ) {
         let mut state = PaletteState::new("");
         state
             .palette
             .set_placeholder(strings::LIBRARY_ADD_PLACEHOLDER);
         state.palette.set_groups(Vec::new());
         state.fixed = Some(Mode::LibraryAdd);
+        state.note_source = Some(Arc::new(source));
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(state);
         self.sync(docs, ui, macros, true);
         self.tick += 1;
@@ -1001,6 +1030,7 @@ impl Host {
             .set_placeholder(strings::LIBRARY_MOVE_PLACEHOLDER);
         state.palette.set_groups(Vec::new());
         state.fixed = Some(Mode::LibraryMove);
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(state);
         self.sync(docs, ui, macros, true);
         self.tick += 1;
@@ -1014,6 +1044,7 @@ impl Host {
             .set_placeholder(strings::LIBRARY_FILES_PLACEHOLDER);
         state.palette.set_groups(Vec::new());
         state.fixed = Some(Mode::LibraryFiles);
+        self.generation = self.generation.wrapping_add(1);
         self.open = Some(state);
         self.sync(docs, ui, macros, true);
         self.tick += 1;
@@ -1021,6 +1052,7 @@ impl Host {
 
     /// Closes it. The folder's files stay listed for the next opening; the symbols go.
     pub fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.open = None;
         self.symbols = None;
         self.tick += 1;

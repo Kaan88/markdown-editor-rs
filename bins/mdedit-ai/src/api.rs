@@ -491,19 +491,14 @@ fn run_claude_with(
         .and_then(|l| l.get(model).copied())
         .filter(|&m| m > 0)
         .map_or(CLAUDE_MAX_TOKENS, |m| m.min(CLAUDE_MAX_TOKENS));
-    let body = claude_body(model, effort, system, prompt, images, max_tokens);
-    job.sending();
-    let resp = checked(
-        P,
-        Some(key),
-        Some(job),
-        to.agent
-            .post(format!("{}/v1/messages", to.base))
-            .header("x-api-key", key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("content-type", "application/json")
-            .send(body.to_string()),
-    )?;
+    let body = claude_body(model, effort, system, prompt, images, max_tokens).to_string();
+    let req = to
+        .agent
+        .post(format!("{}/v1/messages", to.base))
+        .header("x-api-key", key)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .header("content-type", "application/json");
+    let resp = checked(P, Some(key), Some(job), job.send_http(|| req.send(body))?)?;
     let mut s = ClaudeStream::default();
     let mut p = Progress::new(progress);
     stream(P, resp, job, claude_last, &mut |data| {
@@ -607,7 +602,7 @@ impl ClaudeStream {
 }
 
 /// The Claude models of the account, newest first as the API lists them.
-pub fn models_claude() -> Result<Vec<Model>, Fail> {
+pub fn models_claude(job: &Job) -> Result<Vec<Model>, Fail> {
     let base = claude_base();
     let agent = check_base(&base)?;
     let key = claude_key()?;
@@ -616,7 +611,7 @@ pub fn models_claude() -> Result<Vec<Model>, Fail> {
         agent,
         key: &key,
     };
-    models_claude_with(to, None).map_err(|f| f.hide(Some(&key)))
+    models_claude_with(to, Some(job)).map_err(|f| f.hide(Some(&key)))
 }
 
 /// The model list; a cancel of `job` ends it, between pages and inside a page's read (audit 1
@@ -635,16 +630,16 @@ fn models_claude_with(to: To<'_>, job: Option<&Job>) -> Result<Vec<Model>, Fail>
             url.push_str("&after_id=");
             url.push_str(a);
         }
-        let resp = checked(
-            P,
-            Some(key),
-            job,
-            to.agent
-                .get(&url)
-                .header("x-api-key", key)
-                .header("anthropic-version", ANTHROPIC_VERSION)
-                .call(),
-        )?;
+        let req = to
+            .agent
+            .get(&url)
+            .header("x-api-key", key)
+            .header("anthropic-version", ANTHROPIC_VERSION);
+        let result = match job {
+            Some(job) => job.send_with(|| req.call())?,
+            None => req.call(),
+        };
+        let resp = checked(P, Some(key), job, result)?;
         let v = read_json(P, resp, job)?;
         list.extend(parse_claude_models(&v));
         match (v["has_more"].as_bool(), v["last_id"].as_str()) {
@@ -804,16 +799,12 @@ pub fn run_openai(
     if let Some(key) = &key {
         req = req.header("authorization", &format!("Bearer {key}"));
     }
-    // Nothing is sent for a run cancelled while its key was looked up (review of #54, 12).
-    if job.is_cancelled() {
-        return Err(Fail::new("cancelled", "Cancelled."));
-    }
-    job.sending();
+    let body = openai_body(model, effort, system, prompt, images).to_string();
     let resp = checked(
         &p,
         key.as_deref(),
         Some(job),
-        req.send(openai_body(model, effort, system, prompt, images).to_string()),
+        job.send_http(|| req.send(body))?,
     )
     .map_err(|f| {
         hide(no_vision(
@@ -971,7 +962,7 @@ impl OpenAiStream {
     }
 }
 
-pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
+pub fn models_openai(base: &str, slot: &str, job: &Job) -> Result<Vec<Model>, Fail> {
     let p = host_of(base);
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -987,10 +978,13 @@ pub fn models_openai(base: &str, slot: &str) -> Result<Vec<Model>, Fail> {
     if let Some(key) = &key {
         req = req.header("authorization", &format!("Bearer {key}"));
     }
+    if job.is_cancelled() {
+        return Err(Fail::new("cancelled", "Cancelled."));
+    }
     let v = read_json(
         &p,
-        checked(&p, key.as_deref(), None, req.call()).map_err(hide)?,
-        None,
+        checked(&p, key.as_deref(), Some(job), job.send_with(|| req.call())?).map_err(hide)?,
+        Some(job),
     )
     .map_err(hide)?;
     Ok(parse_openai_models(&v))

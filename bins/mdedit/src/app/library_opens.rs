@@ -14,14 +14,14 @@
 
 use mdshared_app::library;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
 /// The most opens kept waiting for the library's first read; older ones are dropped.
 const UNLISTED_MAX: usize = 64;
 
 /// How long the close waits for the thread to write what it was handed.
-const DRAIN_WAIT: Duration = Duration::from_secs(2);
+pub(super) const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 enum Job {
     /// The note at this path, as the library lists it, opened at this time; the window is woken
@@ -35,6 +35,7 @@ enum Job {
 /// The writer of the log of opens, and the opens waiting for the library's first read.
 #[derive(Default)]
 pub(super) struct OpenLog {
+    writer_turn: Option<Arc<Mutex<()>>>,
     jobs: Option<mpsc::Sender<Job>>,
     done: Option<mpsc::Receiver<()>>,
     /// Why the log could not be written, as the writer found it, until the window has said so.
@@ -46,6 +47,14 @@ pub(super) struct OpenLog {
 }
 
 impl OpenLog {
+    /// Keep this window's opened-log write out of the toolkit's multi-step commits.
+    /// Only disk workers wait for this turn. Sibling windows use the toolkit lock.
+    pub(super) fn writer_turn(&mut self) -> Arc<Mutex<()>> {
+        self.writer_turn
+            .get_or_insert_with(Default::default)
+            .clone()
+    }
+
     /// Hands the open of `note` (as the library lists it) in the library folder `dir` to the
     /// writer, started now if it is not running. No thread to be had: the open is lost, as it
     /// always was, rather than stall the window.
@@ -86,15 +95,26 @@ impl OpenLog {
         self.failed.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn hold_shutdown(&mut self) -> mpsc::Sender<()> {
+        let (done, wait) = mpsc::channel();
+        self.done = Some(wait);
+        done
+    }
+
     fn send(&mut self, job: Job) {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::channel::<Job>();
             let (done_tx, done_rx) = mpsc::channel::<()>();
             let (failed_tx, failed_rx) = mpsc::channel::<String>();
+            let turn = self.writer_turn();
             let started = std::thread::Builder::new()
                 .name("library-opens".into())
                 .spawn(move || {
                     for job in rx {
+                        let _turn = turn
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         write(job, &failed_tx);
                     }
                     let _ = done_tx.send(());
@@ -112,12 +132,11 @@ impl OpenLog {
     }
 
     /// Writes what is waiting and lets the thread end: the opens waiting for a read of the
-    /// library `dir` are handed to it to look up, and the close waits for it, at most
-    /// [`DRAIN_WAIT`].
+    /// library `dir` are handed to it to look up. True when the writer has finished.
     ///
     /// With no library folder on disk there is no library to look an open up in: no thread is
     /// started and nothing is read for it (release review 1.8.0, 6).
-    pub(super) fn drain(&mut self, dir: Option<PathBuf>) {
+    pub(super) fn drain(&mut self, dir: Option<PathBuf>, wait: Duration) -> bool {
         let unlisted = std::mem::take(&mut self.unlisted);
         if let Some(dir) = dir
             && !unlisted.is_empty()
@@ -126,31 +145,37 @@ impl OpenLog {
             self.send(Job::Resolve(dir, unlisted));
         }
         self.jobs = None;
-        if let Some(done) = self.done.take() {
-            let _ = done.recv_timeout(DRAIN_WAIT);
-        }
+        self.done
+            .take()
+            .is_none_or(|done| done.recv_timeout(wait).is_ok())
     }
 }
 
 /// One job of the writer. A log that cannot be written loses its opens and nothing else; why is
 /// handed to the window when it can be woken to say so.
 fn write(job: Job, failed: &mpsc::Sender<String>) {
+    let record = |dir: &Path, note: &Path, when| {
+        super::library_write::retry_busy(|| {
+            library::times::record_open_coordinated(dir, note, when)
+        })
+        .map_err(super::library_write::library_io_notice)
+    };
     match job {
         Job::Record(dir, note, when, wake) => {
-            if let Err(e) = library::times::record_open(&dir, &note, when)
-                && failed.send(e.to_string()).is_ok()
+            if let Err(why) = record(&dir, &note, when)
+                && failed.send(why).is_ok()
                 && let Some(wake) = wake
             {
                 wake(super::Wake::Library);
             }
         }
         Job::Resolve(dir, files) => {
-            let read = library::read(&dir);
+            let read = crate::library_pane::read_groups(&dir);
             for (file, when) in files {
                 if let Some((_, entry)) = library::tree::listing(&read, &file)
-                    && let Err(why) = library::times::record_open(&dir, &entry.path, when)
+                    && let Err(why) = record(&dir, &entry.path, when)
                 {
-                    let _ = failed.send(why.to_string());
+                    let _ = failed.send(why);
                 }
             }
         }

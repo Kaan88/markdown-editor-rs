@@ -12,6 +12,69 @@ use mdshared_app::library::order::{FILE, Sort};
 use mdshared_app::library::times::OPENED_FILE;
 use std::time::{Duration, SystemTime};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn library_order_refuses_a_fifo_instead_of_reading_from_it() {
+    use mdshared_app::library::order::Order;
+    use std::io::Write;
+    let dir = scratch("library-order-fifo");
+    let path = dir.join(FILE);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut pipe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut order = Order::default();
+    order.sort = Sort::Name;
+    let fake_order = order.to_text();
+    assert_ne!(order.sort, Order::default().sort);
+    pipe.write_all(fake_order.as_bytes()).unwrap();
+    // A regression that reads the stream gets EOF and fails this test instead of hanging.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(pipe);
+    });
+    let actual = crate::library_pane::read_order(&dir);
+    writer.join().unwrap();
+    assert_eq!(actual.sort, Order::default().sort);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_untitled_library_fifo_uses_its_file_name_without_reading_the_pipe() {
+    use std::io::Write;
+    let dir = scratch("library-untitled-fifo");
+    let path = dir.join("pipe.md");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(dir.join("group.md"), "# Group\n\n- <pipe.md>\n").unwrap();
+    let mut pipe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    pipe.write_all(b"# A title from the pipe\n").unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(pipe);
+    });
+    let l = crate::library_pane::read_library_now(&dir);
+    writer.join().unwrap();
+    assert_eq!(l.library.groups[0].entries[0].title, "pipe.md");
+}
+
 /// A library of two groups whose file names and titles sort differently, and five notes:
 /// `a-work.md` is "Work" (Plan), `b-personal.md` is "Personal" (Banana, apple, Cherry, and
 /// Taxes under Money). Rows in the manual sort: Work, Plan, Personal, Banana, apple, Cherry,
@@ -427,6 +490,23 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
     );
 }
 
+#[test]
+fn pin_open_log_retries_with_the_original_timestamp() {
+    use mdshared_app::library::{LibraryLock, times::Times};
+    let (mut a, l) = Two::new("opened-log-busy");
+    let note = &l.note["cherry"];
+    let when = SystemTime::UNIX_EPOCH + Duration::from_secs(123_456);
+    let lock = LibraryLock::try_acquire(&l.lib).unwrap();
+    a.library_opens
+        .record(l.lib.clone(), note.clone(), when, None);
+    std::thread::sleep(Duration::from_millis(70));
+    assert!(!l.lib.join(OPENED_FILE).exists());
+    drop(lock);
+    a.library_opens_drain();
+    let times = Times::read(&a.docs.library);
+    assert_eq!(times.get(note).unwrap().opened, Some(when));
+}
+
 // ---- the manual sort's drags ------------------------------------------------------------------
 
 /// Presses row `from` and carries it to `(x, y)`, moving, without letting go.
@@ -756,4 +836,72 @@ fn bounds_group_drop_keeps_the_sort_written_after_its_read() {
     );
     assert_eq!(a.docs.library_order, written);
     assert_eq!(&labels(&a)[..2], ["Personal", "apple"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn gap_regular_file_open_never_waits_for_a_fifo_writer() {
+    let dir = scratch("gap-fifo-no-writer");
+    let path = dir.join(FILE);
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert_eq!(
+            crate::library_pane::read_regular_bounded(&path, 100)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn gap_untitled_note_does_not_wait_for_a_fifo_writer() {
+    let dir = scratch("gap-no-title-writer");
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let pipe = dir.join("stream.md");
+    std::fs::write(library.join("group.md"), "# Group\n- <../stream.md>\n").unwrap();
+    crate::library_pane::test_read::with_fifo(&pipe, || {
+        let read = crate::library_pane::read_groups(&library);
+        assert_eq!(read.groups[0].entries[0].title, "stream.md");
+    });
+}
+
+#[test]
+fn a_move_snapshot_cannot_replace_an_order_accepted_after_the_snapshot() {
+    let (mut a, l) = Two::new("library-order-after-move");
+    let saved = crate::library_pane::read_library_for_commit(&l.lib).unwrap();
+    let revision = a.library_read_revision;
+    std::fs::write(l.lib.join(FILE), "[library]\nsort=name\n").unwrap();
+    a.ui.library.checked = None;
+    a.library_tick(Instant::now());
+    assert_eq!(a.docs.library_order.sort, Sort::Name);
+    a.library_after_disk_change(Some(saved), revision);
+    assert_eq!(a.docs.library_order.sort, Sort::Name);
+    assert!(a.library_job.is_some());
+}
+
+#[test]
+fn a_local_sort_or_drag_invalidates_earlier_library_reads() {
+    for (tag, sort) in [
+        ("sort-supersedes-read", true),
+        ("drag-supersedes-read", false),
+    ] {
+        let (mut a, l) = Two::new(tag);
+        a.library_start_read();
+        let saved = crate::library_pane::read_library_for_commit(&l.lib).unwrap();
+        let revision = a.library_read_revision;
+        if sort {
+            a.library_set_sort(Sort::Name);
+        } else {
+            let held = l.lib.join("b-personal.md");
+            let before = l.lib.join("a-work.md");
+            a.library_move_group(&held, Some(&before));
+        }
+        let written = a.docs.library_order.clone();
+        assert_ne!(written, saved.order);
+        assert!(a.library_job.is_none());
+        a.library_after_disk_change(Some(saved), revision);
+        assert_eq!(a.docs.library_order, written);
+    }
 }

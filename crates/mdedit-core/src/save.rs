@@ -64,7 +64,13 @@ impl std::error::Error for SaveError {}
 
 impl From<std::io::Error> for SaveError {
     fn from(e: std::io::Error) -> SaveError {
-        SaveError::Io(e.to_string())
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            SaveError::Io(
+                "another window is writing this file. Try again shortly / Başka bir pencere bu dosyaya yazıyor. Biraz sonra yeniden deneyin".into(),
+            )
+        } else {
+            SaveError::Io(e.to_string())
+        }
     }
 }
 
@@ -318,9 +324,21 @@ fn save_with(
     {
         return Err(SaveError::ReadOnly);
     }
-    let temp = temp_path(path);
+    let lock = match mdshared_app::files::TargetLock::try_acquire(path) {
+        Ok(lock) => Some(lock),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.exists() => None,
+        Err(e) => return Err(e.into()),
+    };
+    let target = lock.as_ref().map_or(path, |lock| lock.target());
+    let temp = temp_path(target);
     let result = write(&temp).and_then(|bytes| {
-        replace(path, &temp)?;
+        if let Some(lock) = &lock {
+            lock.check_current(path)?;
+        }
+        if expected.is_some_and(|expected| stamp(path) != *expected) {
+            return Err(SaveError::ChangedOnDisk);
+        }
+        replace(target, &temp)?;
         Ok(bytes)
     });
     match result {

@@ -502,9 +502,11 @@ pub fn rows_of(pages: &[Page]) -> Vec<Row> {
 
 impl App {
     pub(super) fn open_settings(&mut self) {
-        if self.ui.settings.is_some() {
+        if self.disk_busy() || self.ui.settings.is_some() {
             return;
         }
+        self.move_job = None;
+        self.delete_job = None;
         // One modal at a time: the palette gives way.
         if self.palette_open() {
             self.close_palette();
@@ -520,12 +522,18 @@ impl App {
         self.end_held();
         self.ai.wipe_key_draft();
         self.ai.key_error = None;
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.ai_load_prompts();
+        }
         let pages = self.settings_pages();
         let mut form = Form::new("Settings", pages);
         // The page last shown this run; the keyboard starts in the list.
         form.show_page(self.ui.settings_page);
         self.motion.settings_serial = self.motion.settings_serial.wrapping_add(1);
         self.ui.settings = Some(form);
+        if !self.split_runs_inline() && self.args.shot.is_none() {
+            self.refresh_ai_prompts();
+        }
         self.ai_settings_needs();
         self.modal_changed();
     }
@@ -602,7 +610,6 @@ impl App {
             &look,
             offer_default,
         );
-        self.ai_load_prompts();
         let at = pages
             .iter()
             .position(|p| p.name == UPDATES)
@@ -690,9 +697,11 @@ impl App {
         self.ui.hover = None;
         self.set_cursor(CursorIcon::Default);
         // A task window hidden behind Settings comes back, with what Settings changed.
+        self.resume_split_check();
         self.task_settings_closed();
         // So does an AI panel: a review as it was, an instruction naming the connection now.
         self.ai_settings_closed();
+        self.task_rewrite_resume_after_settings();
         self.modal_changed();
     }
 
@@ -886,8 +895,26 @@ impl App {
 
     /// Takes new preferences: typing help, the drawing, and the session file follow.
     pub(super) fn set_prefs(&mut self, prefs: Prefs) {
+        let old = &self.docs.prefs;
+        let before = old.ai_connection;
+        let after = prefs.ai_connection;
+        let changed = crate::ai::conn_json(before, old) != crate::ai::conn_json(after, &prefs)
+            || old.ai_model(before) != prefs.ai_model(after)
+            || old.ai_effort(before) != prefs.ai_effort(after);
+        let stopping = before != Connection::Off && after == Connection::Off;
+        if stopping {
+            self.ai.disable();
+        }
         self.docs.set_prefs(prefs.clone());
         self.session.prefs = prefs;
+        if changed {
+            self.cancel_workflow_read(super::disk_scan::ReadLane::Parts);
+            self.task_ahead_still();
+            self.task_cancel_promoted(stopping);
+        }
+        if stopping {
+            self.ai_engine_stopped(crate::ai::AI_OFF);
+        }
         if crate::live::apply(&self.session.prefs) {
             self.relayout_all();
         }
@@ -1046,11 +1073,20 @@ impl App {
         let labels: Vec<&str> = Connection::ALL.iter().map(|c| c.label()).collect();
         let at = Connection::ALL.iter().position(|x| *x == c).unwrap_or(0);
         let mut service = vec![Item::new(
-            Row::choice(AI_CONNECTION, "Connection", &labels, at).help(core_ai::destination(
-                c,
-                &p.ai_preset,
-                p.ai_url(),
-            )),
+            Row::choice(AI_CONNECTION, "Connection", &labels, at).help(
+                if let Some(why) = &self.ai.shutdown_failure {
+                    why.clone()
+                } else if self.args.ai_demo.as_deref() == Some("settings-shutdown-failed") {
+                    "AI shutdown could not be confirmed. Restart mdedit before starting AI again."
+                        .into()
+                } else if self.ai.stopping()
+                    || self.args.ai_demo.as_deref() == Some("settings-stopping")
+                {
+                    "Turning AI off…".into()
+                } else {
+                    core_ai::destination(c, &p.ai_preset, p.ai_url())
+                },
+            ),
         )];
         if c.is_cli() {
             let (value, name) = match c {
@@ -1277,6 +1313,9 @@ impl App {
     /// Asks the engine for what Settings › AI shows and does not know yet: whether the program is
     /// there, whether a key is stored, the models.
     pub(super) fn ai_settings_needs(&mut self) {
+        if self.ai.stopping() {
+            return;
+        }
         let c = self.docs.prefs.ai_connection;
         // A shot never starts the engine.
         if c == Connection::Off || self.ui.settings.is_none() || self.args.shot.is_some() {
@@ -1446,6 +1485,7 @@ impl App {
         }
         p.clamp();
         self.set_prefs(p);
+        self.task_ahead_still();
         // A key typed for one endpoint is never kept for another.
         if !self.ai.key_draft.is_empty() && self.ai.key_draft_slot != self.ai_key_slot() {
             self.ai.wipe_key_draft();

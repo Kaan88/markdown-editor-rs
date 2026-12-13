@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::library_pane::read_library;
-use crate::ui::{Drag, PaneFace};
+use crate::ui::{Drag, LibAct, PaneFace};
 use mdshared_app::library::order::Sort;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -164,8 +164,13 @@ impl App {
             | "group-drag"
             | "search"
             | "head-160"
+            | "group-limit"
+            | "delete-replaced"
+            | "delete-recovered"
+            | "delete-listing-changed"
             | "open-log-refused"
             | "move-target-refused"
+            | "delete-scan-refused"
             | "add-group-too-large"
             | "add-link-too-large"
             | "note-group-too-large" => Sort::Manual,
@@ -243,6 +248,15 @@ impl App {
                 return true;
             }
         }
+        if name == "group-limit" {
+            let count = mdshared_app::library::MAX_FILES + 6 - GROUPS.len() - 2;
+            for i in 0..count {
+                if std::fs::write(dir.join(format!("z-group-{i:04}.md")), "# Archive\n").is_err() {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+            }
+        }
         self.docs.hold_library_read(read_library(&dir));
         self.docs.library_order.sort = sort;
         self.docs.rearrange_library();
@@ -256,6 +270,66 @@ impl App {
         self.library_build();
         self.compose();
         match name {
+            "delete-recovered" => {
+                if std::fs::remove_file(dir.join("work.md")).is_err() {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                self.docs.hold_library_read(read_library(&dir));
+                self.library_build();
+                self.args
+                    .toasts
+                    .push(super::library_write::deletion_recovery_notice(
+                        "Work",
+                        Path::new("Library/.mdedit-deleted-6100-0/Work.md"),
+                    ));
+            }
+            "delete-listing-changed" => {
+                self.args
+                    .toasts
+                    .push(format!("!{}", super::library_write::DELETE_LISTING_CHANGED));
+            }
+            "delete-replaced" => {
+                self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
+                self.settings_override = Some(dir.join("settings.ini"));
+                if let Some(row) = self.ui.library.rows.iter().position(|r| r.label == "Work") {
+                    self.act(Act::Library(LibAct::DeleteFile, row));
+                    if std::fs::write(
+                        dir.join("work.md"),
+                        "# Work archive\n- [Meeting notes](work/meetings.md)\n",
+                    )
+                    .is_ok()
+                    {
+                        self.library_delete_answer(0);
+                    }
+                }
+                if !self
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.subject.contains("The file changed"))
+                {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            "delete-scan-refused" => {
+                self.docs.prefs.library_dir = dir.to_string_lossy().into_owned();
+                if std::fs::write(
+                    dir.join("oversize.md"),
+                    vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+                )
+                .is_ok()
+                    && !self.library_delete_file(&dir.join("work.md"))
+                    && let Some(line) = self
+                        .docs
+                        .toast_line()
+                        .filter(|l| l.text.contains("checked in full"))
+                {
+                    self.args.toasts.push(format!("!{}", line.text));
+                } else {
+                    DEMO_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             "sort-menu" => {
                 if let Some(r) = self.hit_rect(Hit::LibrarySort) {
                     self.ui.mouse = (r.cx(), r.cy());

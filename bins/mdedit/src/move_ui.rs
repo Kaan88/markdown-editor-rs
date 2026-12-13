@@ -217,6 +217,8 @@ pub enum Act {
     Move,
 }
 
+pub const OWNERSHIP_LIMIT: &str = "Picture ownership scan reached its size limit. Pictures stay where they are. Their links are updated.";
+
 pub struct MoveCard {
     pub plan: Plan,
     pub sel: usize,
@@ -230,6 +232,9 @@ pub struct MoveCard {
     pub drag: Option<f32>,
     /// What the last Move was refused with: drawn in the footer until a tick changes.
     pub refusal: Option<String>,
+    /// Checking and committing both keep the approved selection fixed.
+    pub progress: Option<&'static str>,
+    pub ownership_limit_hit: bool,
     /// A card a shot draws: Move is refused, and nothing is moved.
     pub demo: bool,
     /// Rectangles recorded as the card is drawn (buttons and links whose size is their text's).
@@ -248,6 +253,8 @@ impl MoveCard {
             win: (0.0, 0.0),
             drag: None,
             refusal: None,
+            progress: None,
+            ownership_limit_hit: false,
             demo: false,
             spots: Vec::new(),
         }
@@ -463,7 +470,7 @@ impl MoveCard {
 
 /// Every name `--move-demo` takes.
 #[cfg(test)]
-pub const NAMES: [&str; 2] = ["move", "results"];
+pub const NAMES: [&str; 3] = ["move", "results", "picture-size-limit"];
 
 /// A folder of notes for the shots: made up, never read or written, and the same on every run.
 pub fn demo_root() -> PathBuf {
@@ -628,11 +635,32 @@ pub fn demo_plan() -> Plan {
     }
 }
 
+pub fn demo_picture_size_limit() -> Plan {
+    let mut plan = demo_plan();
+    for row in &mut plan.rows {
+        if let Some(carry) = &mut row.carry {
+            carry.rewrites += carry.files.len();
+            carry.files.clear();
+        }
+        if matches!(row.verdict, Verdict::CarriedTaken(_)) {
+            row.verdict = Verdict::Ready;
+        }
+    }
+    plan
+}
+
 /// `--move-demo move`: the card over the demonstration plan.
 pub fn demo(name: &str) -> Option<MoveCard> {
     match name {
-        "move" => {
-            let mut card = MoveCard::new(demo_plan());
+        "move" | "picture-size-limit" => {
+            let at_limit = name == "picture-size-limit";
+            let plan = if at_limit {
+                demo_picture_size_limit()
+            } else {
+                demo_plan()
+            };
+            let mut card = MoveCard::new(plan);
+            card.ownership_limit_hit = at_limit;
             card.demo = true;
             Some(card)
         }

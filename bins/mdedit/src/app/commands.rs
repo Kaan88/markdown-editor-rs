@@ -79,6 +79,8 @@ enum SaveAs {
     Waiting,
 }
 
+pub(super) const HISTORY_EXIT_CHOICE: &str = "Saved instructions are still waiting. Close again to exit without saving the session, or keep waiting.";
+
 impl App {
     // ---- activation and commands -------------------------------------------------------------
 
@@ -218,7 +220,7 @@ impl App {
                 // A click leaves the keyboard in the panel, for Up and Down from that row.
                 self.ui.results.set_focus(true);
             }
-            Hit::ResultsClose => self.ui.results.close(),
+            Hit::ResultsClose => self.close_results(),
             Hit::ResultsReplaceAll => self.replace_all_in_files(),
             Hit::ResultsUndo => self.replace_undo(),
             Hit::LibraryPlanShow => {
@@ -266,9 +268,6 @@ impl App {
                 if let Some(run) = self.ui.runs.list.get(self.ui.runs.sel) {
                     let path = run.path.clone();
                     self.run_finish(path);
-                    if self.ui.runs.recovery.is_none() {
-                        self.open_runs();
-                    }
                 }
             }
             Hit::ResultsCancel => self.ui.results.replace.cancel(),
@@ -306,7 +305,7 @@ impl App {
             Hit::DlgOpen(i)
                 if self.ui.dialog.as_ref().map(|d| d.kind) == Some(DialogKind::Runs) =>
             {
-                self.ui.runs.sel = i;
+                self.select_run(i);
             }
             Hit::DlgOpen(i)
                 if self.ui.dialog.as_ref().map(|d| d.kind) == Some(DialogKind::ReplaceFiles) =>
@@ -413,6 +412,9 @@ impl App {
         self.ui
             .results
             .start_tree(&root, query, load, filter, waker);
+        self.ui
+            .results
+            .remember_tree_tabs(self.docs.tabs.iter().filter_map(crate::results::TabRev::of));
     }
 
     /// Looks for the find box's text in every open tab, in the text as it is now.
@@ -439,7 +441,7 @@ impl App {
             };
             let max = crate::results::TAB_HITS_MAX;
             let (hits, more) = mdedit_core::search::in_buffer(&r.buffer, &query, max, &cancel);
-            revisions.push((d.id, r.buffer.revision()));
+            revisions.push((d.id, r.text_revision, d.path.as_deref()));
             tabs.push((d.id, d.name(), d.path.clone(), hits, more));
         }
         self.ui.results.set_tabs(query.text(), tabs, left_out);
@@ -455,15 +457,7 @@ impl App {
             return None;
         }
         let docs = &self.docs;
-        let tabs = docs.tabs.iter().filter_map(|d| {
-            let r = d.ready()?;
-            Some(crate::results::TabRev {
-                id: d.id,
-                path: d.path.as_deref(),
-                revision: r.buffer.revision(),
-                modified: d.modified(),
-            })
-        });
+        let tabs = docs.tabs.iter().filter_map(crate::results::TabRev::of);
         let snapshot = |id: mdedit_highlight::DocId| {
             let d = docs.tabs.iter().find(|d| d.id == id)?;
             Some((d.ready()?.buffer.clone(), d.name()))
@@ -544,14 +538,19 @@ impl App {
         let Some((path, doc, range)) = self.ui.results.target(row) else {
             return;
         };
-        // The document was edited since: this place may be somewhere else now.
-        if self.ui.results.is_stale(row) {
-            self.docs.set_toast(strings::RESULT_STALE);
-            return;
-        }
         let open = doc
             .and_then(|id| self.docs.index_of_id(id))
             .or_else(|| path.as_deref().and_then(|p| self.docs.index_of(p)));
+        if open.is_some_and(|i| {
+            !self
+                .ui
+                .results
+                .check_destination(row, &range, &self.docs.tabs[i], &self.docs.waker())
+        }) || self.ui.results.is_stale(row)
+        {
+            self.docs.set_toast(strings::RESULT_STALE);
+            return;
+        }
         let i = match (open, path) {
             (Some(i), _) => {
                 self.docs.activate(i);
@@ -567,8 +566,13 @@ impl App {
                 return;
             }
         };
+        let source = if self.docs.tabs[i].ready().is_none() {
+            self.ui.results.match_source(row)
+        } else {
+            None
+        };
         self.ui.results.select(row);
-        self.docs.select_in(i, range);
+        self.docs.select_in(i, range, source);
         self.ui.find_focused = false;
         self.ui.results.set_focus(false);
         self.caret_reset();
@@ -765,6 +769,9 @@ impl App {
 
     /// Applies an editing command to the active document. True when the text changed.
     pub(super) fn edit(&mut self, op: EditOp) -> bool {
+        if self.disk_busy() {
+            return false;
+        }
         let changed = self.docs.edit(op, self.service.as_ref());
         if changed && self.docs.find_stale() {
             self.find_due = Some(Instant::now() + REFIND_DELAY);
@@ -849,14 +856,49 @@ impl App {
             }
             return;
         }
-        let Some(png) = platform::clipboard_png() else {
+        if let Some(png) = platform::clipboard_png() {
+            self.paste_document_png(path, &png);
+            #[cfg(target_os = "macos")]
             return;
-        };
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(tiff) = platform::clipboard_tiff() {
+            let Some(path) = path else {
+                self.docs.set_toast(image_paste::SAVE_FIRST);
+                return;
+            };
+            let (id, revision) = (doc.id, doc.revision);
+            let caret = doc.ready().map(|ready| {
+                (
+                    ready.history.state(),
+                    ready.view.sel,
+                    ready.view.extra.clone(),
+                )
+            });
+            self.paste_tiff(tiff, move |app, png| {
+                if app.docs.active_doc().is_some_and(|d| {
+                    d.id == id
+                        && d.revision == revision
+                        && d.path.as_ref() == Some(&path)
+                        && d.ready()
+                            .map(|r| (r.history.state(), r.view.sel, r.view.extra.clone()))
+                            == caret
+                }) {
+                    app.paste_document_png(Some(path), &png);
+                } else {
+                    app.docs
+                        .fail_toast("The editing position changed before the image was ready.");
+                }
+            });
+        }
+    }
+
+    fn paste_document_png(&mut self, path: Option<PathBuf>, png: &[u8]) {
         let Some(path) = path else {
             self.docs.set_toast(image_paste::SAVE_FIRST);
             return;
         };
-        match image_paste::save_png(&path, &png) {
+        match image_paste::save_png(&path, png) {
             Ok(saved) => {
                 if self.edit(EditOp::Paste(&saved.link)) {
                     self.docs
@@ -869,6 +911,54 @@ impl App {
             Err(e) => self
                 .docs
                 .fail_toast(&format!("Could not save the image: {e}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn paste_tiff(
+        &mut self,
+        tiff: Vec<u8>,
+        finish: impl FnOnce(&mut App, Vec<u8>) + 'static,
+    ) {
+        if self.clipboard_image.is_some() {
+            return;
+        }
+        use super::disk_scan::{ReadLane, WindowOrigin};
+        let origin = WindowOrigin::of(self, ReadLane::Clipboard);
+        let wake = self.docs.waker();
+        match self.clipboard_worker.start(
+            "clipboard-image",
+            move || wake(Wake::ClipboardImage),
+            move |_| platform::tiff_to_png(&tiff),
+        ) {
+            Ok(scan) => self.clipboard_image = Some((scan, origin, Box::new(finish))),
+            Err(e) => self
+                .docs
+                .fail_toast(&format!("The image could not be converted: {e}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn take_clipboard_image(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
+        if let Some(png) = self
+            .clipboard_image
+            .as_ref()
+            .and_then(|(scan, _, _)| scan.take())
+            && let Some((_, origin, finish)) = self.clipboard_image.take()
+        {
+            if !origin.current(self, super::disk_scan::ReadLane::Clipboard) {
+                return;
+            }
+            if let Some(png) = png {
+                finish(self, png);
+            } else {
+                self.docs
+                    .fail_toast("The clipboard image could not be converted.");
+            }
+            self.redraw();
         }
     }
 
@@ -1051,14 +1141,19 @@ impl App {
                     self.import_folder_picked(dir);
                 }
             }
+            Picked::MoveReturnFolder(path, dialog, dir) => {
+                if let Some(dir) = dir {
+                    self.move_return_folder_picked(path, dialog, dir);
+                }
+            }
             Picked::GroupHome(file, dir) => {
                 if let Some(dir) = dir {
                     self.library_group_home_picked(&file, dir);
                 }
             }
-            Picked::CompareFile(paths) => {
+            Picked::CompareFile(doc, navigation, paths) => {
                 if let Some(path) = paths.first() {
-                    self.compare_with(path);
+                    self.compare_picked(doc, navigation, path);
                 }
             }
             Picked::Save { doc, to, after } => {
@@ -1085,7 +1180,62 @@ impl App {
 
     /// Does `after`, once no unsaved changes are in its way: while a document it would lose has
     /// some, that document is shown and the user is asked about it.
+    pub(super) fn disk_busy(&self) -> bool {
+        self.move_busy || self.delete_busy || self.split_job.is_some()
+    }
+
+    fn disk_exit_busy(&self) -> bool {
+        self.disk_busy() || self.ui.results.replace.busy()
+    }
+
+    pub(super) fn resume_disk_exit(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
+        self.take_workflow_tabs();
+        if self.ai.run.is_some() {
+            self.ai_wake();
+        }
+        #[cfg(target_os = "macos")]
+        self.take_clipboard_image();
+        if self.history_worker.saves > 0 && !self.history_exit_bypass {
+            return;
+        }
+        if self.disk_exit_busy() {
+            return;
+        }
+        if std::mem::take(&mut self.disk_timed_exit) {
+            self.disk_exit = None;
+            self.timed_exit();
+        } else if let Some(after) = self.disk_exit.take() {
+            self.request(after);
+        }
+    }
+
     pub(super) fn request(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart)
+            && self.history_exit_waiting
+            && self.history_exit_due.is_none()
+            && self.history_worker.saves > 0
+        {
+            self.history_exit_waiting = false;
+            self.history_exit_bypass = true;
+            self.disk_exit = None;
+        }
+        if matches!(after, After::Exit | After::Restart) && self.wait_for_history_exit() {
+            self.disk_exit = Some(after);
+            return;
+        }
+        if matches!(after, After::Exit | After::Restart) && self.disk_exit_busy() {
+            self.disk_exit = Some(after);
+            return;
+        }
+        if self.disk_busy() {
+            return;
+        }
+        if matches!(after, After::Exit | After::Restart) {
+            self.dismiss_undo_check();
+        }
         // Closing the window keeps unsaved text for the next start instead of asking; a restart is
         // the same close, and the next start is the new version.
         if matches!(after, After::Exit | After::Restart) && self.keep_unsaved() {
@@ -1142,6 +1292,9 @@ impl App {
     /// round 5, #4). False when there is no session to come back to, or a text or the session
     /// could not be written: then the user is asked, and the session keeps the list it had.
     fn keep_unsaved(&mut self) -> bool {
+        if self.history_exit_bypass {
+            return false;
+        }
         let Some(dir) = self.backup_dir() else {
             return false;
         };
@@ -1239,6 +1392,13 @@ impl App {
 
     fn perform(&mut self, after: After) {
         if matches!(after, After::Exit | After::Restart)
+            && (self.wait_for_history_exit() || self.disk_exit_busy())
+        {
+            self.disk_exit = Some(after);
+            return;
+        }
+        if matches!(after, After::Exit | After::Restart)
+            && !self.history_exit_bypass
             && let Some(why) = self.library_opens_closing()
         {
             self.cancel_pending();
@@ -1246,6 +1406,18 @@ impl App {
             self.picture_close();
             self.docs
                 .fail_toast(&format!("The last note opens could not be kept: {why}"));
+            self.redraw();
+            return;
+        }
+        if matches!(after, After::Exit | After::Restart)
+            && !self.history_exit_bypass
+            && let Some(error) = self.task_rewrite_closing()
+        {
+            self.cancel_pending();
+            self.preview_cancel_picture();
+            self.picture_close();
+            self.docs
+                .fail_toast(&format!("The run record could not be updated: {error}"));
             self.redraw();
             return;
         }
@@ -1294,7 +1466,56 @@ impl App {
     /// The end of a timed run (`--exit-after-ms`, `--type-steps`, `--scroll-steps`): as the user's
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
-    fn timed_exit(&mut self) {
+    fn wait_for_history_exit(&mut self) -> bool {
+        if self.history_worker.saves == 0 || self.history_exit_bypass {
+            return false;
+        }
+        if !self.history_exit_waiting {
+            self.history_exit_waiting = true;
+            self.history_exit_due = Some(Instant::now() + Duration::from_secs(4));
+            self.docs
+                .set_toast("Finishing saved instruction changes before exit…");
+            self.redraw();
+        }
+        true
+    }
+
+    fn history_exit_tick(&mut self, now: Instant) -> Option<Instant> {
+        let due = self.history_exit_due?;
+        if now < due {
+            return Some(due);
+        }
+        self.history_exit_due = None;
+        if self.history_worker.saves == 0 {
+            return None;
+        }
+        if self.disk_timed_exit {
+            self.history_exit_bypass = true;
+            self.history_exit_waiting = false;
+            eprintln!("mdedit: saved instruction changes may be unfinished after timed exit");
+            self.resume_disk_exit();
+        } else {
+            self.docs.set_toast(HISTORY_EXIT_CHOICE);
+            self.redraw();
+        }
+        None
+    }
+
+    pub(super) fn timed_exit(&mut self) {
+        if self.wait_for_history_exit() {
+            self.disk_timed_exit = true;
+            return;
+        }
+        if self.disk_exit_busy() {
+            self.disk_timed_exit = true;
+            return;
+        }
+        self.dismiss_undo_check();
+        if !self.history_exit_bypass
+            && let Some(error) = self.task_rewrite_closing()
+        {
+            eprintln!("mdedit: the run record could not be updated: {error}");
+        }
         if self.save && self.session_path.is_some() {
             self.request(After::Exit);
         } else {
@@ -1343,6 +1564,7 @@ impl App {
 
     /// The question was cancelled: nothing closes, and changes given up on the way count again.
     fn cancel_pending(&mut self) {
+        self.history_exit_bypass = false;
         self.ui.pending = None;
         for d in &mut self.docs.tabs {
             d.discard = false;
@@ -1450,6 +1672,13 @@ impl App {
     }
 
     pub(super) fn open_popup(&mut self, kind: PopupKind) {
+        if kind == PopupKind::Ai && self.ui.popup_kind() != Some(kind) {
+            self.refresh_ai_prompts();
+        }
+        self.open_popup_cached(kind);
+    }
+
+    pub(super) fn open_popup_cached(&mut self, kind: PopupKind) {
         if self.ui.popup_kind() == Some(kind) {
             self.ui.popup = None;
             return;
@@ -1509,7 +1738,10 @@ impl App {
 
     /// Closes the open menu, if any, with the row it remembered.
     pub(super) fn close_popup(&mut self) {
-        if self.ui.popup.take().is_some() {
+        if let Some(popup) = self.ui.popup.take() {
+            if matches!(popup.kind, PopupKind::LibraryRow(_)) {
+                self.cancel_workflow_read(super::disk_scan::ReadLane::LibraryMenu);
+            }
             self.ui.library.menu_row = None;
             self.redraw();
         }
@@ -1608,10 +1840,7 @@ impl App {
             PopupKind::Convert => overlays::convert_menu(&self.docs, x, y, right),
             PopupKind::Markdown => overlays::markdown_menu(&self.docs, x, y, right),
             PopupKind::Table => overlays::table_menu(&self.docs, x, y, right),
-            PopupKind::Ai => {
-                self.ai_load_prompts();
-                overlays::ai_menu(&self.docs, x, y, right)
-            }
+            PopupKind::Ai => overlays::ai_menu(&self.docs, x, y, right),
             PopupKind::Preview => overlays::preview_menu(&self.docs, x, y, right),
             PopupKind::Eol => status::eol_menu(&self.docs, x, y),
             PopupKind::Encoding => status::encoding_menu(&self.docs, x, y),
@@ -1684,12 +1913,27 @@ impl App {
         self.act(act);
     }
 
+    fn close_results(&mut self) {
+        self.dismiss_undo_check();
+        self.ui.results.close();
+    }
+
+    pub(super) fn select_run(&mut self, index: usize) {
+        if self.ui.runs.sel != index {
+            self.dismiss_undo_check();
+            self.ui.runs.sel = index;
+            self.runs_generation = self.runs_generation.wrapping_add(1);
+        }
+    }
+
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.dismiss_undo_check();
         self.end_held();
         self.picture_close();
         if kind != DialogKind::RunUndo {
             self.ui.runs.asked = None;
             self.ui.runs.recovery = None;
+            self.ui.runs.move_review = None;
         }
         self.ui.popup = None;
         self.ui.hide_tip();
@@ -1699,6 +1943,8 @@ impl App {
     }
 
     pub(super) fn close_dialog(&mut self) {
+        self.cancel_workflow_read(super::disk_scan::ReadLane::Runs);
+        self.dismiss_undo_check();
         // Closed without an answer (Escape, a click beside it): the question is cancelled.
         if self.ui.pending.is_some() {
             self.cancel_pending();
@@ -1714,6 +1960,7 @@ impl App {
         }
         self.ui.runs.asked = None;
         self.ui.runs.recovery = None;
+        self.ui.runs.move_review = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;
@@ -1740,6 +1987,7 @@ impl App {
         self.ui.tree.set_root(Some(dir));
         self.ui.panes.files_scroll = 0.0;
         self.last_active = None;
+        self.pending_files_reveal = None;
         self.library_read_abandon();
         self.ui.set_pane_face(PaneFace::Files);
     }
@@ -1750,6 +1998,9 @@ impl App {
     }
 
     pub(super) fn command(&mut self, id: C) {
+        if self.disk_busy() && id != C::Exit {
+            return;
+        }
         // The find box has the keyboard: these are not for the document.
         let edits = matches!(
             id,
@@ -2135,7 +2386,7 @@ impl App {
                 Some(row) => self.go_to_result(row),
                 None => self.docs.set_toast(strings::NO_RESULTS),
             },
-            C::CloseResults => self.ui.results.close(),
+            C::CloseResults => self.close_results(),
             C::FindNext | C::FindPrevious => {
                 let empty = self
                     .docs
@@ -2476,6 +2727,9 @@ impl App {
             self.close_dialog();
             return;
         }
+        if self.dismiss_undo_check() {
+            return;
+        }
         if self.ui.find_focused {
             self.ui.find_focused = false;
             if self.ui.field == BarField::Goto {
@@ -2557,8 +2811,7 @@ impl App {
                 if let Some(w) = &self.watcher {
                     w.woken();
                 }
-                self.docs.check_changed();
-                self.ui.tree.refresh();
+                self.workflow_refresh_tabs();
             }
             Wake::Loaded | Wake::Found | Wake::Highlight => {
                 self.drain();
@@ -2571,6 +2824,17 @@ impl App {
             Wake::Library => self.library_read_take(),
             // The import's walk is done: its plan opens, unless the folder was let go of.
             Wake::Import => self.import_take(),
+            Wake::MoveNotes => self.move_take(),
+            #[cfg(target_os = "macos")]
+            Wake::ClipboardImage => self.take_clipboard_image(),
+            Wake::LibraryDeleteChecked => self.library_take_delete(),
+            Wake::SplitWritten => self.split_take_written(),
+            Wake::UndoChecked => self.take_undo_check(),
+            Wake::HistoryReady => self.history_take_results(),
+            Wake::WorkflowRead => self.take_workflow_read(),
+            Wake::WorkflowTabs => self.take_workflow_tabs(),
+            Wake::WorkflowFiles => self.take_workflow_files(),
+            Wake::SplitPrepared => self.take_split_preview(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.
             Wake::Task => self.task_add_take(),
@@ -2634,8 +2898,8 @@ impl App {
     // ---- updates -----------------------------------------------------------------------------
 
     /// At launch: clears what an earlier update left behind, puts in place a program missing
-    /// beside the executable (the AI engine, after an update from 1.0.6) whether or not a look
-    /// is due, and, when a look for a newer version is due, takes it. The clearing, the repair
+    /// beside the executable when launch checks are enabled, and looks for a newer version
+    /// when a check is due. The clearing, the repair
     /// and the look are on their own thread, and none of them runs for a launch without a
     /// session or for a copy that cannot update itself.
     ///
@@ -2665,6 +2929,7 @@ impl App {
         updater::spawn_look(
             Some(session.clone()),
             true,
+            self.docs.check_updates,
             due.then_some(false),
             move |a| wake(Wake::Update(a)),
         );
@@ -2675,7 +2940,9 @@ impl App {
     pub(super) fn check_for_updates(&mut self) {
         let wake = self.docs.waker();
         let session = updater::session().and_then(|s| s.as_ref().ok()).cloned();
-        updater::spawn_look(session, false, Some(true), move |a| wake(Wake::Update(a)));
+        updater::spawn_look(session, false, true, Some(true), move |a| {
+            wake(Wake::Update(a))
+        });
     }
 
     /// Downloads and swaps in the version that was offered, on its own thread.
@@ -2716,12 +2983,38 @@ impl App {
         self.redraw();
     }
 
+    fn caret_blink_at(
+        &mut self,
+        now: Instant,
+        interval: impl FnOnce() -> Option<Duration>,
+    ) -> Option<Instant> {
+        if self.ui.caret_due.is_none_or(|due| now >= due) {
+            let on = match interval() {
+                Some(period) => {
+                    let on = self.ui.caret_due.is_none() || !self.ui.caret_on;
+                    self.ui.caret_due = Some(now + period);
+                    on
+                }
+                None => {
+                    self.ui.caret_due = None;
+                    true
+                }
+            };
+            self.wants_frame |= self.ui.caret_on != on;
+            self.ui.caret_on = on;
+        }
+        self.ui.caret_due
+    }
+
     /// Runs whatever timers are due and returns the next deadline.
     pub(super) fn timers(&mut self, now: Instant) -> Option<Instant> {
         /// How often the AI strip moves.
         const AI_TICK: Duration = Duration::from_millis(50);
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(due) = self.history_exit_tick(now) {
+            at(due);
+        }
         // Caret blink, only while the window has focus and the text or the find box has the keys,
         // and no menu is open: a menu holds the caret still, shown (`compose_frame`).
         let blinking = self.focused
@@ -2735,14 +3028,8 @@ impl App {
                     || self.task_is_open()
             };
         if blinking {
-            if let Some(period) = platform::caret_blink_time() {
-                let due = *self.ui.caret_due.get_or_insert(now + period);
-                if now >= due {
-                    self.ui.caret_on = !self.ui.caret_on;
-                    self.ui.caret_due = Some(now + period);
-                    self.wants_frame = true;
-                }
-                at(self.ui.caret_due.unwrap_or(now + period));
+            if let Some(due) = self.caret_blink_at(now, platform::caret_blink_time) {
+                at(due);
             }
         } else {
             self.ui.caret_due = None;
@@ -2887,6 +3174,12 @@ impl App {
                 at(d);
             }
         }
+        if let Some(due) = self.task_rewrite_retry(now) {
+            at(due);
+        }
+        if let Some(due) = self.task_rewrite_closes(now) {
+            at(due);
+        }
         // The selection of the bar's box held past one of its ends: its text scrolls on.
         if let Some(due) = self.field_pointer.deadline() {
             if now >= due {
@@ -2927,12 +3220,12 @@ impl App {
             }
         }
         if let Some(due) = self.size_save_due {
-            if now >= due {
+            if now < due {
+                at(due);
+            } else if self.history_worker.saves == 0 && !self.history_exit_bypass {
                 self.size_save_due = None;
                 self.save_size();
                 self.save_session();
-            } else {
-                at(due);
             }
         }
         if let Some(due) = self.link_due {
@@ -3102,5 +3395,19 @@ impl App {
             }
         }
         self.draw();
+    }
+}
+
+#[test]
+fn disabling_blink_at_its_deadline_keeps_the_caret_visible() {
+    let mut a = super::files_tests::app();
+    let now = Instant::now();
+    for was_visible in [true, false] {
+        a.ui.caret_due = Some(now);
+        a.ui.caret_on = was_visible;
+        a.wants_frame = false;
+        assert_eq!(a.caret_blink_at(now, || None), None);
+        assert!(a.ui.caret_on);
+        assert_eq!(a.wants_frame, !was_visible);
     }
 }

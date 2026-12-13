@@ -75,6 +75,20 @@ fn with_every_change_ticked_apply_is_the_result_to_the_byte() {
 }
 
 #[test]
+fn focus_loss_cancels_a_press_on_apply() {
+    let (mut a, dir) = reviewing("rv-focus-apply", OLD, NEW, "review-hunks");
+    let (_, button) = a.ai.hits.iter().find(|(h, _)| *h == AiHit::Apply).unwrap();
+    a.ui.mouse = (button.cx(), button.cy());
+    a.left_press();
+    assert_eq!(a.ai.pressed, Some(AiHit::Apply));
+    a.on_window_event(WindowEvent::Focused(false));
+    a.left_release();
+    assert!(a.ai.review().is_some());
+    assert_eq!(text(&a), OLD);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn with_nothing_ticked_apply_cannot_be_pressed_and_changes_nothing() {
     let (mut a, dir) = reviewing("rv-none", OLD, NEW, "review-hunks");
     a.ai_review_action(AiHit::UntickAll);

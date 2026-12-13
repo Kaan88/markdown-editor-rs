@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 
 /// Every name `--plan-demo` takes.
 #[cfg(test)]
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 23] = [
     "split",
     "split-gaps",
     "split-rest",
     "split-warn",
     "split-again",
+    "split-relink",
+    "split-group-limit",
     "split-rename",
     "split-many",
     "split-small",
@@ -193,7 +195,7 @@ pub fn screen(kind: &str) -> Option<PlanScreen> {
     let root = PathBuf::from("library");
     let dest = || Dest::new(&root, "Japan 2025", true);
     let mut s = match kind {
-        "split" => {
+        "split" | "split-group-limit" => {
             let doc = Buffer::from_text(&recipes());
             let h = headings_of(&doc);
             let dest = Dest::new(&root, "Recipes", false);
@@ -260,7 +262,7 @@ pub fn screen(kind: &str) -> Option<PlanScreen> {
             s.select(1);
             s
         }
-        "split-again" => {
+        "split-again" | "split-relink" => {
             let doc = Buffer::from_text(&japan());
             let h = headings_of(&doc);
             let first = PlanScreen::new(init(
@@ -277,9 +279,9 @@ pub fn screen(kind: &str) -> Option<PlanScreen> {
             for (i, t) in first.targets.iter().enumerate() {
                 let text = first.plan.note_text(i);
                 let hash = fingerprint(text.as_bytes());
-                match i {
-                    1 => {}
-                    2 => {
+                match (i, kind) {
+                    (1, "split-again") => {}
+                    (2, "split-again") => {
                         table.insert(
                             t.path.clone(),
                             Found {
@@ -305,10 +307,11 @@ pub fn screen(kind: &str) -> Option<PlanScreen> {
                 "Japan trip journal.md",
                 &h,
                 Some(2),
-                Dest::new(&root, "Japan 2025", false),
+                Dest::new(&root, "Japan 2025", kind == "split-relink"),
                 &root,
                 reader,
             ));
+            crate::plan_ui::relink_new_group(&mut s);
             s.select(2);
             s
         }

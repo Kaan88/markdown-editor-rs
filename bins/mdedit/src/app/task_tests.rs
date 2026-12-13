@@ -11,6 +11,23 @@ use crate::task_ui::{DestChoice, FileKind, Focus, Hit, TaskKind};
 use mdedit_core::ai::Connection;
 use mdedit_core::runs;
 
+/// Press Apply once, then let the event loop finish any deferred write and its final checkpoint.
+pub(super) fn apply_file_review(a: &mut App) {
+    a.ai_review_action(crate::ai::Hit::Apply);
+    finish_rewrite_retries(a);
+}
+
+pub(super) fn finish_rewrite_retries(a: &mut App) {
+    let mut wake = Instant::now();
+    let timeout = wake + Duration::from_secs(5);
+    while a.task_rewrite_retry.is_some() || !a.task_rewrite_closes.is_empty() {
+        std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        let now = Instant::now();
+        assert!(now < timeout, "the event loop did not finish the rewrite");
+        wake = a.timers(now).unwrap_or(timeout).min(timeout);
+    }
+}
+
 /// A window over a scratch folder with a library beside its settings.
 fn open(tag: &str, kind: TaskKind, files: Vec<PathBuf>) -> (App, PathBuf) {
     let dir = scratch(tag);
@@ -543,7 +560,7 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
     assert!(rv.file.is_some(), "it is a review of a file");
     assert!(!rv.hunks.is_empty(), "the changes are listed");
     assert_eq!(rv.spec.title, "Edit pasta.md");
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     assert!(a.ai.panel.is_none(), "the review is closed");
     assert!(a.task.is_none(), "the run is over");
@@ -553,6 +570,179 @@ fn a_rewrite_is_reviewed_then_written_in_place_with_its_original_in_the_record()
     assert_eq!(runs[0].record.kind, runs::Kind::Rewrite);
     assert_eq!(runs[0].record.originals.len(), 1);
     assert_eq!(runs[0].record.originals[0].text, "# Pasta\n\nBoil it.\n");
+}
+
+#[test]
+fn gap_a_busy_rewrite_schedules_a_retry_and_keeps_it_across_hover() {
+    let (mut a, dir) = ai_open("task-retry-apply", TaskKind::Rewrite, Vec::new());
+    let file = pasta(&dir);
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    let library = dir.join("library");
+    let (path, record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+    let lock = library
+        .join(".run-locks")
+        .join(path.file_name().unwrap())
+        .with_extension("lock");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    lock.lock().unwrap();
+    a.task_record = Some((path, record));
+    let before = std::fs::read(&file).unwrap();
+
+    a.ai_review_action(crate::ai::Hit::Apply);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(a.task_rewrite_retry.is_some(), "an event loop retry");
+    assert!(a.ai.review().expect("open review").blocked.is_none());
+    a.compose();
+    let button =
+        a.ai.hits
+            .iter()
+            .find(|(h, _)| *h == crate::ai::Hit::Apply)
+            .unwrap()
+            .1;
+    a.ai_pointer(button.cx(), button.cy());
+    assert_eq!(a.ai.hover, Some(crate::ai::Hit::Apply));
+    lock.unlock().unwrap();
+    finish_rewrite_retries(&mut a);
+    assert!(a.task_rewrite_retry.is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Done\n");
+}
+
+fn queued_final_checkpoint(tag: &str) -> (App, PathBuf, PathBuf) {
+    let dir = scratch(tag);
+    let library = dir.join("library");
+    let file = pasta(&dir);
+    let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+    runs::rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &runs::RewriteFile {
+            path: file.clone(),
+            before: std::fs::read_to_string(&file).unwrap(),
+            after: "# Done\n".into(),
+            bom: false,
+        },
+    )
+    .unwrap();
+    let lock = library
+        .join(".run-locks")
+        .join(path.file_name().unwrap())
+        .with_extension("lock");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    lock.lock().unwrap();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_record = Some((path.clone(), record));
+    a.task_rewrite_finish();
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+    lock.unlock().unwrap();
+    (a, path, library)
+}
+
+#[test]
+fn the_event_loop_retries_a_busy_final_checkpoint_to_done() {
+    let (mut a, path, library) = queued_final_checkpoint("task-final-retry");
+    finish_rewrite_retries(&mut a);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+
+#[test]
+fn closing_the_editor_drains_its_queued_final_checkpoint() {
+    let (mut a, path, library) = queued_final_checkpoint("task-final-close-window");
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+
+#[test]
+fn apply_starts_a_new_record_when_only_its_new_totals_would_overflow() {
+    let (mut a, dir) = ai_open("task-rewrite-sent-size", TaskKind::Rewrite, Vec::new());
+    let library = dir.join("library");
+    let filler = dir.join("earlier.md");
+    let before = "x".repeat(super::notes_write::RECORD_MAX - 4096);
+    std::fs::write(&filler, &before).unwrap();
+    let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &filler).unwrap();
+    runs::rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &runs::RewriteFile {
+            path: filler,
+            before,
+            after: "# Earlier\n".into(),
+            bom: false,
+        },
+    )
+    .unwrap();
+    let file = pasta(&dir);
+    assert!(runs::rewrite_fits(
+        &record,
+        &library,
+        &runs::RewriteFile {
+            path: file.clone(),
+            before: std::fs::read_to_string(&file).unwrap(),
+            after: "# Done\n".into(),
+            bom: false,
+        }
+    ));
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    a.task_record = Some((path.clone(), record));
+    a.task_sent.connection = "claude-api".into();
+    a.task_sent.model = "M".repeat(4096);
+    apply_file_review(&mut a);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
+    let records = runs::list(&library);
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|r| r.record.state == runs::State::Done && r.record.originals.len() == 1)
+    );
+    assert!(records.iter().any(|r| {
+        r.path != path
+            && r.record
+                .sent
+                .as_ref()
+                .is_some_and(|s| s.model.len() == 4096)
+    }));
+}
+
+#[test]
+fn a_rewrite_checkpoint_warning_is_visible_even_if_the_run_finishes() {
+    let (mut a, dir) = ai_open("task-checkpoint-warning", TaskKind::Rewrite, Vec::new());
+    let file = pasta(&dir);
+    a.task_add_paths(vec![file.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    super::task::CHECKPOINT_REFUSAL.set(Some("checkpoint unavailable"));
+    apply_file_review(&mut a);
+    assert!(a.task.is_none());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "# Done\n");
+    assert!(said(&a).contains("checkpoint unavailable"));
 }
 
 struct NoGate;
@@ -586,7 +776,7 @@ fn undo_of_a_rewrites_record_puts_the_original_back() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     let root = dir.join("library");
     let run = runs::list(&root).remove(0);
@@ -657,10 +847,10 @@ fn the_second_file_waits_for_the_first_files_review() {
         "# Bread\n\nBake it.\n",
         "the second file is untouched"
     );
-    a.task_review_apply();
+    apply_file_review(&mut a);
     wait(&mut a, |a| a.ai.panel.is_some());
     assert_eq!(a.task_sent.requests, 2);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert!(a.task.is_none());
     let runs = runs::list(&dir.join("library"));
     assert_eq!(runs.len(), 1, "one run, two files");
@@ -824,6 +1014,25 @@ fn task_enter_closes_options_without_sending() {
     assert_eq!(a.task_sent.requests, 0, "closing Options sends nothing");
     assert!(!a.task.as_ref().unwrap().options_open);
     task_enter_requires_a_fresh_press(&mut a);
+}
+
+#[test]
+fn a_run_button_press_only_dismisses_the_task_options_popover() {
+    let (mut a, dir) = ai_open("click-options", TaskKind::Notes, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_act(Hit::Options);
+    a.compose();
+    let s = a.task.as_ref().unwrap();
+    let (_, rect) = s.hits.iter().find(|(h, _)| *h == Hit::Primary).unwrap();
+    assert_eq!(s.hit_at(rect.cx(), rect.cy()), Some(Hit::Primary));
+    a.ui.mouse = (rect.cx(), rect.cy());
+    a.task_press();
+    a.task_release();
+    let s = a.task.as_ref().unwrap();
+    assert!(!s.options_open);
+    assert!(s.asking.is_none());
+    assert_eq!(a.task_sent.requests, 0);
 }
 
 #[test]
@@ -1804,7 +2013,7 @@ fn a_rewrites_record_is_listed_shown_and_not_a_later_versions() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     let root = dir.join("library");
     let runs = runs::list(&root);
     let path = runs[0].path.clone();
@@ -1987,7 +2196,9 @@ fn discard_leaves_the_file_and_the_run_asks_for_the_next() {
     let (mut a, dir) = ai_open("task-discard", TaskKind::Rewrite, Vec::new());
     let one = pasta(&dir);
     let two = dir.join("bread.md");
-    std::fs::write(&two, "# Bread\n\nBake it.\n").expect("bread");
+    // Keep the ahead request pending so Discard has to promote it, regardless of how
+    // many engine events the first wake collects.
+    std::fs::write(&two, "# Bread\n\nAHEADHANG\n").expect("bread");
     a.task_add_paths(vec![one.clone(), two]);
     instruct(&mut a, "Tidy them");
     a.task_run();
@@ -2032,7 +2243,7 @@ fn a_review_kept_from_a_closed_window_writes_its_file_and_sends_nothing() {
     a.task_open(TaskKind::File, vec![b, c]);
     a.ai_show_kept();
     assert!(matches!(a.ai.panel, Some(Panel::Review(_))));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     assert!(a.ai.panel.is_none());
     let s = a.task.as_ref().expect("the File them window stays");
@@ -2162,7 +2373,7 @@ fn a_file_edited_after_it_was_added_is_sent_as_it_is_now() {
     };
     assert_eq!(rv.original, "# Pasta\n\nBoil it well.\n");
     assert!(rv.blocked.is_none(), "{:?}", rv.blocked);
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     // Another window, on a file that stops being UTF-8 after it was added.
     let other = dir.join("other.md");
@@ -2227,7 +2438,7 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     while runs::rewrite_fits(&record, &lib, &file_of(&last, body("Last"))) {
         let p = dir.join(format!("f{fillers}.md"));
         std::fs::write(&p, body("F")).expect("filler");
-        runs::rewrite_into(&record_path, &mut record, &lib, &file_of(&p, body("F")))
+        super::task::write_rewrite_record(&record_path, &mut record, &lib, &file_of(&p, body("F")))
             .expect("a filler is rewritten");
         fillers += 1;
     }
@@ -2252,7 +2463,7 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     }
     a.task_done("# Done\n");
     assert!(matches!(a.ai.panel, Some(Panel::Review(_))));
-    a.task_review_apply();
+    apply_file_review(&mut a);
     // Compared as a yes or no: the file is 380 KB of quotes, too long to print when it fails.
     let written = std::fs::read_to_string(&last).expect("written") == "# Done\n";
     assert!(
@@ -2265,7 +2476,12 @@ fn a_rewrite_run_past_what_one_record_holds_goes_on_in_a_second_record() {
     assert_eq!(listed.len(), 2, "two records, each read back");
     let originals: usize = listed.iter().map(|r| r.record.originals.len()).sum();
     assert_eq!(originals, fillers + 1);
-    assert!(listed.iter().all(|r| r.record.state == runs::State::Done));
+    let states: Vec<_> = listed.iter().map(|r| (&r.path, r.record.state)).collect();
+    assert!(
+        states.iter().all(|(_, state)| *state == runs::State::Done),
+        "{states:?}: {}",
+        said(&a)
+    );
     assert_eq!(
         said(&a),
         format!("{} files rewritten. Undo is in AI runs.", fillers + 1)
@@ -2344,7 +2560,15 @@ fn file_them_leaves_a_tmp_file_of_the_owners_beside_the_group_file_alone() {
         .filter(|n| !n.ends_with(".json") && n != ".runs")
         .collect();
     names.sort();
-    assert_eq!(names, [".run-locks", "Recipes.md", "Recipes.md.tmp"]);
+    assert_eq!(
+        names,
+        [
+            ".library.lock",
+            ".run-locks",
+            "Recipes.md",
+            "Recipes.md.tmp"
+        ]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2622,7 +2846,7 @@ fn a_rewrite_applied_reloads_the_tab_that_holds_the_file() {
     }
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
+    apply_file_review(&mut a);
     assert_eq!(std::fs::read_to_string(&text).expect("written"), "# Done\n");
     let shown = |a: &App| {
         a.docs.tabs[tab]
@@ -2893,6 +3117,7 @@ fn show_the_notes_of_a_filing_hands_a_pdf_to_the_system() {
     let path = runs[0].path.clone();
     let tabs = a.docs.tabs.len();
     let _ = super::library::handed_to_system();
+    a.open_runs();
     a.run_show(&path);
     assert_eq!(
         super::library::handed_to_system(),
@@ -2966,6 +3191,16 @@ fn file_them_sends_as_many_files_a_request_as_the_setting_says() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn finish_split_jobs(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.split_job.is_some() || a.split_preview.is_some() {
+        assert!(Instant::now() < until, "Split did not complete");
+        a.split_take_written();
+        a.take_split_preview();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
 /// Review of phase O, 12: Split them over two files writes two runs and opens only the first
 /// run's note, not one tab per file.
 #[test]
@@ -2979,13 +3214,21 @@ fn split_them_over_two_files_opens_one_tab() {
     // are counted.
     let files = |a: &App| a.docs.tabs.iter().filter(|d| d.path.is_some()).count();
     let tabs = files(&a);
+    a.split_background_in_test = true;
     a.task_run();
+    assert!(a.split_preview.is_some());
+    finish_split_jobs(&mut a);
     assert!(a.plan.is_some(), "kyoto.md's plan");
     a.plan_write();
+    assert!(a.split_job.is_some());
+    finish_split_jobs(&mut a);
     assert_eq!(files(&a), tabs + 1, "the first run's note opens");
     assert!(a.plan.is_some(), "nara.md's plan");
     a.plan_write();
+    assert!(a.split_job.is_some());
+    finish_split_jobs(&mut a);
     assert_eq!(files(&a), tabs + 1, "the second run opens no tab");
+    assert!(a.task.as_ref().unwrap().files.iter().all(|f| f.done));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3660,8 +3903,12 @@ fn a_rewrite_run_that_ends_remembers_its_task() {
     assert_eq!(a.docs.prefs.ai_task, mdedit_core::prefs::AiTask::File);
     a.task_run();
     wait(&mut a, |a| a.ai.panel.is_some());
-    a.task_review_apply();
-    assert!(a.task.is_none(), "the run is over and the window closed");
+    apply_file_review(&mut a);
+    assert!(
+        a.task.is_none(),
+        "the run is over and the window closed: {:?}",
+        a.ai.review().and_then(|rv| rv.blocked.as_deref())
+    );
     assert_eq!(a.docs.prefs.ai_task, mdedit_core::prefs::AiTask::Rewrite);
 }
 
@@ -3944,7 +4191,7 @@ fn the_cap_counts_only_the_files_that_are_new() {
         None,
         known,
         2,
-        0,
+        Default::default(),
         false,
         false,
         &|| false,
@@ -4075,7 +4322,7 @@ fn a_folder_add_of_201_files_asks_before_reading_anything() {
         None,
         Default::default(),
         2_000,
-        0,
+        Default::default(),
         true,
         false,
         &|| false,
@@ -4152,7 +4399,7 @@ fn two_hundred_files_are_added_with_no_question() {
         None,
         Default::default(),
         2_000,
-        0,
+        Default::default(),
         true,
         false,
         &|| false,
@@ -4658,7 +4905,7 @@ fn a_walk_keeps_its_unreadable_folder_and_its_stop() {
         None,
         Default::default(),
         2,
-        0,
+        Default::default(),
         false,
         false,
         &|| false,
@@ -4790,6 +5037,7 @@ fn leave_them_out_keeps_an_answer_already_waiting() {
 #[test]
 fn a_file_from_the_held_folder_is_counted_once() {
     let (mut a, dir) = open("task-held-one", TaskKind::File, Vec::new());
+    a.split_background_in_test = true;
     let folder = many(&dir, "Many", 202);
     a.task_add_paths(vec![folder.clone()]);
     a.task_flush_drops();
@@ -4799,6 +5047,7 @@ fn a_file_from_the_held_folder_is_counted_once() {
         Some("Add 202 files from Many?")
     );
     a.task_add_paths(vec![folder.join("0001.md")]);
+    read_folder(&mut a);
     {
         let s = a.task.as_ref().expect("open");
         assert_eq!(s.files.len(), 1, "the file is in");
@@ -5460,4 +5709,871 @@ fn parts_with_only_the_source_shows_that_every_part_goes_to_a_new_note() {
         rows.contains(&crate::task_ui::ListRow::Heading(FileKind::Text)),
         "{rows:?}"
     );
+}
+
+#[test]
+fn gap_empty_rewrite_cleanup_keeps_a_replacement_record() {
+    let dir = scratch("gap-empty-record");
+    let library = dir.join("library");
+    let file = pasta(&dir);
+    let (path, record) = runs::start_rewrite(&library, "First", None, &file).unwrap();
+    let mut a = app();
+    a.session_path = Some(dir.join("settings.ini"));
+    a.task_record = Some((path.clone(), record));
+    std::fs::write(&path, b"another writer's bytes").unwrap();
+    a.task_rewrite_finish();
+    assert_eq!(std::fs::read(path).unwrap(), b"another writer's bytes");
+}
+#[test]
+fn gap_restart_finishes_queued_checkpoint() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-restart");
+    a.activate(crate::ui::Hit::UpdateRestart);
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+#[test]
+fn gap_timed_exit_finishes_queued_checkpoint_without_a_session() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-timed-exit");
+    a.session_path = None;
+    a.timed_exit();
+    assert!(a.exit);
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Done
+    );
+}
+#[test]
+fn release_gate_busy_detached_apply_resumes_from_the_timer_after_settings() {
+    busy_detached_apply_from_timer(true);
+}
+
+pub(super) fn busy_detached_apply_from_timer(settings: bool) {
+    let (mut a, dir) = ai_open("busy-detached-apply", TaskKind::Rewrite, Vec::new());
+    let path = pasta(&dir);
+    let original = std::fs::read(&path).unwrap();
+    a.task_add_paths(vec![path.clone()]);
+    instruct(&mut a, "Tidy it");
+    a.task_run();
+    wait(&mut a, |a| a.ai.panel.is_some());
+    a.task = None;
+    let file = a.ai.review().unwrap().file.clone().unwrap();
+    let library = dir.join("library");
+    let (run, record) =
+        runs::start_rewrite(&library, &file.instruction, Some(file.sent.clone()), &path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(
+            library
+                .join(".run-locks")
+                .join(run.file_name().unwrap())
+                .with_extension("lock"),
+        )
+        .unwrap();
+    lock.lock().unwrap();
+    a.task_detached_record = Some((file, run.clone(), record));
+    a.ai_review_action(crate::ai::Hit::Apply);
+    assert!(a.task_rewrite_retry.is_some(), "Apply queues a deadline");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    if settings {
+        a.open_settings();
+        lock.unlock().unwrap();
+        a.timers(Instant::now() + Duration::from_millis(200));
+        assert!(
+            a.task_rewrite_retry.is_some(),
+            "Settings holds the approved Apply"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        a.close_settings();
+    } else {
+        lock.unlock().unwrap();
+    }
+    finish_rewrite_retries(&mut a);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# Done\n");
+    let records = runs::list(&library);
+    assert_eq!(records.len(), 1, "the retry reused its empty record");
+    assert_eq!(records[0].path, run);
+    assert_eq!(records[0].record.originals.len(), 1);
+}
+
+#[test]
+fn release_gate_timed_exit_finishes_even_if_a_checkpoint_is_refused() {
+    let (mut a, path, library) = queued_final_checkpoint("timed-exit-checkpoint-refused");
+    a.save = true;
+    super::task::CHECKPOINT_REFUSAL.set(Some("changed meanwhile"));
+    a.timed_exit();
+    assert!(a.exit);
+    assert!(a.task_rewrite_closes.is_empty());
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+}
+
+#[test]
+fn gap_failed_queued_checkpoint_vetoes_close_once() {
+    let (mut a, path, library) = queued_final_checkpoint("gap-close-veto");
+    super::task::CHECKPOINT_REFUSAL.set(Some("changed meanwhile"));
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(!a.exit);
+    assert!(
+        a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("changed meanwhile")
+    );
+    assert_eq!(
+        runs::load(&path, &library).unwrap().state,
+        runs::State::Writing
+    );
+    a.on_window_event(WindowEvent::CloseRequested);
+    assert!(a.exit);
+}
+
+#[test]
+fn a_checkpoint_refusal_leaves_the_task_split_selected() {
+    let (mut a, dir) = open("task-split-checkpoint-fails", TaskKind::Split, Vec::new());
+    let kyoto = trip(&dir, "kyoto.md", "Kyoto");
+    let nara = trip(&dir, "nara.md", "Nara");
+    a.task_add_paths(vec![kyoto, nara]);
+    with_group(&mut a, "Trips");
+    a.task_run();
+    super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(|record| {
+        std::fs::rename(record, record.with_extension("previous")).unwrap();
+        std::fs::write(record, b"not the run record").unwrap();
+    })));
+    a.plan_write();
+    assert!(
+        a.plan.is_none(),
+        "the next file starts only after a completed run"
+    );
+    let task = a.task.as_ref().unwrap();
+    assert!(task.files.iter().all(|f| !f.done && f.ticked));
+    assert!(!task.split_opened);
+}
+
+#[test]
+fn task_split_drops_ai_if_its_instruction_or_connection_changes_while_loading() {
+    for (tag, change_connection) in [
+        ("split-instruction-edited", false),
+        ("split-connection-edited", true),
+    ] {
+        let (mut a, dir) = ai_open(tag, TaskKind::Split, Vec::new());
+        a.task_add_paths(vec![trip(&dir, "kyoto.md", "Kyoto")]);
+        with_group(&mut a, "Trips");
+        a.task
+            .as_mut()
+            .unwrap()
+            .instruction
+            .set_text("SPLITOK one note");
+        a.split_background_in_test = true;
+        a.task_run();
+        assert!(a.plan.is_none() && a.split_preview.is_some());
+        if change_connection {
+            a.docs.prefs.ai_connection = Connection::OpenAi;
+        } else {
+            a.task
+                .as_mut()
+                .unwrap()
+                .instruction
+                .set_text("SPLITOK changed while loading");
+        }
+        finish_split_jobs(&mut a);
+        assert!(a.plan.is_some());
+        assert!(
+            a.ai.split.is_none(),
+            "an unsubmitted request went out for {tag}"
+        );
+    }
+}
+
+#[test]
+fn file_its_parts_reads_the_request_on_the_worker_before_sending() {
+    let (mut a, dir) = ai_open("parts-request-worker", TaskKind::Parts, Vec::new());
+    let (source, _) = parts_files(&mut a, &dir);
+    choose_parts_source(&mut a);
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    std::fs::write(&source, "# Fresh source\n\nSend this worker snapshot.\n").unwrap();
+    a.split_background_in_test = true;
+    a.task_run();
+    assert!(!a.workflow_reads.is_empty() && a.task.as_ref().unwrap().asking.is_none());
+    let apply = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    apply(&mut a);
+    let sent = a.task.as_ref().unwrap().asking.as_ref().unwrap();
+    assert!(sent.prompt.contains("Send this worker snapshot."));
+}
+
+#[test]
+fn r11_task_new_group_installs_the_listing_only_after_the_write_worker() {
+    let (mut app, dir) = open("task-split-new-group-worker", TaskKind::Split, Vec::new());
+    app.split_background_in_test = true;
+    let s = app.task.as_mut().unwrap();
+    s.new_group = Some(mdshared_ui::textfield::TextField::new());
+    s.new_group.as_mut().unwrap().set_text("Worker group");
+    app.task_new_group_commit();
+    assert!(app.disk_busy() && app.task.as_ref().unwrap().groups.is_empty());
+    let work = app.split_job.take().unwrap().wait().unwrap();
+    let super::plan_write::SplitWork::ListingEdited(deliver) = work else {
+        panic!("group not created")
+    };
+    deliver(&mut app, true);
+    assert_eq!(app.task.as_ref().unwrap().groups[0].name, "Worker group");
+    assert!(dir.join("library/Worker group.md").is_file());
+}
+
+#[test]
+fn r11_task_switch_reads_saved_prompts_in_the_workflow_lane() {
+    let (mut app, dir) = open("task-switch-prompt-worker", TaskKind::File, Vec::new());
+    std::fs::write(
+        dir.join(mdedit_core::ai::PROMPTS_FILE),
+        "## Split: New split instruction\n\nWorker prompt.\n",
+    )
+    .unwrap();
+    app.split_background_in_test = true;
+    app.task_act(Hit::Kind(TaskKind::Split));
+    assert_eq!(app.task.as_ref().unwrap().task, TaskKind::Split);
+    assert!(
+        app.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::TaskPrompts)
+    );
+}
+
+#[test]
+fn r11_settings_return_reads_saved_prompts_in_the_workflow_lane() {
+    let (mut app, _) = open("task-settings-prompt-worker", TaskKind::Parts, Vec::new());
+    app.split_background_in_test = true;
+    app.task_settings_closed();
+    assert!(
+        app.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::TaskPrompts)
+    );
+}
+
+#[test]
+fn r11_parts_preparation_cannot_send_an_old_checkbox_selection() {
+    let (mut a, dir) = parts_ready_for_enter("parts-old-selection");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.split_background_in_test = true;
+    a.task_run();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.task.as_mut().unwrap().toggle(1);
+    deliver(&mut a);
+    assert_eq!(a.task_sent.requests, 0);
+    assert!(dir.join("pasta.md").is_file());
+}
+
+#[test]
+fn r11_parts_preview_cannot_open_for_an_old_option() {
+    let (mut a, _) = parts_ready_for_enter("parts-old-preview-option");
+    a.split_background_in_test = true;
+    a.task_sent_tab();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    let screen = a.task.as_mut().unwrap();
+    screen.parts.take = !screen.parts.take;
+    deliver(&mut a);
+    assert!(a.task.is_some());
+    assert!(a.task_parked.is_none());
+}
+
+#[test]
+fn r11_parts_malformed_reply_cannot_retry_after_the_provider_changes() {
+    let (mut a, _) = parts_ready_for_enter("parts-old-retry-connection");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    assert_eq!(a.task_sent.requests, 1);
+    a.split_background_in_test = true;
+    a.task_done("{}");
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.docs.prefs.ai_connection = Connection::OpenAi;
+    deliver(&mut a);
+    assert_eq!(a.task_sent.requests, 1);
+    assert!(a.task.as_ref().unwrap().asking.is_none());
+}
+
+#[test]
+fn r11_parts_stable_snapshot_refuses_replacement_during_the_read() {
+    let dir = scratch("parts-source-during-read");
+    let path = dir.join("source.md");
+    std::fs::write(&path, "# Old\n").unwrap();
+    let temp = dir.join("new.md");
+    std::fs::write(&temp, "# New\n").unwrap();
+    let (mut app, _) = open(
+        "parts-stable-read-window",
+        TaskKind::Parts,
+        vec![path.clone()],
+    );
+    choose_parts_source(&mut app);
+    let submitted =
+        crate::task_ui::parts_state::PartsRead::capture(app.task.as_ref().unwrap()).unwrap();
+    let replaced = path.clone();
+    crate::library_pane::AFTER_STABLE_READ.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::rename(temp, &replaced).unwrap();
+        })))
+    });
+    assert!(submitted.read().is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# New\n");
+}
+
+#[test]
+fn r11_filing_progress_buttons_are_disabled_and_cannot_cancel() {
+    let (mut app, _) = open("parts-filing-buttons", TaskKind::Parts, Vec::new());
+    app.task.as_mut().unwrap().filing = true;
+    app.compose();
+    assert!(
+        !app.task
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .any(|(hit, _)| matches!(hit, Hit::Cancel | Hit::Primary))
+    );
+    app.task_act(Hit::Cancel);
+    assert!(app.task.is_some());
+}
+
+#[test]
+fn r12_reply_parsing_survives_showing_the_captured_request() {
+    let (mut a, _) = parts_ready_for_enter("parts-show-while-parsing");
+    a.task.as_mut().unwrap().instruction.set_text("PARTSSLOW");
+    a.task_run();
+    assert!(a.task.as_ref().unwrap().asking.is_some());
+    a.split_background_in_test = true;
+    a.task_done(r#"{"parts":[]}"#);
+    a.task_show_sent();
+    assert!(a.sent_card_open(), "Show uses the captured request card");
+    let (lane, scan) = a.workflow_reads.pop().expect("reply parser");
+    assert!(lane == super::disk_scan::ReadLane::PartsReply);
+    scan.wait().unwrap()(&mut a);
+    assert!(a.task.as_ref().unwrap().parts.ready.is_some());
+}
+
+#[test]
+fn r12_a_task_cannot_create_a_group_past_the_library_capacity() {
+    let (mut a, dir) = open("task-overfull-group", TaskKind::Split, Vec::new());
+    let library = dir.join("library");
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(library.join(format!("Group-{i}.md")), "# Group\n").unwrap();
+    }
+    let s = a.task.as_mut().unwrap();
+    let mut field = mdshared_ui::textfield::TextField::new();
+    field.set_text("Too many");
+    s.new_group = Some(field);
+    a.split_background_in_test = true;
+    a.task_new_group_commit();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while a.disk_busy() && Instant::now() < deadline {
+        a.woken(Wake::SplitWritten);
+        std::thread::yield_now();
+    }
+    assert!(!library.join("Too many.md").exists());
+    let notice = a
+        .task
+        .as_ref()
+        .unwrap()
+        .notice
+        .as_deref()
+        .unwrap_or_default();
+    assert!(notice.contains("maximum number of groups"), "{notice}");
+}
+
+#[test]
+fn r12_a_direct_file_add_survives_declining_the_folder_on_the_worker_path() {
+    let (mut a, dir) = open("task-explicit-while-asking", TaskKind::File, Vec::new());
+    a.split_background_in_test = true;
+    let folder = many(&dir, "Many", 202);
+    a.task_add_paths(vec![folder.clone()]);
+    read_folder(&mut a);
+    assert_eq!(a.task_held.as_ref().unwrap().paths.len(), 202);
+    let file = folder.join("0001.md");
+    a.task_add_paths(vec![file.clone()]);
+    // Decline before the worker's explicit result reaches the window.
+    a.task_key(Some(KeyName::Escape), None);
+    read_folder(&mut a);
+    let screen = a.task.as_ref().unwrap();
+    assert_eq!(screen.files.len(), 1);
+    assert_eq!(screen.files[0].path, file);
+    assert!(screen.ask.is_none());
+}
+
+#[test]
+fn r12_destination_names_are_checked_for_the_approved_plan_on_a_worker() {
+    use mdedit_core::prefs::FilesGo;
+    let (mut a, dir) = open("copy-names-worker", TaskKind::File, Vec::new());
+    with_group(&mut a, "Recipes");
+    a.task_add_paths(vec![pasta(&dir)]);
+    let screen = a.task.as_mut().unwrap();
+    screen.planned = true;
+    screen.files_go = FilesGo::Copy;
+    screen.files[0].title = Some("Title".into());
+    screen.files[0].title_names = true;
+    let hit = Hit::FilesGo(FilesGo::Move);
+    a.split_background_in_test = true;
+    a.task_act(hit);
+    let (lane, scan) = a.workflow_reads.pop().expect("name worker");
+    assert!(lane == super::disk_scan::ReadLane::CopyNames);
+    let apply = scan.wait().unwrap();
+    a.task.as_mut().unwrap().dest = DestChoice::Decide;
+    apply(&mut a);
+    assert!(a.task.as_ref().unwrap().copy_names.is_empty());
+}
+
+#[test]
+fn r12_ai_menu_and_settings_read_prompts_after_opening() {
+    let (mut a, _) = open("cached-ai-menu-settings", TaskKind::Rewrite, Vec::new());
+    a.split_background_in_test = true;
+    a.open_popup(crate::ui::PopupKind::Ai);
+    assert_eq!(a.ui.popup_kind(), Some(crate::ui::PopupKind::Ai));
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::AiPrompts)
+    );
+    a.cancel_workflow_read(super::disk_scan::ReadLane::AiPrompts);
+    a.open_settings();
+    assert!(a.ui.settings.is_some());
+    assert!(
+        a.workflow_reads
+            .iter()
+            .any(|(lane, _)| *lane == super::disk_scan::ReadLane::AiPrompts)
+    );
+}
+
+#[test]
+fn r13_duplicate_explicit_file_leaves_room_for_the_folders_new_file() {
+    let (mut a, dir) = open("duplicate-file-does-not-count", TaskKind::File, Vec::new());
+    let old = pasta(&dir);
+    a.task_add_paths(vec![old.clone()]);
+    let files = &mut a.task.as_mut().unwrap().files;
+    let first = files[0].clone();
+    for i in 1..crate::task_ui::FILES_MAX - 1 {
+        let mut row = first.clone();
+        row.path = dir.join(format!("already-{i}.md"));
+        files.push(row);
+    }
+    let folder = dir.join("new-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let fresh = folder.join("fresh.md");
+    std::fs::write(&fresh, "# New").unwrap();
+    a.split_background_in_test = true;
+    a.task_add_paths(vec![old, folder]);
+    read_folder(&mut a);
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path == fresh)
+    );
+}
+
+#[test]
+fn r14_file_them_move_follows_a_rewritten_copy_before_stamp_refresh() {
+    use mdedit_core::prefs::FilesGo;
+    struct Resync(crate::recycle::FolderBin);
+    impl crate::recycle::RecycleBin for Resync {
+        fn bin_refusal(&self, path: &Path) -> Option<crate::platform::BinRefusal> {
+            self.0.bin_refusal(path)
+        }
+        fn recycle(&mut self, path: &Path) -> Result<(), String> {
+            self.0.recycle(path)?;
+            if path.extension().is_some_and(|ext| ext == "md") {
+                std::fs::write(path, "# A different synced file").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+    let (mut a, dir) = open("file-them-move-follows-tabs", TaskKind::File, Vec::new());
+    a.recycle = Box::new(Resync(crate::recycle::FolderBin::new(&dir.join("bin"))));
+    let note = trip_with_picture(&dir);
+    let old = "# Trip\n\n![Beach](img/beach.png)\nMatch below the picture\n";
+    let marker = "Match below the picture";
+    std::fs::write(&note, old).unwrap();
+    let tab = open_now(&mut a, &note);
+    a.ui.find.set_text(marker);
+    a.find_in_tabs();
+    assert_eq!(
+        a.ui.results.target(1).unwrap().2.start,
+        old.find(marker).unwrap()
+    );
+    a.task_add_paths(vec![note.clone()]);
+    with_group(&mut a, "Trips");
+    a.task_act(Hit::FilesGo(FilesGo::Move));
+    a.task_run();
+    let destination = dir.join("library/Trips/trip.md");
+    let conflict = destination.parent().unwrap().join("img/beach.png");
+    std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+    std::fs::write(conflict, b"conflicting picture").unwrap();
+    a.task_file_write();
+    assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.docs.tabs[tab].is_loading() && Instant::now() < until {
+        a.docs
+            .wait_load(Instant::now() + Duration::from_millis(5), None, false);
+    }
+    let copy = std::fs::read_to_string(destination).unwrap();
+    assert!(
+        !copy.contains("](img/beach.png)"),
+        "the link was rewritten: {copy}"
+    );
+    assert_eq!(
+        a.docs.tabs[tab].ready().unwrap().buffer.rope().to_string(),
+        copy
+    );
+    let now = Instant::now();
+    let due = a.results_sync(now).expect("the moved tab was reloaded");
+    a.results_sync(due);
+    let start = copy.find(marker).unwrap();
+    assert_ne!(start, old.find(marker).unwrap());
+    while a.ui.results.is_stale(1) {
+        assert!(Instant::now() < until);
+        a.woken(Wake::Results);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        a.ui.results.target(1).unwrap(),
+        (
+            a.docs.tabs[tab].path.clone(),
+            Some(a.docs.tabs[tab].id),
+            start..start + marker.len(),
+        )
+    );
+    a.request(After::CloseTab(a.docs.tabs[tab].id));
+    a.results_sync(Instant::now());
+    assert!(a.ui.results.is_stale(1));
+    while a.ui.results.is_stale(1) {
+        assert!(Instant::now() < until);
+        a.woken(Wake::Results);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        a.ui.results.hits, 1,
+        "the closed tab is read at its moved path"
+    );
+    assert_eq!(
+        a.ui.results.target(1).unwrap().2,
+        start..start + marker.len()
+    );
+    assert_eq!(
+        std::fs::read_to_string(note).unwrap(),
+        "# A different synced file"
+    );
+}
+
+#[test]
+fn r14_file_them_writes_to_a_hand_written_group_without_home() {
+    use mdedit_core::prefs::FilesGo;
+    for mode in [FilesGo::Link, FilesGo::Copy] {
+        let (mut a, dir) = open("file-them-default-home", TaskKind::File, Vec::new());
+        let source = pasta(&dir);
+        a.task_close();
+        let group = dir.join("library/Recipes.md");
+        std::fs::write(&group, "# Recipes\n").unwrap();
+        a.task_open(TaskKind::File, vec![source.clone()]);
+        a.task_act(Hit::FilesGo(mode));
+        a.task_run();
+        a.task_file_write();
+        assert!(a.task.is_none(), "{}", said(&a));
+        assert!(std::fs::read_to_string(group).unwrap().contains("[Pasta]"));
+        assert_eq!(
+            dir.join("library/Recipes/pasta.md").exists(),
+            mode == FilesGo::Copy
+        );
+    }
+}
+
+#[test]
+fn r20_f4_follows_a_reopened_tab_through_file_them_move() {
+    use crate::commands::CommandId as C;
+    use mdedit_core::prefs::FilesGo;
+
+    for rewrite_link in [false, true] {
+        let (mut a, dir) = open("reopened-result-move", TaskKind::File, Vec::new());
+        a.task_close();
+        a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+        let source = trip_with_picture(&dir);
+        let original = "# Trip\n\n![Beach](img/beach.png)\nA unique marker\n";
+        let marker = "A unique marker";
+        let start = original.find(marker).unwrap();
+        std::fs::write(&source, original).unwrap();
+        let original_tab = open_now(&mut a, &source);
+        let old_id = a.docs.tabs[original_tab].id;
+        a.ui.find.set_text(marker);
+        a.command(C::FindInTabs);
+        a.command(C::CloseResults);
+        a.request(After::CloseTab(old_id));
+        assert!(!a.ui.results.open && a.docs.tabs.is_empty());
+
+        let load = |a: &mut App, id| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while a.docs.tabs[a.docs.index_of_id(id).unwrap()].is_loading() {
+                assert!(Instant::now() < until, "the note did not load");
+                a.docs
+                    .wait_load(Instant::now() + Duration::from_millis(5), None, false);
+            }
+        };
+        a.command(C::NextResult);
+        let id = a.docs.tabs[a.docs.active().unwrap()].id;
+        assert_ne!(id, old_id);
+        load(&mut a, id);
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, start..start + marker.len());
+
+        a.task_open(TaskKind::File, vec![source.clone()]);
+        with_group(&mut a, "Trips");
+        a.task_act(Hit::FilesGo(FilesGo::Move));
+        a.task_run();
+        let destination = dir.join("library/Trips/trip.md");
+        if rewrite_link {
+            let conflict = destination.parent().unwrap().join("img/beach.png");
+            std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+            std::fs::write(conflict, b"conflicting picture").unwrap();
+        }
+        a.task_file_write();
+        assert!(!source.exists());
+        let tab = a.docs.index_of_id(id).unwrap();
+        assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+        load(&mut a, id);
+        let copy = std::fs::read_to_string(&destination).unwrap();
+        let moved_start = copy.find(marker).unwrap();
+        let moved_range = moved_start..moved_start + marker.len();
+        assert_eq!(start != moved_start, rewrite_link);
+
+        a.docs.select_in(tab, 0..0, None);
+        a.command(C::NextResult);
+        assert_eq!(
+            a.ui.results.target(1).unwrap().0.as_ref(),
+            Some(&destination)
+        );
+        if rewrite_link {
+            assert_eq!(a.docs.tabs[tab].ready().unwrap().view.sel.caret, 0);
+            let until = Instant::now() + Duration::from_secs(10);
+            while a.ui.results.is_stale(1) {
+                assert!(Instant::now() < until, "the moved result did not refresh");
+                a.woken(Wake::Results);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            a.command(C::NextResult);
+        }
+        assert_eq!(a.docs.active(), Some(tab));
+        let sel = &a.docs.active_ready().unwrap().view.sel;
+        assert_eq!(sel.anchor..sel.caret, moved_range);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn r15_find_in_files_researches_a_moved_note_after_its_link_was_rewritten() {
+    use mdedit_core::prefs::FilesGo;
+    let (mut a, dir) = open("file-them-results", TaskKind::File, Vec::new());
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&scratch(
+        "file-them-results-bin",
+    )));
+    let source = trip_with_picture(&dir);
+    let body = "# Trip\n\n![Beach](img/beach.png)\nA unique marker\n";
+    std::fs::write(&source, body).unwrap();
+    a.set_folder(dir.clone());
+    a.ui.results.kinds.set_text("*.md");
+    a.ui.find.set_text("unique marker");
+    a.find_in_files();
+    let wait = |a: &mut App| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while matches!(a.ui.results.state, crate::results::State::Running { .. }) {
+            assert!(Instant::now() < end);
+            a.woken(Wake::Results);
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut a);
+    let original_range = body.find("unique marker").unwrap();
+    assert_eq!(
+        a.ui.results.target(1),
+        Some((
+            Some(source.clone()),
+            None,
+            original_range..original_range + 13
+        ))
+    );
+
+    a.task_add_paths(vec![source.clone()]);
+    with_group(&mut a, "Trips");
+    a.task_act(Hit::FilesGo(FilesGo::Move));
+    a.task_run();
+    let destination = dir.join("library/Trips/trip.md");
+    let conflict = destination.parent().unwrap().join("img/beach.png");
+    std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+    std::fs::write(conflict, b"conflicting picture").unwrap();
+    a.task_file_write();
+    assert!(!source.exists());
+    wait(&mut a);
+    let copy = std::fs::read_to_string(&destination).unwrap();
+    let moved_range = copy.find("unique marker").unwrap();
+    assert_ne!(moved_range, original_range);
+    let targets: Vec<_> = (0..a.ui.results.rows.len())
+        .filter_map(|row| a.ui.results.target(row))
+        .collect();
+    assert_eq!(
+        targets,
+        [(Some(destination), None, moved_range..moved_range + 13)]
+    );
+}
+
+#[test]
+fn r14_file_them_does_not_recreate_a_renamed_destination() {
+    let (mut a, dir) = open("file-them-renamed-group", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    let group = dir.join("library/Recipes.md");
+    let renamed = group.with_file_name("Renamed.md");
+    std::fs::rename(&group, &renamed).unwrap();
+    a.task_file_write();
+    assert!(!group.exists() && renamed.exists());
+    assert!(said(&a).contains("group is gone"), "{}", said(&a));
+    assert!(!dir.join("library/Recipes/pasta.md").exists());
+}
+
+#[test]
+fn r14_drop_during_file_them_write_is_refused_visibly() {
+    let (mut a, dir) = open("file-them-drop-busy", TaskKind::File, Vec::new());
+    let first = pasta(&dir);
+    a.task_add_paths(vec![first]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    a.split_background_in_test = true;
+    a.task_file_write();
+    if let Some((_, read)) = a.workflow_reads.pop() {
+        read.wait().unwrap()(&mut a);
+    }
+    assert!(a.disk_busy());
+    let late = dir.join("late.md");
+    std::fs::write(&late, "# Late").unwrap();
+    a.dropped(late);
+    assert!(
+        a.docs
+            .toast(Instant::now())
+            .unwrap_or("")
+            .contains("dropped while writing")
+    );
+    assert!(a.task_queue.is_empty() && a.task_batch.is_empty() && a.task_job.is_none());
+    a.task_say("Another result arrived.");
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < until {
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert!(
+        a.docs
+            .toast(Instant::now())
+            .unwrap_or("")
+            .contains("dropped while writing")
+    );
+}
+
+#[test]
+fn r14_refused_file_them_reports_a_copy_kept_by_rollback() {
+    let (mut a, dir) = open("file-them-refusal-keeps-copy", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    let copy = dir.join("library/Recipes/pasta.md");
+    let group = dir.join("library/Recipes.md");
+    let edited = copy.clone();
+    super::library_write::between::set(move || {
+        std::fs::write(edited, "# Changed copy").unwrap();
+        std::fs::write(group, "# Changed group").unwrap();
+    });
+    let revision = a.library_read_revision;
+    a.task_file_write();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Changed copy");
+    assert!(
+        said(&a)
+            .replace('\\', "/")
+            .contains(&copy.display().to_string().replace('\\', "/")),
+        "{}",
+        said(&a)
+    );
+    assert_ne!(a.library_read_revision, revision);
+}
+
+#[test]
+fn r14_explicit_capacity_is_checked_before_probing_and_reported_once() {
+    let (mut a, dir) = open("file-them-explicit-capacity", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    let files = &mut a.task.as_mut().unwrap().files;
+    let first = files[0].clone();
+    for i in 1..crate::task_ui::FILES_MAX - 1 {
+        let mut row = first.clone();
+        row.path = dir.join(format!("already-{i}.md"));
+        files.push(row);
+    }
+    let added = dir.join("fits.md");
+    let extra = dir.join("extra.md");
+    std::fs::write(&added, "# Fits").unwrap();
+    std::fs::write(&extra, "# Extra").unwrap();
+    let folder = dir.join("new-folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("inside.md"), "# Inside").unwrap();
+    let paths = vec![added.clone(), extra, folder];
+    let read = super::task::task_read(
+        paths.clone(),
+        0,
+        a.probe(),
+        None,
+        Default::default(),
+        1,
+        Default::default(),
+        true,
+        false,
+        &|| false,
+    );
+    assert_eq!(read.reads, 1);
+    assert_eq!(read.notes.len(), 1);
+    a.split_background_in_test = true;
+    a.task_add_paths(paths);
+    read_folder(&mut a);
+    assert_eq!(a.task.as_ref().unwrap().files.last().unwrap().path, added);
+    assert_eq!(said(&a).matches("Stopped at").count(), 1);
+}
+
+#[test]
+fn r14_a_late_task_prompt_read_cannot_replace_newer_settings_prompts() {
+    let (mut a, _) = open("prompt-read-sequence", TaskKind::File, Vec::new());
+    let path = a.ai_prompts_path().unwrap();
+    std::fs::write(&path, "## Earlier\nEarlier instruction\n").unwrap();
+    a.split_background_in_test = true;
+    a.task_settings_closed();
+    use super::disk_scan::ReadLane;
+    let take = |app: &mut App, lane| {
+        let i = app
+            .workflow_reads
+            .iter()
+            .position(|(kind, _)| *kind == lane)
+            .unwrap();
+        app.workflow_reads.remove(i).1.wait().unwrap()
+    };
+    let earlier = take(&mut a, ReadLane::TaskPrompts);
+    std::fs::write(&path, "## Later\nLater instruction\n").unwrap();
+    a.open_settings();
+    let later = take(&mut a, ReadLane::AiPrompts);
+    let repaint = a.ui.overlay_tick;
+    later(&mut a);
+    assert!(a.ui.overlay_tick > repaint);
+    earlier(&mut a);
+    assert_eq!(a.docs.ai_prompts[0].name, "Later");
 }

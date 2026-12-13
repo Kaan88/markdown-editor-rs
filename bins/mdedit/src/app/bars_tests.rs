@@ -500,13 +500,11 @@ fn top_of(a: &App, id: DocId) -> f64 {
     a.docs.tabs[i].ready().expect("read").view.top
 }
 
-/// A key with Ctrl held, as the window gets it.
-fn ctrl_key(a: &mut App, key: KeyName) {
-    a.mods = Mods {
-        ctrl: true,
-        ..Mods::default()
-    };
-    a.key_pressed(Key::Name(key), None);
+/// A shortcut from the command table, translated as it is for the window's keyboard.
+fn shortcut(a: &mut App, key: &'static str) {
+    let chord = crate::keys::parse(mdshared_ui::keys::for_platform(key)).expect("shortcut");
+    a.mods = chord.mods;
+    a.key_pressed(chord.key, None);
     a.mods = Mods::default();
 }
 
@@ -519,11 +517,11 @@ fn ctrl_key(a: &mut App, key: KeyName) {
 fn a_held_bar_never_scrolls_the_document_shown_after_it() {
     type Route = fn(&mut App, DocId);
     let routes: [(&str, Route); 5] = [
-        ("Ctrl+Tab", |a, _| ctrl_key(a, KeyName::Tab)),
+        ("Ctrl+Tab", |a, _| shortcut(a, "Ctrl+Tab")),
         // The pointer went to the tab with the bar held (which dragged the thumb, as it should),
         // and a press came with no release before it (winit lost it); the release comes last.
         ("a tab clicked", |a, _| a.left_press()),
-        ("the tab closed", |a, _| ctrl_key(a, KeyName::Char('w'))),
+        ("the tab closed", |a, _| shortcut(a, "Ctrl+W")),
         ("a file dropped", |a, to| {
             let i = a.docs.index_of_id(to).unwrap();
             let path = a.docs.tabs[i].path.clone().unwrap();

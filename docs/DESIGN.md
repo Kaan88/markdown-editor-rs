@@ -808,7 +808,7 @@ mdedit updates itself with the code mdview uses, all of it in `markdown-shared-r
 
 | Where | What |
 |---|---|
-| `bins/mdedit/src/updater.rs` | `APP` (name, version, manifest address, the engine and the AI engine, the installer's uninstall key), `fetch` with the user agent `mdedit`, `--check-update`; `Session` (the toolkit's `Guarded` and its `Files`, opened once at launch by `start_session` and kept: one lock per install, the main executable's identity checked), `spawn_install`, `repair`, `refusal_text` (Busy, InstallerRequired, InstallationChanged in the app's words). `--install-update` is `install_and_restart_guarded` |
+| `bins/mdedit/src/updater.rs` | `APP` describes the executable, its companions and the installer. `Session` keeps the toolkit's installation identity. `spawn_install`, `repair_with`, and `refusal_text` handle the install, repair and reporting paths. `--install-update` uses `install_and_restart_guarded`. |
 | `docs.rs` | `Docs::updates` (the shared `Updates`) and `Docs::check_updates` (the setting), so drawing code sees them |
 | `session.rs` | `check_updates=0\|1` (default 1) and `update_checked=<seconds since 1970>` |
 | `ui.rs` | `Areas::compute` takes the height of a bar under the command bar; it is part of the Bar region. `Hit::UpdateGo`, `Hit::UpdateClose` |
@@ -823,9 +823,11 @@ of `Guarded::new` on fresh scratch installs in the temp folder, each timed with 
 the call alone; median 84 us, minimum 75 us, maximum 232 us. Far under 1 ms, so it stays on the
 launch path.
 
-The look at launch runs only with a session file and for a copy outside a cargo output folder
-(`release`, `debug`, `deps`). `--update-bar available|installing|installed|installed-plain` shows the bar with a
-made-up version for a shot.
+The launch worker needs a session file and an installed copy. It can clean up previous updates
+locally. It fetches a manifest for missing companions only with launch checks enabled or when
+the owner chooses Check for updates. Companion repair uses the current version's manifest and
+can run even when the routine version check is too recent to repeat. `--update-bar
+available|installing|installed|installed-plain` shows the bar for a shot.
 
 Once installed, the bar (and the About dialog's update button) offers Restart when the updater has a
 file to start (`mdshared_app::relaunch::target`: the installed exe on Windows, `$APPIMAGE` on Linux).
@@ -1615,9 +1617,40 @@ a worker (`replace_files::apply`): the panel's title row shows "Replacing… 120
 Cancel button, which stops between files (the files written stay written and are in the report).
 Then the panel shows the report: changed files with their counts, replaced, skipped and failed
 with the reasons. "Undo replace" is enabled until the next search or replace, the folder closes,
-or the program ends; its tip says how many files can still be undone. Tabs whose files changed
-reload by the existing reload-on-change path (`Docs::check_changed`); a tab with unsaved changes
-was left out of the plan and keeps its text.
+or the program ends; its tip says how many files can still be undone. The report retires the
+search's rows, indexes and pending tab refreshes together. Closing the Results panel retains the
+matches for F4 and Shift+F4 and stops the folder search. Per-tab refreshes can finish for those
+retained matches. Navigation checks the text revision, which advances on edits and reloads
+independently of colour changes, and requests a background refresh if needed. For a match found
+on disk, the load checks the searched file stamp and decoding before applying the byte range.
+For an Open Tabs match retained from a closed buffer, the query is checked at that range in the
+reopened text before selection. A later navigation rechecks any still-unverified range and refreshes
+the retained results if it no longer matches.
+Open Tabs results follow the document's new path when File them moves it. The row is found by
+the tab ID or the verified source path if the note was reopened. Retained matches still need
+range validation, and background searches of the tab's buffer follow its new path. The tab-stamp
+worker checks tabs whose files changed. A tab with unsaved changes was left out of the plan and
+keeps its text.
+Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The
+existing Cancel button still stops the batch between files. After File them moves notes, an
+open Find in Files search retires its old results and searches the same folder and query again.
+
+D-398 coordinates library edits with the toolkit's nonblocking `.library.lock`. The opened log
+keeps each note's original timestamp while the writer retries. A cross-group listing move
+compares both group bodies and their BOMs, writes the destination first and reports a partial
+write if it cannot remove the source line. Move uses the complete checked group bytes from
+the worker and hands the toolkit file and directory creation receipts for its signed journal.
+
+Move Undo captures the journal byte revision on the preparation worker. Confirmation checks the
+same revision on the write worker. Legacy review lists the current and return paths, exact
+rewrites and kept files. An unsigned whole-library move needs a return folder chosen in the
+picker, then confirmation of that review. The window applies moved-tab paths and cache
+invalidations when the worker finishes. Clearing an interrupted Undo uses the toolkit's token
+for the marker and journal shown together.
+
+The preview passes received frames to the display by ownership. Invalid frames clear the old
+pixels and request at most one replay for the current view and text. An empty frame has no
+source-scroll position. The external pipe advertises full-frame support before its first request.
 
 Decisions without the owner: the dialog is one more `DialogKind` with the dialogs' own
 conventions (Enter replaces, Escape cancels; Up, Down, Home, End and Space move and tick in the
@@ -1806,8 +1839,9 @@ now, and the menus follow them:
   300 ms, on the courier's thread, after whatever waits to be sent); when nobody answers, the
   links end exactly as for an unanswered send (`take_gone` at `Wake::Link`). When the viewer does
   answer, an event ask makes the courier ask again after `RECHECK` (1 s), 2 s and 4 s (D-102,
-  D-105), and no more: closing mdview's window is what hands this window the focus, and a viewer
-  whose window was just closed still answers until its process ends. The check is asked when the
+  D-105). Independently, the courier checks after the opening grace and every four seconds while
+  linked, covering a viewer that exits after the focus checks or without a focus change.
+  Successful checks leave the window thread asleep. An event check is asked when the
   window gains focus (`focus_gained`), when a menu opens from the menu bar or a key (`open_popup`;
   a submenu opened from it with `open_sub` asks nothing of its own, the check made for the menu it
   hangs from covers it) and when a tab's menu opens. A key's press or a mouse press asks too
@@ -2658,8 +2692,11 @@ keeps the drawing, the cursor, folding and the name box.
   in the pane's box is discarded with the rows it was drawn over, and the keyboard goes back to
   the text, caret and all (`stop_edit`, `drop_library_field_focus`, `caret_reset`), as Escape
   does it.
-- **The delete question fits its words.** "Delete this library file…" says, after the count, that
-  the notes it lists are kept on disk, and says nothing when it lists none. Its card grows from
+- **The delete question uses the current file.** "Delete this library file…" shows the name and
+  count read from disk and says that the note files stay while their listings go. The answer
+  applies to the approved identity and bytes. A changed file produces a fresh question.
+  Windows locks the verified handle against replacement through deletion. A complete scan
+  protects group files linked through aliases or hard links. The card grows from
   the lines that sentence wraps to: `overlays::card` takes the body's height for
   `DialogKind::LibraryDelete`, measured by `overlays::body_height` with the same face, size and
   width it is drawn with (laid out at an empty clip, so nothing is painted), instead of a fixed
@@ -2679,10 +2716,10 @@ keeps the drawing, the cursor, folding and the name box.
   `Library::changed` is the same call over it, so a hidden flat note still does not make the
   pane re-read; the second whole library that used to be kept for this is gone (`stamp_of`).
 - **A capped folder says what it left out.** When `omitted > 0` the pane reserves one row at its
-  foot (above the "Plan ready" row when both show) and draws, in its dim style and with a
-  separating line, "512 of 583 groups shown": `omitted_label(shown, read, omitted)`. The shown
-  count is the groups drawn, the total is the groups the reader kept plus those it left out. The
-  count and the kept groups are in the Files region's signature.
+  foot above "Plan ready" and draws the omitted count, such as "71 groups beyond the limit".
+  The count excludes rows hidden by search or by the note-file filter. It is part of the Files
+  region's signature. Delete and group Move check a complete scan at confirmation. Split checks
+  the actual group count before it writes, including when the destination already exists.
 - Tests: `mdshared_app::library::tree::tests` (the omitted count is copied by `without_notes`,
   and the label's two numbers) and `app::library_pane_tests` (the text arrives from the thread with the old rows
   still on screen, a stale result is dropped and `checked` cleared, the cursor follows its note,
@@ -2697,6 +2734,10 @@ keeps the drawing, the cursor, folding and the name box.
   result; private memory 31.50 MiB against 30.90 on one 60-file library.
 
 ## 72. Visual editing follows the tab (2026-11-21)
+
+Closing a visual block ends its selection drag and cancels autoscroll. A collapsed text area
+has no pointer offset. The preview draws only a frame from the current tab, with its selection
+and scrollbar. Opening the command or language palette cancels any pending picture (D-362).
 
 The owner, using it: in visual editing (`Ctrl+E`) switching to another tab dropped the window
 into the text and the page side by side, and switching back did not bring the mode back. The
@@ -2765,7 +2806,11 @@ what they need.
 - **The group's file is made before the notes.** `plan_write` makes it with `create_new` once the
   checks pass, then runs `runs::write` with `group.created = false`, and closes the record again
   with `created = true` when the run started: an empty group is a state one can live with, and
-  undo takes it away. What step 6 can still fail on is a race.
+  undo takes it away. If the run fails to start after exclusive creation, the card reports the
+  path and leaves it in place because the pinned create call provides no ownership receipt.
+- **Split again after deleting a group.** When a new group would list same-byte files already on
+  disk, the card starts with those notes selected. Step 5 reads them back and step 6 adds their
+  listings. The run records them as existing files.
 - **C1, fixed in the shared writer.** A note with no section is written in the group's own notes:
   after the file's `#` heading and its `home:` line, after the notes already there, and before the
   first section heading. It is `library::add_note_in_group` (and `move_note_in_group` for "Move
@@ -2883,7 +2928,7 @@ the layout's numbers, what a row says, the shots' plan), `move_draw.rs` (drawing
 `app/moving.rs` (the window's part: the gate, the disk, opening, the write, undo, `--move-demo`).
 
 - **Where it is offered.** "Move the notes…" on a group row's menu (`LibAct::MoveNotes`) runs
-  `moves::plan_group` and then `moves::carry` (D-091). A plan with no row opens nothing: its `blocked` reason, or "Every note of
+  `moves::plan_group` and mdedit's carry planner. Both use the checked listings. The carry planner reads link users through regular-file descriptors (D-091, D-369). A plan with no row opens nothing: its `blocked` reason, or "Every note of
   Work is already where it belongs", is a toast. The library move is not offered: the Settings row
   for the library folder is a text field and a picker, with no place for a second step.
 - **The card** is the plan card's family made small: 880 x 620 through `dialog_card`, a 92 px
@@ -2897,7 +2942,10 @@ the layout's numbers, what a row says, the shots' plan), `move_draw.rs` (drawing
   hand. Move is disabled with its reason while nothing is ticked. Escape closes it. It is routed
   through the plan screen's entry points (`plan_is_open` is true for either) and has its own
   signature in the overlay's.
-- **The write.** `preflight`, then `write`, through `MovesGate`: `free` is
+- **The write.** The move worker reads complete group listings and indexes picture references
+  by resolved file identity. Apply rechecks any carried files on that worker and refuses if
+  a new user or a changed destination invalidates the plan. A fresh bounded group scan
+  precedes `preflight`, then `write`, through `MovesGate`. `free` is
   `library_file_free` (a tab with unsaved changes refuses), `edit` is `library_attempt_at` with
   `moves::apply_edits` as the change, `rewrite` (a moved note's links) is `library_file_free` then
   `moves::rewrite_note`. A refusal keeps the card, its ticks and the sentence in the
@@ -3462,6 +3510,17 @@ message loop. The answer belongs to the task window that opened it. The task ign
 Enter throughout its keyboard route, and a fresh Enter with Options open dismisses it before any
 task action (D-360).
 
+The task gives its add, destination and Options popovers the first press. An outside press
+dismisses the popover without arming the control under it. Edit each retries a busy lock from an
+event-loop deadline. Apply retries only while its review, original text and approved output still match. Pointer hover can repaint the review during that wait. Final checkpoints can retry
+after the window closes, comparing their previous record on each attempt. The fit check uses the
+new request totals and leaves room for the signature and Undo. A refused checkpoint leaves the
+previous record and its warning stays visible after the file result. Exit drains final
+checkpoints within their existing retry windows and reports a refusal separately from the opens
+log (D-362, D-363, D-368). Empty records are retained if a rewrite fails after record creation.
+The fit check reserves room even with unchanged totals. Cut into notes, plan preflight,
+Write the note and saved prompts all use bounded regular-file reads (D-370, D-371). Apply reads the reviewed file through the regular-file reader (D-367).
+
 **File its parts** (`task_parts.rs`, organize plan 3.1–3.10). TAKE FROM is a toolkit
 dropdown, and the source gets its own marked row instead of a tick. The other ticked,
 eligible notes are numbered in list order, at most 200. THE SOURCE is remembered as
@@ -3546,12 +3605,14 @@ endings (`with_eol`), and shown in R2's review over the whole file, titled "Edit
 same panel and the same keys. Apply is `Hunks::compose` of the ticked changes; **the run's record
 is started and each file's original is written into it before the file is** (`runs::start_rewrite`,
 `runs::rewrite_into`, D-076), so a crash between leaves the original where undo finds it. The
-toolkit checks the record revision before writing. Edit each saves its updated request totals
-after that write. The file is written only while it still holds the text the answer was made
-from, to the byte and the
-byte-order mark; a file changed since is refused with the review staying open and its list and
-ticks kept. Undo is in "AI runs…" with the other runs: every original goes back while the file
-still holds what the run wrote; a file changed since is kept and listed (`undo`, `UndoPlan`).
+toolkit checks the record revision before writing. A busy record lock is retried briefly because
+a Unix child starting at the same time can hold the lock until exec. A full record must close
+before the next one starts. Edit each saves its updated request totals after the file is written,
+and reports a failure to close its final record. The file is written only while it still holds
+the text the answer was made from, to the byte and the byte-order mark. A file changed since is
+refused with the review staying open and its list and ticks kept. Undo is in "AI runs…" with the
+other runs. Every original goes back while the file still holds what the run wrote. A file
+changed since is kept and listed (`undo`, `UndoPlan`).
 Discard leaves a file as it was and the run goes on with the next; Copy result copies and goes on;
 Escape keeps the review (R2), and the run waits. The run's record says `done` when the last file
 is applied or the window is closed; an empty record (nothing applied) is removed.
@@ -4793,7 +4854,10 @@ The bin adapter permanently removes only files named for that mode. The verified
 compares the add receipt with the text it reads to write. Partial undo reports the failed group
 file, keeps its unverified links and their notes, and tells the owner how to finish. An
 interrupted undo blocks Undo and Finish until the owner has checked the run record, library
-files and Recycle Bin. The recovery question calls `runs::clear_undo_intent` only on confirmation.
+files and Recycle Bin. The recovery question rereads the approved marker and record before
+calling `runs::clear_undo_intent`. The pinned toolkit does not accept that approval under its
+lock. The verified unlink gate refuses an extra leading U+FEFF until the toolkit uses the same
+BOM representation for its receipt and write (D-364).
 The question scrolls and uses full paths for matching base names. The filing report counts links
 actually written and says when their ownership could not be saved.
 A parts undo whose bin kept a file says it is not wholly undone. On the card, Apply counts what
@@ -4844,8 +4908,8 @@ The window's part is `app/task_history.rs`. The file sits beside the settings fi
 and a `--no-session` build without one keeps none (no ▾). It is read when the list opens and
 again before each change (a run, Delete, Clear), never at launch, and written whole with
 `settings::write_atomic`. A file over `MAX_BYTES` (512 KiB), or one that is there and cannot be
-read, lists nothing, is said in the window and is never written over: a run, Delete and Clear
-leave it as it is (D-358). The limit is above the most
+read, including invalid UTF-8, lists nothing, is said in the window and is never written over: a run, Delete and Clear
+leave it as it is (D-358). The reader strips one UTF-8 BOM before parsing and refuses NUL-containing history, including BOM-less UTF-16 (D-367, D-371). The limit is above the most
 a full history can take (`MAX_LINE`, the longest line, is checked against it when the crate
 builds; about 392 KiB for five full lists of 2000 four-byte characters), so a history it wrote
 always reads back. `task_run` records the instruction after dispatching a task only when the
@@ -5244,7 +5308,13 @@ for the age.
 - *Writes.* `library_attempt_at` reads the file again just before `files::replace` and refuses
   when it is not the text it changed (another program wrote it meanwhile, F1), and refuses a
   group already past `library::MAX_FILE_BYTES` or a write that would take it past that limit
-  (F18, D-353). The group writer and the Markdown note card use `read_text_bounded`.
+  (F18, D-353). The group writer and the Markdown note card use the regular-file bounded read.
+  `library.ini` uses it too. On Unix library group and title reads open without waiting and
+  check the descriptor. The library uses the filename when it cannot read a title (D-364, D-367).
+  A cross-group move verifies the exact source row and the destination it wrote before removing
+  the old listing. A refusal preserves the destination and reports the partial move (D-366).
+  Delete requires a complete current scan at both the question and its answer. Rename uses
+  filesystem identity and an exclusive rename, including for case-only changes (D-369).
   Go to section bounds its heading lookup and still opens the file as an ordinary document.
   Add open file uses `put_note`, which also bounds the result and creates a missing group
   exclusively. A refusal names the group and gives the reason. A drop
@@ -5364,13 +5434,15 @@ request the file in front gets; its bytes and its count go into the run's `Sent`
 Nothing is asked ahead with the AI off, for another task, after `ahead_off`, after a drop in
 this press (`ahead_spent`), or while Settings is open: Settings applies each change as it is
 made, so an answer that came meanwhile would send the next file to a connection only passed
-through (review of #54, 2). Closed, Settings drops a request ahead that no longer fits
-(`task_ahead_still`), and that file is asked for at its turn. Nor is the file in front asked for
+through (review of #54, 2). A Settings change drops an incompatible request ahead immediately
+(`task_ahead_still`). A connection change also cancels an in-flight request promoted from ahead.
+The file is asked for at its turn on the selected connection. Off clears the engine writer's
+queue and closes its input. The file in front also waits
 while Settings is open: an answer that changed nothing goes on to the next file, and a rate limit
 on a request promoted to its turn asks for its file again, and either would send to the
 connection chosen at that moment. `task_settings_hold` (at the top of `task_rewrite_begin`, and
 in `task_rewrite_next` before a request ahead is taken) sends nothing and sets `settings_held`;
-`task_settings_closed`, after dropping what no longer fits, goes on with `task_rewrite_next`, on
+`task_settings_closed` goes on with `task_rewrite_next`, on
 the connection settled on.
 
 **A file added during the run** (review of #54, 1). The button's press takes `run_len`; ahead
@@ -5705,7 +5777,9 @@ wrote.
 
 Toolkit `744f4b1e` supplies the opt-ins (#380, D-352). Mixed runs use
 `Record::write_parts_source` for the cut and its outcome under one lock (D-351).
-Copy-only runs save their outcome without replacing the source. The filing report lists
+Copy-only runs verify the current source before saving their outcome and leave its bytes in place.
+Apply verifies that every whitespace-folded duplicate occurrence has exact line content before
+cutting. For an ambiguous match it asks the user to keep the part in the source (D-366). The filing report lists
 the copied ranges. The toolkit can clear the signed record’s keep tags when undo removes
 the links it added for new notes.
 
@@ -5717,3 +5791,158 @@ The shots show the marked row with the source preview where there is room, the m
 clear its mark, and the mixed report, each wide and at 520 px in both themes. The review tests exercise
 both controls, a reassigned part, the source preview, duplicate parts, and mixed and all-copy
 apply and undo.
+
+## 109. Release review of disk approvals and engine shutdown
+
+Move Apply locks the card's approved selection and reports checking and moving through the
+existing window wake channel. Its worker carries the preview and Apply revisions into the
+disk adapter. Picture ownership watches each resolved link target. After a rename the
+adapter reconciles the expected Markdown names in the watched directories and checks note
+content hashes before carrying pictures, including notes already moved in the same run. Move
+defers document edits during commit and hands
+resolved paths to the window. Delete checks all listed identities, including misses that
+could become aliases, immediately after bulk reads and before its handle-bound
+disposition on Windows or no-replace recovery move on Unix. The recovery notice names the
+retained path. See D-380.
+
+Split holds the actual run lock when comparing a bounded record read and publishing each
+signed checkpoint. On a worker it stages each new note beside its destination and persists
+creation identities and digests in batches before the no-replace publish. It serializes paths
+relative to the real library and replaces the record entry without following it. Undo uses the
+receipt at disposition alongside the existing content and listing checks. Local credential work
+uses one ordered queue. One supervisor handles Off with a deadline and reports when it cannot
+confirm shutdown. See D-382 for the scope of process supervision and D-383 for disk checks.
+The courier subscribes to one exit wait for the authenticated local viewer registration.
+On macOS the TIFF fallback checks the bit depths and number of samples and converts on a
+worker. See D-379 and D-381.
+
+On Windows a window that starts behind other windows can remain unfocused without receiving
+a focus-loss event. The native window's initial focus state seeds the editor's caret timer.
+A focused editor still blinks on the system interval. The courier adds no idle deadline.
+
+Nine interleaved Windows launches of `sample.rs`, with AI off and no viewer or session, measured
+27.5 MiB median private memory on main (`c01a66f`), 27.5 MiB on `0fe7f6a`, 27.4 MiB on
+`24ea576` and 27.6 MiB on this branch. Their median first frames were 76.5, 76.7, 75.1 and 75.7 ms. In a separate
+five-pair typing and scrolling pass, keystroke p95 was 0.85 to 0.77 ms and scroll p95 was 0.63 to
+0.62 ms from `24ea576` to this branch. That pass measured first frame at 119.1 and 116.2 ms and
+private memory at 30.0 and 30.2 MiB while the host was building the workspace.
+
+## Split and Move release follow-up
+
+The Split adapter checks confinement when staging a note and just before publishing its
+directory entry. Checkpoints preserve record permissions and sync the destination directory
+before the next publication. Staging cleanup removes only proved entries or empty directories.
+Failed checkpoints clean their proved note drafts and report retained staging paths.
+Publication synchronizes output folders and the parents of new directories. The
+pane uses the paths that passed read-back and any later recycling check. The first tab uses a
+bounded worker load checked against the verified note's identity and digest, and the report
+explains when the automatic open is skipped. The worker checks the bin's availability while
+preparing the source. Library links follow plan order, with the approved home checked against
+the text used for the link write, including when Finish retries it. Split flushes the parent
+of each library directory it creates. If that fails, it removes the same empty directory so
+a retry creates and flushes it again. A directory that cannot be safely removed is reported.
+A task advances after the accepted refresh and tab bookkeeping, keeps failed files selected,
+and drops its automatic AI request when its submitted instruction or connection changes.
+The plan retains its filename cache across the AI instruction panel. When the checked load
+refuses a note, Split leaves the pane selection alone. The tab installs a successful checked load
+directly. Finish uses the run worker to hash recorded notes and retry links, and requests a fresh
+library listing if its worker could not supply one. Undo prepares its question on a separate worker.
+Escape and Close can discard that read. Confirmed Split Undo uses the write worker, rechecks
+the revision and permanent-removal consent, and uses the window's unsaved-tab snapshot.
+The preview worker checks the decoded source against the
+buffer, resolves candidate names and link paths, and checks the group's current home.
+It matches the result to plan edits so a selection or hover leaves it valid. Recycling
+keeps the source when any verified output has the same file identity. The result lists
+skipped activity logs and notes that lack the identity evidence Undo requires.
+
+Move checks note contents during its ownership scan and uses filesystem identities and change
+times during commit. A single work allowance starts before Apply validation. It charges the
+initial group directory, ownership link lookups, carried-picture comparisons and later directory
+entries before filtering. The same counter covers both proof comparisons and the checks and
+rescans during the write. The card and report explain the byte-limit fallback. Delete
+checks the real location on a worker. The library read generation includes changes to the
+shared order accepted from another window or from a sort or drag in this window.
+
+A cancelled CLI request reports its terminal result when the process owner completes the check.
+Provider stdout and stderr are drained without waiting on inherited pipes. The CLI stops and
+joins its stdin pump on wrapper exit even when a helper retains the read handle. The Windows
+engine creates a synchronous stdin pipe so it can cancel the writer's blocked operation.
+On startup the native
+window's focus decides whether the first caret deadline exists.
+
+
+### Filesystem checks for filing and recovery
+
+Split prepares the source and destination and publishes files on its workers. A new library
+directory is published with a synced witness inside it. An attempt in any window or after a
+restart retries the parent's flush before removing that witness. A retained directory can keep
+work already put there by another writer.
+File its parts reads request inputs and destination names on a worker. The submitted paths,
+options and effective AI connection accompany the preparation, preview and malformed-answer
+retry. The write worker checks the submitted bytes, dirty-tab snapshot, link writes and receipts.
+It refuses an unstable listing before publication. The result carries the report, tab paths and
+library refresh. AI runs clears its old rows before reading a library. Show takes the selected
+record and delivers only while that library, list generation and selection are current.
+Finish and Undo return their recovery-marker snapshots, and the write worker verifies the record
+and marker under the lock before clearing it. A pending Undo question is dropped on selection
+change, Results close or dismissal. Confirmed Undo reports its permanent group removal explicitly.
+
+Delete checks listing and target identity on its worker. Move shares the allowance across
+ownership lookups, carried-file and destination-row comparisons, and commit checks. Notes-pane
+listing moves and manual group order changes run their existing write checks on the write worker.
+The window applies the returned rows, notices and tab changes.
+
+Workflow reads cancel between filesystem operations and deliver to the window only while their
+request is current. An unrelated or replacement request can start while a dropped worker is
+still in a filesystem call. The library worker supplies filtered groups alongside the listing
+stamps. Notes row availability and the Move to picker take fresh worker snapshots. Disk
+completions refresh visible Files folders on a worker and keep the existing expansion state.
+Task group creation and its listing refresh share a writer. Saved prompts load on task changes
+and the return from Settings. The history queue preserves submission order and stays outside the
+document-write barrier. Exit waits for queued mutations and a worker failure is reported before
+the window closes.
+
+### Workflow delivery and settings files
+
+Window reads carry the relevant navigation, library, Notes selection, dialog, Settings and
+task generations. A request can narrow that context with the submitted document, plan or
+connection. A completed write always releases its barrier, reports the actual outcome,
+invalidates affected caches and updates moved tabs. Only presentation uses the captured
+generation. Document writes drain deferred AI and paste work independently of the history
+exit barrier.
+
+Saved prompts and instruction history use a lock file next to each file. The worker holds
+the lock from reading through replacement and the containing directory sync. Acquisition
+times out after three seconds. The worker stages the new text and checks the original
+entry's identity, bytes and revision immediately before publishing. A user edit that changes
+that check stays in place. Opening the AI menu and Settings uses the cached prompt lists
+and schedules a refresh. The prompt cache has a shared revision. Palette rows rebuild when
+prompts change and actions carry the instruction they display.
+
+Notes watches its listing and order on a worker. Files and tab stamps use independent
+workers, each with one pending rescan. A valid Files result can land before its pending scan
+starts. The Notes check interval starts when its worker completes and note times match the
+listing revision. Files rows keep the paths returned by enumeration
+after a spelling-only rename and preserve native case-sensitive names. File them checks copy
+names, plans copies and publishes on workers. Starting a title edit invalidates a pending Add.
+The palette and Add this file load the library on a worker. The folder importer builds its
+plan on the walk worker, bound to the starting library. Its group, record and refresh run on the shared writer. File them keeps an explicit
+file add separate from the folder question. Parts retains its submitted request card while
+the reply is being parsed and refuses an incomplete group listing. Task group creation
+checks the group's capacity before publication.
+
+The Notes listing waits while a document write is active. Tab-stamp delivery also waits so
+it cannot reload a path while File them is moving its original. The File them worker returns
+verified source/destination associations for removed originals. The original tabs follow their
+copies, and rewritten copies or interrupted loads are reloaded. File them validates the same
+effective group home during planning and in the final link input, and leaves group creation to
+the explicit New group action.
+
+Compare and Add this file retain the originating tab. The Add picker also has a generation
+and carries the original document and path in each destination action. Replace All's plan
+checks navigation, Settings and Results. Its writes refresh tabs and Files asynchronously.
+Independent prompt readers use a shared sequence, and accepted data rebuilds visible Settings.
+
+If the instruction writer stalls, Exit first waits. After four seconds another Close can
+leave the pending operation, skip session persistence and keep existing recovery copies.
+Manual Exit still offers the ordinary unsaved-document choices.

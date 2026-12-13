@@ -500,6 +500,7 @@ fn opens_close_together_are_all_written_in_the_log() {
         }
     }
     a.library_opens_drain();
+    assert_eq!(a.library_opens.take_failure(), None, "the writer succeeded");
     let log = super::library_write_tests::read(&l.lib.join(OPENED_FILE));
     for name in ["plan", "banana", "apple", "cherry", "taxes"] {
         assert!(log.contains(&format!("{name}.md")), "{name}: {log}");
@@ -561,6 +562,29 @@ fn review63_a_refused_open_log_write_is_said_before_the_window_closes() {
     );
     b.on_window_event(winit::event::WindowEvent::CloseRequested);
     assert!(b.exit, "the problem has already been reported");
+}
+
+#[test]
+fn closing_the_editor_bounds_its_opens_log_wait_to_two_seconds() {
+    let mut a = super::files_tests::app();
+    let done = a.library_opens.hold_shutdown();
+    // Keep the writer blocked beyond the product deadline, even if the close path regresses
+    // to the much longer watchdog used by tests that need to read the completed log.
+    let (stop, watchdog) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _ = watchdog.recv_timeout(std::time::Duration::from_secs(5));
+        drop(done);
+    });
+    let start = Instant::now();
+    a.on_window_event(winit::event::WindowEvent::CloseRequested);
+    let elapsed = start.elapsed();
+    let _ = stop.send(());
+    worker.join().unwrap();
+    assert!(a.exit);
+    assert!(
+        (std::time::Duration::from_secs(2)..std::time::Duration::from_secs(4)).contains(&elapsed),
+        "{elapsed:?}"
+    );
 }
 
 #[test]

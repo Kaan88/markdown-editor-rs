@@ -525,3 +525,78 @@ fn a_run_cancelled_before_it_is_sent_reaches_no_server() {
     );
     assert_eq!(r.err().map(|f| f.kind), Some("cancelled"));
 }
+
+#[test]
+fn cancelling_at_the_send_boundary_reaches_no_openai_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // If a regression opens the socket, close it so a real send cannot wait for its timeout.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    drop(stream);
+                    return true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("loopback listener failed: {e}"),
+            }
+            if wait.recv_timeout(Duration::from_millis(10))
+                != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                return listener.accept().is_ok();
+            }
+        }
+    });
+    let job = Job::default();
+    let (sent, events) = std::sync::mpsc::channel();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || sent.send(()).unwrap()));
+    let cancel = job.clone();
+    *job.before_send.lock().unwrap() = Some(Box::new(move || cancel.cancel()));
+    let result = run_openai(
+        &format!("http://127.0.0.1:{port}/v1"),
+        "",
+        "test-model",
+        "",
+        "Rules.",
+        "Trip notes",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "a cancelled request was reported as sent"
+    );
+    drop(done);
+    assert!(!server.join().unwrap(), "the transport reached the server");
+    assert_eq!(result.err().map(|f| f.kind), Some("cancelled"));
+}
+
+#[test]
+fn a_refused_connection_does_not_count_a_picture_as_sent() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    drop(listener);
+    let job = Job::default();
+    let (sent, receipt) = std::sync::mpsc::channel();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || sent.send(()).unwrap()));
+    let result = run_openai(
+        &endpoint,
+        "",
+        "test",
+        "",
+        "Rules",
+        "Prompt",
+        &[],
+        &job,
+        &|_| {},
+    );
+    assert!(result.is_err());
+    assert!(
+        receipt.try_recv().is_err(),
+        "a refused connection counted as sent"
+    );
+}

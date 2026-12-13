@@ -5,11 +5,11 @@
 
 use crate::app::Wake;
 use crate::chrome::{Ctx, glyph};
-use crate::docs::Waker;
+use crate::docs::{Doc, MatchSource, Waker};
 use crate::ui::{Drag, Hit, Scroller, Ui};
 use mdedit_core::find::Query;
 use mdedit_core::load::LoadOptions;
-use mdedit_core::search::{self, Event, Hit as Found, NameFilter, TreeOptions};
+use mdedit_core::search::{self, Event, FileText, Hit as Found, NameFilter, TreeOptions};
 use mdedit_highlight::DocId;
 use mdshared_ui::gfx::{Face, Rect, mix};
 use mdshared_ui::pane::draw_row_fill;
@@ -66,6 +66,8 @@ pub enum Row {
     File {
         path: Option<PathBuf>,
         doc: Option<DocId>,
+        /// The loaded disk text that gave the ranges, if they were read from disk.
+        disk: Option<FileText>,
         name: String,
         count: usize,
         more: bool,
@@ -80,9 +82,23 @@ pub enum Row {
 pub struct TabRev<'a> {
     pub id: DocId,
     pub path: Option<&'a Path>,
-    /// Changes with every edit of the text.
+    /// The revision of the loaded text, which advances on edits and reloads.
     pub revision: u64,
     pub modified: bool,
+    disk: Option<FileText>,
+}
+
+impl<'a> TabRev<'a> {
+    pub fn of(doc: &'a Doc) -> Option<Self> {
+        let ready = doc.ready()?;
+        Some(Self {
+            id: doc.id,
+            path: doc.path.as_deref(),
+            revision: ready.text_revision,
+            modified: doc.modified(),
+            disk: Some((&ready.info).into()),
+        })
+    }
 }
 
 /// What the panel knows of an open tab whose matches it lists.
@@ -108,6 +124,7 @@ struct Refreshed {
     name: String,
     /// The tab was closed: this is what its file on disk holds.
     closed: bool,
+    disk: Option<FileText>,
     revision: u64,
     hits: Vec<Found>,
     more: bool,
@@ -118,7 +135,7 @@ struct Refreshed {
 enum Scope {
     /// No search, or one the panel cannot follow.
     None,
-    /// The open tabs (those in `Results::tab_order`).
+    /// The documents searched in the open tabs.
     Tabs,
     /// The files of a folder whose names pass the filter.
     Tree { root: PathBuf, filter: NameFilter },
@@ -172,6 +189,8 @@ pub struct Results {
     scope: Scope,
     /// The tabs a search of the open tabs looked in, by their place in the tab strip.
     tab_order: HashMap<DocId, usize>,
+    /// Keep the same order and scope when a searched file is reopened under a new tab ID.
+    tab_paths: HashMap<PathBuf, usize>,
     /// How files are read, to read a closed tab's file again.
     load: Option<LoadOptions>,
     /// Counts the searches; an answer of an older one is dropped.
@@ -220,6 +239,7 @@ impl Default for Results {
             seen: HashMap::new(),
             scope: Scope::None,
             tab_order: HashMap::new(),
+            tab_paths: HashMap::new(),
             load: None,
             epoch: 0,
             stale_files: 0,
@@ -240,27 +260,40 @@ fn short(path: &Path) -> String {
 }
 
 impl Results {
-    fn reset(&mut self, what: &str, place: String) {
-        // A search still running stops; its events go nowhere.
+    /// Ends the live search together with every index and refresh that refers to its rows.
+    /// The replacement report and its Undo receipt belong to the panel independently.
+    pub fn retire_matches(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::new(AtomicBool::new(false));
         self.rx = None;
+        self.invalidate_refreshes();
+        self.state = State::Idle;
         self.rows.clear();
         self.by_path.clear();
         self.by_doc.clear();
         self.seen.clear();
         self.scope = Scope::None;
+        self.query = None;
+        self.load = None;
         self.tab_order.clear();
+        self.tab_paths.clear();
         self.stale_files = 0;
-        self.epoch += 1;
-        self.refreshed.lock().unwrap().clear();
         (self.hits, self.files) = (0, 0);
-        self.what = what.to_string();
-        self.place = place;
         self.scroll = 0.0;
         self.selected = None;
-        self.open = true;
         self.generation += 1;
+    }
+
+    fn invalidate_refreshes(&mut self) {
+        self.epoch += 1;
+        self.refreshed.lock().unwrap().clear();
+    }
+
+    fn reset(&mut self, what: &str, place: String) {
+        self.retire_matches();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.what = what.to_string();
+        self.place = place;
+        self.open = true;
     }
 
     /// Starts a search of `root` on a worker thread.
@@ -318,7 +351,7 @@ impl Results {
                 continue;
             }
             truncated |= more;
-            self.push_file(path, Some(id), name, hits, more);
+            self.push_file(path, Some(id), None, name, hits, more);
         }
         self.state = State::Done {
             skipped: 0,
@@ -329,14 +362,17 @@ impl Results {
 
     /// Tells the panel what was searched for in the tabs, and each tab's revision at that
     /// time, so that a later edit of a tab is noticed.
-    pub fn set_tab_search(&mut self, query: Query, revisions: &[(DocId, u64)]) {
+    pub fn set_tab_search(&mut self, query: Query, revisions: &[(DocId, u64, Option<&Path>)]) {
         self.query = Some(query);
-        for (order, &(doc, revision)) in revisions.iter().enumerate() {
+        for (order, &(doc, revision, path)) in revisions.iter().enumerate() {
             self.tab_order.insert(doc, order);
+            if let Some(path) = path {
+                self.tab_paths.insert(path.to_path_buf(), order);
+            }
             self.seen.insert(
                 doc,
                 Seen {
-                    path: None,
+                    path: path.map(Path::to_path_buf),
                     revision,
                     due_for: None,
                     due: None,
@@ -351,10 +387,31 @@ impl Results {
         self.load = Some(load);
     }
 
+    /// Capture open documents before the folder worker reads its first match.
+    pub fn remember_tree_tabs<'a>(&mut self, tabs: impl Iterator<Item = TabRev<'a>>) {
+        for tab in tabs {
+            if self.in_scope(&tab) {
+                self.see_tab(&tab);
+            }
+        }
+    }
+
+    fn see_tab(&mut self, tab: &TabRev) -> &mut Seen {
+        self.seen.entry(tab.id).or_insert_with(|| Seen {
+            path: tab.path.map(Path::to_path_buf),
+            // A disk search cannot use an open tab's unsaved text.
+            revision: if tab.modified { u64::MAX } else { tab.revision },
+            due_for: None,
+            due: None,
+            job: None,
+        })
+    }
+
     fn push_file(
         &mut self,
         path: Option<PathBuf>,
         doc: Option<DocId>,
+        disk: Option<FileText>,
         name: String,
         hits: Vec<Found>,
         more: bool,
@@ -370,6 +427,7 @@ impl Results {
         self.rows.push(Row::File {
             path,
             doc,
+            disk,
             name,
             count: hits.len(),
             more,
@@ -389,13 +447,18 @@ impl Results {
         for event in events {
             changed = true;
             match event {
-                Event::File { path, hits, more } => {
+                Event::File {
+                    path,
+                    text,
+                    hits,
+                    more,
+                } => {
                     let name = path
                         .strip_prefix(&self.root)
                         .ok()
                         .filter(|p| !p.as_os_str().is_empty())
                         .map_or_else(|| short(&path), |p| p.display().to_string());
-                    self.push_file(Some(path), None, name, hits, more);
+                    self.push_file(Some(path), None, Some(text), name, hits, more);
                 }
                 Event::Progress { files } => self.state = State::Running { files },
                 Event::Done {
@@ -427,6 +490,12 @@ impl Results {
         self.by_doc
             .get(&id)
             .or_else(|| path.and_then(|p| self.by_path.get(p)))
+            .copied()
+    }
+
+    fn tab_rank(&self, doc: Option<DocId>, path: Option<&Path>) -> Option<usize> {
+        doc.and_then(|id| self.tab_order.get(&id))
+            .or_else(|| path.and_then(|p| self.tab_paths.get(p)))
             .copied()
     }
 
@@ -500,74 +569,124 @@ impl Results {
             {
                 continue;
             }
-            let seen = self.seen.entry(t.id).or_insert_with(|| Seen {
-                path: t.path.map(Path::to_path_buf),
-                // Matches read from the file are of the tab's text only when it is unchanged.
-                revision: if t.modified { u64::MAX } else { t.revision },
-                due_for: None,
-                due: None,
-                job: None,
-            });
-            if seen.revision == t.revision {
-                seen.due_for = None;
-                seen.due = None;
-                continue;
-            }
-            if seen.due_for != Some(t.revision) {
-                seen.due_for = Some(t.revision);
-                seen.due = Some(now + REFRESH_AFTER);
-            }
-            let due = seen.due.unwrap_or(now);
-            let start = seen.job.is_none() && now >= due;
-            if start {
-                seen.job = Some(t.revision);
-                seen.due = None;
-            } else if seen.job.is_none() {
-                next = Some(next.map_or(due, |n| n.min(due)));
-            }
-            if let Some(file) = row {
-                self.set_stale(file, true);
-            }
-            if start && let (Some(query), Some((buf, name))) = (self.query.clone(), snapshot(t.id))
+            if let (_, Some(due)) =
+                self.refresh_tab(&t, now, REFRESH_AFTER, &|| snapshot(t.id), waker)
             {
-                let (epoch, doc, revision) = (self.epoch, t.id, t.revision);
-                let path = t.path.map(Path::to_path_buf);
-                let (out, waker) = (self.refreshed.clone(), waker.clone());
-                std::thread::spawn(move || {
-                    let cancel = AtomicBool::new(false);
-                    let (hits, more) = search::in_buffer(&buf, &query, TAB_HITS_MAX, &cancel);
-                    out.lock().unwrap().push(Refreshed {
-                        epoch,
-                        doc,
-                        path,
-                        name,
-                        closed: false,
-                        revision,
-                        hits,
-                        more,
-                    });
-                    waker(Wake::Results);
-                });
+                next = Some(next.map_or(due, |n| n.min(due)));
             }
         }
         self.tabs_closed(&live, waker);
         next
     }
 
+    /// Checks a destination even when the panel is closed. A newer revision is searched
+    /// immediately on the worker, so a later F4 can use its new offsets.
+    pub fn check_destination(
+        &mut self,
+        row: usize,
+        range: &Range<usize>,
+        doc: &Doc,
+        waker: &Waker,
+    ) -> bool {
+        let Some(tab) = TabRev::of(doc) else {
+            return true;
+        };
+        if doc.is_loading() {
+            return false;
+        }
+        // A reopened tab's revision says nothing about hits from the old tab's buffer.
+        if matches!(self.file_at_hit(row), Some(Row::File { disk: None, doc: owner, .. })
+            if *owner != Some(tab.id))
+            && !self
+                .query
+                .as_ref()
+                .zip(doc.ready())
+                .is_some_and(|(query, ready)| {
+                    mdedit_core::find::is_match(ready.buffer.rope(), query, range.clone())
+                })
+        {
+            self.see_tab(&tab).revision = u64::MAX;
+        }
+        self.refresh_tab(
+            &tab,
+            Instant::now(),
+            Duration::ZERO,
+            &|| Some((doc.ready()?.buffer.clone(), doc.name())),
+            waker,
+        )
+        .0
+    }
+
+    fn refresh_tab(
+        &mut self,
+        tab: &TabRev,
+        now: Instant,
+        delay: Duration,
+        snapshot: &dyn Fn() -> Option<(mdedit_core::Buffer, String)>,
+        waker: &Waker,
+    ) -> (bool, Option<Instant>) {
+        let file = self.file_row(tab.id, tab.path);
+        let disk_changed = file.is_some_and(|file| {
+            matches!(self.rows.get(file), Some(Row::File { disk: Some(text), .. })
+                if Some(*text) != tab.disk)
+        });
+        let seen = self.see_tab(tab);
+        if seen.revision == tab.revision && !disk_changed {
+            seen.due_for = None;
+            seen.due = None;
+            return (true, None);
+        }
+        if seen.due_for != Some(tab.revision) || delay.is_zero() {
+            seen.due_for = Some(tab.revision);
+            seen.due = Some(now + delay);
+        }
+        let due = seen.due.unwrap_or(now);
+        let start = seen.job.is_none() && now >= due;
+        let next = (seen.job.is_none() && !start).then_some(due);
+        if let Some(file) = file {
+            self.set_stale(file, true);
+        }
+        if start && let (Some(query), Some((buf, name))) = (self.query.clone(), snapshot()) {
+            let seen = self.see_tab(tab);
+            seen.job = Some(tab.revision);
+            seen.due = None;
+            seen.path = tab.path.map(Path::to_path_buf);
+            let (epoch, doc, revision) = (self.epoch, tab.id, tab.revision);
+            let path = tab.path.map(Path::to_path_buf);
+            let (out, waker) = (self.refreshed.clone(), waker.clone());
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let (hits, more) = search::in_buffer(&buf, &query, TAB_HITS_MAX, &cancel);
+                out.lock().unwrap().push(Refreshed {
+                    epoch,
+                    doc,
+                    path,
+                    name,
+                    closed: false,
+                    disk: None,
+                    revision,
+                    hits,
+                    more,
+                });
+                waker(Wake::Results);
+            });
+        }
+        (false, next)
+    }
+
     /// Whether an open tab is among the places the last search looked in.
     fn in_scope(&self, t: &TabRev) -> bool {
         match &self.scope {
             Scope::None => false,
-            Scope::Tabs => self.tab_order.contains_key(&t.id),
+            Scope::Tabs => self.tab_rank(Some(t.id), t.path).is_some(),
             Scope::Tree { root, filter } => t
                 .path
                 .is_some_and(|p| p.starts_with(root) && filter.matches_path(p)),
         }
     }
 
-    /// A tab with a row is no longer open (closed, or being read again): what it held is not the
-    /// text any more, so its row goes back to the matches in its file on disk, read on a worker,
-    /// and a document that has no file loses its row.
+    /// A closed tab's matches go back to what its file on disk holds. A document without a
+    /// file loses its row.
     fn tabs_closed(&mut self, live: &[DocId], waker: &Waker) {
         let gone: Vec<DocId> = self
             .seen
@@ -601,7 +720,7 @@ impl Results {
             let (epoch, out, waker) = (self.epoch, self.refreshed.clone(), waker.clone());
             std::thread::spawn(move || {
                 let cancel = AtomicBool::new(false);
-                let (mut hits, mut more) = (Vec::new(), false);
+                let (mut hits, mut more, mut disk) = (Vec::new(), false, None);
                 search::in_tree_named(
                     &path,
                     &query,
@@ -611,10 +730,14 @@ impl Results {
                     &cancel,
                     &mut |event| {
                         if let Event::File {
-                            hits: h, more: m, ..
+                            text,
+                            hits: h,
+                            more: m,
+                            ..
                         } = event
                         {
                             (hits, more) = (h, m);
+                            disk = Some(text);
                         }
                     },
                 );
@@ -624,6 +747,7 @@ impl Results {
                     path: Some(path),
                     name: String::new(),
                     closed: true,
+                    disk,
                     revision: 0,
                     hits,
                     more,
@@ -639,16 +763,34 @@ impl Results {
         let mut changed = false;
         let epoch = self.epoch;
         for r in list.into_iter().filter(|r| r.epoch == epoch) {
-            if let Some(seen) = self.seen.get_mut(&r.doc) {
+            let (path, name) = if r.closed {
+                (r.path, r.name)
+            } else {
+                let Some(seen) = self
+                    .seen
+                    .get_mut(&r.doc)
+                    .filter(|s| s.job == Some(r.revision))
+                else {
+                    continue;
+                };
                 seen.job = None;
                 seen.revision = r.revision;
-            }
-            if let Some(file) = self.file_row(r.doc, r.path.as_deref()) {
+                // The tab may have moved while its captured buffer was being searched.
+                if let Some(path) = seen.path.as_ref().filter(|p| Some(*p) != r.path.as_ref()) {
+                    (Some(path.clone()), file_name(path))
+                } else {
+                    (r.path, r.name)
+                }
+            };
+            if let Some(file) = self.file_row(r.doc, path.as_deref()) {
+                if let Row::File { disk, .. } = &mut self.rows[file] {
+                    *disk = r.disk;
+                }
                 self.replace_file(file, r.hits, r.more);
                 changed = true;
             } else if !r.closed && !r.hits.is_empty() {
                 // The tab's matches are back after its row went, or it has its first.
-                self.insert_file(r.path, r.doc, r.name, r.hits, r.more);
+                self.insert_file(path, r.doc, name, r.hits, r.more);
                 changed = true;
             }
         }
@@ -666,19 +808,19 @@ impl Results {
         hits: Vec<Found>,
         more: bool,
     ) {
-        let order = |d: Option<DocId>| {
-            d.and_then(|d| self.tab_order.get(&d).copied())
-                .unwrap_or(usize::MAX)
-        };
+        let order = |d, path: Option<&Path>| self.tab_rank(d, path).unwrap_or(usize::MAX);
         let key = name.to_lowercase();
         let at = self
             .rows
             .iter()
             .position(|r| match r {
                 Row::File {
-                    doc: d, name: n, ..
+                    doc: d,
+                    path: p,
+                    name: n,
+                    ..
                 } => match self.scope {
-                    Scope::Tabs => order(*d) > order(Some(doc)),
+                    Scope::Tabs => order(*d, p.as_deref()) > order(Some(doc), path.as_deref()),
                     _ => n.to_lowercase() > key,
                 },
                 Row::Hit(_) => false,
@@ -690,6 +832,7 @@ impl Results {
         let row = Row::File {
             path,
             doc: Some(doc),
+            disk: None,
             name,
             count: added,
             more,
@@ -720,7 +863,7 @@ impl Results {
         // them, and goes when it was among them.
         let gone = usize::from(added == 0);
         self.selected = match self.selected {
-            Some(s) if s <= file => Some(s),
+            Some(s) if s < file || (s == file && added != 0) => Some(s),
             Some(s) if s >= old.end => Some(s + added - removed - gone),
             _ => None,
         };
@@ -765,6 +908,7 @@ impl Results {
         self.replace.clear();
         self.cancel.store(true, Ordering::Relaxed);
         self.rx = None;
+        // A refresh can still replace stale rows used by F4 after the panel closes.
         if matches!(self.state, State::Running { .. }) {
             self.state = State::Done {
                 skipped: 0,
@@ -819,10 +963,8 @@ impl Results {
     pub fn step(&self, forward: bool) -> Option<usize> {
         let n = self.rows.len();
         let is_hit = |i: &usize| matches!(self.rows[*i], Row::Hit(_));
-        match (self.selected, forward) {
-            (Some(s), true) => (s + 1..n)
-                .chain(0..=s.min(n.saturating_sub(1)))
-                .find(is_hit),
+        match (self.selected.filter(|&row| row < n), forward) {
+            (Some(s), true) => (s + 1..n).chain(0..=s).find(is_hit),
             (Some(s), false) => (0..s.min(n)).rev().chain((s.min(n)..n).rev()).find(is_hit),
             (None, true) => (0..n).find(is_hit),
             (None, false) => (0..n).rev().find(is_hit),
@@ -866,9 +1008,54 @@ impl Results {
                 seen.path = Some(to.to_path_buf());
             }
         }
+        if let Some(rank) = self.tab_paths.remove(from) {
+            self.tab_paths.insert(to.to_path_buf(), rank);
+        }
         if changed {
             self.generation += 1;
         }
+    }
+
+    /// Open Tabs results follow the document that moved, including a later reread on close.
+    pub fn tab_moved(&mut self, doc: DocId, from: &Path, to: &Path) {
+        if !matches!(self.scope, Scope::Tabs) {
+            return;
+        }
+        if let Some(seen) = self.seen.get_mut(&doc) {
+            seen.path = Some(to.to_path_buf());
+        }
+        if let Some(rank) = self.tab_paths.remove(from) {
+            self.tab_paths.insert(to.to_path_buf(), rank);
+        }
+        let Some(row) = self.file_row(doc, Some(from)) else {
+            return;
+        };
+        // Keep the original owner on the match so F4 still revalidates a reopened tab.
+        if let Row::File { path, name, .. } = &mut self.rows[row] {
+            if let Some(old) = path.replace(to.to_path_buf())
+                && self.by_path.get(&old) == Some(&row)
+            {
+                self.by_path.remove(&old);
+            }
+            self.by_path.insert(to.to_path_buf(), row);
+            *name = file_name(to);
+            self.generation += 1;
+        }
+    }
+
+    /// Re-search the original folder after a move. Its scope can gain or lose files, and a
+    /// rewritten copy can have different match offsets. Retire the old hits immediately.
+    pub fn refresh_folder(&mut self, waker: Waker) {
+        if !self.open || self.replace.busy() {
+            return;
+        }
+        let (Scope::Tree { root, filter }, Some(query), Some(load)) =
+            (&self.scope, &self.query, self.load)
+        else {
+            return;
+        };
+        let root = root.clone();
+        self.start_tree(&root, query.clone(), load, filter.clone(), waker);
     }
 
     /// Where a match row leads: its file or tab, and the match's range in the text.
@@ -876,11 +1063,31 @@ impl Results {
         let Row::Hit(hit) = self.rows.get(row)? else {
             return None;
         };
-        let file = self.rows[..row].iter().rev().find_map(|r| match r {
-            Row::File { path, doc, .. } => Some((path.clone(), *doc)),
+        let Row::File { path, doc, .. } = self.file_at_hit(row)? else {
+            return None;
+        };
+        Some((path.clone(), *doc, hit.range.clone()))
+    }
+
+    pub(crate) fn match_source(&self, row: usize) -> Option<MatchSource> {
+        match self.file_at_hit(row)? {
+            Row::File {
+                disk: Some(disk), ..
+            } => Some(MatchSource::Disk(*disk)),
+            Row::File { disk: None, .. } => self
+                .query
+                .clone()
+                .map(|query| MatchSource::Buffer(Box::new(query))),
             Row::Hit(_) => None,
-        })?;
-        Some((file.0, file.1, hit.range.clone()))
+        }
+    }
+
+    fn file_at_hit(&self, row: usize) -> Option<&Row> {
+        self.rows
+            .get(..row)?
+            .iter()
+            .rev()
+            .find(|r| matches!(r, Row::File { .. }))
     }
 
     /// Marks a row as the one gone to and scrolls it into the list.
@@ -1252,6 +1459,163 @@ mod tests {
     }
 
     #[test]
+    fn r15_retiring_matches_rejects_a_late_tab_refresh() {
+        let mut res = Results::default();
+        res.set_tabs("foo", Vec::new(), false);
+        res.set_tab_search(query("foo"), &[(1, 1, None)]);
+        let late = Refreshed {
+            epoch: res.epoch,
+            doc: 1,
+            path: None,
+            name: "tab".into(),
+            closed: false,
+            disk: None,
+            revision: 2,
+            hits: found("foo", "foo"),
+            more: false,
+        };
+        res.retire_matches();
+        res.set_tabs("foo", Vec::new(), false);
+        res.set_tab_search(query("foo"), &[(1, 1, None)]);
+        res.seen.get_mut(&1).unwrap().job = Some(2);
+        res.refreshed.lock().unwrap().push(late);
+        assert!(!res.poll());
+        assert_eq!((res.rows.len(), res.files, res.hits), (0, 0, 0));
+    }
+
+    #[test]
+    fn r18_moving_an_open_tab_updates_the_results_path_index() {
+        let old = PathBuf::from("desk/note.md");
+        let new = PathBuf::from("library/note.md");
+        let mut res = Results::default();
+        res.set_tabs(
+            "foo",
+            vec![(
+                1,
+                "note.md".into(),
+                Some(old.clone()),
+                found("foo", "foo"),
+                false,
+            )],
+            false,
+        );
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&old))]);
+        res.tab_moved(1, &old, &new);
+        assert_eq!(res.file_row(1, None), Some(0));
+        assert_eq!(res.file_row(2, Some(&new)), Some(0));
+        assert_eq!(res.file_row(2, Some(&old)), None);
+    }
+
+    #[test]
+    fn r20_a_reopened_tabs_pending_refresh_follows_its_move() {
+        let old = PathBuf::from("desk/note.md");
+        let new = PathBuf::from("library/moved.md");
+        let mut res = Results::default();
+        res.set_tabs(
+            "foo",
+            vec![(
+                1,
+                "note.md".into(),
+                Some(old.clone()),
+                found("foo", "foo"),
+                false,
+            )],
+            false,
+        );
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&old))]);
+        res.see_tab(&TabRev {
+            id: 2,
+            path: Some(&old),
+            revision: 2,
+            modified: true,
+            disk: None,
+        })
+        .job = Some(2);
+        let refreshed = Refreshed {
+            epoch: res.epoch,
+            doc: 2,
+            path: Some(old.clone()),
+            name: "note.md".into(),
+            closed: false,
+            disk: None,
+            revision: 2,
+            hits: found("new foo", "foo"),
+            more: false,
+        };
+        res.tab_moved(2, &old, &new);
+        res.refreshed.lock().unwrap().push(refreshed);
+        assert!(res.poll());
+        assert_eq!(res.files, 1);
+        assert_eq!(res.file_row(2, Some(&old)), None);
+        assert_eq!(res.target(1).map(|t| (t.0, t.2)), Some((Some(new), 4..7)));
+    }
+
+    #[test]
+    fn r17_a_closed_tabs_disk_result_wins_over_its_old_buffer() {
+        let mut res = Results::default();
+        let path = PathBuf::from("matches.txt");
+        res.set_tabs(
+            "foo",
+            vec![(
+                1,
+                "tab".into(),
+                Some(path.clone()),
+                found("foo", "foo"),
+                false,
+            )],
+            false,
+        );
+        res.set_tab_search(query("foo"), &[(1, 1, Some(&path))]);
+        res.seen.get_mut(&1).unwrap().job = Some(2);
+        let refresh = |closed, text| Refreshed {
+            epoch: res.epoch,
+            doc: 1,
+            path: Some(path.clone()),
+            name: "tab".into(),
+            closed,
+            disk: None,
+            revision: 2,
+            hits: found(text, "foo"),
+            more: false,
+        };
+        // The tab was detached and its disk reread finished before its older buffer search.
+        let (disk, old_buffer) = (refresh(true, "disk foo"), refresh(false, "foo"));
+        res.seen.clear();
+        res.by_doc.clear();
+        if let Row::File { doc, .. } = &mut res.rows[0] {
+            *doc = None;
+        }
+        res.close();
+        res.refreshed.lock().unwrap().extend([disk, old_buffer]);
+        assert!(res.poll());
+        assert_eq!(res.target(1).unwrap().2, 5..8);
+    }
+
+    #[test]
+    fn r15_row_removal_retires_its_selection() {
+        let mut res = Results::default();
+        res.set_tabs(
+            "foo",
+            vec![(1, "tab".into(), None, found("foo", "foo"), false)],
+            false,
+        );
+        res.select(0);
+        res.replace_file(0, Vec::new(), false);
+        assert_eq!(res.selected, None);
+        assert!(res.by_doc.is_empty() && res.by_path.is_empty());
+    }
+
+    #[test]
+    fn r15_walk_ignores_a_selection_from_an_old_list() {
+        let res = Results {
+            selected: Some(2),
+            ..Results::default()
+        };
+        assert_eq!(res.step(true), None);
+        assert_eq!(res.step(false), None);
+    }
+
+    #[test]
     fn rows_of_an_edited_tab_go_stale_then_are_searched_again_on_a_worker() {
         let waker: Waker = Arc::new(|_| {});
         let mut text = String::from("x\nab\nx\n");
@@ -1264,13 +1628,14 @@ mod tests {
             ],
             false,
         );
-        res.set_tab_search(query("x"), &[(1, 5), (2, 7)]);
+        res.set_tab_search(query("x"), &[(1, 5, None), (2, 7, None)]);
         let now = Instant::now();
         let tab = |id, revision, modified| TabRev {
             id,
             path: None,
             revision,
             modified,
+            disk: None,
         };
         let snap = |t: &str| Buffer::from_text(t);
         // Rows: 0 file a, 1 and 2 matches, 3 file b, 4 match. Nothing changed: nothing to do.
@@ -1400,6 +1765,7 @@ mod tests {
             path: Some(path),
             revision: 3,
             modified,
+            disk: None,
         };
         let now = Instant::now();
         let folder_search = || {
@@ -1407,6 +1773,7 @@ mod tests {
             res.set_tabs("x", Vec::new(), false);
             res.push_file(
                 Some(path.to_path_buf()),
+                None,
                 None,
                 "a.txt".into(),
                 found("x", "x"),

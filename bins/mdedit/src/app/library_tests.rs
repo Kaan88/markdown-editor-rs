@@ -94,13 +94,29 @@ fn the_open_file_is_added_to_the_library_under_a_chosen_heading() {
     open_now(&mut a, &note);
     a.command(C::LibraryAdd);
     assert!(a.palette_open());
+    let source = crate::palette::NoteSource {
+        doc: a.docs.active_doc().unwrap().id,
+        path: note.clone(),
+        library: lib.clone(),
+    };
     let rows = listed(&a);
     assert_eq!(rows.len(), 3, "the two headings and the end: {rows:?}");
     assert_eq!(
         rows[0],
-        Target::NotePlace(file.clone(), vec!["Money".to_string()])
+        Target::NotePlace(
+            std::sync::Arc::new(source.clone()),
+            file.clone(),
+            vec!["Money".to_string()]
+        )
     );
-    assert_eq!(rows[2], Target::NotePlace(file.clone(), Vec::new()));
+    assert_eq!(
+        rows[2],
+        Target::NotePlace(
+            std::sync::Arc::new(source.clone()),
+            file.clone(),
+            Vec::new()
+        )
+    );
 
     choose(&mut a, "Money");
     assert!(!a.palette_open());
@@ -153,9 +169,18 @@ fn an_empty_library_is_started_by_the_first_file_added_or_edited() {
     open_now(&mut a, &note);
     a.command(C::LibraryAdd);
     let file = dir.join("library").join("notes.md");
+    let source = crate::palette::NoteSource {
+        doc: a.docs.active_doc().unwrap().id,
+        path: note.clone(),
+        library: dir.join("library"),
+    };
     assert_eq!(
         listed(&a),
-        vec![Target::NotePlace(file.clone(), Vec::new())]
+        vec![Target::NotePlace(
+            std::sync::Arc::new(source.clone()),
+            file.clone(),
+            Vec::new()
+        )]
     );
     choose(&mut a, "notes");
     let written = std::fs::read_to_string(&file).unwrap();

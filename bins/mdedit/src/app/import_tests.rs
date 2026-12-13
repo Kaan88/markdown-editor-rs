@@ -782,3 +782,39 @@ fn an_import_into_a_file_with_a_byte_order_mark_is_undone_to_the_byte() {
     assert_eq!(std::fs::read(&group).unwrap(), bytes, "back to the byte");
     let _ = std::fs::remove_dir_all(&l.dir);
 }
+
+#[test]
+fn r13_import_discards_a_walk_prepared_for_a_previous_library() {
+    let (mut a, l) = lib("import-stale-library");
+    a.import_folder_picked(l.folder.clone());
+    assert!(a.import_job.is_some());
+    let other = l.dir.join("Other library");
+    std::fs::create_dir_all(&other).unwrap();
+    a.set_library_dir(&other.to_string_lossy());
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.import_job.is_some() {
+        assert!(Instant::now() < until);
+        a.import_take();
+        std::thread::yield_now();
+    }
+    assert!(a.importer.is_none());
+    assert!(toast(&a).contains("library or view changed"));
+}
+
+#[test]
+fn r14_import_confirm_publishes_and_refreshes_on_the_writer() {
+    let (mut a, l) = lib("import-background-write");
+    open_card(&mut a, &l);
+    a.ui.tree.set_root(Some(l.dir.clone()));
+    a.split_background_in_test = true;
+    a.import_write();
+    assert!(a.disk_busy());
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < until {
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert_eq!(mdedit_core::runs::list(&l.library).len(), 1);
+    assert!(a.workflow_files.active.is_some() && a.ui.library.on);
+}

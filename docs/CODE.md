@@ -28,7 +28,7 @@ sister repository.
 
 ## This workspace
 
-Version 1.7.1, edition 2024. Lines as counted on 2026-11-21, at 1.3.0, tests included.
+Version 1.8.0, edition 2024. Lines as counted on 2026-11-21, at 1.3.0, tests included.
 
 | Path | Lines | What it holds |
 |---|---|---|
@@ -89,7 +89,9 @@ The crates mdedit uses from `markdown-shared-rs`:
 
 **How they are pinned.** By commit, in two files:
 
-- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `9d016e82` (#382, D-353), after the lock and preview fixes in
+- Root `Cargo.toml`, `[workspace.dependencies]`: the live shared crates use `6f5532b2` (toolkit
+  #387, D-398), including the picture fixes from #385 and the test fix from #386. The
+  previous pin was `9d016e82` (#382, D-353), after the lock and preview fixes in
   `2344308d` (#376–#379, D-351). These build on the
   toolkit's `main` of 2026-12-12 after pictures in lists (#366), tight lists in new notes (#367),
   the fixes from the reviews of mdedit #53 and #51 (#368, #369), Put in (#370), the review of toolkit #369 (#371) and copy names (#372) (D-340, which follows D-323's
@@ -102,8 +104,9 @@ The crates mdedit uses from `markdown-shared-rs`:
   (`Kaan88/winit` `62fa727`, `Kaan88/softbuffer` `dd18fec`).
 - `bins/mdedit/Cargo.toml`: the default `embedded-preview` feature enables the preview
   server and renderer. `--no-default-features` keeps only the `MDVPREVIEW7` wire client for
-  comparison with a compatible external viewer (`MDEDIT_TEST_MDVIEW` in tests). A test-only
-  `mdshared-app-106` pin stays at `49de4ec` to check manifests as mdedit 1.0.6 would.
+  comparison with a compatible external viewer (`MDEDIT_TEST_MDVIEW` in tests).
+  `tests/fixtures/update_106.rs` preserves the format-1 manifest reader from `49de4ec`
+  for the 1.0.6 release compatibility test.
 - The helper is built separately with the toolkit's own lockfile and release profile.
   The engine build scripts use the full revision of `mdshared-md-render` in mdedit's `Cargo.lock`.
 

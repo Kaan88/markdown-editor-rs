@@ -279,9 +279,13 @@ fn undo_waits_for_the_source_offers_the_bin_then_hands_the_notes_to_it() {
     a.run_undo_for_test(record_path.clone());
     assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
     let handed = calls.borrow().clone();
+    let tokyo = library.join("Trip/Tokyo");
     assert!(
-        handed.contains(&library.join("Trip/Tokyo/asakusa.md"))
-            && handed.contains(&library.join("Trip/Tokyo/nara.md")),
+        ["asakusa.md", "nara.md"].iter().all(|name| {
+            handed.iter().any(|path| {
+                path.starts_with(&tokyo) && path.file_name().is_some_and(|part| part == *name)
+            })
+        }),
         "{handed:?}"
     );
     assert!(
@@ -631,4 +635,34 @@ fn undos_bin_says_what_it_takes_can_be_taken_back() {
     };
     assert!(spare.recoverable());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_source_is_kept_when_a_verified_note_or_listing_disappears() {
+    for listing in [false, true] {
+        let tag = if listing {
+            "split-recycle-listing"
+        } else {
+            "split-recycle-note"
+        };
+        let (mut a, library, source, _, calls) = planned(tag, |_| {});
+        tick(&mut a);
+        let target = if listing {
+            library.join("Trip.md")
+        } else {
+            library.join("Trip/Tokyo/asakusa.md")
+        };
+        super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
+            std::fs::remove_file(target).unwrap();
+        })));
+        press(&mut a, KeyName::Enter);
+        assert!(source.is_file());
+        assert!(calls.borrow().is_empty());
+        assert!(
+            rows(&a).iter().any(|row| row.contains("Trip.md")
+                && (row.contains("changed") || row.contains("could not"))),
+            "{:?}",
+            rows(&a)
+        );
+    }
 }

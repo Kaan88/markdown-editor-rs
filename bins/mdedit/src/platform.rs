@@ -348,39 +348,36 @@ pub fn clipboard_files() -> Vec<PathBuf> {
     crate::image_paste::parse_uri_list(&list)
 }
 
-/// The pasteboard's picture as PNG file bytes: its PNG if it has one, else its TIFF (what most
-/// Mac apps copy) converted to PNG. `None` when it holds no picture or one larger than a paste
-/// takes.
+/// Copy an image representation out of the pasteboard after checking its native byte length.
 #[cfg(target_os = "macos")]
 pub fn clipboard_png() -> Option<Vec<u8>> {
-    use crate::image_paste::MAX_BYTES;
-    use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
-        NSPasteboardTypeTIFF,
-    };
-    use objc2_foundation::NSDictionary;
-    let board = NSPasteboard::generalPasteboard();
-    // SAFETY: the type constants are immutable strings AppKit defines.
-    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
-    let bytes = match board.dataForType(png) {
-        Some(data) => data.to_vec(),
-        None => {
-            let tiff = board.dataForType(tiff)?;
-            if tiff.len() > MAX_BYTES {
-                return None;
-            }
-            let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
-            // SAFETY: an empty property dictionary is valid for every file type.
-            let data = unsafe {
-                rep.representationUsingType_properties(
-                    NSBitmapImageFileType::PNG,
-                    &NSDictionary::new(),
-                )
-            }?;
-            data.to_vec()
-        }
-    };
-    (bytes.len() <= MAX_BYTES && crate::image_paste::is_png(&bytes)).then_some(bytes)
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    // SAFETY: AppKit defines an immutable string for this flavor.
+    let data = NSPasteboard::generalPasteboard().dataForType(unsafe { NSPasteboardTypePNG })?;
+    crate::image_paste::bounded_png_copy(data.len(), || data.to_vec())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn clipboard_tiff() -> Option<Vec<u8>> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeTIFF};
+    // SAFETY: AppKit defines an immutable string and returns immutable NSData.
+    let data = NSPasteboard::generalPasteboard().dataForType(unsafe { NSPasteboardTypeTIFF })?;
+    crate::image_paste::bounded_tiff(unsafe { data.as_bytes_unchecked() })?;
+    Some(data.to_vec())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_foundation::{NSData, NSDictionary};
+    objc2::rc::autoreleasepool(|_| {
+        let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?;
+        // SAFETY: an empty property dictionary is valid for every file type.
+        let data = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+        }?;
+        crate::image_paste::bounded_png_copy(data.len(), || data.to_vec())
+    })
 }
 
 /// The system's ANSI code page (`GetACP`), for files that are neither UTF-8 nor marked.

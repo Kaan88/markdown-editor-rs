@@ -167,8 +167,11 @@ impl App {
         let i = self.docs.active()?;
         let doc = &mut self.docs.tabs[i];
         let area = view::text_area(doc, region);
+        if area.w < 1.0 || area.h < 1.0 {
+            return None;
+        }
         let x = x.clamp(area.x, area.right() - 1.0);
-        let y = y.clamp(area.y, (area.bottom() - 1.0).max(area.y));
+        let y = y.clamp(area.y, area.bottom() - 1.0);
         self.view.hit(doc, region, self.scale, x, y)
     }
 
@@ -533,6 +536,7 @@ impl App {
         let Some(offset) = self.text_offset(x, y) else {
             return;
         };
+        self.docs.navigation_revision = self.docs.navigation_revision.wrapping_add(1);
         self.docs.seal();
         let shift = self.mods.shift;
         let (ctrl, alt) = (self.mods.ctrl, self.mods.alt);
@@ -1013,6 +1017,8 @@ impl App {
         self.hide_tip();
         self.ui.autoscroll_due = None;
         self.ui.pressed = None;
+        self.control_click = false;
+        self.ai.pressed = None;
         self.bar_cancel();
         self.field_pointer.cancel();
         self.preview_cancel_picture();
@@ -1061,23 +1067,33 @@ impl App {
             if let Some(c) = s.sent.as_mut() {
                 c.bar.cancel();
                 c.selecting = false;
+                c.pressed = None;
             }
         }
         if let Some(c) = self.notes_plan.as_mut() {
             c.tree_bar.cancel();
             c.page_bar.cancel();
+            c.pressed = None;
+            c.menu = None;
+            c.tick += 1;
         }
         if let Some(c) = self.parts_review.as_mut().filter(|c| c.shown) {
             c.let_go();
         }
         if let Some(c) = self.importer.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
         if let Some(c) = self.note.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
         if let Some(c) = self.mover.as_mut() {
             c.drag = None;
+            c.pressed = None;
+            c.tick += 1;
         }
     }
 
@@ -1493,6 +1509,9 @@ impl App {
     }
 
     pub(super) fn key(&mut self, event: &KeyEvent) {
+        if self.disk_busy() {
+            return;
+        }
         if event.state != ElementState::Pressed {
             return;
         }
@@ -1513,7 +1532,11 @@ impl App {
     /// A key's press, or with `repeat` the system's auto-repeat of a key held down.
     pub(super) fn key_event(&mut self, key: keys::Key, typed: Option<&str>, repeat: bool) {
         self.key_repeat = repeat;
+        let before = self.docs.active_ready().map(|ready| ready.view.sel);
         self.key_pressed(key, typed);
+        if self.docs.active_ready().map(|ready| ready.view.sel) != before {
+            self.docs.navigation_revision = self.docs.navigation_revision.wrapping_add(1);
+        }
         self.key_repeat = false;
     }
 
@@ -1558,6 +1581,9 @@ impl App {
     }
 
     pub(super) fn ime_commit(&mut self, text: &str) {
+        if self.disk_busy() {
+            return;
+        }
         if self.parts_takes_ime() {
             self.parts_text(text);
             return;
@@ -1590,6 +1616,12 @@ impl App {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
         };
+        if name == Some(KeyName::Escape) && self.dismiss_undo_check() {
+            if self.ui.dialog.is_some() {
+                self.close_dialog();
+            }
+            return;
+        }
         // An open picture takes every key: Escape closes it, and no other reaches the window.
         if self.picture_open() {
             if name == Some(KeyName::Escape) {
@@ -1606,6 +1638,11 @@ impl App {
             if let Some(n) = &name {
                 self.settings_key(n, mods, typed);
             }
+            return;
+        }
+
+        if name == Some(KeyName::Escape) && self.move_job.is_some() && !self.plan_is_open() {
+            self.move_close();
             return;
         }
 
@@ -1715,11 +1752,12 @@ impl App {
                 Some(KeyName::Up | KeyName::Down) if kind == DialogKind::Runs => {
                     let down = name == Some(KeyName::Down);
                     let last = self.ui.runs.list.len().saturating_sub(1);
-                    self.ui.runs.sel = if down {
+                    let selected = if down {
                         (self.ui.runs.sel + 1).min(last)
                     } else {
                         self.ui.runs.sel.saturating_sub(1)
                     };
+                    self.select_run(selected);
                 }
                 Some(KeyName::Enter) => self.close_dialog(),
                 Some(KeyName::Up) => self.set_scroll(Scroller::Dialog, scroll - 40.0),

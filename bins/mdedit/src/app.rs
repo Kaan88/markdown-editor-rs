@@ -129,6 +129,7 @@ pub(crate) mod modal;
 #[cfg(test)]
 mod motion_tests;
 mod moving;
+pub(crate) use moving::MoveUndoReview;
 #[cfg(test)]
 mod moving_tests;
 mod note;
@@ -167,6 +168,7 @@ mod toolkit_routes_tests;
 mod visual;
 mod window_restore;
 pub(crate) use preview::previewable;
+pub(crate) mod disk_scan;
 #[cfg(test)]
 mod issues_tests;
 #[cfg(test)]
@@ -180,6 +182,7 @@ mod settings_review_tests;
 mod split_ai;
 #[cfg(test)]
 mod split_ai_tests;
+mod split_write;
 mod task;
 #[cfg(test)]
 mod task_ahead_tests;
@@ -246,6 +249,18 @@ pub enum Wake {
     Results,
     /// The library read on its own thread has finished: the pass after this takes its result.
     Library,
+    /// A group's move plan or its picture ownership check is ready.
+    MoveNotes,
+    #[cfg(target_os = "macos")]
+    ClipboardImage,
+    LibraryDeleteChecked,
+    SplitWritten,
+    UndoChecked,
+    WorkflowRead,
+    HistoryReady,
+    WorkflowTabs,
+    WorkflowFiles,
+    SplitPrepared,
     /// The function list of a document is made.
     Outline,
     /// The system's wish for less motion changed.
@@ -275,7 +290,7 @@ pub enum Picked {
     Files(Vec<PathBuf>),
     Folder(Option<PathBuf>),
     /// The file to compare the active one with.
-    CompareFile(Vec<PathBuf>),
+    CompareFile(DocId, u64, Vec<PathBuf>),
     /// The file a note of the notes library was found at (the note it is for goes with it), and
     /// the folder chosen for it.
     LibraryFile(crate::library_pane::Moving, Vec<PathBuf>),
@@ -284,6 +299,7 @@ pub enum Picked {
     NoteFile(PathBuf, Vec<PathBuf>),
     /// The folder "Add a folder to the library…" was pointed at.
     ImportFolder(Option<PathBuf>),
+    MoveReturnFolder(PathBuf, u64, Option<PathBuf>),
     /// The folder chosen for a group's notes, and the library file it is for.
     GroupHome(PathBuf, Option<PathBuf>),
     /// Save as for document `doc`; `after` is what waits for the save (`After::Nothing` for the
@@ -333,6 +349,13 @@ fn bits(r: Option<Rect>) -> Option<(u32, u32, u32, u32)> {
 /// What the parts card last drew: its tick, a rename's caret and edit menu, and whether a part's
 /// row menu was open.
 type PartsFrame = (u64, Option<(bool, Option<Rect>)>, bool);
+
+#[cfg(target_os = "macos")]
+type ClipboardImage = (
+    disk_scan::Scan<Option<Vec<u8>>>,
+    disk_scan::WindowOrigin,
+    Box<dyn FnOnce(&mut App, Vec<u8>)>,
+);
 
 struct App {
     started: Instant,
@@ -505,11 +528,15 @@ struct App {
     /// Folder paths waiting for the read that runs to finish, and the drop being gathered: one
     /// read at a time, so no drop is lost and one question covers them all (D-250).
     task_queue: Vec<PathBuf>,
+    task_after_decline: Vec<PathBuf>,
     task_batch: Vec<PathBuf>,
     /// The file whose split plan is open from the task window.
     task_plan: Option<usize>,
     /// A rewrite run's record, made when its first file is written.
     task_record: Option<(PathBuf, mdedit_core::runs::Record)>,
+    task_rewrite_retry: Option<task::RewriteRetry>,
+    task_detached_record: Option<(crate::ai::FileReview, PathBuf, mdedit_core::runs::Record)>,
+    task_rewrite_closes: Vec<task::RewriteClose>,
     /// The last task window's id ([`crate::task_ui::TaskScreen::id`]).
     task_seq: u64,
     /// Files the task window's run rewrote, over every record it took (a run whose originals
@@ -531,16 +558,61 @@ struct App {
     picture_eats_left_release: bool,
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
+    move_job: Option<disk_scan::Scan<moving::MoveWork>>,
+    move_worker: disk_scan::Worker,
+    #[cfg(test)]
+    move_wait_in_test: bool,
+    #[cfg(target_os = "macos")]
+    clipboard_image: Option<ClipboardImage>,
+    #[cfg(target_os = "macos")]
+    clipboard_worker: disk_scan::Worker,
+    move_busy: bool,
+    move_progress: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    move_revision: Option<std::sync::Arc<disk_scan::Revisions>>,
+    delete_job: Option<disk_scan::Scan<library_write::DeleteResult>>,
+    delete_worker: disk_scan::Worker,
+    delete_busy: bool,
+    split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
+    split_worker: disk_scan::Worker,
+    split_write_origin: Option<disk_scan::WindowOrigin>,
+    split_preview_origin: Option<disk_scan::WindowOrigin>,
+    history_worker: disk_scan::HistoryWorker,
+    replace_origin: Option<(disk_scan::WindowOrigin, u64, u64)>,
+    history_exit_waiting: bool,
+    history_exit_due: Option<Instant>,
+    history_exit_bypass: bool,
+    prompt_read_sequence: u64,
+    prompt_cache_revision: u64,
+    history_save_error: Option<String>,
+    history_generation: u64,
+    workflow_reads: Vec<(disk_scan::ReadLane, disk_scan::Scan<disk_scan::WindowRead>)>,
+    runs_generation: u64,
+    workflow_tabs: disk_scan::Refresh<Vec<crate::docs::DiskStamp>>,
+    workflow_files: disk_scan::Refresh<disk_scan::FilesUpdate>,
+    pending_files_reveal: Option<disk_scan::FilesReveal>,
+    undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
+    undo_check_worker: disk_scan::Worker,
+    split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
+    split_preview_worker: disk_scan::Worker,
+    split_found: Option<plan::SplitFoundRef>,
+    split_edit: Option<plan::PlanEdit>,
+    split_relink: plan::Relink,
+    #[cfg(test)]
+    split_background_in_test: bool,
+    disk_exit: Option<After>,
+    disk_timed_exit: bool,
     /// "A Markdown note from a file…": the card while it is open (5.8).
     note: Option<crate::note_ui::NoteCard>,
     /// "Add a folder to the library…" (5.7): the card of an import, and the folder a walk is
     /// reading on its own thread.
     importer: Option<crate::import_ui::ImportCard>,
-    import_job: Option<mdshared_app::job::Job<mdedit_core::import::Walk>>,
+    import_job: Option<mdshared_app::job::Job<Result<importing::PreparedImport, String>>>,
+    import_origin: Option<disk_scan::WindowOrigin>,
     import_dir: Option<PathBuf>,
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
-    library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
+    library_read_revision: u64,
+    library_job: Option<mdshared_app::job::Job<disk_scan::LibraryPoll>>,
     /// The notes' times read on a thread after a read on the event loop, which takes none
     /// (`library_times_start`): the folder they are of, and the times.
     library_times_job: Option<mdshared_app::job::Job<Option<library::TimesRead>>>,
@@ -579,6 +651,21 @@ struct App {
 }
 
 impl App {
+    /// Initializes input for the first frame, including windows that receive no focus event.
+    fn start_window_input(
+        &mut self,
+        has_focus: bool,
+        now: Instant,
+        blink: impl FnOnce() -> Option<Duration>,
+    ) {
+        self.focused = has_focus;
+        self.ui.caret_on = true;
+        self.ui.caret_due = has_focus
+            .then(blink)
+            .flatten()
+            .map(|interval| now + interval);
+    }
+
     /// Brings the shadow in line with the window's scale, focus and the margin in force (0 when
     /// maximized, fullscreen or tiled); cheap (returns at once when none changed) and nothing
     /// without a shadow. `focused` is the new focus when the event says it, otherwise the window's
@@ -724,9 +811,13 @@ impl App {
             task_declined: false,
             task_probing: false,
             task_queue: Vec::new(),
+            task_after_decline: Vec::new(),
             task_batch: Vec::new(),
             task_plan: None,
             task_record: None,
+            task_rewrite_retry: None,
+            task_detached_record: None,
+            task_rewrite_closes: Vec::new(),
             task_seq: 0,
             task_rewritten: 0,
             task_sent: Default::default(),
@@ -740,10 +831,55 @@ impl App {
             picture_serial: 0,
             picture_eats_left_release: false,
             mover: None,
+            move_job: None,
+            move_worker: Default::default(),
+            #[cfg(test)]
+            move_wait_in_test: true,
+            #[cfg(target_os = "macos")]
+            clipboard_image: None,
+            #[cfg(target_os = "macos")]
+            clipboard_worker: disk_scan::Worker::default(),
+            move_busy: false,
+            move_progress: None,
+            move_revision: None,
+            delete_job: None,
+            delete_worker: Default::default(),
+            delete_busy: false,
+            split_job: None,
+            split_worker: disk_scan::Worker::default(),
+            split_write_origin: None,
+            split_preview_origin: None,
+            history_worker: disk_scan::HistoryWorker::default(),
+            replace_origin: None,
+            history_exit_waiting: false,
+            history_exit_due: None,
+            history_exit_bypass: false,
+            prompt_read_sequence: 0,
+            prompt_cache_revision: 0,
+            history_save_error: None,
+            history_generation: 0,
+            workflow_reads: Vec::new(),
+            runs_generation: 0,
+            workflow_tabs: Default::default(),
+            workflow_files: Default::default(),
+            pending_files_reveal: None,
+            undo_check: None,
+            undo_check_worker: disk_scan::Worker::default(),
+            split_preview: None,
+            split_preview_worker: disk_scan::Worker::default(),
+            split_found: None,
+            split_edit: None,
+            split_relink: plan::Relink::KeepTicks,
+            #[cfg(test)]
+            split_background_in_test: false,
+            disk_exit: None,
+            disk_timed_exit: false,
             note: None,
             importer: None,
             import_job: None,
+            import_origin: None,
             import_dir: None,
+            library_read_revision: 0,
             library_job: None,
             library_times_job: None,
             library_opens: Default::default(),
@@ -1451,12 +1587,8 @@ impl App {
                     (ui.library.cur, ui.library.focused),
                     // The "Plan ready" row at the foot: its count, and whether a plan is kept.
                     self.plan_parked.as_ref().map(|p| p.plan.notes().len()),
-                    // The row that says how many groups a capped folder shows: the count, and
-                    // the groups the reader kept (a file that only names a note is not drawn).
-                    (
-                        self.docs.library.omitted,
-                        self.docs.library_stamp.groups.len(),
-                    ),
+                    // The row that says how many groups exceeded the reader's limit.
+                    self.docs.library.omitted,
                     // The ages beside the notes in sight (D-307): they move with the clock and
                     // with a save, not with the rows.
                     ui.library
@@ -1574,7 +1706,14 @@ impl App {
                             ..
                         })
                     );
-                    sig((common, p.generation, p.ended.as_deref(), self.dark(), drag))
+                    sig((
+                        common,
+                        p.generation,
+                        p.ended.as_deref(),
+                        self.docs.active_doc().map(|doc| (doc.id, previewable(doc))),
+                        self.dark(),
+                        drag,
+                    ))
                 }
                 None => sig((common, "closed")),
             },
@@ -2936,9 +3075,22 @@ impl App {
             return;
         }
         self.last_active = active.clone();
-        if let Some(path) = active
-            && let Some(i) = self.ui.tree.reveal(&path)
-        {
+        self.pending_files_reveal = None;
+        if let Some(path) = active {
+            if self.ui.tree.visible(&path).is_none() && self.ui.tree.expand_towards(&path) {
+                self.pending_files_reveal = Some(disk_scan::FilesReveal {
+                    path: path.clone(),
+                    navigation: self.docs.navigation_revision,
+                    scroll: self.ui.panes.files_scroll,
+                });
+                self.workflow_refresh_files();
+            }
+            self.scroll_to_active_file(&path);
+        }
+    }
+
+    fn scroll_to_active_file(&mut self, path: &Path) {
+        if let Some(i) = self.ui.tree.visible(path) {
             let top = i as f32 * panes::ROW;
             let view = self.ui.panes.files_view;
             let s = &mut self.ui.panes.files_scroll;
@@ -3336,7 +3488,12 @@ impl App {
     /// Writes the session when it changed since the last write; not during a drag (the Files
     /// pane's width moves with it).
     fn persist_if_changed(&mut self) {
-        if !self.save || self.session_path.is_none() || self.ui.drag.is_some() {
+        if !self.save
+            || self.session_path.is_none()
+            || self.ui.drag.is_some()
+            || self.history_worker.saves > 0
+            || self.history_exit_bypass
+        {
             return;
         }
         // A write that failed is tried again after a pause, not on every pass.
@@ -3370,7 +3527,8 @@ impl App {
             self.timers(now),
             self.recover_due,
             self.results_due,
-            self.session_retry,
+            self.session_retry
+                .filter(|_| self.history_worker.saves == 0 && !self.history_exit_bypass),
         ]
         .into_iter()
         .flatten()
@@ -3387,9 +3545,19 @@ impl App {
     /// state written last is not taken as written, audit 1 round 4, #1).
     /// At exit: the session is written, and the recovery copies go, except those of text the
     /// session could not keep (its write failed): those stay for the next start.
-    fn finish_session(&mut self) {
+    fn finish_session(&mut self, first: bool) {
+        if self.history_exit_bypass {
+            return;
+        }
         let saved = self.save_session();
         self.recovery.finish(&self.docs, saved);
+        if first && let Some(why) = self.library_opens_closing() {
+            // A timed run can exit without going through the interactive close command.
+            eprintln!("mdedit: the last note opens could not be kept: {why}");
+        }
+        if first && let Some(why) = self.task_rewrite_closing() {
+            eprintln!("mdedit: the run record could not be updated: {why}");
+        }
     }
 
     fn save_session(&mut self) -> bool {
@@ -3752,10 +3920,8 @@ impl App {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.update_shadow(Some(focused));
-                if focused && self.ui.tree.refresh() {
-                    self.redraw();
-                }
                 if focused {
+                    self.workflow_refresh_files();
                     self.motion.refresh();
                     self.focus_gained();
                 } else {
@@ -3794,6 +3960,9 @@ impl App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.disk_busy() {
+                    return;
+                }
                 // A viewer closed by hand is found out at the next click if the focus did not.
                 if state == ElementState::Pressed {
                     if self.picture_dismiss_press(button) {
@@ -3894,6 +4063,11 @@ impl App {
             self.docs.links.check_on_input(Instant::now());
         }
     }
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static TEST_STARTUP_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 impl ApplicationHandler<Wake> for App {
@@ -4018,6 +4192,17 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
         }
+        let input = (
+            window.has_focus(),
+            platform::caret_blink_time as fn() -> Option<Duration>,
+        );
+        #[cfg(all(test, windows))]
+        let input = TEST_STARTUP_FOCUS.with(|focus| {
+            focus.take().map_or(input, |focused| {
+                (focused, || Some(Duration::from_millis(500)))
+            })
+        });
+        self.start_window_input(input.0, Instant::now(), input.1);
         self.window = Some(window);
         self.trace.stage("surface");
         // The hidden first frame waits a little for the text and its colours.
@@ -4074,11 +4259,7 @@ impl ApplicationHandler<Wake> for App {
             if first && !self.leave_side_by_side() {
                 self.save_size();
             }
-            self.finish_session();
-            if first && let Some(why) = self.library_opens_closing() {
-                // A timed run can exit without going through the interactive close command.
-                eprintln!("mdedit: the last note opens could not be kept: {why}");
-            }
+            self.finish_session(first);
             self.trace.cpu("exit");
             event_loop.exit();
             if first {
@@ -4544,6 +4725,19 @@ fn shot(mut app: App, path: &Path) -> i32 {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    if app.args.preview_switch {
+        let active = app.docs.active();
+        let next = app.docs.tabs.iter().enumerate().find_map(|(i, doc)| {
+            (Some(i) != active && previewable(doc) && doc.ready().is_some()).then_some(i)
+        });
+        match next {
+            Some(i) if app.preview_ready() => app.docs.activate(i),
+            _ => {
+                eprintln!("mdedit: --preview-switch needs a drawn page and another Markdown tab");
+                return 1;
+            }
+        }
+    }
     if let Some((x, y)) = app.args.preview_click {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -4809,6 +5003,7 @@ fn shot(mut app: App, path: &Path) -> i32 {
             | ShotDialog::RunUndoPartsKept
             | ShotDialog::RunUndoManyPermanent
             | ShotDialog::RunUndo
+            | ShotDialog::RunUndoGroup
             | ShotDialog::RunUndoRecycled
             | ShotDialog::RunsNewer
             | ShotDialog::RunsStanding
@@ -4910,6 +5105,10 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.task_demo.clone()
         && !app.parts_demo(&kind)
     {
+        if kind == "parts-undo-recovery-new" {
+            eprintln!("mdedit: the Undo recovery shot did not produce its dialog");
+            return 1;
+        }
         app.task_demo(&kind);
     }
     if let Some(kind) = app.args.note_demo.clone() {
@@ -5077,10 +5276,14 @@ fn shot_toasts(app: &mut App) {
     let (last, earlier) = (last.clone(), earlier.to_vec());
     app.motion.shot_fade();
     app.compose();
-    // A text that starts with "!" says a failure (a warning glyph), not a confirmation.
-    let say = |docs: &mut crate::docs::Docs, text: &str| match text.strip_prefix('!') {
-        Some(failure) => docs.fail_toast(failure),
-        None => docs.confirm_toast(text),
+    let say = |docs: &mut crate::docs::Docs, text: &str| {
+        if let Some(failure) = text.strip_prefix('!') {
+            docs.fail_toast(failure);
+        } else if let Some(status) = text.strip_prefix('~') {
+            docs.set_toast(status);
+        } else {
+            docs.confirm_toast(text);
+        }
     };
     for text in &earlier {
         say(&mut app.docs, text);
@@ -5527,23 +5730,33 @@ mod tests {
     #[test]
     fn the_first_frame_does_not_wait_for_long_lines_and_colours_them_after() {
         let dir = super::files_tests::scratch("first-colours");
-        let mut text = String::from("# Notes with **long** paragraphs\n\n");
+        let mut text = String::from("# Notes with **long** lines");
         for n in 0..40 {
             let mut p = format!("Paragraph {n}: **bold**, `code` and ");
             while p.len() < 3000 {
                 p.push_str("[a link](https://example.com/page) with *emphasis*, ");
             }
+            text.push('\n');
             text.push_str(&p);
-            text.push_str("\n\n");
         }
         let path = dir.join("note.md");
         std::fs::write(&path, &text).unwrap();
         let mut app = super::files_tests::app();
-        app.service = Some(HighlightService::spawn(|| {}));
+        // The quick pass always handles its first short line. Keep the worker at its wake
+        // after that answer so the full reply cannot be queued until we release it.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        app.service = Some(HighlightService::spawn(move || {
+            let _ = gate.recv();
+        }));
         let dark = app.dark();
         let i = app.docs.open(&path);
         app.docs.load_now(i, app.service.as_ref(), dark);
-        app.wait_first_colours(Instant::now() + Duration::from_secs(20));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        app.wait_first_colours(deadline);
+        assert!(
+            Instant::now() < deadline,
+            "the partial answer ends the wait"
+        );
         let spans = |r: &crate::docs::Ready, line: usize| {
             r.view.colors.line(line, dark).map_or(0, <[_]>::len)
         };
@@ -5560,12 +5773,13 @@ mod tests {
             "the heading is coloured in the first frame"
         );
         assert_eq!(
-            spans(r, 2),
+            spans(r, 1),
             0,
             "a long paragraph is plain in the first frame"
         );
         assert!(!app.is_settled(), "the full colours are still to come");
         // The next answer colours the paragraphs.
+        drop(release);
         let deadline = Instant::now() + Duration::from_secs(60);
         while app
             .docs
@@ -5577,7 +5791,7 @@ mod tests {
             app.docs.colored(got);
         }
         let r = app.docs.active_ready().unwrap();
-        assert!(spans(r, 2) > 10, "the long paragraph is coloured after");
+        assert!(spans(r, 1) > 10, "the long paragraph is coloured after");
         assert!(spans(r, 0) > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5674,6 +5888,27 @@ mod tests {
         app.pointer_moved(x + 40.0, y + 40.0);
         assert_eq!(app.docs.active_ready().unwrap().view.sel.range(), held);
         assert!(app.ui.autoscroll_due.is_none());
+    }
+
+    #[test]
+    fn focus_loss_forgets_a_control_click_without_its_release() {
+        let mut a = app();
+        a.mods.control = true;
+        a.on_window_event(WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        });
+        assert!(a.control_click);
+        a.on_window_event(WindowEvent::Focused(false));
+        assert!(!a.control_click);
+    }
+
+    #[test]
+    fn a_collapsed_text_area_has_no_pointer_offset() {
+        let mut a = app();
+        a.areas.text.w = 0.0;
+        assert_eq!(a.text_offset(0.0, 0.0), None);
     }
 
     /// A press and release at `(x, y)`.
@@ -6804,7 +7039,7 @@ mod tests {
         r4_copies(&app.docs, &mut app.recovery);
         let count = || std::fs::read_dir(dir.join("recover")).map_or(0, |d| d.count());
         assert_eq!(count(), 1);
-        app.finish_session();
+        app.finish_session(false);
         assert_eq!(count(), 1, "the copy is the only place the text is");
         let _ = std::fs::remove_dir_all(&dir);
     }

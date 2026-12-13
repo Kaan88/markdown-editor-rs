@@ -13,7 +13,9 @@
 
 set -euo pipefail
 
-out="${1:?usage: tests/shots.sh <output-dir>}"
+out="${1:?usage: tests/shots.sh <output-dir> | --list}"
+list=false
+if [ "$out" = --list ]; then list=true; fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 t="${CARGO_TARGET_DIR:-target}"
@@ -21,7 +23,7 @@ exe="$t/release/mdedit.exe"
 [ -x "$exe" ] || exe="$t/release/mdedit"
 fx="fixtures"
 data="target/data"
-mkdir -p "$out" "$data"
+if ! "$list"; then mkdir -p "$out" "$data"; fi
 
 py=python
 command -v "$py" >/dev/null 2>&1 || py=python3
@@ -29,6 +31,10 @@ command -v "$py" >/dev/null 2>&1 || py=python3
 shot() {
     local name="$1"
     shift
+    if "$list"; then
+        printf '%s\n' "$name"
+        return
+    fi
     # The scale is pinned, so the system's display scale cannot change the pictures; a shot
     # that asks for its own --scale comes later on the line and wins.
     bash tests/isolated.sh "$exe" --no-session --behind --scale 1.0 --shot "$out/$name.png" "$@"
@@ -127,6 +133,7 @@ fi
 file_name_shots
 
 # Large inputs, made once.
+if ! "$list"; then
 if [ ! -f "$data/100mb.txt" ]; then
     cargo run --release -q -p mdedit-core --example gen -- lines 100 "$data/100mb.txt"
 fi
@@ -185,6 +192,7 @@ text = "\n\n".join(["# Long lines keep their colours", first,
                    "## After them", "- a list item with *emphasis*"]) + "\n"
 open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 EOF
+fi
 fi
 
 parts_review_shots
@@ -245,6 +253,11 @@ shot toast-repeat-newest-dark --dark --toast "File path copied" --toast "Image s
 # A failure has a warning glyph, a confirmation a tick ("!" starts a failure).
 shot toast-failed-light --light --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
 shot toast-failed-dark --dark --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
+for theme in light dark; do
+    shot "paste-image-convert-$theme" "--$theme" --toast '!The clipboard image could not be converted.' "$fx/sample.rs"
+    shot "paste-image-position-$theme" "--$theme" --toast '!The editing position changed before the image was ready.' "$fx/sample.rs"
+    shot "paste-image-task-$theme" "--$theme" --toast '!The task changed before the image was ready.' "$fx/sample.rs"
+done
 shot toasts-short-light --light --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot toasts-short-dark --dark --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/sample.toml"
@@ -263,6 +276,8 @@ shot menu-tab-light --light --menu tab "$fx/sample.rs" "$fx/sample.md"
 shot menu-main-joined --light --size 1280x1000 --menu main "$fx/sample.rs"
 shot menu-main-joined-dark --dark --size 1280x1000 --menu main "$fx/sample.rs"
 shot menu-main-joined-125 --light --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-125-dark --dark --size 1280x1000 --scale 1.25 --menu main "$fx/sample.rs"
+shot menu-main-joined-150 --light --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-main-joined-150-dark --dark --size 1280x1000 --scale 1.5 --menu main "$fx/sample.rs"
 shot menu-text-lines --light --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
 shot menu-text-lines-dark --dark --select 9:1-10:20 --menu text-lines "$fx/sample.rs"
@@ -421,6 +436,10 @@ for t in "" "-dark"; do
         shot "settings-$page$t" $th --dialog settings --settings-section "$page" "$fx/sample.rs"
     done
     shot "settings-ai-service$t" $th "${custom[@]}" --ai-demo settings "$fx/sample.rs"
+    shot "settings-ai-stopping$t" $th --ai-demo settings-stopping "$fx/sample.rs"
+    shot "settings-ai-shutdown-failed$t" $th --ai-demo settings-shutdown-failed "$fx/sample.rs"
+    shot "plan-split-writing$t" $th --plan-demo split-writing "$fx/sample.rs"
+    shot "plan-split-checking$t" $th --plan-demo split-checking "$fx/sample.rs"
     shot "settings-ai-rewrite$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-rewrite "$fx/sample.rs"
     # The task window's page: what opens after a run (D-211) and its limits (D-203).
     shot "settings-ai-tasks$t" $th --pref ai_connection=claude-api --ai-demo settings --settings-section ai-tasks "$fx/sample.rs"
@@ -477,7 +496,7 @@ done
 # changes), and a 400-line file with twenty-eight changes, scrolled to the eighteenth, its scrollbar
 # showing, and a review whose document was closed (the banner, Copy result only). The long file and
 # its rewrite are made once under target/data.
-if [ ! -f "$data/review-long-after.md" ]; then
+if ! "$list" && [ ! -f "$data/review-long-after.md" ]; then
     "$py" - "$data" <<'EOF'
 import sys
 d = sys.argv[1]
@@ -587,6 +606,20 @@ for t in "" "-dark"; do
     # A full list of ten in a window too short for it: as many lines as fit, "1–n of 10" in its
     # heading, its foot inside the window and nothing over the box.
     shot "task-history-short$t" "$th" --size 1280x480 --task-demo parts-history-full
+    shot "task-history-unreadable$t" "$th" --size 1280x800 --task-demo parts-history-unreadable
+    shot "task-history-too-large$t" "$th" --size 1280x800 --task-demo parts-history-too-large
+    shot "edit-checkpoint-warning$t" "$th" --size 1280x800 --toast '!pasta.md rewritten, but the run record could not be updated: the record is busy' "$fx/sample.rs"
+    shot "edit-rewrite-busy$t" "$th" --size 1280x800 --toast '!The run record is busy. Apply again to retry.' "$fx/sample.rs"
+    shot "library-move-partial$t" "$th" --size 1280x800 --toast '!The move of “Taxes 2026” from Personal to Work is incomplete (the original listing changed). Check both groups.' "$fx/sample.rs"
+    shot "edit-close-checkpoint-warning$t" "$th" --size 1280x800 --toast '!The run record could not be updated: the run record changed before it could be updated.' "$fx/sample.rs"
+    shot "undo-recovery-changed$t" "$th" --size 1280x800 --toast '!The recovery marker or run record changed. Open AI runs and review it again.' "$fx/sample.rs"
+    shot "parts-review-whitespace-match$t" "$th" --size 1280x800 --task-demo parts-review-whitespace-match
+    shot "parts-report-copy-source-changed$t" "$th" --size 1280x800 --task-demo parts-report-copy-source-changed
+    shot "ai-base-url-refused$t" "$th" --size 1280x800 --ai-demo bar-url-refused "$fx/sample.rs"
+    shot "ai-provider-termination$t" "$th" --size 1280x800 --ai-demo provider-termination "$fx/sample.rs"
+    shot "ai-redirect-refused$t" "$th" --size 1280x800 --ai-demo bar-redirect-refused "$fx/sample.rs"
+    # Loopback ignores the system proxy. A refusal from the local server is an ordinary connection error.
+    shot "settings-ai-loopback-unavailable$t" "$th" "${custom[@]}" --pref ai_custom_0_model=gpt-4.1-mini --ai-demo settings-error --settings-section ai-rewrite "$fx/sample.rs"
     # The examples a task shows while it has no saved prompt (4.6, 1): five, each tagged "an
     # example"; the third under the pointer; one clicked, its text in the box; and the stacked
     # 520 px window, where three fit and the rest scroll.
@@ -679,6 +712,7 @@ shot menu-view-compared-dark --dark --menu view --next-difference 1 --compare "$
 
 # Replace in files, in a folder made fresh for each shot (the report shot really replaces).
 rfolder() {
+    if "$list"; then return; fi
     rm -rf "$data/rfolder"
     mkdir -p "$data/rfolder/sub"
     cp "$fx/sample.rs" "$fx/sample.py" "$fx/sample.md" "$data/rfolder/"
@@ -692,7 +726,9 @@ rfolder
 shot replace-files-dialog-dark --dark --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-dialog "$data/rfolder/sample.rs"
 rfolder
 shot replace-files-report --light --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-report "$data/rfolder/sample.rs"
-rm -rf "$data/rfolder"
+rfolder
+shot replace-files-report-dark --dark --folder "$data/rfolder" --find self --find-in-files --results-replace this --replace-report "$data/rfolder/sample.rs"
+if ! "$list"; then rm -rf "$data/rfolder"; fi
 
 # One file in both panes: each pane its own caret, selection, scroll, folds and minimap.
 shot same-file-split --light --minimap --split-same --select 9:1-14:3 --other-fold 16 --other-goto 70:1 "$fx/sample.rs"
@@ -708,6 +744,7 @@ shot menu-view-md-linked-dark --dark --demo-link --menu view "$fx/sample.md"
 shot menu-view-rs-linked --light --demo-link --menu view "$fx/sample.rs"
 shot menu-tab-md --light --menu tab "$fx/sample.md" "$fx/sample.rs"
 shot menu-tab-md-linked-dark --dark --demo-link --menu tab "$fx/sample.md" "$fx/sample.rs"
+if ! "$list"; then
 "$py" - "$data/preview-scroll.md" <<'EOF'
 import sys
 from pathlib import Path
@@ -715,10 +752,14 @@ Path(sys.argv[1]).write_text("# Preview scroll\n\n" + "".join(
     f"Paragraph {i}. The preview and the editor scroll together.\n\n" for i in range(1, 81)
 ), encoding="utf-8")
 EOF
+fi
 shot preview-scrollbar-light --light --preview-pane --goto 45:1 "$data/preview-scroll.md"
 shot preview-scrollbar-dark --dark --preview-pane --goto 45:1 "$data/preview-scroll.md"
+shot preview-switch-waiting-light --light --preview-pane --preview-switch "$fx/sample.md" "$data/preview-scroll.md"
+shot preview-switch-waiting-dark --dark --preview-pane --preview-switch "$fx/sample.md" "$data/preview-scroll.md"
 # Pictures in lists (D-344): a 1600 x 900 screenshot under a bullet drawn at most 400 px wide in
 # the preview, and the same picture opened whole by a click on it.
+if ! "$list"; then
 "$py" - "$data/list-picture.png" <<'EOF'
 import struct
 import sys
@@ -752,6 +793,7 @@ EOF
 printf '%s\n' "# Release checklist" "" "- Build the installer and check its size." "" \
     "  ![The installer's first screen](list-picture.png)" "" "- Sign the files." "- Upload them." \
     > "$data/list-picture.md"
+fi
 shot preview-list-picture-light --light --preview-pane "$data/list-picture.md"
 shot preview-list-picture-dark --dark --preview-pane "$data/list-picture.md"
 shot preview-picture-open-light --light --preview-pane --preview-click 900,370 "$data/list-picture.md"
@@ -845,6 +887,8 @@ for t in "" "-dark"; do
     shot "plan-split-rest$t" $th --plan-demo split-rest
     shot "plan-split-warn$t" $th --plan-demo split-warn
     shot "plan-split-again$t" $th --plan-demo split-again
+    shot "plan-split-relink$t" $th --plan-demo split-relink
+    shot "plan-split-group-limit$t" $th --plan-demo split-group-limit
     shot "plan-split-rename$t" $th --plan-demo split-rename
     shot "plan-split-rename-menu$t" $th --plan-demo split-rename --field-menu
     shot "plan-split-many$t" $th --plan-demo split-many
@@ -868,6 +912,8 @@ for t in "" "-dark"; do
     shot "plan-split-bin-system$t" $th --plan-demo split-bin-system
     shot "plan-split-bin-report$t" $th --plan-demo split-bin-report
     shot "plan-split-bin-kept$t" $th --plan-demo split-bin-kept
+    shot "plan-split-verification-report$t" $th --plan-demo split-verification-report
+    shot "plan-split-open-skipped$t" $th --plan-demo split-open-skipped
 done
 
 # Split by AI (5.2), with a connection chosen and a made-up answer (no request is made): the panel
@@ -892,6 +938,19 @@ for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     shot "runs$t" $th --dialog runs
+    shot "runs-finishing$t" $th --dialog runs --toast "Finishing the run…"
+    shot "runs-checking-undo$t" $th --dialog runs --toast "Checking what Undo can remove…"
+    shot "runs-undoing$t" $th --dialog run-undo --toast "Undoing the run…"
+    shot "runs-undo-group$t" $th --dialog run-undo-group
+    shot "history-exit-pending$t" $th --toast "~Finishing saved instruction changes before exit…"
+    shot "history-exit-stalled$t" $th --toast "~Saved instructions are still waiting. Close again to exit without saving the session, or keep waiting."
+    shot "result-changed-on-open$t" $th --toast "~That file changed since the search. The match was not selected." "$fx/sample.rs"
+    shot "task-files-drop-during-write$t" $th --task-demo files-drop-during-write --toast "!Files dropped while writing were left out. Add them after the write."
+    shot "import-adding$t" $th --toast "~Adding the folder's files…"
+    shot "history-exit-locked$t" $th --toast "!The saved instruction file is locked by another window. Retry the change, or close again to exit."
+    shot "task-files-adding$t" $th --task-demo files-adding
+    # The write is underway, so Cancel and Make the plan are disabled.
+    shot "parts-filing$t" $th --task-demo parts-filing
     shot "runs-undo$t" $th --dialog run-undo
     shot "runs-undo-recycled$t" $th --dialog run-undo-recycled
     # Undo refuses when the original the notes were cut from is gone or has changed, and a record
@@ -985,8 +1044,21 @@ for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     shot "move-notes$t" $th --move-demo move
+    shot "move-picture-size-limit$t" $th --move-demo picture-size-limit
+    shot "move-picture-size-report$t" $th --move-demo picture-size-report
+    shot "move-checking$t" $th --move-demo checking
+    shot "move-writing$t" $th --move-demo moving
+    shot "move-ownership-changed$t" $th --move-demo ownership-changed
+    shot "move-listing-changed$t" $th --move-demo listing-changed
     shot "move-notes-small$t" $th --size 800x600 --move-demo move
     shot "move-results$t" $th --move-demo results
+    shot "move-picture-check-limit$t" $th --move-demo picture-check-limit
+    shot "move-apply-check-limit$t" $th --move-demo apply-check-limit
+    shot "move-library-busy$t" $th --move-demo library-busy
+    shot "move-library-busy-narrow$t" $th --size 520x600 --move-demo library-busy
+    shot "move-legacy-review-kept$t" $th --move-demo legacy-review-kept
+    shot "move-legacy-review-edits$t" $th --move-demo legacy-review-edits
+    shot "move-legacy-return-folder$t" $th --move-demo legacy-return-folder
 done
 
 # "A Markdown note from a file." (5.8): what is sent, the request out, the answer's changes, the
@@ -1032,6 +1104,13 @@ for t in "" "-dark"; do
     done
 done
 
+for theme in light dark; do
+    shot "library-delete-scan-refused-$theme" "--$theme" --library-demo delete-scan-refused "$fx/sample.rs"
+    shot "library-delete-replaced-$theme" "--$theme" --library-demo delete-replaced "$fx/sample.rs"
+    shot "library-delete-recovered-$theme" "--$theme" --library-demo delete-recovered "$fx/sample.rs"
+    shot "library-delete-listing-changed-$theme" "--$theme" --library-demo delete-listing-changed "$fx/sample.rs"
+    shot "library-group-limit-$theme" "--$theme" --library-demo group-limit "$fx/sample.rs"
+done
 shot library-open-log-refused-light --light --library-demo open-log-refused
 shot library-open-log-refused-dark --dark --library-demo open-log-refused
 shot library-open-log-refused-picture-light --light --preview-pane --preview-click 900,370 --library-demo open-log-refused "$data/list-picture.md"
@@ -1053,4 +1132,4 @@ shot parts-undo-recovery-new-dark --dark --task-demo parts-undo-recovery-new
 shot parts-undo-unverified-new-light --light --task-demo parts-undo-unverified-new
 shot parts-undo-unverified-new-dark --dark --task-demo parts-undo-unverified-new
 
-ls "$out" | wc -l
+if ! "$list"; then ls "$out" | wc -l; fi

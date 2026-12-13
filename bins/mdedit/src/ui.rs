@@ -15,8 +15,8 @@ use mdshared_ui::menu::Menu;
 use mdshared_ui::submenu::Node;
 use mdshared_ui::submenu::{Cascade, MarkedNode, Outcome};
 use mdshared_ui::textfield::TextField;
-use mdshared_ui::tree::{FileTree, Rules};
-use std::path::PathBuf;
+use mdshared_ui::tree::{FileTree, Row as FileRow, Rules};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub use mdshared_ui::chrome::{BAR_H, TITLE_H};
@@ -1212,17 +1212,215 @@ impl Panes {
     }
 }
 
-/// The Files pane lists every file.
-pub fn new_tree() -> FileTree {
-    FileTree::new(Rules {
-        shows_file: Box::new(|_| true),
-    })
+/// Keep the Files pane view separate from its disk read. The pinned tree
+/// provides sorted, filtered directory rows but cannot cross threads.
+#[derive(Default)]
+pub struct FilesTree {
+    root: Option<PathBuf>,
+    expanded: std::collections::HashSet<PathBuf>,
+    rows: Vec<FileRow>,
+    revision: u64,
+}
+
+pub(crate) struct FilesScan {
+    root: PathBuf,
+    expanded: std::collections::HashSet<PathBuf>,
+    revision: u64,
+}
+
+pub(crate) struct FilesRead {
+    rows: Vec<FileRow>,
+    expanded: std::collections::HashSet<PathBuf>,
+    revision: u64,
+}
+
+fn files_path_key(path: &Path) -> std::ffi::OsString {
+    files_path_key_for(path, mdshared_app::paths::NAMES_IGNORE_CASE)
+}
+
+fn files_path_key_for(path: &Path, folded: bool) -> std::ffi::OsString {
+    if !folded {
+        return path.as_os_str().to_owned();
+    }
+    let raw = path.to_string_lossy();
+    let mut key = mdshared_app::paths::strip_verbatim(&raw).unwrap_or_else(|| raw.into_owned());
+    if cfg!(windows) {
+        key = key.replace('/', "\\");
+    }
+    key.to_lowercase().into()
+}
+
+impl FilesScan {
+    pub(crate) fn read(self, stop: &std::sync::atomic::AtomicBool) -> FilesRead {
+        fn collect(
+            dir: &Path,
+            expanded: &mut std::collections::HashMap<
+                std::ffi::OsString,
+                std::collections::HashSet<PathBuf>,
+            >,
+            depth: u16,
+            out: &mut Vec<FileRow>,
+            stop: &std::sync::atomic::AtomicBool,
+        ) {
+            if depth > 32 || out.len() >= 4000 || crate::app::disk_scan::cancelled(stop).is_err() {
+                return;
+            }
+            let mut single = FileTree::new(Rules {
+                shows_file: Box::new(|_| true),
+            });
+            single.set_root(Some(dir.to_path_buf()));
+            let mut seen = std::collections::HashSet::new();
+            let mut ambiguous = std::collections::HashSet::new();
+            if mdshared_app::paths::NAMES_IGNORE_CASE && !expanded.is_empty() {
+                for row in single.rows().iter().filter(|row| row.is_dir) {
+                    let key = files_path_key(&row.path);
+                    if expanded.contains_key(&key) && !seen.insert(key.clone()) {
+                        ambiguous.insert(key);
+                    }
+                }
+            }
+            for row in single.rows() {
+                if out.len() >= 4000 || crate::app::disk_scan::cancelled(stop).is_err() {
+                    break;
+                }
+                let mut row = row.clone();
+                row.depth = depth;
+                if row.is_dir && !expanded.is_empty() {
+                    let key = files_path_key(&row.path);
+                    if let Some(open) = expanded.get_mut(&key) {
+                        if open.contains(&row.path) {
+                            row.expanded = true;
+                        } else if !ambiguous.contains(&key) {
+                            open.clear();
+                            open.insert(row.path.clone());
+                            row.expanded = true;
+                        }
+                    }
+                }
+                let child = row.expanded.then(|| row.path.clone());
+                out.push(row);
+                if let Some(child) = child {
+                    collect(&child, expanded, depth + 1, out, stop);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut expanded = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+        for path in self.expanded {
+            expanded
+                .entry(files_path_key(&path))
+                .or_default()
+                .insert(path);
+        }
+        collect(&self.root, &mut expanded, 0, &mut rows, stop);
+        FilesRead {
+            rows,
+            expanded: expanded.into_values().flatten().collect(),
+            revision: self.revision,
+        }
+    }
+}
+
+impl FilesTree {
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+        self.expanded.clear();
+        self.rows.clear();
+        self.refresh();
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn rows(&self) -> &[FileRow] {
+        &self.rows
+    }
+
+    pub fn toggle(&mut self, index: usize) -> bool {
+        let Some(row) = self.rows.get(index).filter(|row| row.is_dir) else {
+            return false;
+        };
+        if !self.expanded.remove(&row.path) {
+            self.expanded.insert(row.path.clone());
+        }
+        self.refresh()
+    }
+
+    pub fn refresh(&mut self) -> bool {
+        self.scan().is_some_and(|scan| {
+            self.install(scan.read(&std::sync::atomic::AtomicBool::new(false))) == Some(true)
+        })
+    }
+
+    pub(crate) fn visible(&self, path: &Path) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.path == path)
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| mdshared_app::paths::same_path(&row.path, path))
+            })
+    }
+
+    /// Opens the ancestors of a file under this root for the next listing.
+    pub(crate) fn expand_towards(&mut self, path: &Path) -> bool {
+        let Some(root) = self.root() else {
+            return false;
+        };
+        let mut parents = Vec::new();
+        for parent in path.ancestors().skip(1) {
+            if mdshared_app::paths::same_path(root, parent) {
+                let before = self.expanded.len();
+                for parent in parents {
+                    if let Some(i) = self.visible(parent) {
+                        self.expanded.insert(self.rows[i].path.clone());
+                    } else {
+                        let key = files_path_key(parent);
+                        if !self.expanded.iter().any(|p| files_path_key(p) == key) {
+                            self.expanded.insert(parent.to_path_buf());
+                        }
+                    }
+                }
+                if self.expanded.len() != before {
+                    self.revision = self.revision.wrapping_add(1);
+                }
+                return true;
+            }
+            parents.push(parent);
+        }
+        false
+    }
+
+    pub(crate) fn scan(&mut self) -> Option<FilesScan> {
+        self.revision = self.revision.wrapping_add(1);
+        Some(FilesScan {
+            root: self.root.clone()?,
+            expanded: self.expanded.clone(),
+            revision: self.revision,
+        })
+    }
+
+    /// A current listing can be accepted without changing any rows.
+    pub(crate) fn install(&mut self, read: FilesRead) -> Option<bool> {
+        if read.revision != self.revision {
+            return None;
+        }
+        self.expanded = read.expanded;
+        if read.rows == self.rows {
+            return Some(false);
+        }
+        self.rows = read.rows;
+        Some(true)
+    }
 }
 
 /// "AI runs…": the records read when the dialog opened, the row chosen, and the undo question
 /// that is in front of it.
 #[derive(Default)]
 pub struct RunsDialog {
+    pub library: Option<PathBuf>,
     pub list: Vec<mdedit_core::runs::Run>,
     /// The record files of a later version, or that are no record, listed with nothing enabled.
     pub unread: Vec<mdedit_core::runs::Unread>,
@@ -1236,17 +1434,26 @@ pub struct RunsDialog {
     /// The removals displayed in the current question, checked again at confirmation.
     pub asked: Option<UndoApproval>,
     /// An interrupted undo whose recovery the user is reviewing.
-    pub recovery: Option<mdedit_core::runs::UndoRecovery>,
+    pub recovery: Option<UndoRecoveryApproval>,
+    pub move_review: Option<Box<crate::app::MoveUndoReview>>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
 }
+
+pub struct UndoRecoveryApproval {
+    pub marker: PathBuf,
+    pub token: Result<mdedit_core::runs::UndoIntentApproval, String>,
+}
+
+pub type RunRevision = (crate::docs::FileIdentity, mdedit_core::runs::RecordRevision);
 
 pub struct UndoApproval {
     pub run: PathBuf,
     pub record: mdedit_core::runs::Record,
     pub plan: mdedit_core::runs::UndoPlan,
     pub permanent: Vec<PathBuf>,
+    pub revision: Option<RunRevision>,
 }
 
 pub struct Ui {
@@ -1260,7 +1467,7 @@ pub struct Ui {
     pub library: crate::library_pane::LibraryPane,
     /// "AI runs…".
     pub runs: RunsDialog,
-    pub tree: FileTree,
+    pub tree: FilesTree,
     pub find: TextField,
     /// A box of the bar has the keyboard; `field` says which.
     pub find_focused: bool,
@@ -1403,7 +1610,7 @@ impl Ui {
                 files_content: 0.0,
                 files_view: 0.0,
             },
-            tree: new_tree(),
+            tree: FilesTree::default(),
             find: undoable_field(),
             find_focused: false,
             field: BarField::Find,
@@ -2206,4 +2413,82 @@ mod popup_tests {
         assert_eq!(Act::MacroMenu.submenu(), Some(PopupKind::Macro));
         assert_eq!(Act::Theme(ThemeChoice::Dark).submenu(), None);
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn r12_following_the_old_spelling_expands_the_renamed_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("Trips");
+    let new = dir.path().join("trips");
+    let temporary = dir.path().join("rename-staging");
+    std::fs::create_dir(&old).unwrap();
+    if !new.is_dir() {
+        return; // The test runs on an insensitive volume.
+    }
+    std::fs::write(old.join("note.md"), "Note").unwrap();
+    let mut tree = FilesTree::default();
+    tree.set_root(Some(dir.path().to_owned()));
+    assert!(tree.expand_towards(&old.join("note.md")));
+    std::fs::rename(&old, &temporary).unwrap();
+    std::fs::rename(&temporary, &new).unwrap();
+    tree.refresh();
+    assert!(tree.rows()[0].expanded);
+    assert!(tree.expanded.contains(&new) && !tree.expanded.contains(&old));
+    assert!(tree.visible(&old.join("note.md")).is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn files_tree_keeps_existing_case_distinct_folders_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let upper = dir.path().join("Trips");
+    let lower = dir.path().join("trips");
+    std::fs::create_dir(&upper).unwrap();
+    if lower.is_dir() {
+        return;
+    }
+    std::fs::create_dir(&lower).unwrap();
+    std::fs::write(upper.join("note.md"), "Upper").unwrap();
+    std::fs::write(lower.join("note.md"), "Lower").unwrap();
+    let mut tree = FilesTree::default();
+    tree.set_root(Some(dir.path().to_owned()));
+    assert!(tree.expand_towards(&upper.join("note.md")));
+    tree.refresh();
+    assert!(
+        tree.rows()
+            .iter()
+            .any(|row| row.path == upper && row.expanded)
+    );
+    assert!(
+        tree.rows()
+            .iter()
+            .any(|row| row.path == lower && !row.expanded)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn r13_files_expansion_uses_native_path_names() {
+    #[cfg(unix)]
+    let (a, b) = {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        (
+            OsStr::from_bytes(b"folder-\x80"),
+            OsStr::from_bytes(b"folder-\x81"),
+        )
+    };
+    #[cfg(windows)]
+    let (a, b) = {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        (
+            OsString::from_wide(&[0xd800]),
+            OsString::from_wide(&[0xd801]),
+        )
+    };
+    let (a, b) = (Path::new(&a), Path::new(&b));
+    assert_eq!(a.to_string_lossy(), b.to_string_lossy());
+    assert_ne!(files_path_key_for(a, false), files_path_key_for(b, false));
 }

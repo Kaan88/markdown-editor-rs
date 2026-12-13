@@ -4,6 +4,7 @@
 //! matters (Run again with the AI off).
 
 use super::files_tests::{app, open_now, scratch};
+use super::task_tests::apply_file_review;
 use super::*;
 use crate::ai::{Hit as AiHit, Panel};
 use crate::commands::CommandId as C;
@@ -214,9 +215,16 @@ fn an_edit_each_review_survives_settings() {
     assert!(a.ai_panel_open(), "the review is back");
     assert_eq!(review_state(&a), state, "as it was");
     assert!(a.task.is_some(), "the window is still there under it");
-    a.task_review_apply();
+    assert_eq!(std::fs::read_to_string(&pasta).expect("before Apply"), was);
+    apply_file_review(&mut a);
     let now = std::fs::read_to_string(&pasta).expect("pasta");
-    assert_ne!(now, was, "and Apply still writes it");
+    assert_eq!(
+        now,
+        "# Done\n",
+        "Apply should write the review after Settings (blocked {:?}, toast {:?})",
+        a.ai.review().and_then(|rv| rv.blocked.as_deref()),
+        a.docs.toast(Instant::now())
+    );
 }
 
 /// File its parts: the filing review waits behind Settings with a part unticked, a heading

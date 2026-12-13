@@ -8,6 +8,7 @@
 //! window is; closing it stops one in flight. The model never sees a path: it sees names and
 //! numbers, and returns numbers.
 
+use super::disk_scan::ReadLane;
 use super::*;
 use crate::ai::{Ask, FileReview, Panel, Review, Spec};
 use crate::keys::KeyName;
@@ -23,7 +24,918 @@ use mdshared_ui::scroll::Bars;
 use mdshared_ui::viewport::Viewport;
 use serde_json::json;
 use std::collections::HashSet;
-use task_ui::parts_state::{PartsInput, PeerOffer, Pending, Ready, note_count};
+use std::io;
+use task_ui::parts_state::{
+    PartsInput, PartsRead, PartsSubmission, PeerOffer, Pending, Ready, note_count,
+};
+
+type FileTaskTarget = (PathBuf, String, Vec<String>);
+
+pub(super) const FILE_DROP_DURING_WRITE: &str =
+    "Files dropped while writing were left out. Add them after the write.";
+
+struct FileTaskCommit {
+    group: Group,
+    base: PathBuf,
+    rows: Vec<usize>,
+    names: Vec<Option<String>>,
+    targets: Vec<FileTaskTarget>,
+    library: PathBuf,
+    instruction: String,
+    mode: mdedit_core::prefs::FilesGo,
+    file_names: Vec<String>,
+    unsaved: Vec<PathBuf>,
+}
+
+struct FileTaskWritten {
+    rows: Vec<usize>,
+    first: Option<(PathBuf, Vec<String>)>,
+    moved: Vec<(PathBuf, PathBuf)>,
+    reload: Vec<PathBuf>,
+    read: Option<crate::library_pane::LibraryRead>,
+    message: String,
+    recorded: bool,
+}
+
+struct FileTaskRefusal {
+    message: String,
+    names: Vec<(usize, task_ui::CopyName)>,
+    retained: Vec<PathBuf>,
+}
+
+impl From<String> for FileTaskRefusal {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            names: Vec::new(),
+            retained: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for FileTaskRefusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+fn file_task_home(base: &Path, name: &str, home: Option<&Path>) -> PathBuf {
+    home.map(Path::to_path_buf)
+        .unwrap_or_else(|| base.join(mdshared_app::library::folder_name(name)))
+}
+
+fn copy_refusal(
+    message: String,
+    written: &mdedit_core::moves::copy_in::Written,
+) -> FileTaskRefusal {
+    mdedit_core::moves::copy_in::take_back(written);
+    let retained = written.files.iter().chain(&written.pictures)
+        .filter(|copy| copy.created && !matches!(copy.path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound))
+        .map(|copy| copy.path.clone())
+        .collect();
+    FileTaskRefusal {
+        message,
+        names: Vec::new(),
+        retained,
+    }
+}
+
+impl FileTaskCommit {
+    fn run(
+        self,
+        bin: &mut dyn crate::recycle::RecycleBin,
+    ) -> Result<FileTaskWritten, FileTaskRefusal> {
+        let Self {
+            group,
+            base,
+            mut rows,
+            names,
+            targets,
+            library,
+            instruction,
+            mode,
+            file_names,
+            unsaved,
+        } = self;
+        if let Some(open) = unsaved
+            .iter()
+            .find(|path| **path == group.file || crate::recycle::same_file(path, &group.file))
+        {
+            return Err(
+                crate::commands::strings::library_unsaved(&open.display().to_string()).into(),
+            );
+        }
+        if mode != mdedit_core::prefs::FilesGo::Link
+            && super::library_write::same_folder(&library, &group.home)
+        {
+            return Err(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY.into());
+        }
+        let listed_library = crate::library_pane::read_parts_listing(&library)
+            .ok_or("The notes library could not be checked. Nothing was added.")?;
+        let current = listed_library
+            .groups
+            .iter()
+            .find(|g| mdshared_app::paths::same_path(&g.file, &group.file))
+            .ok_or("The destination group is gone. Choose it again.")?;
+        if file_task_home(&base, &current.name, current.home.as_deref()) != group.home {
+            return Err("The destination's home changed. Choose it again.".into());
+        }
+        // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
+        // each in the folder its group and section give it, and the lines lead to them. A file
+        // inside the library's folder or the group's home is linked where it is.
+        let copying = mode != mdedit_core::prefs::FilesGo::Link;
+        let moving = mode == mdedit_core::prefs::FilesGo::Move;
+        let mut copies: Option<(
+            Vec<mdedit_core::moves::copy_in::Planned>,
+            mdedit_core::moves::copy_in::Written,
+        )> = None;
+        let mut targets = targets;
+        if copying {
+            use mdedit_core::moves::copy_in;
+            let inside: Vec<PathBuf> = [library.clone(), group.home.clone()]
+                .into_iter()
+                .filter(|d| !d.as_os_str().is_empty())
+                .collect();
+            let wanted: Vec<copy_in::Wanted> = targets
+                .iter()
+                .map(|(path, _, sections)| copy_in::Wanted {
+                    from: path.clone(),
+                    dir: mdshared_app::library::note_folder(&group.home, sections),
+                })
+                .collect();
+            let plan = match copy_in::plan_named(&wanted, &names, &inside) {
+                Ok(plan) => plan,
+                Err(refused) => {
+                    // A name taken since the plan was drawn: nothing is written, and each row
+                    // says why, as the plan would have.
+                    let names = refused
+                        .iter()
+                        .filter_map(|r| {
+                            let i = *rows.get(r.index)?;
+                            let name =
+                                r.to.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                            let other = match r.fault {
+                                copy_in::NameFault::TakenByRun(k) => {
+                                    rows.get(k).and_then(|&k| file_names.get(k))
+                                }
+                                _ => None,
+                            };
+                            let why =
+                                task_ui::refused_why(&name, &r.fault, other.map(String::as_str));
+                            Some((i, task_ui::CopyName::Refused { name, why }))
+                        })
+                        .collect();
+                    return Err(FileTaskRefusal {
+                        message: task_ui::NAMES_CHANGED.to_owned(),
+                        names,
+                        retained: Vec::new(),
+                    });
+                }
+            };
+            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
+                if let Some(name) = name
+                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
+                {
+                    let why = match &p.copy {
+                        copy_in::Copy::Stays { why } => {
+                            why.strip_suffix(": linked where it is").unwrap_or(why)
+                        }
+                        _ => "its destination changed",
+                    };
+                    return Err(named_copy_failure(name, why).into());
+                }
+            }
+            // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
+            // the library folder itself, where the reader would take it for a library file.
+            if plan.iter().any(|p| {
+                !matches!(p.copy, copy_in::Copy::Stays { .. })
+                    && p.target()
+                        .parent()
+                        .is_some_and(|d| super::library_write::same_folder(d, &library))
+            }) {
+                return Err(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY.into());
+            }
+            match copy_in::write(&plan, &library, &group.home) {
+                Ok(written) => {
+                    for (t, p) in targets.iter_mut().zip(&plan) {
+                        t.0 = p.target().to_path_buf();
+                    }
+                    // A file whose very bytes are in the group's folder already, and listed
+                    // there, is not listed a second time (Fable's review of C1).
+                    let listed = |path: &Path| {
+                        listed_library
+                            .entries()
+                            .any(|(_, e)| crate::library_pane::same_note(&e.path, path))
+                    };
+                    let keep: Vec<bool> = plan
+                        .iter()
+                        .map(|p| {
+                            !(matches!(p.copy, copy_in::Copy::There { .. }) && listed(p.target()))
+                        })
+                        .collect();
+                    let mut k = keep.iter();
+                    targets.retain(|_| k.next().copied().unwrap_or(true));
+                    let mut k = keep.iter();
+                    rows.retain(|_| k.next().copied().unwrap_or(true));
+                    if targets.is_empty() {
+                        return Err(copy_refusal("Nothing was added: the library lists every one of these files already.".into(), &written));
+                    }
+                    copies = Some((plan, written));
+                }
+                Err(why) => {
+                    // The pinned writer cleans up its own copies on error. A planned new
+                    // destination still present is reported without claiming its ownership.
+                    let mut retained = Vec::new();
+                    for row in &plan {
+                        if let copy_in::Copy::New { to, .. } = &row.copy {
+                            retained.push(to.clone());
+                        }
+                        retained.extend(
+                            row.pictures
+                                .iter()
+                                .filter(|p| !p.there)
+                                .map(|p| p.to.clone()),
+                        );
+                    }
+                    retained.retain(|path| !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound));
+                    return Err(FileTaskRefusal {
+                        message: format!("Nothing was added to the library: {why}."),
+                        names: Vec::new(),
+                        retained,
+                    });
+                }
+            }
+        }
+        // The links as the library file will hold them, each title cleaned as every writer
+        // cleans it, so the file reads back as exactly its old notes plus these.
+        let links: Vec<runs::Link> = targets
+            .iter()
+            .map(|(path, title, sections)| {
+                let link = crate::library_pane::link_path(&base, path);
+                let title = title.trim().replace(['[', ']'], "");
+                runs::Link {
+                    line: mdshared_app::library::link_line(&title, &link),
+                    path: link,
+                    title,
+                    sections: sections.clone(),
+                }
+            })
+            .collect();
+        match task_file_links(&group, &base, &links) {
+            Ok(before) => {
+                // The run's record, so "AI runs…" can undo it (the pictures plan, section 14):
+                // made after the add, since a run of links writes nothing it could leave half
+                // made; a record that cannot be written is said, and the links stay.
+                let home = mdshared_app::library::parse(&before, &base)
+                    .home
+                    .unwrap_or_else(|| group.home.clone());
+                // The reach undo will see (Fable's review of C2, nit): the group's folder as its
+                // file declares it now, not as the lines were parsed.
+                let reach_home = runs::undo_home(&group.file, &library);
+                let rec_group = runs::Group {
+                    name: group.name.clone(),
+                    file: group.file.clone(),
+                    created: false,
+                    home,
+                };
+                // "Move them in" (phase C2, D-210): what goes from where it was is decided now,
+                // with the lines in, and written into the record before any of it is done.
+                // A file or a note a tab holds with changes not saved is not changed from under
+                // it (Fable's review of C2, 3).
+                let mut moving_plan = None;
+                let mut not_moved = None;
+                let made = match &copies {
+                    Some((plan, written)) if moving => {
+                        let mp = mdedit_core::moves::copy_in::move_plan(
+                            plan,
+                            written,
+                            &library,
+                            &reach_home,
+                            &unsaved,
+                        );
+                        match runs::move_in_record(
+                            &library,
+                            &instruction,
+                            rec_group.clone(),
+                            &links,
+                            &before,
+                            written,
+                            &mp,
+                        ) {
+                            Ok(made) => {
+                                moving_plan = Some(mp);
+                                Ok(made)
+                            }
+                            // A record that could not be read back would leave the move with no
+                            // undo: the files are copied in only, and the copies' record is
+                            // written (Fable's review of C2, 2).
+                            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                                not_moved = Some(mp.none(mdedit_core::moves::copy_in::RECORD_FULL));
+                                runs::copies_record(
+                                    &library,
+                                    &instruction,
+                                    rec_group,
+                                    &links,
+                                    &before,
+                                    written,
+                                )
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Some((_, written)) => runs::copies_record(
+                        &library,
+                        &instruction,
+                        rec_group,
+                        &links,
+                        &before,
+                        written,
+                    ),
+                    None => runs::links_record(&library, &instruction, rec_group, &links, &before),
+                };
+                let n = links.len();
+                let what = if n == 1 {
+                    "1 file".to_string()
+                } else {
+                    format!("{n} files")
+                };
+                // The originals go last, once the record holds them: the library's notes that
+                // lead to them first, then each original to the Recycle Bin. A record that could
+                // not be written moves nothing: the files are copied in.
+                let mut moved = Vec::new();
+                let mut reload = Vec::new();
+                let moved_out = moving_plan.as_ref().map(|mp| {
+                    // Resolve before recycling so a new object at the old name cannot
+                    // supply the source binding. move_out proves the copy at disposition.
+                    let resolved: Vec<_> = mp
+                        .removes
+                        .iter()
+                        .map(|entry| {
+                            (
+                                entry,
+                                mdshared_app::paths::canonical_or_absolute(&entry.path),
+                                mdshared_app::paths::canonical_or_absolute(&entry.copy),
+                            )
+                        })
+                        .collect();
+                    let out = mdedit_core::moves::copy_in::move_out(
+                        mp,
+                        &mut crate::recycle::Through(bin),
+                    );
+                    let removed: HashSet<_> = out.removed.iter().collect();
+                    for (entry, from, to) in resolved {
+                        if removed.contains(&entry.path) {
+                            if entry.sha256 != entry.copy_sha256 {
+                                reload.push(to.clone());
+                            }
+                            moved.push((from, to));
+                        }
+                    }
+                    reload.extend(
+                        out.relinked
+                            .iter()
+                            .map(|path| mdshared_app::paths::canonical_or_absolute(path)),
+                    );
+                    out
+                });
+                let copied = copies.as_ref().map(|(plan, written)| {
+                    match (moving_plan.as_ref(), moved_out.as_ref(), not_moved.as_ref()) {
+                        (Some(mp), Some(out), _) => task_ui::moved_text(plan, mp, out),
+                        (_, _, Some(none)) => task_ui::moved_text(
+                            plan,
+                            none,
+                            &mdedit_core::moves::copy_in::MoveOut::default(),
+                        ),
+                        _ => task_ui::copied_text(plan, written),
+                    }
+                });
+                let recorded = made.is_ok();
+                let message = match made {
+                    Ok(_) => match copied {
+                        Some(c) => format!(
+                            "Added {what} to the library in {}: {c}. AI runs\u{2026} can undo it.",
+                            group.name
+                        ),
+                        None => format!(
+                            "Added {what} to the library in {}. AI runs\u{2026} can undo it.",
+                            group.name
+                        ),
+                    },
+                    Err(e) => format!(
+                        "Added {what} to the library in {}, but its record could not be written \
+                         ({e}), so AI runs\u{2026} cannot undo it.",
+                        group.name
+                    ),
+                };
+                Ok(FileTaskWritten {
+                    rows,
+                    moved,
+                    reload,
+                    first: targets
+                        .into_iter()
+                        .next()
+                        .map(|(path, _, sections)| (path, sections)),
+                    read: crate::library_pane::read_library_for_commit(&library),
+                    message,
+                    recorded,
+                })
+            }
+            Err(why) => Err(match copies {
+                Some((_, written)) => copy_refusal(why, &written),
+                None => why.into(),
+            }),
+        }
+    }
+}
+
+/// Adds to a selected group. A new group is created only by the separate New group action.
+fn task_file_links(group: &Group, base: &Path, links: &[runs::Link]) -> Result<String, String> {
+    use super::library_write::Wrote;
+    let mut before = String::new();
+    let mut changed_home = false;
+    match super::library_write::library_attempt_on_disk(
+        &group.file,
+        base,
+        |text| {
+            let parsed = mdshared_app::library::parse(text, base);
+            let name = parsed.name.as_deref().unwrap_or(&group.name);
+            changed_home = file_task_home(base, name, parsed.home.as_deref()) != group.home;
+            if changed_home {
+                return None;
+            }
+            before = text.to_owned();
+            Some(runs::with_links_added(text, links))
+        },
+        |old, new| runs::check_links_added(old, new, links, base),
+        || Ok(()),
+    ) {
+        Wrote::Done => Ok(before),
+        Wrote::Nothing if changed_home => {
+            Err("The destination's home changed. Choose it again.".into())
+        }
+        Wrote::Nothing => Err("The library file was not changed.".into()),
+        Wrote::Refused(why) => Err(why),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CHECKPOINT_REFUSAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// A short retry for a run lock that a new Unix child may still hold until exec.
+pub(super) struct RewriteRetry {
+    pub(super) due: Instant,
+    until: Instant,
+    review: FileReview,
+    original: String,
+    approved: String,
+}
+
+pub(super) struct RewriteClose {
+    due: Instant,
+    until: Instant,
+    path: PathBuf,
+    record: runs::Record,
+    library: PathBuf,
+    sent: Option<Sent>,
+}
+
+impl RewriteClose {
+    fn save(&mut self) -> io::Result<()> {
+        save_rewrite_checkpoint(
+            &self.path,
+            &mut self.record,
+            &self.library,
+            runs::State::Done,
+            self.sent.clone(),
+        )
+    }
+}
+
+/// Saves the run's state and totals only while the previous checkpoint is current.
+fn save_rewrite_checkpoint(
+    path: &Path,
+    record: &mut runs::Record,
+    library: &Path,
+    state: runs::State,
+    sent: Option<Sent>,
+) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(why) = CHECKPOINT_REFUSAL.take() {
+        return Err(io::Error::other(why));
+    }
+    let needs_write = record.state != state || record.sent != sent;
+    let mut next = record.clone();
+    next.sent = sent;
+    next.state = runs::State::LinksPending; // the longest state in the record format
+    if needs_write && !super::notes_write::record_fits(next.to_json(library).len(), &next) {
+        return Err(io::Error::other(
+            "The updated run record is too large to keep its undo.",
+        ));
+    }
+    next.state = state;
+    if needs_write {
+        next.close_if_current(path, library, record)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    io::Error::new(
+                        error.kind(),
+                        "The run record changed before it could be updated.",
+                    )
+                } else {
+                    error
+                }
+            })?;
+    } else if !runs::load_with_revision(path, library)
+        .is_some_and(|(saved, _)| saved.to_json(library) == record.to_json(library))
+    {
+        return Err(io::Error::other(
+            "The run record changed before it could be updated.",
+        ));
+    }
+    *record = next;
+    Ok(())
+}
+
+pub(super) fn write_rewrite_record(
+    path: &Path,
+    record: &mut runs::Record,
+    library: &Path,
+    file: &runs::RewriteFile,
+) -> Result<(), String> {
+    runs::rewrite_into(path, record, library, file)
+}
+
+fn rewrite_record_busy(why: &str) -> bool {
+    // At this toolkit pin rewrite_into exposes the acquisition error as text.
+    let busy = io::Error::from(io::ErrorKind::WouldBlock);
+    why == format!("The record could not be written, so nothing was: {busy}")
+}
+
+fn rewrite_checkpoint_error(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::WouldBlock {
+        format!("The record could not be written, so nothing was: {e}")
+    } else {
+        format!("The record could not be updated: {e}")
+    }
+}
+
+fn rewrite_fits_with_sent(
+    record: &runs::Record,
+    library: &Path,
+    file: &runs::RewriteFile,
+    sent: &Sent,
+) -> bool {
+    if !runs::rewrite_fits(record, library, file) {
+        return false;
+    }
+    let mut candidate = record.clone();
+    let mut sent = sent.clone();
+    // Allow the checkpoint the same extra signature room that its final write reserves.
+    sent.model
+        .push_str(&" ".repeat(super::notes_write::SIGNATURE_ROOM));
+    candidate.sent = Some(sent);
+    runs::rewrite_fits(&candidate, library, file)
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_edit_each_source_replaced_by_a_fifo_is_not_the_reviewed_file() {
+        use std::io::Write;
+        let dir = super::super::files_tests::scratch("rewrite-fifo");
+        let path = dir.join("pipe.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut pipe = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let original = "# Reviewed\n";
+        pipe.write_all(original.as_bytes()).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(pipe);
+        });
+        let app = super::super::files_tests::app();
+        let refusal = app.task_file_changed(&path, original, false);
+        writer.join().unwrap();
+        assert_eq!(refusal.as_deref(), Some(core_ai::BLOCKED_CHANGED));
+    }
+
+    #[test]
+    fn a_rewrite_retries_when_the_record_lock_is_released() {
+        super::super::task_tests::busy_detached_apply_from_timer(false);
+    }
+
+    #[test]
+    fn a_stale_checkpoint_is_refused_on_its_first_attempt() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-changed");
+        let library = dir.join("library");
+        let (path, mut record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let mut other = record.clone();
+        other.sent = Some(Sent {
+            requests: 2,
+            ..Sent::default()
+        });
+        other.close(&path, &library).unwrap();
+        let changed = std::fs::read(&path).unwrap();
+
+        let result = save_rewrite_checkpoint(&path, &mut record, &library, runs::State::Done, None);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        assert_eq!(record.sent, None);
+    }
+
+    #[test]
+    fn r14_exit_anyway_does_not_retry_a_rewrite_checkpoint() {
+        let dir = super::super::files_tests::scratch("history-exit-no-checkpoint");
+        let library = dir.join("library");
+        let (path, record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut app = super::super::files_tests::app();
+        let now = Instant::now();
+        app.task_rewrite_closes.push(RewriteClose {
+            due: now,
+            until: now,
+            path: path.clone(),
+            record,
+            library,
+            sent: Some(Sent {
+                requests: 2,
+                ..Sent::default()
+            }),
+        });
+
+        app.history_exit_bypass = true;
+        app.finish_session(true);
+
+        assert_eq!(app.task_rewrite_closes.len(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_checkpoint_retry_refuses_a_change_made_after_lock_contention() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-retry");
+        let library = dir.join("library");
+        let (path, record) =
+            runs::start_rewrite(&library, "Tidy it", None, &dir.join("note.md")).unwrap();
+        let lock_path = library
+            .join(".run-locks")
+            .join(path.file_name().unwrap())
+            .with_extension("lock");
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        let mut app = super::super::files_tests::app();
+        app.task_close_rewrite_record(path.clone(), record.clone(), library.clone(), None)
+            .unwrap();
+        let due = app.task_rewrite_closes[0].due;
+        lock.unlock().unwrap();
+        let mut other = record.clone();
+        other.instruction.push_str(" Changed in another window.");
+        other.close(&path, &library).unwrap();
+
+        assert!(app.task_rewrite_closes(due).is_none());
+        assert!(
+            app.docs
+                .toast_line()
+                .unwrap()
+                .text
+                .contains("record changed")
+        );
+        assert_eq!(
+            runs::load(&path, &library).unwrap().instruction,
+            other.instruction
+        );
+    }
+
+    #[test]
+    fn rewrite_room_includes_the_sent_totals_that_will_be_saved_afterward() {
+        let dir = super::super::files_tests::scratch("rewrite-sent-size");
+        let library = dir.join("library");
+        let file = runs::RewriteFile {
+            path: dir.join("note.md"),
+            before: "x".repeat(super::super::notes_write::RECORD_MAX - 4096),
+            after: "Done".into(),
+            bom: false,
+        };
+        let (_, record) = runs::start_rewrite(&library, "Tidy it", None, &file.path).unwrap();
+        let sent = Sent {
+            model: "M".repeat(4096),
+            ..Sent::default()
+        };
+        assert!(runs::rewrite_fits(&record, &library, &file));
+        assert!(!rewrite_fits_with_sent(&record, &library, &file, &sent));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gap_edit_each_apply_does_not_wait_for_a_fifo_writer() {
+        let dir = super::super::files_tests::scratch("gap-no-apply-writer");
+        let path = dir.join("source.md");
+        let app = super::super::files_tests::app();
+        crate::library_pane::test_read::with_fifo(&path, || {
+            assert_eq!(
+                app.task_file_changed(&path, "reviewed text", false)
+                    .as_deref(),
+                Some(core_ai::BLOCKED_CHANGED)
+            );
+        });
+    }
+
+    #[test]
+    fn gap_detached_rewrite_failure_keeps_its_record() {
+        let dir = super::super::files_tests::scratch("gap-detached-failure");
+        let library = dir.join("library");
+        let file = runs::RewriteFile {
+            path: dir.join("source.md"),
+            before: "old".into(),
+            after: "new".into(),
+            bom: false,
+        };
+        let fr = FileReview {
+            path: file.path.clone(),
+            index: 0,
+            window: 0,
+            bom: false,
+            eol: "\n".into(),
+            instruction: "Edit".into(),
+            sent: Sent::default(),
+            back: false,
+        };
+        let mut app = super::super::files_tests::app();
+        assert!(app.task_rewrite_alone(&library, &fr, &file).is_err());
+        let records = runs::list(&library);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].record.originals.is_empty());
+    }
+
+    #[test]
+    fn gap_equal_sent_still_reserves_the_close_signature() {
+        let dir = super::super::files_tests::scratch("gap-equal-sent");
+        let library = dir.join("library");
+        let sent = Sent {
+            model: "test".into(),
+            ..Sent::default()
+        };
+        let mut file = runs::RewriteFile {
+            path: dir.join("note.md"),
+            before: String::new(),
+            after: "done".into(),
+            bom: false,
+        };
+        let (_, record) =
+            runs::start_rewrite(&library, "Test", Some(sent.clone()), &file.path).unwrap();
+        // Locate the actual format boundary without assuming a particular path or seal length.
+        let mut low = 0;
+        let mut high = super::super::notes_write::RECORD_MAX;
+        while low + 1 < high {
+            let n = low + (high - low) / 2;
+            file.before = "x".repeat(n);
+            if runs::rewrite_fits(&record, &library, &file) {
+                low = n;
+            } else {
+                high = n;
+            }
+        }
+        file.before = "x".repeat(low);
+        assert!(runs::rewrite_fits(&record, &library, &file));
+        assert!(!rewrite_fits_with_sent(&record, &library, &file, &sent));
+    }
+
+    #[test]
+    fn a_checkpoint_that_would_outgrow_undo_keeps_the_previous_record() {
+        let dir = super::super::files_tests::scratch("rewrite-checkpoint-size");
+        let library = dir.join("library");
+        let file = dir.join("note.md");
+        std::fs::write(&file, "Before").unwrap();
+        let (path, mut record) = runs::start_rewrite(&library, "Tidy it", None, &file).unwrap();
+        runs::rewrite_into(
+            &path,
+            &mut record,
+            &library,
+            &runs::RewriteFile {
+                path: file,
+                before: "Before".into(),
+                after: "After".into(),
+                bom: false,
+            },
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut app = super::super::files_tests::app();
+        app.session_path = Some(dir.join("settings.ini"));
+        app.task_record = Some((path.clone(), record));
+        app.task_sent.connection = "claude-api".into();
+        app.task_sent.model = "M".repeat(super::super::notes_write::RECORD_MAX);
+        app.task_rewrite_finish();
+        assert!(
+            app.docs
+                .toast_line()
+                .unwrap()
+                .text
+                .contains("too large to keep its undo")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(runs::load(&path, &library).unwrap().sent.is_none());
+    }
+}
+
+pub(super) struct TaskSplit {
+    window: u64,
+    index: usize,
+    path: PathBuf,
+    name: String,
+    root: PathBuf,
+    groups: Vec<crate::plan_ui::Dest>,
+    choice: DestChoice,
+    dest: crate::plan_ui::Dest,
+    library_revision: u64,
+    instruction: String,
+    connection: serde_json::Value,
+    result: Result<TaskSplitSource, String>,
+}
+
+struct TaskSplitSource {
+    buffer: mdedit_core::Buffer,
+    headings: Vec<mdedit_core::split::Heading>,
+    encoding: Option<String>,
+    len: u64,
+    sha256: String,
+    found: super::plan::Found,
+}
+
+impl TaskSplit {
+    fn prepare(mut self, load: mdedit_core::load::LoadOptions) -> Self {
+        self.result = (|| {
+            let bytes =
+                crate::library_pane::read_regular_own_path(&self.path, task_ui::ADD_MAX as usize)
+                    .map_err(|e| format!("{} could not be read: {e}", self.path.display()))?;
+            let loaded = mdedit_core::load::load_bytes(&bytes, &load);
+            if loaded.info.lossy || loaded.info.has_nul {
+                return Err(crate::commands::strings::split_lossy(&self.name));
+            }
+            let encoding = match loaded.info.encoding {
+                mdedit_core::encoding::Encoding::Utf8
+                | mdedit_core::encoding::Encoding::Utf8Bom => None,
+                e => Some(format!("{}, written as UTF-8", e.label())),
+            };
+            let mut source = TaskSplitSource {
+                headings: crate::plan_ui::headings_of(&loaded.buffer),
+                buffer: loaded.buffer,
+                encoding,
+                len: bytes.len() as u64,
+                sha256: mdshared_app::update::sha256_hex(&bytes),
+                found: Default::default(),
+            };
+            source.found =
+                super::plan::collect_split_names(|reader| drop(self.screen(&source, reader))).1;
+            Ok(source)
+        })();
+        self
+    }
+
+    fn screen(
+        &self,
+        source: &TaskSplitSource,
+        reader: crate::plan_ui::Reader,
+    ) -> crate::plan_ui::PlanScreen {
+        let mut screen = crate::plan_ui::PlanScreen::new(crate::plan_ui::Init {
+            doc: mdedit_core::split::document(&source.buffer),
+            name: &self.name,
+            path: Some(&self.path),
+            headings: &source.headings,
+            level: None,
+            encoding: source.encoding.clone(),
+            dest: self.dest.clone(),
+            groups: self.groups.clone(),
+            root: self.root.clone(),
+            reader,
+        });
+        crate::plan_ui::relink_new_group(&mut screen);
+        screen.source.len = source.len;
+        screen.source.sha256.clone_from(&source.sha256);
+        screen
+    }
+}
 
 impl App {
     pub(super) fn task_prompts(&self, task: TaskKind) -> Vec<core_ai::SavedPrompt> {
@@ -59,33 +971,58 @@ impl App {
         self.redraw();
     }
 
+    fn task_refresh_prompts(&mut self) {
+        let Some((id, kind)) = self.task.as_ref().map(|s| (s.id, s.task)) else {
+            return;
+        };
+        let path = self.ai_prompts_path();
+        let expected = path.clone();
+        let revision = self.issue_prompt_read();
+        self.read_for_workflow(
+            ReadLane::TaskPrompts,
+            move |_| super::ai_events::read_workflow_prompts(path),
+            move |app, prompts| {
+                if app.ai_prompts_path() != expected
+                    || !app
+                        .task
+                        .as_ref()
+                        .is_some_and(|s| s.id == id && s.task == kind)
+                {
+                    return;
+                }
+                app.accept_prompt_read(revision, prompts);
+                let prompts = app.task_prompts(kind);
+                if let Some(s) = app.task.as_mut() {
+                    s.prompts = prompts;
+                    s.prompt_sel = s.prompt_sel.filter(|i| *i < s.prompts.len());
+                    s.prompt_scroll = 0.0;
+                    s.tick += 1;
+                }
+                app.redraw();
+            },
+        );
+    }
+
     /// Settings closed while the window was open behind it: the connection, its name, the
     /// limits and the saved prompts are read again, a text file kept without its text read
     /// again if the largest rewrite changed, and the pictures measured if the AI is on now.
     pub(super) fn task_settings_closed(&mut self) {
-        let Some((before, task)) = self.task.as_ref().map(|s| (s.limits.rewrite_bytes, s.task))
-        else {
+        let Some(before) = self.task.as_ref().map(|s| s.limits.rewrite_bytes) else {
             // A window parked behind "Show what is sent" drops a request asked ahead that no
             // longer fits now; it reads the rest when it comes back (review of #54, 5).
             self.task_ahead_still();
             return;
         };
-        self.ai_load_prompts();
         let on = self.ai_conn() != Connection::Off;
         let via = self.ai_via();
         let limits = task_ui::Limits::of(&self.docs.prefs);
-        let prompts = self.task_prompts(task);
         if let Some(s) = self.task.as_mut() {
             s.ai_on = on;
             s.via = via;
             s.blocked = None;
-            s.prompts = prompts;
-            if s.prompt_sel.is_some_and(|k| k >= s.prompts.len()) {
-                s.prompt_sel = None;
-            }
-            s.prompt_scroll = 0.0;
             s.limits = limits;
         }
+        self.task_refresh_prompts();
         self.task_history_sync();
         self.task_read_again(before);
         // The AI turned off, or another connection, model or effort: what was asked ahead is
@@ -107,7 +1044,62 @@ impl App {
     /// A window parked by "Show what is sent" comes back as it was, its task with it: `kind` is
     /// for a new window only (audit 4, B7).
     pub(super) fn task_open(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
-        self.library_load();
+        self.task_open_then(kind, add, |_| {});
+    }
+
+    fn task_open_then(
+        &mut self,
+        kind: TaskKind,
+        add: Vec<PathBuf>,
+        opened: impl FnOnce(&mut Self) + Send + 'static,
+    ) {
+        if self.task_parked.is_some() && !self.split_runs_inline() && self.args.shot.is_none() {
+            self.cancel_workflow_read(ReadLane::TaskOpen);
+            self.task_open_loaded(kind, add);
+            self.task_refresh_prompts();
+            opened(self);
+            return;
+        }
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            self.library_load();
+            self.ai_load_prompts();
+            self.task_open_loaded(kind, add);
+            opened(self);
+            return;
+        }
+        let Some(library) = self.library_dir() else {
+            self.docs
+                .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
+            return;
+        };
+        let prompts = self.ai_prompts_path();
+        let prompt_revision = self.issue_prompt_read();
+        let revision = self.library_read_revision;
+        self.read_for_workflow(
+            ReadLane::TaskOpen,
+            move |stop| {
+                let read = crate::library_pane::read_library_now(&library);
+                let prompts = super::disk_scan::cancelled(stop)
+                    .ok()
+                    .map(|()| super::ai_events::read_workflow_prompts(prompts));
+                (read, prompts)
+            },
+            move |app, (read, prompts)| {
+                if app.library_read_revision == revision
+                    && app.library_dir().as_deref() == Some(&read.library.dir)
+                {
+                    app.library_hold_read(read);
+                    if let Some(prompts) = prompts {
+                        app.accept_prompt_read(prompt_revision, prompts);
+                    }
+                    app.task_open_loaded(kind, add);
+                    opened(app);
+                }
+            },
+        );
+    }
+
+    fn task_open_loaded(&mut self, kind: TaskKind, add: Vec<PathBuf>) {
         if let Some(mut t) = self.task_parked.take() {
             t.sent_tab = None;
             let before = t.limits.rewrite_bytes;
@@ -142,10 +1134,7 @@ impl App {
             .map(|g| Group {
                 name: g.name.clone(),
                 file: g.file.clone(),
-                home: g
-                    .home
-                    .clone()
-                    .unwrap_or_else(|| root.join(mdshared_app::library::folder_name(&g.name))),
+                home: file_task_home(&root, &g.name, g.home.as_deref()),
             })
             .collect();
         let dest = if let Some(first) = (groups.len() == 1).then_some(0) {
@@ -158,7 +1147,6 @@ impl App {
         // The saved prompts as the file holds them now: only the AI menu and the palette read
         // it otherwise, and a window opened first from a tab's menu would show the examples
         // over prompts the file has (review of #47, 3). Read again only when it changed.
-        self.ai_load_prompts();
         let prompts = self.task_prompts(kind);
         let mut s = TaskScreen::new(kind, groups, dest, prompts, self.ai_via());
         self.task_seq += 1;
@@ -196,13 +1184,35 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let probed: Vec<(usize, FileEntry)> = again
-            .into_iter()
-            .map(|(i, p)| (i, self.task_probe(&p)))
-            .collect();
+        if again.is_empty() {
+            return;
+        }
+        let Some(id) = self.task.as_ref().map(|s| s.id) else {
+            return;
+        };
+        let probe = self.probe();
+        self.read_for_workflow(
+            ReadLane::TaskFiles,
+            move |stop| {
+                again
+                    .into_iter()
+                    .take_while(|_| super::disk_scan::cancelled(stop).is_ok())
+                    .map(|(i, path)| (i, probe.file(&path)))
+                    .collect::<Vec<_>>()
+            },
+            move |app, probed| {
+                if app.task.as_ref().is_some_and(|s| s.id == id) {
+                    app.task_reprobed(probed);
+                    app.redraw();
+                }
+            },
+        );
+    }
+
+    fn task_reprobed(&mut self, probed: Vec<(usize, FileEntry)>) {
         if let Some(s) = self.task.as_mut() {
             for (i, new) in probed {
-                if let Some(f) = s.files.get_mut(i) {
+                if let Some(f) = s.files.get_mut(i).filter(|file| file.path == new.path) {
                     f.text = new.text;
                     f.why = new.why;
                     f.size = new.size;
@@ -244,6 +1254,12 @@ impl App {
     /// [`task_ui::ASK_FILES`] new files are asked about first, and not one of them is read until
     /// "Add them".
     pub(super) fn task_add_paths(&mut self, paths: Vec<PathBuf>) {
+        if let Some(task) = self.task.as_mut().filter(|task| task.filing) {
+            task.refused_drop = true;
+            self.docs.fail_toast(FILE_DROP_DURING_WRITE);
+            self.task_say(FILE_DROP_DURING_WRITE);
+            return;
+        }
         let Some(window) = self.task.as_ref().map(|s| s.id) else {
             return;
         };
@@ -254,6 +1270,14 @@ impl App {
                 s.from = None;
                 s.close_history();
             }
+        }
+        if paths.is_empty() {
+            return;
+        }
+        if !self.split_runs_inline() && self.args.shot.is_none() {
+            self.task_batch.extend(paths);
+            self.task_flush_drops();
+            return;
         }
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.is_dir());
@@ -360,9 +1384,10 @@ impl App {
         }
         let Some(s) = self.task.as_ref() else {
             self.task_queue.clear();
+            self.task_after_decline.clear();
             return;
         };
-        if self.task_queue.is_empty() {
+        if self.task_queue.is_empty() && self.task_after_decline.is_empty() {
             return;
         }
         let window = s.id;
@@ -372,15 +1397,10 @@ impl App {
             .chain(self.task_answer.iter())
             .flat_map(|h| h.paths.clone())
             .collect();
-        let known: HashSet<String> = s
-            .files
-            .iter()
-            .map(|f| path_key(&f.path))
-            .chain(waiting.iter().map(|p| path_key(p)))
-            .collect();
+        let known: HashSet<String> = s.files.iter().map(|f| path_key(&f.path)).collect();
         // What the window and a question still hold take their room (D-250).
         let room = task_ui::FILES_MAX.saturating_sub(s.files.len() + waiting.len());
-        let held_len = waiting.len();
+        let held_paths = waiting.iter().map(|path| path_key(path)).collect();
         // A question waiting for its answer is not read past: the walk only counts (D-250), and
         // an answer already given waits for this read to end before the probes start (D-251).
         let probe_now = self.task_held.is_none() && self.task_answer.is_none();
@@ -388,8 +1408,7 @@ impl App {
         let fold = self.task_fold;
         let reading = self
             .task_queue
-            .iter()
-            .find(|p| p.is_dir())
+            .first()
             .map(|p| folder_name(p))
             .unwrap_or_else(|| "the folder".to_string());
         let probe = self.probe();
@@ -397,13 +1416,17 @@ impl App {
             .library_dir()
             .filter(|d| !d.as_os_str().is_empty() && d.is_absolute());
         let wake = self.docs.waker();
-        let paths = std::mem::take(&mut self.task_queue);
-        let inline = paths.clone();
-        let inline_known = known.clone();
-        let inline_library = library.clone();
+        let mut paths = std::mem::take(&mut self.task_queue);
+        let after_decline = std::mem::take(&mut self.task_after_decline);
         let job = mdshared_app::job::Job::start(
             move || wake(Wake::Task),
             move |cancel, _progress| {
+                paths.extend(
+                    after_decline
+                        .into_iter()
+                        .take_while(|_| !cancel.cancelled())
+                        .filter(|p| p.is_file()),
+                );
                 task_read(
                     paths,
                     window,
@@ -411,7 +1434,7 @@ impl App {
                     library,
                     known,
                     room,
-                    held_len,
+                    held_paths,
                     probe_now,
                     fold,
                     &|| cancel.cancelled(),
@@ -427,23 +1450,7 @@ impl App {
                 }
                 self.redraw();
             }
-            Err(_) => {
-                // A thread could not be made: read it here rather than add nothing.
-                let probe = self.probe();
-                let add = task_read(
-                    inline,
-                    window,
-                    probe,
-                    inline_library,
-                    inline_known,
-                    room,
-                    held_len,
-                    probe_now,
-                    fold,
-                    &|| false,
-                );
-                self.task_add_result(add);
-            }
+            Err(why) => self.task_say(&format!("Could not read the files: {why}")),
         }
     }
 
@@ -475,7 +1482,18 @@ impl App {
     /// A read's result: its files go in, or its paths are held for the question; then the next
     /// queued read starts, or the set is answered (D-250). A read that started while the question
     /// stood and finishes after it was declined adds nothing (D-251).
-    fn task_add_result(&mut self, add: TaskAdd) {
+    fn task_add_result(&mut self, mut add: TaskAdd) {
+        if !add.explicit.is_empty() {
+            self.task_untake(add.explicit.iter().map(|file| &file.path));
+            self.task_add_apply(
+                TaskAdd {
+                    window: add.window,
+                    files: std::mem::take(&mut add.explicit),
+                    ..TaskAdd::default()
+                },
+                false,
+            );
+        }
         // Any result ends the question it was folded into, whatever it is: a stale mark must
         // never silence a later drop (D-252).
         let declined = std::mem::take(&mut self.task_declined);
@@ -533,7 +1551,7 @@ impl App {
             s.notice = Some(empty.join(" "));
             s.tick += 1;
         }
-        if !self.task_queue.is_empty() {
+        if !self.task_queue.is_empty() || !self.task_after_decline.is_empty() {
             self.task_read_next();
             return;
         }
@@ -546,7 +1564,7 @@ impl App {
         if self.task_job.is_some() {
             return;
         }
-        if !self.task_queue.is_empty() {
+        if !self.task_queue.is_empty() || !self.task_after_decline.is_empty() {
             self.task_read_next();
             return;
         }
@@ -694,13 +1712,20 @@ impl App {
         // the read that runs ends (D-254).
         // Paths a read had folded into the question, or queued for it, are left out with it.
         self.task_declined = self.task_fold && self.task_job.is_some();
-        self.task_queue.clear();
+        if self.split_runs_inline() {
+            self.task_queue.clear();
+        } else {
+            self.task_after_decline.append(&mut self.task_queue);
+        }
         if let Some(s) = self.task.as_mut() {
             s.ask = None;
             if self.task_job.is_none() {
                 s.reading = None;
             }
             s.tick += 1;
+        }
+        if !self.task_after_decline.is_empty() {
+            self.task_read_next();
         }
         self.redraw();
     }
@@ -723,9 +1748,7 @@ impl App {
         let window = s.id;
         let count = held.paths.len();
         let reading = format!("{} files", import::group_digits(count));
-        let path = held.paths.clone();
         let notes = held.notes.clone();
-        let inline = notes.clone();
         let probe = self.probe();
         let wake = self.docs.waker();
         let job = mdshared_app::job::Job::start(
@@ -745,13 +1768,7 @@ impl App {
                 }
                 self.redraw();
             }
-            Err(_) => {
-                // A thread could not be made: read them here, with what the walk said (D-251),
-                // and go on with what the window holds (D-252).
-                let add = task_probe_paths(path, window, inline, self.probe(), &|| false);
-                self.task_add_apply(add, true);
-                self.task_read_more();
-            }
+            Err(why) => self.task_say(&format!("Could not read the files: {why}")),
         }
     }
 
@@ -830,6 +1847,13 @@ impl App {
             s.reading = None;
         }
         s.tick += 1;
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|s| s.task == TaskKind::Parts)
+        {
+            self.task_parts_origin();
+        }
         self.notes_prepare(false);
         self.sent_whole_once();
         self.redraw();
@@ -865,6 +1889,7 @@ impl App {
             job.cancel();
         }
         self.task_queue.clear();
+        self.task_after_decline.clear();
         self.task_batch.clear();
         self.task_held = None;
         self.task_answer = None;
@@ -923,17 +1948,18 @@ impl App {
         }
         let from = self.ui.library.came_from(i, notes.len());
         let origin = (notes.len() == 1).then(|| (notes[0].clone(), self.ui.library.group_file(i)));
-        self.task_open(TaskKind::Rewrite, notes);
-        if self.task.as_ref().is_none_or(|s| s.busy()) {
-            return;
-        }
-        self.task_act(Hit::Kind(TaskKind::Rewrite));
-        if let Some(s) = self.task.as_mut() {
-            s.from = Some(from);
-            s.parts.origin = origin;
-            s.tick += 1;
-        }
-        self.redraw();
+        self.task_open_then(TaskKind::Rewrite, notes, move |app| {
+            if app.task.as_ref().is_none_or(|s| s.busy()) {
+                return;
+            }
+            app.task_act(Hit::Kind(TaskKind::Rewrite));
+            if let Some(s) = app.task.as_mut() {
+                s.from = Some(from);
+                s.parts.origin = origin;
+                s.tick += 1;
+            }
+            app.redraw();
+        });
     }
 
     /// "AI task on this file…": the window with the tab's file, on File them, or on Rewrite
@@ -951,13 +1977,14 @@ impl App {
         } else {
             TaskKind::File
         };
-        self.task_open(kind, vec![path.clone()]);
-        if listed && !parked && self.task.as_ref().is_some_and(|s| !s.busy()) {
-            self.task_act(Hit::Kind(TaskKind::Rewrite));
-        }
-        if !parked && let Some(s) = self.task.as_mut() {
-            s.parts.origin = Some((path, None));
-        }
+        self.task_open_then(kind, vec![path.clone()], move |app| {
+            if listed && !parked && app.task.as_ref().is_some_and(|s| !s.busy()) {
+                app.task_act(Hit::Kind(TaskKind::Rewrite));
+            }
+            if !parked && let Some(s) = app.task.as_mut() {
+                s.parts.origin = Some((path, None));
+            }
+        });
     }
 
     /// The link of a report to File its parts: the window opens on that task with `path` as its
@@ -975,69 +2002,48 @@ impl App {
             self.redraw();
             return;
         }
-        // The report may be old: the note is checked now, and refused plainly when it is gone.
-        if let Err(why) = self.parts_from_check(&path) {
-            self.docs.fail_toast(&why);
-            self.redraw();
+        let Some(library) = self.library_dir() else {
             return;
-        }
-        self.task_open(TaskKind::Parts, vec![path.clone()]);
-        let Some(s) = self.task.as_mut() else { return };
-        let parts = s.task == TaskKind::Parts;
-        s.parts.origin = Some((path, None));
-        if parts {
-            self.task_parts_origin();
-        } else {
-            self.task_act(Hit::Kind(TaskKind::Parts));
-        }
-    }
-
-    /// Whether the note a report names may still be File its parts' source: a file that reads,
-    /// that the library as it is now lists (wherever its group keeps it, inside the library's
-    /// folder or not). Deleted, moved, a folder in its place, unreadable, or a library switched
-    /// since: why not, in words (review of #47, 5).
-    fn parts_from_check(&mut self, path: &Path) -> Result<(), String> {
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
+        };
+        let path = path.to_owned();
+        let revision = self.library_read_revision;
+        self.read_for_workflow(
+            ReadLane::TaskOpen,
+            move |_stop| check_parts_source(&path, &library).map(|read| (path, read)),
+            move |app, result| {
+                match result {
+                    Ok((path, read)) if revision == app.library_read_revision => {
+                        app.library_hold_read(read);
+                        app.task_open_loaded(TaskKind::Parts, Vec::new());
+                        app.task_refresh_prompts();
+                        if let Some(s) = app.task.as_mut() {
+                            s.parts.origin = Some((path.clone(), None));
+                        }
+                        app.task_add_paths(vec![path]);
+                        app.task_parts_origin();
+                    }
+                    Ok(_) => app
+                        .docs
+                        .fail_toast("The library changed. Open File its parts again."),
+                    Err(why) => app.docs.fail_toast(&why),
+                }
+                app.redraw();
+            },
         );
-        let gone = || format!("\u{201c}{name}\u{201d} is not there any more.");
-        let meta = std::fs::metadata(path).map_err(|_| gone())?;
-        if meta.is_dir() {
-            return Err(format!(
-                "\u{201c}{name}\u{201d} is a folder now, not the note the run wrote."
-            ));
-        }
-        if !meta.is_file() {
-            return Err(gone());
-        }
-        std::fs::File::open(path)
-            .map_err(|e| format!("\u{201c}{name}\u{201d} could not be read: {e}"))?;
-        self.library_load();
-        let listed = self
-            .docs
-            .library
-            .entries()
-            .any(|(_, e)| crate::library_pane::same_note(&e.path, path));
-        if !listed {
-            return Err(format!(
-                "\u{201c}{name}\u{201d} is not a note of the library any more."
-            ));
-        }
-        Ok(())
     }
 
     /// A one-note window keeps its original task until File its parts is chosen.
     fn task_parts_origin(&mut self) {
         let Some(s) = self.task.as_mut() else { return };
-        let Some((source, group)) = s.parts.origin.take() else {
+        let Some((source, group)) = s.parts.origin.clone() else {
             return;
         };
-        s.parts.group = group.clone().map(|g| (source.clone(), g));
-        let same = |p: &Path| crate::library_pane::same_note(&source, p);
+        let same = |p: &Path| mdshared_app::paths::same_path(&source, p);
         let Some(i) = s.files.iter().position(|f| same(&f.path)) else {
             return;
         };
+        s.parts.origin = None;
+        s.parts.group = group.clone().map(|g| (source.clone(), g));
         s.parts.select_source(i);
         s.recount_limit();
         if s.parts.source() != Some(i) {
@@ -1164,6 +2170,9 @@ impl App {
 
     /// The window's keys. It takes every key while it is open, as the plan screen does.
     pub(super) fn task_key(&mut self, name: Option<KeyName>, typed: Option<&str>) {
+        if self.task.as_ref().is_some_and(|s| s.filing) {
+            return;
+        }
         let Some(name) = name else { return };
         // An overlay can close on Enter. Its repeats must not act on what took its place.
         if self.dialog_busy || self.key_repeat && name == KeyName::Enter {
@@ -1197,6 +2206,7 @@ impl App {
                     if let Some(s) = self.task.as_mut() {
                         s.commit_title_edit();
                     }
+                    self.task_check_copy_names(false);
                     self.caret_reset();
                     self.redraw();
                     return;
@@ -1213,6 +2223,7 @@ impl App {
                     if let Some(s) = self.task.as_mut() {
                         s.commit_title_edit();
                     }
+                    self.task_check_copy_names(false);
                 }
                 _ => {}
             }
@@ -1224,6 +2235,7 @@ impl App {
                 && let Some(i) = s.title_target(self.ui.mouse)
                 && s.start_title_edit(i)
             {
+                self.cancel_workflow_read(ReadLane::CopyNames);
                 self.caret_reset();
                 self.redraw();
             }
@@ -1440,6 +2452,53 @@ impl App {
         self.redraw();
     }
 
+    fn task_check_copy_names(&mut self, writing: bool) {
+        let Some(screen) = self.task.as_ref() else {
+            return;
+        };
+        let id = screen.id;
+        let dest = screen.group().cloned();
+        let mode = screen.files_go;
+        let input = screen.copy_name_inputs();
+        if input.is_empty() {
+            self.cancel_workflow_read(ReadLane::CopyNames);
+            if let Some(screen) = self.task.as_mut() {
+                screen.install_copy_names(Vec::new());
+            }
+            if writing {
+                self.task_file_write_checked();
+            }
+            return;
+        }
+        let expected = input.clone();
+        self.read_for_workflow(
+            ReadLane::CopyNames,
+            move |stop| input.read(stop),
+            move |app, names| {
+                let Some(screen) = app.task.as_mut().filter(|screen| {
+                    screen.id == id
+                        && screen.title_edit.is_none()
+                        && screen.group() == dest.as_ref()
+                        && screen.files_go == mode
+                        && screen.copy_name_inputs() == expected
+                }) else {
+                    return;
+                };
+                let before = writing.then(|| approved_copy_names(screen));
+                screen.install_copy_names(names);
+                if let Some(before) = before {
+                    let changed = approved_copy_names(screen) != before;
+                    if changed {
+                        app.task_say(task_ui::NAMES_CHANGED);
+                    } else {
+                        app.task_file_write_checked();
+                    }
+                }
+                app.redraw();
+            },
+        );
+    }
+
     fn task_choose_dest(&mut self, k: usize) {
         let Some(s) = self.task.as_mut() else { return };
         if k < s.groups.len() {
@@ -1456,8 +2515,8 @@ impl App {
             s.focus = Focus::Instruction;
         }
         // Another group is another folder: the copies' names are looked at there (phase 5).
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.caret_reset();
         self.redraw();
     }
@@ -1484,32 +2543,83 @@ impl App {
         else {
             return;
         };
+        if self.disk_busy() {
+            return;
+        }
+        let Some(id) = self.task.as_ref().map(|s| s.id) else {
+            return;
+        };
+        let origin = super::disk_scan::WindowOrigin::of(self, ReadLane::CopyNames);
+        let approved_name = name.clone();
         let file = root.join(format!("{stem}.md"));
-        if file.exists() {
-            self.task_say(&crate::commands::strings::library_exists(&format!(
-                "{stem}.md"
-            )));
-            return;
-        }
-        if let Err(e) = std::fs::create_dir_all(&root)
-            .and_then(|()| mdshared_app::files::create_new(&file, text.as_bytes()))
-        {
-            self.task_say(&crate::commands::strings::library_failed(&e.to_string()));
-            return;
-        }
-        self.library_load();
-        let Some(s) = self.task.as_mut() else { return };
-        s.groups.push(Group {
-            name: name.trim().to_string(),
-            file,
+        let group = Group {
+            name: name.clone(),
+            file: file.clone(),
             home: root.join(mdshared_app::library::folder_name(&name)),
-        });
-        s.dest = DestChoice::Group(s.groups.len() - 1);
-        s.new_group = None;
-        s.focus = Focus::Instruction;
-        s.refresh_copy_names();
-        s.tick += 1;
-        self.redraw();
+        };
+        let revision = self.library_read_revision;
+        let work = move || {
+            let result = super::plan_write::make_split_library(&root)
+                .and_then(|()| {
+                    let _lock = super::library_write::coordinated(|| {
+                        mdshared_app::library::LibraryLock::try_acquire(&root)
+                    })?;
+                    let count = super::plan_write::library_files(&root)?;
+                    if count >= mdshared_app::library::MAX_FILES {
+                        return Err(std::io::Error::other(
+                            "the library already has the maximum number of groups",
+                        ));
+                    }
+                    mdshared_app::files::create_new(&file, text.as_bytes())
+                })
+                .map(|()| crate::library_pane::read_library_for_commit(&root));
+            super::plan_write::SplitWork::ListingEdited(Box::new(
+                move |app, present| match result {
+                    Ok(read) => {
+                        let current = origin.current(app, ReadLane::CopyNames);
+                        app.library_after_disk_change(read.filter(|_| present), revision);
+                        app.workflow_refresh_tabs();
+                        let Some(s) = app.task.as_mut().filter(|s| {
+                            present
+                                && current
+                                && s.id == id
+                                && s.new_group
+                                    .as_ref()
+                                    .is_some_and(|field| field.text().trim() == approved_name)
+                        }) else {
+                            return;
+                        };
+                        let i = s
+                            .groups
+                            .iter()
+                            .position(|g| g.file == group.file)
+                            .unwrap_or_else(|| {
+                                s.groups.push(group);
+                                s.groups.len() - 1
+                            });
+                        s.dest = DestChoice::Group(i);
+                        s.new_group = None;
+                        s.focus = Focus::Instruction;
+                        s.tick += 1;
+                        app.task_check_copy_names(false);
+                        app.redraw();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        app.task_say(&crate::commands::strings::library_exists(&format!(
+                            "{stem}.md"
+                        )));
+                    }
+                    Err(e) => app.task_say(&super::library_write::library_io_notice(e)),
+                },
+            ))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(apply) = work() {
+                apply(self, true);
+            }
+        } else {
+            self.start_split_work(work);
+        }
     }
 
     pub(super) fn task_pointer(&mut self, x: f32, y: f32) {
@@ -1644,6 +2754,26 @@ impl App {
         if self.task_history_press(hit) {
             return;
         }
+        if let Some(s) = self.task.as_mut() {
+            let dismiss = (s.add_open
+                && !matches!(hit, Some(Hit::AddFiles | Hit::AddItem(_) | Hit::Popover)))
+                || (s.options_open
+                    && !matches!(
+                        hit,
+                        Some(Hit::Options | Hit::HowMany(_) | Hit::Tick(_) | Hit::Popover)
+                    ))
+                || (s.dest_open
+                    && !matches!(hit, Some(Hit::Dest | Hit::DestItem(_) | Hit::Popover)));
+            if dismiss {
+                s.add_open = false;
+                s.options_open = false;
+                s.dest_open = false;
+                s.pressed = None;
+                s.tick += 1;
+                self.redraw();
+                return;
+            }
+        }
         if let Some(s) = self.task.as_mut()
             && s.parts.key_focus
         {
@@ -1771,6 +2901,9 @@ impl App {
     }
 
     pub(super) fn task_act(&mut self, hit: Hit) {
+        if self.task.as_ref().is_some_and(|s| s.filing) {
+            return;
+        }
         // While a request is out the window takes no key that changes what it asked about, and
         // no click either: the task, the files, the prompt and the group stay as they were sent
         // (audit 4, B5). Stop, Cancel and the scrollbars still work.
@@ -1845,7 +2978,6 @@ impl App {
                 self.redraw();
             }
             Hit::Kind(k) => {
-                self.ai_load_prompts();
                 let prompts = self.task_prompts(k);
                 if let Some(s) = self.task.as_mut() {
                     if k == s.task {
@@ -1863,6 +2995,8 @@ impl App {
                     s.prompt_scroll = 0.0;
                     s.focus = Focus::Instruction;
                 }
+                self.task_refresh_prompts();
+                self.cancel_workflow_read(ReadLane::Parts);
                 self.parts_drop_review();
                 // Edit each's request asked ahead is for the task left (D-326).
                 self.task_drop_ahead();
@@ -1885,6 +3019,7 @@ impl App {
                         run.arranged = None;
                     }
                 }
+                self.task_check_copy_names(false);
                 self.redraw();
             }
             Hit::Options => {
@@ -1935,7 +3070,6 @@ impl App {
                 if let Some(s) = self.task.as_mut() {
                     s.files_go = go;
                     // Copied or moved, a copy is named from its title; linked, none is made.
-                    s.refresh_copy_names();
                     s.tick += 1;
                 }
                 if self.docs.prefs.ai_files != go {
@@ -1943,6 +3077,7 @@ impl App {
                     p.ai_files = go;
                     self.set_prefs(p);
                 }
+                self.task_check_copy_names(false);
                 self.redraw();
             }
             Hit::Dest => {
@@ -2019,6 +3154,7 @@ impl App {
                 if let Some(s) = self.task.as_mut()
                     && s.start_title_edit(i)
                 {
+                    self.cancel_workflow_read(ReadLane::CopyNames);
                     self.caret_reset();
                 }
                 self.redraw();
@@ -2155,7 +3291,6 @@ impl App {
                     return;
                 }
                 self.task_parts_start();
-                self.task_history_after_run(task, &instruction);
             } else {
                 self.ai_open_settings();
             }
@@ -2263,27 +3398,76 @@ impl App {
         true
     }
 
+    fn parts_connection(&self) -> (serde_json::Value, String, String) {
+        let prefs = &self.docs.prefs;
+        let conn = prefs.ai_connection;
+        (
+            crate::ai::conn_json(conn, prefs),
+            prefs.ai_model(conn).into(),
+            prefs.ai_effort(conn).into(),
+        )
+    }
+
+    fn parts_submission_current(&self, expected: &PartsSubmission) -> bool {
+        self.task.as_ref().is_some_and(|s| {
+            s.id == expected.window
+                && s.task == TaskKind::Parts
+                && expected.selection.still_selected(s)
+        }) && self.parts_connection() == expected.connection
+    }
+
     fn task_parts_start(&mut self) {
         let Some(s) = self.task.as_ref() else { return };
-        let prep = PartsInput::read(s).and_then(|input| {
-            let request = input.request(&input.instruction)?;
-            Ok(Pending {
-                input,
-                request,
-                retried: false,
-                sent: Sent::default(),
-            })
-        });
-        match prep {
-            Ok(pending) => {
-                let text = pending.request.prompt.clone();
-                self.task_parts_send(Box::new(pending), text);
-            }
-            Err(why) => self.task_parts_error(why),
-        }
+        let input = match PartsRead::capture(s) {
+            Ok(input) => input,
+            Err(why) => return self.task_parts_error(why),
+        };
+        let submitted = PartsSubmission {
+            window: s.id,
+            selection: input.clone(),
+            connection: self.parts_connection(),
+        };
+        let expected = submitted.clone();
+        self.read_for_workflow(
+            ReadLane::Parts,
+            move |stop| {
+                let input = input.read_cancellable(stop)?;
+                let request = input.request(&input.instruction)?;
+                Ok(Pending {
+                    input,
+                    request,
+                    retried: false,
+                    sent: Sent::default(),
+                    submission: Some(submitted),
+                })
+            },
+            move |app, prep| {
+                if !app.parts_submission_current(&expected)
+                    || app.task.as_ref().is_some_and(|s| s.asking.is_some())
+                {
+                    return;
+                }
+                match prep {
+                    Ok(pending) => {
+                        let text = pending.request.prompt.clone();
+                        let instruction = pending.input.instruction.clone();
+                        app.task_parts_send(Box::new(pending), text);
+                        app.task_history_after_run(TaskKind::Parts, &instruction);
+                    }
+                    Err(why) => app.task_parts_error(why),
+                }
+            },
+        );
     }
 
     fn task_parts_send(&mut self, mut pending: Box<Pending>, prompt: String) {
+        if pending
+            .submission
+            .as_ref()
+            .is_some_and(|expected| !self.parts_submission_current(expected))
+        {
+            return;
+        }
         let prefs = &self.docs.prefs;
         let conn = prefs.ai_connection;
         let req = json!({
@@ -2339,13 +3523,59 @@ impl App {
     }
 
     fn task_parts_answer(&mut self, text: &str) {
-        let Some(pending) = self.task.as_mut().and_then(|s| {
-            s.asking = None;
-            s.parts.pending.take()
-        }) else {
+        let Some((window, request, pending)) = self
+            .task
+            .as_mut()
+            .and_then(|s| Some((s.id, s.asking.as_ref()?.request, s.parts.pending.take()?)))
+        else {
             return;
         };
-        match pending.input.parse(text) {
+        if pending
+            .submission
+            .as_ref()
+            .is_some_and(|expected| !self.parts_submission_current(expected))
+        {
+            if let Some(s) = self.task.as_mut() {
+                s.asking = None;
+            }
+            self.redraw();
+            return;
+        }
+        let text = text.to_owned();
+        self.read_for_workflow(
+            ReadLane::PartsReply,
+            move |stop| {
+                let answer = pending.input.parse_cancellable(&text, stop);
+                (pending, answer)
+            },
+            move |app, (pending, answer)| {
+                let Some(s) = app.task.as_mut().filter(|s| {
+                    s.id == window
+                        && s.task == TaskKind::Parts
+                        && s.asking.as_ref().is_some_and(|a| a.request == request)
+                }) else {
+                    return;
+                };
+                s.asking = None;
+                s.tick += 1;
+                if pending
+                    .submission
+                    .as_ref()
+                    .is_none_or(|expected| app.parts_submission_current(expected))
+                {
+                    app.task_parts_parsed(pending, answer);
+                }
+                app.redraw();
+            },
+        );
+    }
+
+    fn task_parts_parsed(
+        &mut self,
+        pending: Box<Pending>,
+        answer: Result<parts::Plan, parts::Fault>,
+    ) {
+        match answer {
             Ok(plan) => self.parts_plan_ready(plan, pending.input, Some(pending.sent)),
             Err(fault) => {
                 if !pending.retried
@@ -2388,7 +3618,7 @@ impl App {
             .parts
             .group
             .as_ref()
-            .filter(|(source, _)| crate::library_pane::same_note(source, &input.source.path))
+            .filter(|(source, _)| mdshared_app::paths::same_path(source, &input.source.path))
             .map(|(_, group)| group.clone());
         self.parts_open_review(plan, input);
         if let Some(card) = self.parts_review.as_mut() {
@@ -2411,8 +3641,8 @@ impl App {
         }
         s.planned = true;
         s.plan_instruction = s.instruction.text().trim().to_string();
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.redraw();
     }
 
@@ -2528,8 +3758,8 @@ impl App {
         s.leave_out_unplaced();
         s.planned = true;
         s.asking = None;
-        s.refresh_copy_names();
         s.tick += 1;
+        self.task_check_copy_names(false);
         self.redraw();
     }
 
@@ -2562,34 +3792,26 @@ impl App {
 
     /// "Add N to the library": links into the chosen group, each written and read back.
     pub(super) fn task_file_write(&mut self) {
-        // The folder may have changed since the plan. Compare the rows and named destinations
-        // in both directions: a previously refused row may now be able to join a Move.
-        if let Some(s) = self.task.as_mut() {
-            if s.title_edit.is_some() {
-                return;
-            }
-            let approved = |s: &TaskScreen| {
-                s.to_write()
-                    .into_iter()
-                    .map(|i| {
-                        let named = match s.copy_name(i) {
-                            task_ui::CopyName::Named(name) => {
-                                s.file_folder(i).map(|dir| dir.join(name))
-                            }
-                            _ => None,
-                        };
-                        (i, named)
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let before = approved(s);
-            s.refresh_copy_names();
-            if approved(s) != before {
-                self.task_say(task_ui::NAMES_CHANGED);
-                return;
-            }
+        if self.task.as_ref().is_some_and(|s| s.title_edit.is_none()) {
+            self.task_check_copy_names(true);
         }
-        let Some(s) = self.task.as_ref() else { return };
+    }
+
+    fn task_file_write_checked(&mut self) {
+        if self.task_job.is_some()
+            || !self.task_queue.is_empty()
+            || self.task_held.is_some()
+            || self.task_answer.is_some()
+        {
+            self.task_say("Finish adding the selected files before writing this plan.");
+            return;
+        }
+        if self.disk_busy() {
+            return;
+        }
+        let Some(s) = self.task.as_ref().filter(|s| s.title_edit.is_none()) else {
+            return;
+        };
         let DestChoice::Group(group_i) = s.dest else {
             self.task_say(task_ui::CHOOSE_GROUP);
             return;
@@ -2643,287 +3865,142 @@ impl App {
         }
         // The instruction the plan was made with, not what the box says now (review of #47, 6).
         let instruction = s.plan_instruction.clone();
-        // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
-        // each in the folder its group and section give it, and the lines lead to them. A file
-        // inside the library's folder or the group's home is linked where it is.
-        let copying = s.files_go != mdedit_core::prefs::FilesGo::Link;
-        let moving = s.files_go == mdedit_core::prefs::FilesGo::Move;
-        let mut copies: Option<(
-            Vec<mdedit_core::moves::copy_in::Planned>,
-            mdedit_core::moves::copy_in::Written,
-        )> = None;
-        let mut targets = targets;
-        if copying {
-            use mdedit_core::moves::copy_in;
-            let inside: Vec<PathBuf> = [library.clone(), group.home.clone()]
-                .into_iter()
-                .filter(|d| !d.as_os_str().is_empty())
-                .collect();
-            let wanted: Vec<copy_in::Wanted> = targets
-                .iter()
-                .map(|(path, _, sections)| copy_in::Wanted {
-                    from: path.clone(),
-                    dir: mdshared_app::library::note_folder(&group.home, sections),
-                })
-                .collect();
-            let plan = match copy_in::plan_named(&wanted, &names, &inside) {
-                Ok(plan) => plan,
-                Err(refused) => {
-                    // A name taken since the plan was drawn: nothing is written, and each row
-                    // says why, as the plan would have.
-                    if let Some(s) = self.task.as_mut() {
-                        for r in &refused {
-                            let Some(&i) = rows.get(r.index) else {
-                                continue;
-                            };
-                            let name =
-                                r.to.file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                            let other = match r.fault {
-                                copy_in::NameFault::TakenByRun(k) => rows
-                                    .get(k)
-                                    .and_then(|&k| s.files.get(k))
-                                    .map(|f| f.name.clone()),
-                                _ => None,
-                            };
-                            let why = task_ui::refused_why(&name, &r.fault, other.as_deref());
-                            if let Some(slot) = s.copy_names.get_mut(i) {
-                                *slot = task_ui::CopyName::Refused { name, why };
-                            }
-                        }
-                        s.tick += 1;
-                    }
-                    self.task_say(task_ui::NAMES_CHANGED);
-                    return;
-                }
-            };
-            for ((p, w), name) in plan.iter().zip(&wanted).zip(&names) {
-                if let Some(name) = name
-                    && !matches!(&p.copy, copy_in::Copy::New { to, .. } if *to == w.dir.join(name))
-                {
-                    let why = match &p.copy {
-                        copy_in::Copy::Stays { why } => {
-                            why.strip_suffix(": linked where it is").unwrap_or(why)
-                        }
-                        _ => "its destination changed",
-                    };
-                    self.task_say(&named_copy_failure(name, why));
-                    return;
-                }
+        let commit = FileTaskCommit {
+            group,
+            base,
+            rows,
+            names,
+            targets,
+            library,
+            instruction,
+            mode: s.files_go,
+            file_names: s.files.iter().map(|file| file.name.clone()).collect(),
+            unsaved: self.undo_unsaved_paths(),
+        };
+        let revision = self.library_read_revision;
+        let owner = s.id;
+        let group_file = commit.group.file.clone();
+        let tabs: HashSet<_> = self.docs.tabs.iter().map(|tab| tab.id).collect();
+        let deliver = move |app: &mut Self, present: bool, result| {
+            app.file_task_written(owner, &group_file, revision, present, &tabs, result);
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            let result = commit.run(&mut *self.recycle);
+            deliver(self, true, result);
+        } else if self.start_split_work(move || {
+            let result = commit.run(&mut crate::recycle::SystemBin);
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                deliver(app, present, result);
+            }))
+        }) {
+            if let Some(task) = self.task.as_mut() {
+                task.filing = true;
             }
-            // A7, as every writer of notes keeps it (Fable's review of C1): a copy never goes into
-            // the library folder itself, where the reader would take it for a library file.
-            if plan.iter().any(|p| {
-                !matches!(p.copy, copy_in::Copy::Stays { .. })
-                    && p.target()
-                        .parent()
-                        .is_some_and(|d| super::library_write::same_folder(d, &library))
-            }) {
-                self.task_say(crate::commands::strings::LIBRARY_HOME_IS_LIBRARY);
-                return;
-            }
-            match copy_in::write(&plan, &library, &group.home) {
-                Ok(written) => {
-                    for (t, p) in targets.iter_mut().zip(&plan) {
-                        t.0 = p.target().to_path_buf();
-                    }
-                    // A file whose very bytes are in the group's folder already, and listed
-                    // there, is not listed a second time (Fable's review of C1).
-                    let listed = |path: &Path| {
-                        self.docs
-                            .library
-                            .entries()
-                            .any(|(_, e)| crate::library_pane::same_note(&e.path, path))
-                    };
-                    let keep: Vec<bool> = plan
-                        .iter()
-                        .map(|p| {
-                            !(matches!(p.copy, copy_in::Copy::There { .. }) && listed(p.target()))
-                        })
-                        .collect();
-                    let mut k = keep.iter();
-                    targets.retain(|_| k.next().copied().unwrap_or(true));
-                    if targets.is_empty() {
-                        copy_in::take_back(&written);
-                        self.task_say(
-                            "Nothing was added: the library lists every one of these files already.",
-                        );
-                        self.redraw();
-                        return;
-                    }
-                    copies = Some((plan, written));
-                }
-                Err(why) => {
-                    // Nothing was added, and what was copied is taken away again.
-                    self.task_say(&format!("Nothing was added to the library: {why}."));
-                    self.redraw();
-                    return;
-                }
-            }
+            self.task_say("Adding the files…");
         }
-        // The links as the library file will hold them, each title cleaned as every writer
-        // cleans it, so the file reads back as exactly its old notes plus these.
-        let links: Vec<runs::Link> = targets
-            .iter()
-            .map(|(path, title, sections)| {
-                let link = crate::library_pane::link_path(&base, path);
-                let title = title.trim().replace(['[', ']'], "");
-                runs::Link {
-                    line: mdshared_app::library::link_line(&title, &link),
-                    path: link,
-                    title,
-                    sections: sections.clone(),
+    }
+
+    fn file_task_written(
+        &mut self,
+        owner: u64,
+        group_file: &Path,
+        revision: u64,
+        present: bool,
+        tabs: &HashSet<mdedit_highlight::DocId>,
+        result: Result<FileTaskWritten, FileTaskRefusal>,
+    ) {
+        let mut task = self.task.as_mut().filter(|task| task.id == owner);
+        let present = present && task.is_some();
+        let dropped = task
+            .as_mut()
+            .is_some_and(|task| std::mem::take(&mut task.refused_drop));
+        if let Some(task) = task {
+            task.filing = false;
+            if dropped || task.notice.as_deref() == Some("Adding the files…") {
+                task.notice = None;
+            }
+            task.tick += 1;
+        }
+        match result {
+            Ok(mut written) => {
+                if dropped {
+                    written.message.push(' ');
+                    written.message.push_str(FILE_DROP_DURING_WRITE);
                 }
-            })
-            .collect();
-        match self.task_file_links(&group, &base, &links) {
-            Ok((before, created)) => {
-                // The run's record, so "AI runs…" can undo it (the pictures plan, section 14):
-                // made after the add, since a run of links writes nothing it could leave half
-                // made; a record that cannot be written is said, and the links stay.
-                let home = mdshared_app::library::parse(&before, &base)
-                    .home
-                    .unwrap_or_else(|| group.home.clone());
-                // The reach undo will see (Fable's review of C2, nit): the group's folder as its
-                // file declares it now, not as the lines were parsed.
-                let reach_home = runs::undo_home(&group.file, &library);
-                let rec_group = runs::Group {
-                    name: group.name.clone(),
-                    file: group.file.clone(),
-                    created,
-                    home,
-                };
-                // "Move them in" (phase C2, D-210): what goes from where it was is decided now,
-                // with the lines in, and written into the record before any of it is done.
-                // A file or a note a tab holds with changes not saved is not changed from under
-                // it (Fable's review of C2, 3).
-                let mut moving_plan = None;
-                let mut not_moved = None;
-                let made = match &copies {
-                    Some((plan, written)) if moving => {
-                        let unsaved: Vec<PathBuf> = self
-                            .docs
-                            .tabs
-                            .iter()
-                            .filter(|d| d.modified())
-                            .filter_map(|d| d.path.clone())
-                            .collect();
-                        let mp = mdedit_core::moves::copy_in::move_plan(
-                            plan,
-                            written,
-                            &library,
-                            &reach_home,
-                            &unsaved,
-                        );
-                        match runs::move_in_record(
-                            &library,
-                            &instruction,
-                            rec_group.clone(),
-                            &links,
-                            &before,
-                            written,
-                            &mp,
-                        ) {
-                            Ok(made) => {
-                                moving_plan = Some(mp);
-                                Ok(made)
-                            }
-                            // A record that could not be read back would leave the move with no
-                            // undo: the files are copied in only, and the copies' record is
-                            // written (Fable's review of C2, 2).
-                            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
-                                not_moved = Some(mp.none(mdedit_core::moves::copy_in::RECORD_FULL));
-                                runs::copies_record(
-                                    &library,
-                                    &instruction,
-                                    rec_group,
-                                    &links,
-                                    &before,
-                                    written,
-                                )
-                            }
-                            Err(e) => Err(e),
+                if let Some(task) = self.task.as_mut().filter(|task| task.id == owner) {
+                    for i in written.rows {
+                        if let Some(file) = task.files.get_mut(i) {
+                            file.done = true;
+                            file.ticked = false;
                         }
                     }
-                    Some((_, written)) => runs::copies_record(
-                        &library,
-                        &instruction,
-                        rec_group,
-                        &links,
-                        &before,
-                        written,
-                    ),
-                    None => runs::links_record(&library, &instruction, rec_group, &links, &before),
-                };
-                self.library_load();
-                self.library_rows();
-                self.task_close();
-                if let Some((path, _, sections)) = targets.first() {
-                    self.library_show_link(&group.file, sections, path);
                 }
-                let n = links.len();
-                let what = if n == 1 {
-                    "1 file".to_string()
+                for (from, to) in &written.moved {
+                    let mut loading = false;
+                    for tab in self.docs.tabs.iter().filter(|tab| {
+                        tabs.contains(&tab.id)
+                            && tab
+                                .path
+                                .as_deref()
+                                .is_some_and(|p| mdshared_app::paths::same_path(p, from))
+                    }) {
+                        loading |= tab.is_loading();
+                        self.ui.results.tab_moved(tab.id, from, to);
+                    }
+                    if loading {
+                        written.reload.push(to.clone());
+                    }
+                    self.docs
+                        .follow_resolved_move_in(from, to, |doc| tabs.contains(&doc));
+                }
+                if !written.moved.is_empty() {
+                    self.ui.results.refresh_folder(self.docs.waker());
+                }
+                self.parts_refresh_tabs(&written.reload);
+                self.library_after_disk_change(written.read.filter(|_| present), revision);
+                self.workflow_refresh_tabs();
+                if present {
+                    self.task_close();
+                    if let Some((path, sections)) = written.first {
+                        self.library_show_link(group_file, &sections, &path);
+                    }
+                }
+                if written.recorded {
+                    self.docs.set_toast(&written.message);
                 } else {
-                    format!("{n} files")
-                };
-                // The originals go last, once the record holds them: the library's notes that
-                // lead to them first, then each original to the Recycle Bin. A record that could
-                // not be written moves nothing: the files are copied in.
-                let moved_out = moving_plan.as_ref().map(|mp| {
-                    mdedit_core::moves::copy_in::move_out(
-                        mp,
-                        &mut crate::recycle::Through(&mut *self.recycle),
-                    )
-                });
-                if let Some(out) = &moved_out {
-                    if !out.relinked.is_empty() {
-                        self.library_load();
-                        self.library_rows();
-                    }
-                    // A tab on a moved original or a rewritten note says so now, not at the next
-                    // look at the disk (Fable's review of C2, nit).
-                    if !out.relinked.is_empty() || !out.removed.is_empty() {
-                        self.docs.check_changed();
-                    }
-                }
-                let copied = copies.as_ref().map(|(plan, written)| {
-                    match (moving_plan.as_ref(), moved_out.as_ref(), not_moved.as_ref()) {
-                        (Some(mp), Some(out), _) => task_ui::moved_text(plan, mp, out),
-                        (_, _, Some(none)) => task_ui::moved_text(
-                            plan,
-                            none,
-                            &mdedit_core::moves::copy_in::MoveOut::default(),
-                        ),
-                        _ => task_ui::copied_text(plan, written),
-                    }
-                });
-                match made {
-                    Ok(_) => self.docs.set_toast(&match copied {
-                        Some(c) => format!(
-                            "Added {what} to the library in {}: {c}. AI runs\u{2026} can undo it.",
-                            group.name
-                        ),
-                        None => format!(
-                            "Added {what} to the library in {}. AI runs\u{2026} can undo it.",
-                            group.name
-                        ),
-                    }),
-                    Err(e) => self.docs.fail_toast(&format!(
-                        "Added {what} to the library in {}, but its record could not be written \
-                         ({e}), so AI runs\u{2026} cannot undo it.",
-                        group.name
-                    )),
+                    self.docs.fail_toast(&written.message);
                 }
             }
-            Err(why) => {
-                // Nothing was written: the window stays, for the owner to put it right, and the
-                // copies made for the lines are taken away again.
-                if let Some((_, written)) = &copies {
-                    mdedit_core::moves::copy_in::take_back(written);
+            Err(mut refused) => {
+                if dropped {
+                    refused.message.push(' ');
+                    refused.message.push_str(FILE_DROP_DURING_WRITE);
                 }
-                self.task_say(&why);
+                if !refused.retained.is_empty() {
+                    refused.message.push_str(&format!(
+                        " Files remain at {}.",
+                        refused
+                            .retained
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    self.library_after_disk_change(None, revision);
+                    self.workflow_refresh_tabs();
+                }
+                if present {
+                    if let Some(task) = self.task.as_mut() {
+                        for (i, name) in refused.names {
+                            if let Some(slot) = task.copy_names.get_mut(i) {
+                                *slot = name;
+                            }
+                        }
+                    }
+                    self.task_say(&refused.message);
+                } else {
+                    self.docs.fail_toast(&refused.message);
+                }
             }
         }
         self.redraw();
@@ -2958,59 +4035,6 @@ impl App {
         }
     }
 
-    /// Writes File them's links into the group's library file in one write: a new group's file
-    /// made whole by one exclusive create, from the library's template; a group the library has
-    /// through the window's gate, refused while a tab holds it unsaved, a byte order mark kept and
-    /// a file that is not UTF-8 left alone (W1, RB3). Gives the file's text before the links and
-    /// whether the run made the file; `Err` is what the toast says, with nothing written.
-    fn task_file_links(
-        &mut self,
-        group: &task_ui::Group,
-        base: &Path,
-        links: &[runs::Link],
-    ) -> Result<(String, bool), String> {
-        use super::library_write::Wrote;
-        use crate::commands::strings;
-        self.library_file_free(&group.file)?;
-        if !group.file.exists() {
-            let stem = group
-                .file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| group.name.clone());
-            let template =
-                mdshared_app::library::new_group_with_home(&group.name, Some(Path::new(&stem)))
-                    .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
-            let new = runs::with_links_added(&template, links);
-            if !runs::check_links_added(
-                &mdshared_app::library::parse(&template, base),
-                &mdshared_app::library::parse(&new, base),
-                links,
-                base,
-            ) {
-                return Err(strings::library_failed(
-                    "the new group would not read back as these notes",
-                ));
-            }
-            std::fs::create_dir_all(base)
-                .and_then(|()| mdshared_app::files::create_new(&group.file, new.as_bytes()))
-                .map_err(|e| strings::library_failed(&e.to_string()))?;
-            return Ok((template, true));
-        }
-        let (before, _) = super::library_write::library_text(&group.file)
-            .map_err(|why| strings::library_failed(&why))?;
-        match self.library_attempt_at(
-            &group.file,
-            base,
-            |text| Some(runs::with_links_added(text, links)),
-            |old, new| runs::check_links_added(old, new, links, base),
-        ) {
-            Wrote::Done => Ok((before, false)),
-            Wrote::Nothing => Err("The library file was not changed.".to_string()),
-            Wrote::Refused(why) => Err(why),
-        }
-    }
-
     /// "Cut into notes": each file's plan card, in turn. The window waits behind the plan; its
     /// Writing closes the file's place and brings the window back.
     pub(super) fn task_split_start(&mut self) {
@@ -3022,23 +4046,6 @@ impl App {
         let Some(root) = self.library_dir() else {
             return;
         };
-        // Never more than the window takes: the file may have grown since it was added
-        // (release review 1.8.0, High 4).
-        let bytes = match mdshared_app::files::read_bounded(&path, task_ui::ADD_MAX as usize) {
-            Ok(b) => b,
-            Err(e) => {
-                self.task_say(&format!("{} could not be read: {e}", path.display()));
-                return;
-            }
-        };
-        let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
-        if loaded.info.lossy || loaded.info.has_nul {
-            let said = crate::commands::strings::split_lossy(&s.files[index].name);
-            self.task_say(&said);
-            return;
-        }
-        let buffer = loaded.buffer;
-        let headings = crate::plan_ui::headings_of(&buffer);
         let name = s.files[index].name.clone();
         let stem = Path::new(&name)
             .file_stem()
@@ -3062,41 +4069,75 @@ impl App {
                 .cloned(),
         };
         let dest = dest.unwrap_or_else(|| crate::plan_ui::Dest::new(&root, &stem, true));
-        let encoding = match loaded.info.encoding {
-            mdedit_core::encoding::Encoding::Utf8 | mdedit_core::encoding::Encoding::Utf8Bom => {
-                None
-            }
-            e => Some(format!("{}, written as UTF-8", e.label())),
-        };
-        let mut screen = crate::plan_ui::PlanScreen::new(crate::plan_ui::Init {
-            doc: mdedit_core::split::document(&buffer),
-            name: &name,
-            path: Some(&path),
-            headings: &headings,
-            level: None,
-            encoding,
-            dest,
+        let task = TaskSplit {
+            window: s.id,
+            index,
+            path,
+            name,
+            root,
             groups,
-            root: root.clone(),
-            reader: crate::plan_ui::fs_reader(),
-        });
-        screen.source.len = bytes.len() as u64;
-        screen.source.sha256 = mdshared_app::update::sha256_hex(&bytes);
+            choice: s.dest.clone(),
+            dest,
+            library_revision: self.library_read_revision,
+            instruction: s.instruction.text().to_owned(),
+            connection: crate::ai::conn_json(self.ai_conn(), &self.docs.prefs),
+            result: Err(String::new()),
+        };
+        let load = self.docs.load_options();
+        if self.split_runs_inline() {
+            self.task_split_prepared(task.prepare(load));
+        } else {
+            self.start_split_preview(move || {
+                super::plan::SplitPreview::Task(Box::new(task.prepare(load)))
+            });
+        }
+    }
+
+    pub(super) fn task_split_prepared(&mut self, mut task: TaskSplit) {
+        let Some(s) = self.task.as_ref().filter(|s| {
+            s.id == task.window
+                && s.task == TaskKind::Split
+                && s.dest == task.choice
+                && s.taking_part().into_iter().next() == Some(task.index)
+                && s.files.get(task.index).is_some_and(|f| f.path == task.path)
+        }) else {
+            return;
+        };
+        if task.library_revision != self.library_read_revision
+            || self.library_dir().as_ref() != Some(&task.root)
+        {
+            self.task_say("The library changed while preparing Split. Try Cut into notes again.");
+            return;
+        }
+        let mut source = match std::mem::replace(&mut task.result, Err(String::new())) {
+            Ok(source) => source,
+            Err(why) => {
+                self.task_say(&why);
+                return;
+            }
+        };
+        let names = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut source.found)));
+        let reader = if self.split_runs_inline() {
+            crate::plan_ui::split_reader()
+        } else {
+            super::plan::split_cached_reader(&names)
+        };
+        let mut screen = task.screen(&source, reader);
         screen.ai_offer = self.ai_conn() != Connection::Off;
         screen.recycle = Some(crate::plan_ui::RecycleBox {
             wanted: false,
             refused: Some(crate::plan_ui::RECYCLE_ONE_DOCUMENT.to_string()),
         });
-        screen.blocked = super::plan_write::plan_blocked(self, &screen);
-        screen.blocked_for = Some(screen.dest.clone());
-        let instruction = s.instruction.text().trim().to_string();
+        let send = s.instruction.text() == task.instruction
+            && crate::ai::conn_json(self.ai_conn(), &self.docs.prefs) == task.connection;
+        let instruction = task.instruction.trim().to_owned();
         // The window is parked behind the plan: a folder being read and a question waiting are
         // stopped with it, so neither hangs on a window that is not in front (D-250).
         self.task_add_forget();
         self.task_parked = self.task.take();
-        self.task_plan = Some(index);
-        self.plan_open(screen);
-        if !instruction.is_empty() && self.ai_conn() != Connection::Off {
+        self.task_plan = Some(task.index);
+        self.plan_open_cached(screen, Some(names));
+        if send && !instruction.is_empty() && self.ai_conn() != Connection::Off {
             let before = self.ai.split.as_ref().map(|r| r.id);
             self.split_start(Spec {
                 title: "Split".into(),
@@ -3114,6 +4155,10 @@ impl App {
     /// A plan opened from the task window closed: the window comes back and the file's place
     /// says whether the plan was written.
     pub(super) fn task_plan_done(&mut self, written: bool) {
+        self.task_plan_complete(written, true);
+    }
+
+    pub(super) fn task_plan_complete(&mut self, written: bool, continue_run: bool) {
         let Some(index) = self.task_plan.take() else {
             return;
         };
@@ -3136,6 +4181,10 @@ impl App {
             f.ticked = false;
         }
         t.tick += 1;
+        if !continue_run {
+            self.task_parked = Some(t);
+            return;
+        }
         let more = written && t.task == TaskKind::Split && !t.taking_part().is_empty();
         self.task = Some(t);
         // Settings may have changed while the window was parked behind the plan.
@@ -3507,9 +4556,9 @@ impl App {
         Some(ahead.fresh.name)
     }
 
-    /// The request asked ahead after Settings closed: cancelled when the AI is off now, or the
+    /// The request asked ahead is cancelled when the AI is off now, or the
     /// connection, the model or the effort changed (D-326). The file's turn asks anew.
-    fn task_ahead_still(&mut self) {
+    pub(super) fn task_ahead_still(&mut self) {
         let off = self.ai_conn() == Connection::Off;
         let with = self.task_rewrite_with_of(self.task.as_ref().or(self.task_parked.as_ref()));
         if self
@@ -3521,6 +4570,24 @@ impl App {
         {
             self.task_drop_ahead();
             self.task_ahead_spent();
+        }
+    }
+
+    /// A request asked ahead can already have moved to the front of the run while still out.
+    pub(super) fn task_cancel_promoted(&mut self, off: bool) {
+        for s in [self.task.as_mut(), self.task_parked.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = s.promoted.take()
+                && s.asking.as_ref().is_some_and(|a| a.request == id)
+            {
+                self.ai.cancel_task(id);
+                s.asking = None;
+                s.ahead_spent = true;
+                s.settings_held = !off;
+                s.tick += 1;
+            }
         }
     }
 
@@ -3692,7 +4759,7 @@ impl App {
         // A file that still holds the original is no longer than it (and its mark): one that
         // grew is changed, and is not read to find that out. A folder there now is not opened.
         let most = original.len().saturating_add(3);
-        let Ok(bytes) = mdshared_app::files::read_bounded(path, most) else {
+        let Ok(bytes) = crate::library_pane::read_regular_bounded(path, most) else {
             return changed();
         };
         let (has, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -3711,6 +4778,39 @@ impl App {
     /// The review's Apply on a file: the ticked changes are written in place, and the file's
     /// original goes into the run's record first (D-074, D-076).
     pub(super) fn task_review_apply(&mut self) {
+        self.task_rewrite_retry = None;
+        self.task_review_apply_until(Instant::now() + Duration::from_millis(100));
+    }
+
+    pub(super) fn task_rewrite_retry(&mut self, now: Instant) -> Option<Instant> {
+        if self.ui.settings.is_some() || self.disk_busy() {
+            return None;
+        }
+        let retry = self.task_rewrite_retry.as_ref()?;
+        if now >= retry.due {
+            let retry = self.task_rewrite_retry.take()?;
+            if self.ai_panel_open()
+                && self.ai.review().is_some_and(|r| {
+                    r.file.as_ref() == Some(&retry.review)
+                        && r.original == retry.original
+                        && r.hunks.compose() == retry.approved
+                })
+            {
+                self.task_review_apply_until(retry.until);
+            }
+        }
+        self.task_rewrite_retry.as_ref().map(|r| r.due)
+    }
+
+    pub(super) fn task_rewrite_resume_after_settings(&mut self) {
+        if let Some(retry) = &mut self.task_rewrite_retry {
+            let now = Instant::now();
+            retry.until = now + retry.until.saturating_duration_since(retry.due);
+            retry.due = now;
+        }
+    }
+
+    fn task_review_apply_until(&mut self, until: Instant) {
         let Some(Panel::Review(rv)) = self.ai.panel.as_ref() else {
             return;
         };
@@ -3731,6 +4831,14 @@ impl App {
         let Some(library) = self.library_dir() else {
             return;
         };
+        if std::fs::metadata(&fr.path).is_ok_and(|m| m.permissions().readonly()) {
+            if let Some(rv) = self.ai.review() {
+                rv.blocked = Some("The file is read-only.".into());
+            }
+            self.ai.tick += 1;
+            self.redraw();
+            return;
+        }
         let file = runs::RewriteFile {
             path: fr.path.clone(),
             before: original,
@@ -3741,14 +4849,10 @@ impl App {
         let written = if own {
             self.task_rewrite_into(&library, &fr, &file)
         } else {
-            Self::task_rewrite_alone(&library, &fr, &file)
+            self.task_rewrite_alone(&library, &fr, &file)
         };
         match written {
             Ok(closed) => {
-                if let Err(e) = closed {
-                    self.docs
-                        .fail_toast(&format!("The record could not be updated: {e}"));
-                }
                 let name = fr
                     .path
                     .file_name()
@@ -3757,9 +4861,11 @@ impl App {
                 // A tab that holds the file shows the new text at once, and a preview following
                 // it with it (pictures plan 4.4); one with unsaved changes is told instead.
                 self.docs.check_changed();
-                self.docs.set_toast(&format!(
-                    "{name} rewritten. Its original is in AI runs, where Undo brings it back."
-                ));
+                if closed.is_ok() {
+                    self.docs.set_toast(&format!(
+                        "{name} rewritten. Its original is in AI runs, where Undo brings it back."
+                    ));
+                }
                 if let Some(s) = self.task_window_of(&fr)
                     && let Some(f) = s.files.get_mut(fr.index)
                 {
@@ -3770,6 +4876,28 @@ impl App {
                 self.ai.panel = None;
                 self.ai.tick += 1;
                 self.task_review_goes_on(&fr);
+                if let Err(e) = closed {
+                    self.docs.fail_toast(&format!(
+                        "{name} rewritten, but the run record could not be updated: {e}"
+                    ));
+                    self.redraw();
+                }
+            }
+            Err(why) if rewrite_record_busy(&why) => {
+                let now = Instant::now();
+                if now < until {
+                    self.task_rewrite_retry = Some(RewriteRetry {
+                        due: (now + Duration::from_millis(40)).min(until),
+                        until,
+                        review: fr,
+                        original: file.before,
+                        approved: file.after,
+                    });
+                } else {
+                    self.docs
+                        .fail_toast(crate::commands::strings::RUN_WRITE_BUSY);
+                    self.redraw();
+                }
             }
             Err(why) => {
                 if let Some(rv) = self.ai.review() {
@@ -3829,55 +4957,72 @@ impl App {
         fr: &FileReview,
         file: &runs::RewriteFile,
     ) -> Result<std::io::Result<()>, String> {
+        let sent = self.task_sent_now();
         let full = self.task_record.as_ref().is_some_and(|(_, record)| {
-            !record.originals.is_empty() && !runs::rewrite_fits(record, library, file)
+            !record.originals.is_empty() && !rewrite_fits_with_sent(record, library, file, &sent)
         });
-        if full && let Some((path, mut record)) = self.task_record.take() {
+        if full && let Some((path, record)) = self.task_record.as_mut() {
+            let sent = record.sent.clone();
+            save_rewrite_checkpoint(path, record, library, runs::State::Done, sent)
+                .map_err(rewrite_checkpoint_error)?;
             self.task_rewritten += record.originals.len();
-            record.state = runs::State::Done;
-            if let Err(e) = record.close(&path, library) {
-                self.docs
-                    .fail_toast(&format!("The record could not be updated: {e}"));
-            }
+            self.task_record = None;
         }
         if self.task_record.is_none() {
-            let sent = self.task_sent_now();
-            match runs::start_rewrite(library, &fr.instruction, Some(sent), &fr.path) {
+            match runs::start_rewrite(library, &fr.instruction, Some(sent.clone()), &fr.path) {
                 Ok(record) => self.task_record = Some(record),
                 Err(e) => return Err(format!("The run's record could not be made: {e}")),
             }
         }
-        let sent = self.task_sent_now();
         let Some((record_path, record)) = self.task_record.as_mut() else {
             return Err("The run's record could not be made.".to_string());
         };
+        if record.originals.is_empty() && !rewrite_fits_with_sent(record, library, file, &sent) {
+            return Err(runs::RECORD_FULL.to_string());
+        }
         // The guarded write compares this record to the last checkpoint on disk.
         // Save the newer request totals only after the file's rewrite succeeds.
-        runs::rewrite_into(record_path, record, library, file)?;
-        let previous = record.sent.replace(sent);
-        let closed = record.close(record_path, library);
-        if closed.is_err() {
-            record.sent = previous;
-        }
-        Ok(closed)
+        write_rewrite_record(record_path, record, library, file)?;
+        let state = record.state;
+        Ok(save_rewrite_checkpoint(
+            record_path,
+            record,
+            library,
+            state,
+            Some(sent),
+        ))
     }
 
     /// A review kept from a window since closed: its file is a run of its own, done at once, so
     /// no other window's record takes it (audit 4, B4).
     fn task_rewrite_alone(
+        &mut self,
         library: &Path,
         fr: &FileReview,
         file: &runs::RewriteFile,
     ) -> Result<std::io::Result<()>, String> {
-        let (path, mut record) =
-            runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
-                .map_err(|e| format!("The run's record could not be made: {e}"))?;
-        if let Err(why) = runs::rewrite_into(&path, &mut record, library, file) {
-            let _ = std::fs::remove_file(&path);
+        let (path, mut record) = match self.task_detached_record.take() {
+            Some((review, path, record)) if review == *fr && path.starts_with(library) => {
+                (path, record)
+            }
+            _ => runs::start_rewrite(library, &fr.instruction, Some(fr.sent.clone()), &fr.path)
+                .map_err(|e| format!("The run's record could not be made: {e}"))?,
+        };
+        if !rewrite_fits_with_sent(&record, library, file, &fr.sent) {
+            return Err(runs::RECORD_FULL.into());
+        }
+        if let Err(why) = write_rewrite_record(&path, &mut record, library, file) {
+            if rewrite_record_busy(&why) {
+                self.task_detached_record = Some((fr.clone(), path, record));
+            }
             return Err(why);
         }
-        record.state = runs::State::Done;
-        Ok(record.close(&path, library))
+        Ok(self.task_close_rewrite_record(
+            path,
+            record,
+            library.to_path_buf(),
+            Some(fr.sent.clone()),
+        ))
     }
 
     /// Discard on a rewrite's review: this file stays as it was, and the run goes on.
@@ -4006,22 +5151,7 @@ impl App {
                 .as_ref()
                 .map(|(_, r)| r.originals.len())
                 .unwrap_or(0);
-        let library = self.library_dir();
-        let sent = self.task_sent_now();
-        if let Some((path, mut record)) = self.task_record.take() {
-            // A record that took no file's original is removed, as Cancel does (audit 4, B6).
-            if record.originals.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                record.state = runs::State::Done;
-                // Every request the run made, the one asked ahead after the last file written
-                // included (review of #54, 15).
-                record.sent = Some(sent);
-                if let Some(library) = library {
-                    let _ = record.close(&path, &library);
-                }
-            }
-        }
+        let closed = self.task_finish_record();
         self.task_rewritten = 0;
         self.task_sent = Sent::default();
         self.task_remember_kind();
@@ -4031,7 +5161,10 @@ impl App {
         self.task = None;
         self.task_parked = None;
         self.task_plan = None;
-        if written > 0 {
+        if let Err(e) = closed {
+            self.docs
+                .fail_toast(&format!("The record could not be updated: {e}"));
+        } else if written > 0 {
             self.docs.set_toast(&format!(
                 "{} rewritten. Undo is in AI runs.",
                 if written == 1 {
@@ -4042,6 +5175,89 @@ impl App {
             ));
         }
         self.redraw();
+    }
+
+    /// Closes the active rewrite record on completion or Cancel. The pathname of an empty record may now belong to another writer.
+    fn task_finish_record(&mut self) -> io::Result<()> {
+        let Some((path, record)) = self.task_record.take() else {
+            return Ok(());
+        };
+        if record.originals.is_empty() {
+            return Ok(());
+        }
+        let Some(library) = self.library_dir() else {
+            return Ok(());
+        };
+        // Count every request, including one asked ahead after the last file was written.
+        self.task_close_rewrite_record(path, record, library, Some(self.task_sent_now()))
+    }
+
+    fn task_close_rewrite_record(
+        &mut self,
+        path: PathBuf,
+        record: runs::Record,
+        library: PathBuf,
+        sent: Option<Sent>,
+    ) -> io::Result<()> {
+        let now = Instant::now();
+        let mut close = RewriteClose {
+            due: now + Duration::from_millis(2),
+            until: now + Duration::from_millis(100),
+            path,
+            record,
+            library,
+            sent,
+        };
+        match close.save() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.task_rewrite_closes.push(close);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn task_rewrite_closes(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(error) = self.retry_rewrite_closes(now) {
+            self.docs
+                .fail_toast(&format!("The run record could not be updated: {error}"));
+            self.redraw();
+        }
+        self.task_rewrite_closes.iter().map(|close| close.due).min()
+    }
+
+    fn retry_rewrite_closes(&mut self, now: Instant) -> Option<io::Error> {
+        let mut failure = None;
+        self.task_rewrite_closes.retain_mut(|close| {
+            if now < close.due {
+                return true;
+            }
+            match close.save() {
+                Ok(()) => false,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && now < close.until => {
+                    close.due = (now + Duration::from_millis(2)).min(close.until);
+                    true
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    false
+                }
+            }
+        });
+        failure
+    }
+
+    /// Leaving the editor stops its deadlines. Finish any queued checkpoint within the same
+    /// retry window it already had, including one last attempt for an expired deadline.
+    pub(super) fn task_rewrite_closing(&mut self) -> Option<io::Error> {
+        let mut failure = None;
+        while let Some(due) = self.task_rewrite_closes.iter().map(|close| close.due).min() {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            if let Some(error) = self.retry_rewrite_closes(Instant::now()) {
+                failure = Some(error);
+            }
+        }
+        failure
     }
 
     /// What the window has sent: its bytes and requests, and the connection and model the last
@@ -4110,6 +5326,7 @@ impl App {
 
     /// The request in flight from the task window is stopped.
     pub(super) fn task_cancel_request(&mut self) {
+        self.cancel_workflow_read(ReadLane::PartsReply);
         if let Some(s) = self.task.as_mut()
             && let Some(asking) = s.asking.take()
         {
@@ -4183,9 +5400,50 @@ impl App {
     /// The literal request text in a read-only tab. The window is parked behind it, and "AI
     /// task…" brings it back.
     pub(super) fn task_sent_tab(&mut self) {
+        if self.task.as_ref().is_some_and(|s| {
+            s.task == TaskKind::Parts && s.asking.is_some() && s.parts.pending.is_none()
+        }) {
+            self.sent_card_show();
+            return;
+        }
+
+        if let Some(s) = self
+            .task
+            .as_ref()
+            .filter(|s| s.task == TaskKind::Parts && s.ai_on && s.asking.is_none())
+        {
+            let input = match PartsRead::capture(s) {
+                Ok(input) => input,
+                Err(why) => {
+                    self.task_show_request_text(parts_request_preview(Err(why)));
+                    return;
+                }
+            };
+            let submitted = PartsSubmission {
+                window: s.id,
+                selection: input.clone(),
+                connection: self.parts_connection(),
+            };
+            self.read_for_workflow(
+                ReadLane::Parts,
+                move |stop| parts_request_preview(input.read_cancellable(stop)),
+                move |app, text| {
+                    if app.parts_submission_current(&submitted)
+                        && app.task.as_ref().is_some_and(|s| s.asking.is_none())
+                    {
+                        app.task_show_request_text(text);
+                    }
+                },
+            );
+            return;
+        }
         let Some(text) = self.task_request_text() else {
             return;
         };
+        self.task_show_request_text(text);
+    }
+
+    fn task_show_request_text(&mut self, text: String) {
         // The window is parked behind the tab: a folder being read and a question waiting are
         // stopped with it (D-250).
         self.task_add_forget();
@@ -4309,9 +5567,10 @@ impl App {
                 let mut requests = 0;
                 for &i in &ids {
                     let f = &s.files[i];
-                    let Ok(bytes) =
-                        mdshared_app::files::read_bounded(&f.path, task_ui::ADD_MAX as usize)
-                    else {
+                    let Ok(bytes) = crate::library_pane::read_regular_bounded(
+                        &f.path,
+                        task_ui::ADD_MAX as usize,
+                    ) else {
                         continue;
                     };
                     let loaded = mdedit_core::load::load_bytes(&bytes, &self.docs.load_options());
@@ -4362,6 +5621,16 @@ impl App {
     }
 
     pub(super) fn task_close(&mut self) {
+        for lane in [
+            ReadLane::Parts,
+            ReadLane::PartsReply,
+            ReadLane::CopyNames,
+            ReadLane::TaskFiles,
+            ReadLane::TaskOpen,
+            ReadLane::TaskPrompts,
+        ] {
+            self.cancel_workflow_read(lane);
+        }
         self.hide_tip();
         self.task_remember_kind();
         self.notes_close();
@@ -4374,19 +5643,9 @@ impl App {
             self.ai.cancel_task(asking.request);
         }
         self.task_drop_ahead();
-        let sent = self.task_sent_now();
-        if let Some((path, mut record)) = self.task_record.take() {
-            if record.originals.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                record.state = runs::State::Done;
-                // Every request the run made, the one asked ahead after the last file written
-                // included (review of #54, 15).
-                record.sent = Some(sent);
-                if let Some(library) = self.library_dir() {
-                    let _ = record.close(&path, &library);
-                }
-            }
+        if let Err(e) = self.task_finish_record() {
+            self.docs
+                .fail_toast(&format!("The record could not be updated: {e}"));
         }
         self.task_sent = Sent::default();
         self.task_rewritten = 0;
@@ -4433,6 +5692,7 @@ impl App {
             "parts"
                 | "parts-pick"
                 | "parts-asking"
+                | "parts-filing"
                 | "parts-sent-retry"
                 | "parts-off"
                 | "parts-too-big"
@@ -4449,6 +5709,8 @@ impl App {
                 | "parts-field-menu"
                 | "parts-history-open"
                 | "parts-history-full"
+                | "parts-history-unreadable"
+                | "parts-history-too-large"
                 | "parts-examples"
                 | "parts-examples-filled"
                 | "parts-new"
@@ -4560,7 +5822,7 @@ impl App {
                         prompt,
                         batch: Vec::new(),
                     });
-                    s.parts.pending = Some(Box::new(Pending { input, request, retried, sent: Sent::default() }));
+                    s.parts.pending = Some(Box::new(Pending { input, request, retried, sent: Sent::default(), submission: None }));
                 }
             }
             "parts-none" | "parts-ready" | "parts-keep" | "parts-stale" => {
@@ -4602,7 +5864,20 @@ impl App {
                 s.history_sel = Some(0);
                 s.history_now = (now, 0);
             }
+            "parts-history-unreadable" | "parts-history-too-large" => {
+                let why = if name == "parts-history-too-large" {
+                    format!("the file holds more than {} bytes", mdedit_core::prompt_history::MAX_BYTES)
+                } else {
+                    "access denied".into()
+                };
+                s.history_open = true;
+                s.notice = Some(super::task_history::history_unreadable(why));
+            }
             "parts-stopped" => s.notice = Some("Stopped.".into()),
+            "parts-filing" => {
+                s.filing = true;
+                s.notice = Some("Filing the parts…".into());
+            }
             "parts-switch" => s.notice = Some("A plan is kept. Switch again to drop it.".into()),
             _ => {}
         }
@@ -4724,7 +5999,10 @@ impl App {
             TaskKind::Rewrite => "Make the method clearer, not longer.",
             TaskKind::Parts => "Each recipe to the note of its dish.",
         });
-        if name == "files-plan" {
+        if matches!(
+            name,
+            "files-plan" | "files-adding" | "files-drop-during-write"
+        ) {
             demo_plan(s);
         }
         if name == "files-plan-nogroup" {
@@ -4785,7 +6063,9 @@ impl App {
                 s.files_go = mdedit_core::prefs::FilesGo::Move;
             }
         }
-        if name.starts_with("files-names") {
+        if name.starts_with("files-names")
+            || matches!(name, "files-adding" | "files-drop-during-write")
+        {
             // A copy named from its title (phase 5): "Copy them in" into a group whose folder
             // is `fixtures/task-demo-library/Recipes`, where `Pasta/fresh-pasta.md` is already.
             // `files-names` names each copy from the title the model gave it (the PDF keeps its
@@ -4875,7 +6155,7 @@ impl App {
                 show = Some(i);
             }
             s.leave_out_unplaced();
-            s.refresh_copy_names();
+            s.install_copy_names(s.copy_name_inputs().read(&Default::default()));
             if let Some(i) = pasta.filter(|_| name == "files-names-untitled-edit") {
                 s.start_title_edit(i);
             }
@@ -4982,6 +6262,17 @@ impl App {
                 .unwrap_or_default();
             let label = s.primary_label();
             s.notice = Some(changed_since_sent(&name, &label));
+        }
+        if matches!(name, "files-adding" | "files-drop-during-write") {
+            s.filing = true;
+            s.notice = Some(
+                if name == "files-drop-during-write" {
+                    FILE_DROP_DURING_WRITE
+                } else {
+                    "Adding the files…"
+                }
+                .into(),
+            );
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -5097,6 +6388,20 @@ pub(super) fn demo_plan(s: &mut TaskScreen) {
     s.leave_out_unplaced();
 }
 
+fn approved_copy_names(screen: &TaskScreen) -> Vec<(usize, Option<PathBuf>)> {
+    screen
+        .to_write()
+        .into_iter()
+        .map(|i| {
+            let target = match screen.copy_name(i) {
+                task_ui::CopyName::Named(name) => screen.file_folder(i).map(|dir| dir.join(name)),
+                _ => None,
+            };
+            (i, target)
+        })
+        .collect()
+}
+
 /// What one read brings back from its thread: the files it probed (probe job, or a set of
 /// `ASK_FILES` or fewer), or the paths it walked and read nothing of, for the question (D-250).
 #[derive(Default)]
@@ -5105,6 +6410,7 @@ pub(super) struct TaskAdd {
     pub(super) window: u64,
     pub(super) probed: bool,
     pub(super) files: Vec<FileEntry>,
+    explicit: Vec<FileEntry>,
     /// The paths the walk found and did not read: more than `ASK_FILES` of them (D-250).
     pub(super) walked: Vec<PathBuf>,
     /// How many files this read probed: none, when the question is asked first (D-250).
@@ -5226,7 +6532,8 @@ impl Probe {
             ));
             return out;
         }
-        let bytes = match mdshared_app::files::read_bounded(path, task_ui::ADD_MAX as usize) {
+        let bytes = match crate::library_pane::read_regular_bounded(path, task_ui::ADD_MAX as usize)
+        {
             Ok(b) => b,
             Err(e) => {
                 out.why = Some(format!("could not be read: {e}"));
@@ -5272,7 +6579,7 @@ pub(super) fn task_read(
     library: Option<PathBuf>,
     known: HashSet<String>,
     room: usize,
-    held: usize,
+    mut held: HashSet<String>,
     probe_when_small: bool,
     fold: bool,
     cancel: &dyn Fn() -> bool,
@@ -5284,71 +6591,116 @@ pub(super) fn task_read(
         ..TaskAdd::default()
     };
     let mut walked: Vec<PathBuf> = Vec::new();
+    let mut explicit = HashSet::new();
+    let mut direct = Vec::new();
+    let mut folders = Vec::new();
     for path in paths {
         if cancel() {
             return TaskAdd::default();
         }
-        // Every path here is a folder (a file is read where it is dropped, in the window). One
-        // that is not there any more is walked all the same, so it is named as unreadable rather
-        // than dropped in silence (D-250).
-        if !path.is_file() {
-            let left = room.saturating_sub(walked.len());
-            if left == 0 {
-                // The window is full and the folder is not walked: the window says what it left
-                // out, even so (D-250).
-                add.notes.push(format!(
+        if path.is_file() {
+            if explicit.insert(path_key(&path)) {
+                direct.push(path);
+            }
+        } else {
+            folders.push(path);
+        }
+    }
+    let mut room = room;
+    let mut overflow = None;
+    for path in direct {
+        if cancel() {
+            return TaskAdd::default();
+        }
+        let key = path_key(&path);
+        if known.borrow().contains(&key) {
+            continue;
+        }
+        if !held.remove(&key) {
+            if room == 0 {
+                overflow.get_or_insert_with(|| {
+                    format!(
+                        "Stopped at {} files; the rest was left out.",
+                        import::group_digits(task_ui::FILES_MAX)
+                    )
+                });
+                continue;
+            }
+            room -= 1;
+        }
+        known.borrow_mut().insert(key);
+        add.explicit.push(probe.file(&path));
+    }
+    let held_count = held.len();
+    known.borrow_mut().extend(held);
+    let paths = folders;
+    for path in paths {
+        if cancel() {
+            return TaskAdd::default();
+        }
+        let left = room.saturating_sub(walked.len());
+        if left == 0 {
+            // The window is full and the folder is not walked: the window says what it left
+            // out, even so (D-250).
+            overflow.get_or_insert_with(|| {
+                format!(
                     "Stopped at {} files; the rest of {} was left out.",
                     import::group_digits(task_ui::FILES_MAX),
                     folder_name(&path)
-                ));
-                continue;
-            }
-            let wanted = |p: &Path| !known.borrow().contains(&path_key(p));
-            let found = import::walk_every(
-                &path,
-                import::EveryWalk {
-                    files: left,
-                    library: library.as_deref(),
-                    wanted: &wanted,
-                },
-                cancel,
-            );
-            // What the walk left out and what it could not open are both kept (D-251).
-            let notes_before = add.notes.len();
-            if let Some(note) = walk_stopped_note(&path, &found) {
+                )
+            });
+            continue;
+        }
+        let wanted = |p: &Path| !known.borrow().contains(&path_key(p));
+        let found = import::walk_every(
+            &path,
+            import::EveryWalk {
+                files: left,
+                library: library.as_deref(),
+                wanted: &wanted,
+            },
+            cancel,
+        );
+        // What the walk left out and what it could not open are both kept (D-251).
+        let notes_before = add.notes.len();
+        if let Some(note) = walk_stopped_note(&path, &found) {
+            if found.more {
+                overflow.get_or_insert(note);
+            } else {
                 add.notes.push(note);
             }
-            if let Some(bad) = found.unreadable.first() {
-                add.notes
-                    .push(format!("Could not read {}.", folder_name(bad)));
+        }
+        if let Some(bad) = found.unreadable.first() {
+            add.notes
+                .push(format!("Could not read {}.", folder_name(bad)));
+        }
+        let before = walked.len();
+        for file in found.files {
+            if cancel() {
+                return TaskAdd::default();
             }
-            let before = walked.len();
-            for file in found.files {
-                if cancel() {
-                    return TaskAdd::default();
-                }
-                if known.borrow_mut().insert(path_key(&file)) {
-                    walked.push(file);
-                }
+            if known.borrow_mut().insert(path_key(&file)) {
+                walked.push(file);
             }
-            // Only a folder that brings something new is one of the folders the question names.
-            if walked.len() > before {
-                add.folders += 1;
-                if add.folder.is_none() {
-                    add.folder = Some(folder_name(&path));
-                }
-            } else if add.notes.len() == notes_before {
-                // Nothing new, and nothing wrong with it: the folder speaks for itself, beside
-                // what other folders of the same read said (D-252).
-                add.empty.push(folder_name(&path));
+        }
+        // Only a folder that brings something new is one of the folders the question names.
+        if walked.len() > before {
+            add.folders += 1;
+            if add.folder.is_none() {
+                add.folder = Some(folder_name(&path));
             }
-        } else if known.borrow_mut().insert(path_key(&path)) {
-            walked.push(path);
+        } else if add.notes.len() == notes_before {
+            // Nothing new, and nothing wrong with it: the folder speaks for itself, beside
+            // what other folders of the same read said (D-252).
+            add.empty.push(folder_name(&path));
         }
     }
-    if probe_when_small && walked.len() + held <= task_ui::ASK_FILES {
+    if let Some(notice) = overflow {
+        add.notes.push(notice);
+    }
+    if probe_when_small && walked.len() + add.explicit.len() + held_count <= task_ui::ASK_FILES {
         add.probed = true;
-        add.reads = walked.len();
+        add.reads = walked.len() + add.explicit.len();
         add.files = walked.iter().map(|p| probe.file(p)).collect();
     } else {
         add.walked = walked;
@@ -5433,6 +6785,44 @@ pub(super) fn added_wait(count: usize, first: &str, label: &str) -> String {
 
 /// A row takes what was read again for its file's rewrite request: its text and what is told
 /// from it. Its tick, its place and the window's limits stay the row's.
+fn parts_request_preview(input: Result<PartsInput, String>) -> String {
+    match input.and_then(|input| input.request(&input.instruction)) {
+        Ok(request) => format!(
+            "SYSTEM:\n{}\n\nPROMPT:\n{}",
+            parts::SYSTEM_NEW,
+            request.prompt
+        ),
+        Err(why) => why,
+    }
+}
+
+fn check_parts_source(
+    path: &Path,
+    library: &Path,
+) -> Result<crate::library_pane::LibraryRead, String> {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let meta = std::fs::metadata(path).map_err(|_| format!("“{name}” is not there any more."))?;
+    if meta.is_dir() {
+        return Err(format!(
+            "“{name}” is a folder now, not the note the run wrote."
+        ));
+    }
+    crate::library_pane::open_regular(path)
+        .map_err(|e| format!("“{name}” could not be read: {e}"))?;
+    let read = crate::library_pane::read_library_now(library);
+    if !read
+        .library
+        .entries()
+        .any(|(_, entry)| crate::library_pane::same_note(&entry.path, path))
+    {
+        return Err(format!("“{name}” is not a note of the library any more."));
+    }
+    Ok(read)
+}
+
 fn take_fresh(f: &mut FileEntry, fresh: &FileEntry) {
     f.size = fresh.size;
     f.kind = fresh.kind;
@@ -5485,4 +6875,61 @@ fn task_list_vp(s: &task_ui::TaskScreen) -> Viewport {
     );
     vp.offset = (0.0, f64::from(s.list.scroll));
     vp
+}
+
+#[cfg(test)]
+#[test]
+fn r14_file_them_final_link_writer_checks_the_home_in_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Group.md");
+    let group = Group {
+        name: "Group".into(),
+        file: file.clone(),
+        home: dir.path().join("Approved"),
+    };
+    let changed = "# Group\n\nhome: Changed\n";
+    std::fs::write(&file, changed).unwrap();
+    let link = runs::Link {
+        line: "- [Note](Note.md)".into(),
+        path: PathBuf::from("Note.md"),
+        title: "Note".into(),
+        sections: Vec::new(),
+    };
+    assert!(
+        task_file_links(&group, dir.path(), &[link])
+            .unwrap_err()
+            .contains("home changed")
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), changed);
+}
+
+#[cfg(test)]
+#[test]
+fn r14_move_receipt_leaves_a_new_tab_at_the_reused_source_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("source.md");
+    let to = dir.path().join("destination.md");
+    std::fs::write(&from, "# A replacement at the old name").unwrap();
+    std::fs::write(&to, "# What was moved").unwrap();
+    let mut a = super::files_tests::app();
+    let current = super::files_tests::open_now(&mut a, &from);
+    let result = FileTaskWritten {
+        rows: Vec::new(),
+        first: None,
+        moved: vec![(from.clone(), to)],
+        reload: Vec::new(),
+        read: None,
+        message: "Moved".into(),
+        recorded: true,
+    };
+    // No tab was on the original at submission. A new tab opened the reused name.
+    a.file_task_written(
+        0,
+        &from,
+        a.library_read_revision,
+        false,
+        &HashSet::new(),
+        Ok(result),
+    );
+    assert_eq!(a.docs.tabs[current].path.as_ref(), Some(&from));
 }

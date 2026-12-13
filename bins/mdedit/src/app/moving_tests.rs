@@ -285,6 +285,172 @@ fn undo_from_ai_runs_puts_the_move_back() {
 }
 
 #[test]
+fn pin_move_undo_keeps_the_reviewed_journal_on_the_worker() {
+    use mdedit_core::runs;
+
+    let (mut a, l) = lib("checked-move-undo-worker");
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let to = l.dir.join("Work/Projects/plan.md");
+    let run = runs::list(&l.library).pop().unwrap();
+    assert_eq!(run.record.version, runs::RECORD_VERSION_MOVE_OWNERS);
+    a.run_undo_ask(run.path.clone());
+    assert!(a.ui.runs.undo.as_ref().unwrap().2);
+
+    a.split_background_in_test = true;
+    let turn = a.library_opens.writer_turn();
+    let stopped = turn.lock().unwrap();
+    assert!(!a.run_undo(run.path.clone()));
+    let job = a
+        .split_job
+        .as_ref()
+        .expect("confirmed Move Undo was dispatched");
+    assert!(job.take().is_none());
+    assert!(to.exists() && !l.plan.exists());
+    drop(stopped);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < deadline);
+        a.split_take_written();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(l.plan.exists() && !to.exists(), "{}", toast(&a));
+    assert_eq!(
+        runs::load(&run.path, &l.library).unwrap().state,
+        runs::State::Undone
+    );
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_released_move_shows_pairs_and_edits_before_tokened_undo() {
+    use mdedit_core::runs;
+
+    let (mut a, l) = lib("unsigned-v1-move");
+    let original = l.library.join("incoming/plan.md");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, "# Plan\n").unwrap();
+    std::fs::write(
+        &l.file,
+        format!(
+            "# Work\nhome: {}\n\n## Projects\n\n- [Plan](incoming/plan.md)\n",
+            slash(&l.dir.join("Work"))
+        ),
+    )
+    .unwrap();
+    a.library_changed();
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let target = l.dir.join("Work/Projects/plan.md");
+    let run = runs::list(&l.library).pop().unwrap();
+    let mut old = run.record;
+    old.version = runs::RECORD_VERSION;
+    old.originals.clear();
+    std::fs::write(&run.path, old.to_json(&l.library)).unwrap();
+    assert!(!original.exists() && target.exists());
+
+    a.run_undo_ask(run.path.clone());
+    let (_, body, can) =
+        a.ui.runs
+            .undo
+            .as_ref()
+            .expect("the older move is reviewable");
+    assert!(*can, "{body}");
+    for part in ["plan.md", "Before:", "After:", "incoming/plan.md"] {
+        assert!(body.contains(part), "missing {part}: {body}");
+    }
+    assert!(target.exists() && !original.exists(), "review is read-only");
+    assert!(a.run_undo(run.path.clone()), "{}", toast(&a));
+    assert_eq!(read(&original), "# Plan\n");
+    assert!(!target.exists());
+    let saved = runs::load(&run.path, &l.library).unwrap();
+    assert_eq!(saved.version, runs::RECORD_VERSION_MOVE_OWNERS);
+    assert_eq!(saved.state, runs::State::Undone);
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_legacy_review_names_the_note_kept_to_preserve_a_link() {
+    use mdedit_core::runs;
+    let (mut a, l) = lib("signed-v1-kept-link");
+    let home = l.dir.join("Work");
+    let library = &l.library;
+    let original = library.join("Work/plan.md");
+    let other = library.join("Work/budget.md");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, "[Costs](budget.md)\n").unwrap();
+    std::fs::write(&other, "# Budget\n").unwrap();
+    std::fs::write(
+        &l.file,
+        format!(
+            "# Work\nhome: {}\n\n- [Plan](Work/plan.md)\n- [Costs](Work/budget.md)\n",
+            slash(&home)
+        ),
+    )
+    .unwrap();
+    a.library_changed();
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let run = runs::list(library).pop().unwrap();
+    let mut old = run.record;
+    old.version = runs::RECORD_VERSION;
+    old.originals.clear();
+    old.close(&run.path, library).unwrap();
+    let note = home.join("plan.md");
+    let budget = home.join("budget.md");
+    assert!(note.is_file() && budget.is_file());
+    std::fs::write(&budget, "# Budget\n\nUpdated after moving.\n").unwrap();
+    a.run_undo_ask(run.path);
+    let (_, body, can) = a.ui.runs.undo.as_ref().unwrap();
+    assert!(!*can, "{body}");
+    assert!(
+        body.contains("Kept:") && body.contains("restored link"),
+        "{body}"
+    );
+    assert!(note.is_file() && budget.is_file());
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_released_library_move_reviews_the_independently_chosen_return_folder() {
+    use mdedit_core::{moves, runs};
+    let dir = scratch("unsigned-v1-whole-library");
+    let old = dir.join("previous-library");
+    let new = dir.join("library");
+    std::fs::create_dir_all(old.join("Work")).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let body = "# Work\n\n- [Plan](Work/plan.md)\n";
+    std::fs::write(old.join("Work.md"), body).unwrap();
+    std::fs::write(old.join("Work/plan.md"), "# Plan\n").unwrap();
+    let mut a = app_in(&dir);
+    a.move_open(crate::move_ui::MoveCard::new(moves::plan_library(
+        &old, &new,
+    )));
+    // Exercise the same writer, including its signed Move journal.
+    a.move_wait_in_test = true;
+    a.move_write();
+    let mut run = runs::list(&new)
+        .pop()
+        .unwrap_or_else(|| panic!("missing move: {}", toast(&a)));
+    run.record.version = runs::RECORD_VERSION;
+    run.record.originals.clear();
+    std::fs::write(&run.path, run.record.to_json(&new)).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    a.run_undo_ask(run.path.clone());
+    assert!(a.ui.runs.move_review.as_ref().unwrap().choose_root);
+    let serial = a.ui.dialog.as_ref().unwrap().serial;
+    a.move_return_folder_picked(run.path.clone(), serial, old.clone());
+    let (_, review, can) = a.ui.runs.undo.as_ref().unwrap();
+    assert!(*can && review.contains("previous-library"), "{review}");
+    assert!(new.join("Work/plan.md").is_file());
+    assert!(a.run_undo(run.path), "{}", toast(&a));
+    assert_eq!(read(&old.join("Work/plan.md")), "# Plan\n");
+    assert_eq!(read(&old.join("Work.md")), body);
+    assert!(!new.join("Work/plan.md").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_tab_open_on_a_moved_note_follows_it() {
     let (mut a, l) = lib("move-tab");
     open_now(&mut a, &l.plan);
@@ -327,7 +493,8 @@ fn a_move_takes_the_recent_files_place_and_bookmarks_with_it() {
         ..Default::default()
     };
     a.docs.places.put(&two, place);
-    a.docs.follow_move(&two, &to);
+    a.docs
+        .follow_resolved_move(&two, &mdshared_app::paths::canonical_or_absolute(&to));
     let recents = a.docs.recents.paths().to_vec();
     let want = [&three, &to, &one];
     assert_eq!(recents.len(), 3, "{recents:?}");
@@ -446,4 +613,649 @@ fn a_move_undo_answered_after_its_files_changed_asks_again() {
     let record = mdedit_core::runs::load(&path, &l.library).expect("the record");
     assert_ne!(record.state, mdedit_core::runs::State::Undone);
     let _ = std::fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn gap_mover_release_after_focus_loss_does_nothing() {
+    let (mut a, l) = lib("gap-move-focus");
+    open_card(&mut a);
+    a.compose();
+    let button = a
+        .mover
+        .as_ref()
+        .unwrap()
+        .spots
+        .iter()
+        .find(|(h, _)| *h == crate::move_ui::MHit::Move)
+        .unwrap()
+        .1;
+    a.ui.mouse = (button.cx(), button.cy());
+    a.plan_press();
+    assert_eq!(
+        a.mover.as_ref().unwrap().pressed,
+        Some(crate::move_ui::MHit::Move)
+    );
+    a.on_window_event(WindowEvent::Focused(false));
+    a.plan_release();
+    assert!(a.mover.is_some() && l.plan.is_file());
+}
+
+#[test]
+fn release_gate_a_utf16_note_counts_as_a_picture_user() {
+    let (mut a, l) = lib("move-picture-utf16");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let text: Vec<_> = "\u{feff}# Reader\n![picture](only.png)\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(&reader, text).unwrap();
+    open_card(&mut a);
+    let carry = a.mover.as_ref().unwrap().plan.rows[0]
+        .carry
+        .as_ref()
+        .unwrap();
+    assert!(
+        carry.files.is_empty(),
+        "another note still uses the picture"
+    );
+}
+
+#[test]
+fn release_gate_a_late_picture_user_refuses_the_approved_move() {
+    let (mut a, l) = lib("move-picture-late");
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    open_card(&mut a);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.rows[0]
+            .carry
+            .as_ref()
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    std::fs::write(l.plan.with_file_name("late.md"), "![picture](only.png)\n").unwrap();
+    a.move_write();
+    assert!(l.plan.is_file() && picture.is_file());
+    assert!(
+        toast(&a).contains("Open the move plan again"),
+        "{}",
+        toast(&a)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn release_gate_selecting_a_group_prefers_its_exact_case() {
+    let (mut a, l) = lib("move-exact-case");
+    let lower = l.file.with_file_name("work.md");
+    let file = std::fs::File::create_new(&lower);
+    let Ok(mut file) = file else { return };
+    use std::io::Write;
+    writeln!(
+        file,
+        "{}",
+        l.text.replacen("# Work", "# The lower-case group", 1)
+    )
+    .unwrap();
+    a.move_open_group(&lower);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.group.as_ref().unwrap().file,
+        lower
+    );
+}
+
+#[test]
+fn release_known_move_rechecks_the_full_library_at_confirmation() {
+    let (mut a, l) = lib("move-over-group-limit");
+    open_card(&mut a);
+    for i in 0..mdshared_app::library::MAX_FILES {
+        std::fs::write(l.library.join(format!("extra-{i:04}.md")), "# Extra\n").unwrap();
+    }
+    a.move_write();
+    assert!(l.plan.is_file());
+    assert_eq!(read(&l.file), l.text);
+    assert!(a.mover.is_some());
+    assert!(toast(&a).contains("checked in full"), "{}", toast(&a));
+}
+
+#[test]
+fn gap_move_checks_every_group_before_planning_carried_files() {
+    let (mut a, l) = lib("gap-carry-incomplete");
+    std::fs::write(
+        l.library.join("other.md"),
+        vec![b'x'; mdshared_app::library::MAX_FILE_BYTES + 1],
+    )
+    .unwrap();
+    a.move_open_group(&l.file);
+    assert!(a.mover.is_none());
+    assert!(toast(&a).contains("checked in full"), "{}", toast(&a));
+}
+
+#[test]
+fn gap_move_preview_reads_the_checked_snapshot_for_picture_ownership() {
+    let (_a, l) = lib("gap-carry-snapshot");
+    let pic = l.plan.with_file_name("only.png");
+    std::fs::write(&pic, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![pic](only.png)\n").unwrap();
+    let elsewhere = l.dir.join("another");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let other = elsewhere.join("reader.md");
+    std::fs::write(&other, "![[only.png]]\n").unwrap();
+    let extra = l.library.join("extra.md");
+    std::fs::write(
+        &extra,
+        format!("# Extra\n- [Reader](<{}>)\n", slash(&other)),
+    )
+    .unwrap();
+    let snapshot = crate::library_pane::checked_groups(&l.library).unwrap();
+    let group = snapshot.groups.iter().find(|g| g.file == l.file).unwrap();
+    let mut plan = mdedit_core::moves::plan_group(&l.library, group);
+    std::fs::remove_file(extra).unwrap();
+    crate::move_carry::carry(&mut plan, &snapshot);
+    assert!(plan.rows[0].carry.as_ref().unwrap().files.is_empty());
+}
+#[cfg(unix)]
+#[test]
+fn gap_move_does_not_open_an_unrelated_untitled_fifo_for_its_title() {
+    let (mut a, l) = lib("gap-move-title-fifo");
+    let pipe = l.dir.join("unrelated.md");
+    std::fs::write(
+        l.library.join("other.md"),
+        format!("# Other\n- <{}>\n", slash(&pipe)),
+    )
+    .unwrap();
+    crate::library_pane::test_read::with_fifo(&pipe, || {
+        a.move_open_group(&l.file);
+        assert!(a.mover.is_some());
+    });
+}
+
+#[test]
+fn changing_home_or_removing_a_listing_refuses_even_a_picture_free_move() {
+    for home_changed in [true, false] {
+        let (mut a, l) = lib("move-stale-group");
+        open_card(&mut a);
+        let changed = if home_changed {
+            l.text.replace(
+                &format!("home: {}", slash(&l.dir.join("Work"))),
+                &format!("home: {}", slash(&l.dir.join("Elsewhere"))),
+            )
+        } else {
+            l.text
+                .lines()
+                .filter(|line| !line.contains("[Plan]"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        std::fs::write(&l.file, &changed).unwrap();
+        a.move_write();
+        assert!(a.mover.is_some());
+        assert!(l.plan.is_file());
+        assert_eq!(read(&l.file), changed);
+    }
+}
+
+#[test]
+fn the_commit_checks_the_ownership_input_after_the_worker_returns() {
+    let (mut a, l) = lib("move-user-after-worker");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&reader, "# Reader\n").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let mut budget = 100_000;
+    let result = std::thread::spawn(move || {
+        super::moving::revalidate_move(
+            &req,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut budget,
+        )
+    })
+    .join()
+    .unwrap()
+    .expect("the worker proved the picture could move");
+    std::fs::write(&reader, "# Reader\n![still used](only.png)\n").unwrap();
+    a.move_write_checked(Ok(result));
+    assert!(a.mover.is_some());
+    assert!(l.plan.is_file() && picture.is_file());
+}
+
+#[test]
+fn case_distinct_pictures_are_both_in_the_approved_request_on_a_case_sensitive_volume() {
+    let (mut a, l) = lib("move-picture-case");
+    let upper = l.plan.with_file_name("A.png");
+    let lower = l.plan.with_file_name("a.png");
+    std::fs::write(&upper, b"A").unwrap();
+    let Ok(mut file) = std::fs::File::create_new(&lower) else {
+        return;
+    };
+    use std::io::Write;
+    file.write_all(b"a").unwrap();
+    drop(file);
+    std::fs::write(&l.plan, "# Plan\n![upper](A.png)\n![lower](a.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    let carried = &req.rows[0].carry.as_ref().unwrap().files;
+    assert_eq!(carried.len(), 2);
+    assert_eq!(carried[0].from, upper);
+    assert_eq!(carried[1].from, lower);
+    // At this pin the toolkit's macOS preflight folds destinations. Both remain safe until
+    // the toolkit accepts the two distinct identities.
+    a.move_write();
+    if cfg!(target_os = "linux") {
+        assert!(a.mover.is_none(), "{}", toast(&a));
+        assert!(carried[0].to.is_file() && carried[1].to.is_file());
+    } else {
+        assert!(a.mover.is_some() && upper.exists() && lower.exists());
+    }
+}
+
+#[test]
+fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
+    let (mut a, l) = lib("move-async-apply");
+    open_now(&mut a, &l.plan);
+    open_card(&mut a);
+    assert!(a.move_revision.is_some());
+    a.move_wait_in_test = false;
+    let window = std::thread::current().id();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, ready) = std::sync::mpsc::channel();
+    a.move_commit(move |request, stop, budget| {
+        assert_ne!(std::thread::current().id(), window);
+        entered.send(()).unwrap();
+        ready.recv().unwrap();
+        super::moving::revalidate_move(request, stop, budget)
+    });
+    started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(l.plan.exists());
+    assert_eq!(
+        a.mover.as_ref().unwrap().progress,
+        Some("Checking the move…")
+    );
+    assert!(!a.edit(crate::docs::EditOp::Paste("a late clipboard result")));
+    assert!(!a.docs.active_doc().unwrap().modified());
+    a.move_close();
+    assert!(a.mover.is_some());
+    a.timed_exit();
+    assert!(!a.exit, "the run still needs a results checkpoint");
+    release.send(()).unwrap();
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(a.exit);
+    assert!(!l.plan.exists());
+    assert!(a.move_revision.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_an_external_image_alias_after_the_scan_invalidates_apply() {
+    let (mut a, l) = lib("move-retargeted-image");
+    let picture = l.plan.with_file_name("only.png");
+    let remote = l.dir.join("somewhere");
+    std::fs::create_dir_all(&remote).unwrap();
+    let unrelated = remote.join("other.png");
+    let alias = remote.join("alias.png");
+    let reader = remote.join("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&unrelated, b"other picture").unwrap();
+    std::os::unix::fs::symlink(&unrelated, &alias).unwrap();
+    std::fs::write(&reader, "![picture](alias.png)\n").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    std::fs::write(
+        l.library.join("other.md"),
+        format!("# Other\n- [Reader](<{}>)\n", slash(&reader)),
+    )
+    .unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let mut budget = 100_000;
+    let proof = super::moving::revalidate_move(
+        &req,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut budget,
+    )
+    .unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&picture, &alias).unwrap();
+    a.move_write_checked(Ok(proof));
+    assert!(a.mover.is_some() && l.plan.exists() && picture.exists());
+}
+
+#[test]
+fn a_stale_move_refresh_is_discarded_without_losing_the_report() {
+    let (mut a, l) = lib("move-stale-refresh");
+    open_card(&mut a);
+    let group = l.file.clone();
+    a.move_commit(move |request, stop, budget| {
+        let result = super::moving::revalidate_move(request, stop, budget);
+        crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
+            let mut text = std::fs::read_to_string(&group).unwrap();
+            text.push_str("\n- [Another note](late.md)\n");
+            std::fs::write(&group, text).unwrap();
+        })));
+        result
+    });
+    assert!(a.mover.is_none(), "the move succeeded");
+    assert!(a.ui.results.open, "the report was kept");
+    assert!(
+        a.library_job.is_some(),
+        "the stale result was replaced with a deferred refresh"
+    );
+}
+
+#[test]
+fn an_open_tab_uses_the_worker_destination_without_resolving_it_again() {
+    let (mut a, l) = lib("move-resolved-on-worker");
+    let tab = open_now(&mut a, &l.plan);
+    open_card(&mut a);
+    let parent = l.dir.join("Work/Projects");
+    let moved = l.dir.join("Moved-projects");
+    let destination = parent.join("plan.md");
+    a.move_commit(move |request, stop, budget| {
+        let result = super::moving::revalidate_move(request, stop, budget);
+        crate::library_pane::AFTER_COMMIT_READ.set(Some(Box::new(move || {
+            crate::docs::move_no_replace(&parent, &moved).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&moved, &parent).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let result = std::process::Command::new("cmd.exe")
+                    .current_dir(moved.parent().unwrap())
+                    .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                    .args([
+                        "/D",
+                        "/C",
+                        "mklink",
+                        "/J",
+                        r"Work\Projects",
+                        "Moved-projects",
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+        })));
+        result
+    });
+    assert!(a.mover.is_none(), "{}", toast(&a));
+    assert_ne!(
+        mdshared_app::paths::canonical_or_absolute(&destination),
+        destination
+    );
+    assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+}
+
+#[test]
+fn picture_ownership_detects_a_same_size_edit_with_restored_mtime() {
+    let (mut a, l) = lib("move-ownership-digest");
+    let picture = l.plan.with_file_name("only.png");
+    let reader = l.plan.with_file_name("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    std::fs::write(&reader, "# Reader\n![picture](none.png)\n").unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let mut budget = 100_000;
+    let result = super::moving::revalidate_move(
+        &req,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut budget,
+    )
+    .unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&reader)
+        .unwrap();
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    use std::io::Write;
+    file.write_all(b"# Reader\n![picture](only.png)\n").unwrap();
+    file.set_modified(stamp).unwrap();
+    drop(file);
+    a.move_write_checked(Ok(result));
+    assert!(a.mover.is_some());
+    assert!(l.plan.is_file() && picture.is_file());
+}
+
+#[test]
+fn a_snapshot_checked_before_a_newer_library_read_cannot_replace_its_rows() {
+    let (mut a, l) = lib("move-superseded-refresh");
+    let stale = crate::library_pane::read_library_for_commit(&l.library).unwrap();
+    let revision = a.library_read_revision;
+    std::fs::write(&l.file, "# Updated\n").unwrap();
+    a.library_rows();
+    assert_eq!(a.docs.library.groups[0].name, "Updated");
+    a.library_after_disk_change(Some(stale), revision);
+    assert_eq!(a.docs.library.groups[0].name, "Updated");
+    assert!(a.library_job.is_some());
+}
+
+/// Exercise the real Apply worker and its 100,000-entry allowance. Repeated
+/// links use the same target so later snapshot checks cannot stand in for
+/// charging every lookup during the ownership scan.
+fn assert_move_budget_refusal(tag: &str, group_entries: usize, links: usize) {
+    let (mut a, l) = lib(tag);
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let other = l.dir.join("reference.md");
+    std::fs::write(&other, "[Reference](missing.png)\n".repeat(links)).unwrap();
+    std::fs::write(
+        l.library.join("ZZ Sources.md"),
+        format!("# ZZ Sources\n- [Reference](<{}>)\n", slash(&other)),
+    )
+    .unwrap();
+    for i in 0..group_entries {
+        std::fs::write(l.library.join(format!("unlisted-{i}.txt")), b"").unwrap();
+    }
+    a.library_rows();
+    open_card(&mut a);
+    assert_eq!(
+        a.mover.as_ref().unwrap().plan.rows[0]
+            .carry
+            .as_ref()
+            .unwrap()
+            .files
+            .len(),
+        1
+    );
+    a.move_write();
+    let why = a.mover.as_ref().and_then(|card| card.refusal.as_deref());
+    assert!(why.is_some_and(|why| why.contains("work limit")), "{why:?}");
+    assert!(l.plan.is_file() && picture.is_file());
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn move_apply_charges_the_per_link_lookups_in_the_ownership_scan() {
+    assert_move_budget_refusal("move-live-link-limit", 0, 100_000);
+}
+
+#[test]
+fn move_apply_charges_the_initial_library_enumeration() {
+    assert_move_budget_refusal("move-live-enumeration-limit", 1_000, 97_500);
+}
+
+#[test]
+fn move_apply_keeps_the_remaining_allowance_at_its_first_disk_mutation() {
+    let (mut a, l) = lib("move-live-mutation-limit");
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![Picture](only.png)\n").unwrap();
+    let extra = l.dir.join("reference.md");
+    let link = "[Reference](missing.png)\n";
+    std::fs::write(&extra, link).unwrap();
+    std::fs::write(
+        l.library.join("ZZ Sources.md"),
+        format!("# ZZ Sources\n- [Reference](<{}>)\n", slash(&extra)),
+    )
+    .unwrap();
+    a.library_rows();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut budget = moving::MOVE_CHECK_BUDGET;
+    let revisions = moving::revalidate_move(&req, &stop, &mut budget).unwrap();
+    moving::check_move_snapshots(&revisions, a.move_revision.as_deref(), true, &mut budget)
+        .unwrap();
+    let after_snapshots = budget;
+    assert!(revisions.bindings_with_budget(&mut budget));
+    let mutation_cost = after_snapshots - budget;
+    assert!(mutation_cost > 1);
+    // Each repeated link adds one lookup to validation and leaves the later
+    // set of watched bindings identical. Leave the first guarded operation one short.
+    std::fs::write(&extra, link.repeat(budget + 2)).unwrap();
+    a.move_close();
+    open_card(&mut a);
+    a.move_write();
+
+    assert!(
+        a.mover.is_none(),
+        "Apply must make it past snapshot validation"
+    );
+    let outcome =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .expect("a Move report");
+    assert!(
+        outcome.rows.iter().any(|row| matches!(
+            row, crate::replace_ui::OutRow::Failed { why, .. } if why.contains("work limit")
+        )),
+        "{:?}",
+        outcome.rows
+    );
+    assert!(l.plan.is_file() && picture.is_file());
+    assert!(!req.rows[0].to.exists());
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn r11_move_worker_refreshes_the_expanded_files_pane() {
+    let (mut a, l) = lib("move-refresh-files");
+    a.ui.tree.set_root(Some(l.dir.clone()));
+    let work =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Work")
+            .unwrap();
+    a.ui.tree.toggle(work);
+    let inbox =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Inbox")
+            .unwrap();
+    a.ui.tree.toggle(inbox);
+    let projects =
+        a.ui.tree
+            .rows()
+            .iter()
+            .position(|row| row.name == "Projects")
+            .unwrap();
+    a.ui.tree.toggle(projects);
+    assert!(a.ui.tree.rows().iter().any(|r| r.path == l.plan));
+    a.split_background_in_test = true;
+    open_card(&mut a);
+    a.move_write();
+    let wait = Instant::now() + Duration::from_secs(5);
+    while a.workflow_files.active.is_some() && Instant::now() < wait {
+        a.woken(Wake::WorkflowFiles);
+        std::thread::yield_now();
+    }
+    assert!(a.workflow_files.active.is_none());
+    assert!(!a.ui.tree.rows().iter().any(|r| r.path == l.plan));
+    assert!(
+        a.ui.tree
+            .rows()
+            .iter()
+            .any(|r| r.path.ends_with("Projects/plan.md"))
+    );
+}
+
+#[test]
+fn r11_move_preview_refuses_an_ownership_scan_over_its_allowance() {
+    let (mut a, l) = lib("move-preview-limit");
+    std::fs::write(l.plan.with_file_name("only.png"), "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    let mut group = String::from("# ZZ Sources\n");
+    for i in 0..4 {
+        let path = l.dir.join(format!("reference-{i}.md"));
+        std::fs::write(&path, "[Reference](missing.png)\n".repeat(65_000)).unwrap();
+        group.push_str(&format!("- [Reference](<{}>)\n", slash(&path)));
+    }
+    std::fs::write(l.library.join("ZZ Sources.md"), group).unwrap();
+    a.library_rows();
+    open_card(&mut a);
+    assert!(toast(&a).contains("work limit"), "{}", toast(&a));
+    assert!(a.mover.is_none());
+}
+
+#[test]
+fn r13_move_follows_open_paths_after_newer_navigation() {
+    let (mut a, l) = lib("move-newer-navigation");
+    let note = open_now(&mut a, &l.plan);
+    open_card(&mut a);
+    a.move_wait_in_test = false;
+    a.move_write();
+    assert!(a.move_busy);
+    let newer = l.dir.join("newer.md");
+    std::fs::write(&newer, "Another tab").unwrap();
+    let current = open_now(&mut a, &newer);
+    let until = Instant::now() + Duration::from_secs(6);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::yield_now();
+    }
+    assert_eq!(a.docs.active(), Some(current));
+    assert!(
+        a.docs.tabs[note]
+            .path
+            .as_ref()
+            .unwrap()
+            .ends_with("Projects/plan.md")
+    );
+    assert!(a.ui.results.replace.outcome.is_none());
+}
+
+#[test]
+fn r13_move_reports_a_stale_failure_as_a_failure() {
+    let (mut a, l) = lib("move-stale-failure");
+    open_card(&mut a);
+    a.move_wait_in_test = false;
+    std::fs::write(&l.file, "# External change\n").unwrap();
+    a.move_write();
+    open_now(&mut a, &l.plan);
+    let until = Instant::now() + Duration::from_secs(6);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::yield_now();
+    }
+    assert!(l.plan.exists());
+    assert!(toast(&a).contains("could not start"), "{}", toast(&a));
 }

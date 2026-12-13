@@ -10,8 +10,8 @@ scripts (`tools\release.ps1`, `tools/release-all.sh`) are for trying a release a
 
 ## Before
 
-1. Everything for the release is on `main`, and nothing under "Known to be wrong" in
-   `docs/STATE.md` should hold it.
+1. Everything for the release is on `main`. Apply D-397 to "Known to be wrong" in
+   `docs/STATE.md` when deciding which findings hold it.
 2. The budgets were measured for what changed (`docs/CODE.md`, "Measuring").
 3. `docs/release-notes/<version>.md` is written. **Its first non-empty line is the one-line note
    the update bar shows to every user**, so write that line for them.

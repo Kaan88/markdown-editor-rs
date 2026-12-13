@@ -16,6 +16,7 @@ name = "mdedit"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "3"
 ropey.workspace = true
 unicode-segmentation.workspace = true
 mdedit-core = { path = "../../crates/mdedit-core" }
@@ -57,9 +58,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_System_Memory",
+    "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security",
     "Win32_System_Time",
 ] }
 
@@ -79,14 +86,9 @@ libc = "0.2"
 mdshared-app = { workspace = true, features = ["exchange-required"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = { version = "=0.4.8", default-features = false }
+objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSBitmapImageRep", "NSImageRep"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSString"] }
 # The memory and CPU figures --trace prints (proc_pid_rusage, getrusage), and the local clock's
 # offset from UTC for the prompt history's dates (localtime_r). Already in the build.
 libc = "0.2"
-
-[dev-dependencies]
-# The shared updater of mdedit 1.0.6, which reads the format-1 manifest that release still offers to
-# copies up to 1.0.6 (tests/release_manifest.rs): the published file must read with the build that
-# reads it. This historical pin is separate from the current toolkit.
-mdshared-app-106 = { package = "mdshared-app", git = "https://github.com/Kaan88/markdown-shared-rs", rev = "49de4ecfa4b2d038354749a89acce41e09b871dc" }

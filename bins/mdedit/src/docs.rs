@@ -473,6 +473,8 @@ pub struct Ready {
     /// The document revision this text was loaded at. A reload bumps the document's revision at
     /// once but keeps drawing this text until the new one arrives, so layouts are keyed by this.
     pub revision: u64,
+    /// The most recent document revision that changed the text or installed a load.
+    pub text_revision: u64,
     pub info: FileInfo,
     /// Undo and redo, and whether the text differs from the file.
     pub history: History,
@@ -943,6 +945,7 @@ impl Ready {
         Ready {
             buffer: loaded.buffer,
             revision,
+            text_revision: revision,
             info: loaded.info,
             history: History::new(),
             language,
@@ -1085,6 +1088,12 @@ pub struct Recovered {
     pub encoding: String,
 }
 
+/// How to check the range of a search result once the document has loaded.
+pub(crate) enum MatchSource {
+    Disk(mdedit_core::search::FileText),
+    Buffer(Box<Query>),
+}
+
 pub struct Doc {
     pub id: DocId,
     /// The file, or `None` for a new document that has not been saved yet.
@@ -1102,7 +1111,7 @@ pub struct Doc {
     /// the close is cancelled.
     pub discard: bool,
     /// A range to select once the text is read: a result of "Find in files" was opened.
-    pub pending_select: Option<Range<usize>>,
+    pending_select: Option<(Range<usize>, Option<MatchSource>)>,
     /// A line and column (from 1) to put the caret at once the text is read: a request from the
     /// other application arrived before it was.
     pub pending_goto: Option<(usize, usize)>,
@@ -1338,20 +1347,79 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Elsewhere a hard link, which fails when `to` exists, then the old name removed; a file
-/// system without hard links falls back to a rename after a look.
-#[cfg(not(windows))]
+/// Let the filesystem arbitrate collisions, including on case-sensitive volumes.
+#[cfg(unix)]
 pub(crate) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        Ok(()) => std::fs::remove_file(from).inspect_err(|_| {
-            let _ = std::fs::remove_file(to);
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if std::fs::symlink_metadata(to).is_ok() => {
-            Err(std::io::ErrorKind::AlreadyExists.into())
-        }
-        Err(_) => std::fs::rename(from, to),
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both C strings live across the call.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity(u64, u64);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity(u64, [u8; 16]);
+
+#[cfg(unix)]
+pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok(FileIdentity(meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the open handle and the correctly sized output remain valid across the call.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(FileIdentity(
+        info.VolumeSerialNumber,
+        info.FileId.Identifier,
+    ))
+}
+
+pub(crate) fn path_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    file_identity(&crate::library_pane::open_regular(path)?.0)
+}
+
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> std::io::Result<bool> {
+    Ok(path_identity(a)? == path_identity(b)?)
 }
 
 /// A name that says Markdown: `.md` or `.markdown`.
@@ -1502,6 +1570,19 @@ pub struct Applied {
     pub active_ready: bool,
 }
 
+pub(crate) type TrackedPath = (DocId, u64, PathBuf);
+pub(crate) type DiskStamp = (TrackedPath, FileStamp);
+
+pub(crate) fn read_disk_stamps(tracked: Vec<TrackedPath>) -> Vec<DiskStamp> {
+    tracked
+        .into_iter()
+        .map(|item| {
+            let current = stamp(&item.2);
+            (item, current)
+        })
+        .collect()
+}
+
 pub struct Docs {
     /// The update on offer, downloading or installed, as the bar and About show it.
     pub updates: crate::updater::Updates,
@@ -1564,6 +1645,7 @@ pub struct Docs {
     /// round 5, #3).
     pub unread_backups: Vec<Unsaved>,
     active: Option<usize>,
+    pub(crate) navigation_revision: u64,
     /// The pinned tab shown last, for the setting to start on it.
     last_pinned: Option<DocId>,
     /// Today's number among the days mdedit was used ([`mdshared_ui::stale`]).
@@ -1637,7 +1719,7 @@ pub struct Docs {
 /// is each group's file and the stamp it was read at, and how many files were left out.
 /// The names, the homes and the notes are the shown library's; a second copy of them answers
 /// nothing.
-fn stamp_of(read: &mdshared_app::library::Library) -> mdshared_app::library::Library {
+pub(crate) fn stamp_of(read: &mdshared_app::library::Library) -> mdshared_app::library::Library {
     mdshared_app::library::Library {
         dir: read.dir.clone(),
         groups: read
@@ -1714,7 +1796,7 @@ impl Docs {
     /// Holds what the reader found, and the library the app shows from it, in the order the
     /// sort held now chooses ([`crate::library_pane::arrange`]). The sort and the times are kept
     /// as they are: [`Docs::hold_library_read`] is the read that brings new ones.
-    pub fn hold_library(&mut self, read: mdshared_app::library::Library) {
+    pub(crate) fn hold_library(&mut self, read: mdshared_app::library::Library) {
         self.library_stamp = stamp_of(&read);
         self.library = crate::library_pane::arrange(
             crate::library_pane::without_notes(&read),
@@ -1733,7 +1815,9 @@ impl Docs {
             self.take_times(times, read.since);
             self.library_opened_stamp = read.opened_stamp;
         }
-        self.hold_library(read.library);
+        self.library_stamp = read.stamp;
+        self.library =
+            crate::library_pane::arrange(read.library, &self.library_order, &self.library_times);
     }
 
     /// The times of the library in `dir`, read on a thread: held, and the library put in order
@@ -1781,6 +1865,7 @@ impl Docs {
             places: Default::default(),
             unread_backups: Vec::new(),
             active: None,
+            navigation_revision: 0,
             last_pinned: None,
             day: 0,
             stale: Vec::new(),
@@ -1851,13 +1936,14 @@ impl Docs {
     }
 
     /// Selects `range` in tab `i`, now or when its text has been read.
-    pub fn select_in(&mut self, i: usize, range: Range<usize>) {
+    pub(crate) fn select_in(&mut self, i: usize, range: Range<usize>, source: Option<MatchSource>) {
         let Some(doc) = self.tabs.get_mut(i) else {
             return;
         };
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         match doc.ready_mut() {
             Some(r) => r.select_clamped(range),
-            None => doc.pending_select = Some(range),
+            None => doc.pending_select = Some((range, source)),
         }
     }
 
@@ -1916,7 +2002,10 @@ impl Docs {
 
     /// Adds a tab without loading it (a restored tab). Returns its index.
     pub fn add_pending(&mut self, path: &Path) -> usize {
-        let path = canonical_or_absolute(path);
+        self.add_pending_resolved(canonical_or_absolute(path))
+    }
+
+    pub(crate) fn add_pending_resolved(&mut self, path: PathBuf) -> usize {
         if let Some(i) = self.index_of(&path) {
             return i;
         }
@@ -1971,6 +2060,7 @@ impl Docs {
             focus_ms: Some(0),
         });
         let i = self.tabs.len() - 1;
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         self.active = Some(i);
         i
     }
@@ -2104,6 +2194,40 @@ impl Docs {
         let i = self.add_pending(path);
         self.activate(i);
         i
+    }
+
+    /// Installs the checked bytes from the Split worker without opening the path again.
+    pub(crate) fn open_split_note(
+        &mut self,
+        path: PathBuf,
+        loaded: Loaded,
+        service: Option<&HighlightService>,
+        dark: bool,
+    ) -> bool {
+        if let Some(i) = self.index_of(&path) {
+            let doc = &self.tabs[i];
+            if doc.path.as_ref() != Some(&path)
+                || doc.modified()
+                || doc.restore.is_some()
+                || doc.fallback.is_some()
+                || doc.recovered.is_some()
+            {
+                return false;
+            }
+        }
+        let language = language_of(&path, &loaded.buffer);
+        let i = self.add_pending_resolved(path);
+        let doc = &mut self.tabs[i];
+        doc.cancel_load();
+        doc.revision += 1;
+        let done = LoadDone {
+            doc: doc.id,
+            revision: doc.revision,
+            result: Ok((loaded, language)),
+        };
+        self.apply_load(done, service, dark);
+        self.activate(i);
+        true
     }
 
     /// The tab in the second pane of a split view: one that is still open and is not the
@@ -2273,6 +2397,9 @@ impl Docs {
         {
             self.other = Some(self.tabs[a].id);
             self.other_left = !self.other_left;
+        }
+        if self.active != Some(i) {
+            self.navigation_revision = self.navigation_revision.wrapping_add(1);
         }
         self.active = Some(i);
         self.tabs[i].seen = self.day;
@@ -2752,6 +2879,7 @@ impl Docs {
                     r.read_only = true;
                     text = None;
                 }
+                let restored = text.is_some();
                 if let Some(text) = text {
                     r.put_back(&text);
                     if let Some(rec) = &recovered {
@@ -2784,8 +2912,20 @@ impl Docs {
                 if let Some(place) = place {
                     r.restore_place(place);
                 }
-                if let Some(range) = doc.pending_select.take() {
-                    r.select_clamped(range);
+                let mut stale_match = false;
+                if let Some((range, source)) = doc.pending_select.take() {
+                    let current = match source {
+                        Some(MatchSource::Disk(disk)) => !restored && disk == (&r.info).into(),
+                        Some(MatchSource::Buffer(query)) => {
+                            find::is_match(r.buffer.rope(), &query, range.clone())
+                        }
+                        None => false,
+                    };
+                    if current {
+                        r.select_clamped(range);
+                    } else {
+                        stale_match = true;
+                    }
                 }
                 if let Some((line, col)) = doc.pending_goto.take() {
                     r.go_to(line, col);
@@ -2810,6 +2950,8 @@ impl Docs {
                 if unreadable {
                     let name = self.tabs[i].name();
                     self.set_toast(&strings::waiting_text_toast(&name));
+                } else if stale_match {
+                    self.set_toast(strings::RESULT_CHANGED_ON_OPEN);
                 }
                 Applied {
                     active_ready: active,
@@ -2835,12 +2977,25 @@ impl Docs {
 
     /// The file watcher saw a change: reload changed files, mark gone ones.
     pub fn check_changed(&mut self) {
-        for i in 0..self.tabs.len() {
-            let doc = &self.tabs[i];
-            let Some(path) = &doc.path else {
+        self.apply_disk_stamps(read_disk_stamps(self.tracked_paths()));
+    }
+
+    pub(crate) fn tracked_paths(&self) -> Vec<TrackedPath> {
+        self.tabs
+            .iter()
+            .filter_map(|doc| Some((doc.id, doc.revision, doc.path.clone()?)))
+            .collect()
+    }
+
+    pub(crate) fn apply_disk_stamps(&mut self, stamps: Vec<DiskStamp>) {
+        for ((id, revision, path), now) in stamps {
+            let Some(i) = self.index_of_id(id) else {
                 continue;
             };
-            let now = stamp(path);
+            let doc = &self.tabs[i];
+            if doc.revision != revision || doc.path.as_ref() != Some(&path) {
+                continue;
+            }
             match (&doc.state, now) {
                 (DocState::Ready(_), FileStamp::Missing) => self.tabs[i].missing = true,
                 (DocState::Ready(r), s) if s != r.info.stamp || doc.missing => {
@@ -3249,6 +3404,7 @@ impl Docs {
             *revision += 1;
             *discard = false;
             r.revision = *revision;
+            r.text_revision = *revision;
             r.changed(&change, twin_top);
             if had_scope {
                 r.view.replace_scope = new_scope.take();
@@ -3384,6 +3540,7 @@ impl Docs {
             return false;
         };
         r.go_to(line, col);
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         true
     }
 
@@ -3631,21 +3788,29 @@ impl Docs {
     /// A file was moved by "Move the notes…" from `from` to `to`: a tab open on it follows it,
     /// so it does not read as gone. Its text, changes and history are kept; nothing is read. The
     /// recent files, its place and its bookmarks follow it too, as a rename's do (audit 4, F11d).
-    pub fn follow_move(&mut self, from: &Path, to: &Path) {
-        let to = canonical_or_absolute(to);
+    pub(crate) fn follow_resolved_move(&mut self, from: &Path, to: &Path) {
+        self.follow_resolved_move_in(from, to, |_| true);
+    }
+
+    pub(crate) fn follow_resolved_move_in(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        eligible: impl Fn(DocId) -> bool,
+    ) {
         for doc in &mut self.tabs {
-            if doc.path.as_deref().is_some_and(|p| same_path(p, from)) {
-                doc.path = Some(to.clone());
+            if eligible(doc.id) && doc.path.as_deref().is_some_and(|p| same_path(p, from)) {
+                doc.path = Some(to.to_path_buf());
                 self.watch_changed = true;
             }
         }
         if let Some(place) = self.places.get(from) {
             self.places.put(from, crate::places::Place::default());
-            self.places.put(&to, place);
+            self.places.put(to, place);
         }
         if let Some(lines) = self.marks.lines(from).map(<[usize]>::to_vec) {
             self.marks.put(from, &[]);
-            self.marks.put(&to, &lines);
+            self.marks.put(to, &lines);
         }
         if self.recents.paths().iter().any(|p| same_path(p, from)) {
             // In their order: each is added again, the oldest first.
@@ -3653,7 +3818,7 @@ impl Docs {
             self.recents.clear();
             for p in paths.iter().rev() {
                 self.recents.add(if same_path(p, from) {
-                    to.clone()
+                    to.to_path_buf()
                 } else {
                     p.clone()
                 });
@@ -3867,6 +4032,7 @@ impl Docs {
     /// thread; then goes to the first match at or after the selection.
     pub fn find_set(&mut self, text: &str, options: FindOptions) {
         if let Some(i) = self.active {
+            self.navigation_revision = self.navigation_revision.wrapping_add(1);
             self.find_in(i, text, options, true, false);
         }
     }
@@ -3976,6 +4142,7 @@ impl Docs {
     /// Goes to the next (or previous) match inside the range Replace is limited to, round the
     /// range's ends; with no range this is `find_step`.
     pub fn find_step_scoped(&mut self, forward: bool) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         let Some(r) = self.active_ready_mut() else {
             return;
         };
@@ -4002,6 +4169,7 @@ impl Docs {
     }
 
     pub fn find_step(&mut self, forward: bool) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         let (tx, waker) = (self.find_done.clone(), self.waker.clone());
         let Some(doc) = self.active_doc_mut() else {
             return;

@@ -35,6 +35,7 @@ mod macros;
 mod marks;
 mod minimap;
 mod motion;
+mod move_carry;
 mod move_draw;
 mod move_ui;
 mod note_draw;
@@ -54,6 +55,8 @@ mod plan_demo;
 mod plan_ui;
 mod platform;
 mod preview_pane;
+#[path = "../../process_tree.rs"]
+mod process_tree;
 mod recall;
 mod recovery;
 mod recycle;
@@ -71,6 +74,7 @@ mod trace;
 mod ui;
 mod updater;
 mod view;
+mod viewer_exit;
 
 fn main() {
     // A release build reads `MDV_ENGINE` and `MDEDIT_UPDATE_MANIFEST` only after the program says so

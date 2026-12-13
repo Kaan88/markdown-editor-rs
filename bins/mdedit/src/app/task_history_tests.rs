@@ -184,7 +184,7 @@ fn each_task_lists_only_its_own() {
 }
 
 #[test]
-fn a_damaged_or_huge_file_reads_as_what_it_can() {
+fn an_ill_formed_utf8_history_can_still_list_its_well_formed_rows() {
     let (mut a, dir) = open("hist-damaged", TaskKind::Parts, false);
     let mut bytes = b"parts\t1\tstill here\n".to_vec();
     bytes.extend((0..=255u8).cycle().take(3000));
@@ -199,6 +199,7 @@ fn a_damaged_or_huge_file_reads_as_what_it_can() {
     alt_down(&mut a);
     assert!(is_open(&a));
     assert!(shown(&a).is_empty());
+    assert!(a.task.as_ref().unwrap().notice.is_some());
 }
 
 #[test]
@@ -743,6 +744,41 @@ fn a_history_that_cannot_be_read_is_never_written_over() {
     assert!(file(&dir).is_dir());
 }
 
+#[test]
+fn non_utf8_history_is_reported_and_never_reencoded() {
+    let (mut a, dir) = open("hist-invalid-utf8", TaskKind::Parts, false);
+    let bytes = b"parts\t1\tbad\xff text\n";
+    std::fs::write(file(&dir), bytes).unwrap();
+    alt_down(&mut a);
+    assert!(
+        a.task
+            .as_ref()
+            .unwrap()
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.contains("UTF-8"))
+    );
+    a.task_history_record(TaskKind::Parts, "a new instruction");
+    a.task_act(Hit::HistoryClear);
+    assert_eq!(std::fs::read(file(&dir)).unwrap(), bytes);
+}
+
+#[test]
+fn updating_bom_marked_history_keeps_its_first_instruction() {
+    let (mut a, dir) = open("hist-bom", TaskKind::Parts, false);
+    std::fs::write(
+        file(&dir),
+        "\u{FEFF}parts\t1\tfirst instruction\nparts\t2\tsecond instruction\n",
+    )
+    .unwrap();
+    a.task_history_record(TaskKind::Parts, "new instruction");
+    alt_down(&mut a);
+    assert_eq!(
+        shown(&a),
+        ["new instruction", "first instruction", "second instruction"]
+    );
+}
+
 /// Release review 1.8.0, High 4: a file that grew past what the window takes after it was
 /// added is not read whole when its plan is asked for: the window says it could not be read.
 #[test]
@@ -784,4 +820,295 @@ fn ctrl_z_in_the_task_windows_instruction_box_undoes_its_text() {
     key(&mut a, KeyName::Char('y'));
     a.mods = Default::default();
     assert_eq!(said(&a), "by dish and season");
+}
+
+#[test]
+fn gap_bomless_utf16_history_survives_update_and_clear() {
+    let (mut a, dir) = open("gap-utf16-history", TaskKind::Parts, false);
+    for be in [false, true] {
+        let bytes: Vec<u8> = "parts\t1\tkeep me\n"
+            .encode_utf16()
+            .flat_map(|u| if be { u.to_be_bytes() } else { u.to_le_bytes() })
+            .collect();
+        std::fs::write(file(&dir), &bytes).unwrap();
+        a.task_history_record(TaskKind::Parts, "new instruction");
+        alt_down(&mut a);
+        assert!(
+            a.task
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("UTF-16")
+        );
+        a.task_act(Hit::HistoryClear);
+        assert_eq!(std::fs::read(file(&dir)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn gap_split_refuses_a_stream_at_the_source() {
+    let (mut a, dir) = open("gap-split-fifo", TaskKind::Split, false);
+    let path = trip(&dir);
+    a.task_add_paths(vec![path.clone()]);
+    crate::library_pane::test_read::with_fifo(&path, || {
+        a.task_split_start();
+        assert!(
+            a.task
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("could not be read")
+        );
+        assert!(a.plan.is_none());
+    });
+}
+#[test]
+fn gap_split_request_preview_omits_a_stream() {
+    let (mut a, dir) = open("gap-split-sent-fifo", TaskKind::Split, true);
+    let path = trip(&dir);
+    a.task_add_paths(vec![path.clone()]);
+    a.task
+        .as_mut()
+        .unwrap()
+        .instruction
+        .set_text("Cut by place");
+    let preview = a.task_request_text().unwrap();
+    assert!(preview.contains("=== REQUEST"), "{preview}");
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert!(!a.task_request_text().unwrap().contains("=== REQUEST"));
+    });
+}
+#[test]
+fn gap_saved_prompts_load_refuses_a_stream() {
+    let (mut a, dir) = open("gap-prompts-load", TaskKind::Parts, false);
+    let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    std::fs::write(&path, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+    a.ai_load_prompts();
+    assert!(!a.docs.ai_prompts.is_empty());
+    a.ai.prompts_stamp = None;
+    crate::library_pane::test_read::with_fifo(&path, || {
+        a.ai_load_prompts();
+        assert!(a.docs.ai_prompts.is_empty());
+    });
+}
+#[test]
+fn gap_saved_prompt_append_refuses_a_stream() {
+    let dir = scratch("gap-prompts-append");
+    let path = dir.join(mdedit_core::ai::PROMPTS_FILE);
+    std::fs::write(&path, mdedit_core::ai::PROMPTS_TEMPLATE).unwrap();
+    crate::library_pane::test_read::with_fifo(&path, || {
+        assert!(
+            super::ai_events::save_workflow_prompt(&path, "one new instruction", PromptKind::Parts)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
+    });
+}
+
+#[test]
+fn r11_history_is_ordered_and_leaves_the_editor_write_barrier_idle() {
+    let (mut a, dir) = open("history-worker-no-busy", TaskKind::Parts, false);
+    a.split_background_in_test = true;
+    let (release, stalled) = std::sync::mpsc::channel::<()>();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    a.history_worker
+        .submit(
+            |_| {},
+            move || {
+                entered.send(()).unwrap();
+                let _ = stalled.recv();
+            },
+            |_, ()| {},
+        )
+        .unwrap();
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    a.task_history_record(TaskKind::Parts, "first instruction");
+    a.task_history_record(TaskKind::Parts, "second instruction");
+    assert!(!a.disk_busy());
+    type_in(&mut a, "keys still work");
+    assert_eq!(
+        a.task.as_ref().unwrap().instruction.text(),
+        "keys still work"
+    );
+    assert!(!file(&dir).exists());
+    let (finished, ready) = std::sync::mpsc::channel();
+    a.history_worker
+        .submit(|_| {}, move || finished.send(()).unwrap(), |_, ()| {})
+        .unwrap();
+    release.send(()).unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        texts(&kept(&dir), PromptKind::Parts),
+        ["second instruction", "first instruction"]
+    );
+}
+
+#[test]
+fn r12_exit_waits_for_an_acknowledged_history_change_without_blocking_keys() {
+    let (mut a, dir) = open("history-exit-receipt", TaskKind::Parts, false);
+    a.task_history_record(TaskKind::Parts, "one to clear");
+    a.split_background_in_test = true;
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    a.history_worker
+        .submit(
+            |_| {},
+            move || {
+                let _ = blocked.recv();
+            },
+            |_, ()| {},
+        )
+        .unwrap();
+    a.task_history_clear();
+    a.request(After::Exit);
+    assert!(!a.exit && a.history_exit_waiting && !a.disk_busy());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !a.exit && Instant::now() < deadline {
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    assert!(a.exit);
+    assert!(texts(&kept(&dir), PromptKind::Parts).is_empty());
+}
+
+#[test]
+fn r13_a_locked_history_file_fails_then_exit_can_continue() {
+    let (mut a, dir) = open("history-held-lock", TaskKind::Parts, false);
+    a.task_history_record(TaskKind::Parts, "keep this");
+    let lock = super::disk_scan::lock_settings_file(&file(&dir)).unwrap();
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let guard = std::thread::spawn(move || {
+        let _ = release.recv_timeout(Duration::from_secs(7));
+        drop(lock);
+    });
+    a.split_background_in_test = true;
+    a.task_history_clear();
+    a.request(After::Exit);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while a.history_exit_waiting && Instant::now() < deadline {
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    let timed_out_before_unlock = !a.history_exit_waiting;
+    held.send(()).ok();
+    guard.join().unwrap();
+    assert!(
+        timed_out_before_unlock,
+        "Exit waited for the suspended holder"
+    );
+    assert!(!a.exit);
+    assert!(
+        a.docs
+            .toast_line()
+            .unwrap()
+            .text
+            .contains("close again to exit")
+    );
+    assert_eq!(texts(&kept(&dir), PromptKind::Parts), ["keep this"]);
+    a.request(After::Exit);
+    assert!(a.exit);
+}
+
+#[test]
+fn r13_saving_from_a_departed_task_still_updates_the_shared_prompt_cache() {
+    let (mut a, _) = open("history-save-stale-task", TaskKind::File, false);
+    a.task_history_record(TaskKind::File, "Saved from the earlier task");
+    a.task_history_open();
+    assert!(!a.task.as_ref().unwrap().history.is_empty());
+    a.split_background_in_test = true;
+    let revision = a.prompt_cache_revision;
+    a.task_history_save();
+    a.task_close();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while a.history_worker.saves > 0 {
+        assert!(Instant::now() < deadline);
+        a.woken(Wake::HistoryReady);
+        std::thread::yield_now();
+    }
+    assert_ne!(a.prompt_cache_revision, revision);
+    assert!(
+        a.docs
+            .ai_file_prompts
+            .iter()
+            .any(|p| p.instruction == "Saved from the earlier task")
+    );
+}
+
+#[test]
+fn r14_a_late_save_snapshot_cannot_replace_a_newer_prompt_read() {
+    use super::disk_scan::ReadLane;
+
+    let (mut a, _) = open("history-save-prompt-sequence", TaskKind::File, false);
+    a.task_history_record(TaskKind::File, "Saved before the external edit");
+    a.task_history_open();
+    a.split_background_in_test = true;
+    a.task_history_save();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let saved = loop {
+        if let Some(result) = a.history_worker.take() {
+            break result;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let path = a.ai_prompts_path().unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Saved before the external edit")
+    );
+    std::fs::write(path, "## External edit\nNew instruction\n").unwrap();
+    a.open_settings();
+    let index = a
+        .workflow_reads
+        .iter()
+        .position(|(lane, _)| *lane == ReadLane::AiPrompts)
+        .unwrap();
+    a.workflow_reads.remove(index).1.wait().unwrap()(&mut a);
+    assert_eq!(a.docs.ai_prompts[0].name, "External edit");
+    let revision = a.prompt_cache_revision;
+
+    saved(&mut a);
+    assert_eq!(a.history_worker.saves, 0);
+    assert!(a.prompt_cache_revision > revision);
+    assert_eq!(a.docs.ai_prompts[0].name, "External edit");
+    assert!(a.docs.ai_file_prompts.is_empty());
+}
+
+#[test]
+fn r14_exit_can_leave_a_stalled_history_save_and_preserve_the_previous_session() {
+    let (mut a, dir) = open("history-stalled-exit", TaskKind::Parts, false);
+    a.save = true;
+    let settings = dir.join("settings.ini");
+    std::fs::write(&settings, "previous session").unwrap();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    a.split_background_in_test = true;
+    a.history_save_work(
+        move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(9));
+            Ok::<_, String>(())
+        },
+        |_, _| {},
+    );
+    a.request(After::Exit);
+    let due = a.history_exit_due.expect("a deadline for the choice");
+    assert!(!a.exit);
+    a.timers(due);
+    assert_eq!(
+        a.docs.toast_line().unwrap().text,
+        super::commands::HISTORY_EXIT_CHOICE
+    );
+    a.request(After::Exit);
+    assert!(a.exit && a.history_worker.saves == 1);
+    a.finish_session(true);
+    release.send(()).ok();
+    assert_eq!(
+        std::fs::read_to_string(settings).unwrap(),
+        "previous session"
+    );
 }

@@ -1721,6 +1721,20 @@ pub fn demo(name: &str) -> Option<(Plan, Files)> {
         instruction: String::new(),
     };
     let mut answer = DEMO_ANSWER.to_vec();
+    if name == "parts-review-whitespace-match" {
+        files.source = file(
+            "uncategorized.md",
+            "# Recipes\n\nTomato sauce  \nSimmer gently.\n",
+        );
+        files.notes = vec![file(
+            "pasta.md",
+            "# Pasta\n\nTomato sauce\nSimmer gently.\n",
+        )];
+        let plan = files
+            .parse(r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#)
+            .ok()?;
+        return Some((plan, files));
+    }
     if name == "parts-review-new-put-list-duplicates" {
         files.notes[1].path = PathBuf::from("Baking").join("bread.md");
         files.notes[2].path = PathBuf::from("Recipes").join("bread.md");

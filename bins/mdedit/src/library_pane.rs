@@ -13,7 +13,7 @@ use mdshared_app::library::order::{Order, Sort};
 use mdshared_app::library::times::Times;
 pub use mdshared_app::library::tree::{
     Empty, Kind, Row, empty_state, folder_of, group_drop, key_of, link_path, listing, lists,
-    note_drop, omitted_label, rows, same_note, without_notes,
+    note_drop, rows, same_note, without_notes,
 };
 use mdshared_ui::dnd::place::{Place, in_rows};
 use mdshared_ui::gfx::{Face, Rect, mix};
@@ -34,6 +34,7 @@ pub const RECHECK: Duration = Duration::from_millis(800);
 #[derive(Clone, Debug)]
 pub struct LibraryRead {
     pub library: Library,
+    pub stamp: Library,
     pub order: Order,
     pub order_stamp: FileStamp,
     pub times: Option<Times>,
@@ -47,12 +48,122 @@ pub struct LibraryRead {
 impl LibraryRead {
     /// Whether a library file changed while it was read (see [`Library::changed`]).
     pub fn changed(&self) -> bool {
-        self.library.changed()
+        self.stamp.changed()
     }
 }
 
 /// The most of a `library.ini` read, as the toolkit's reader takes: more than any it writes.
 const ORDER_BYTES: usize = 256 * 1024;
+
+/// On Unix opening a FIFO for reading can wait for a writer, so open without waiting and
+/// check the kind on the opened descriptor.
+pub(crate) fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, true)
+}
+
+pub(crate) fn open_regular_own(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, false)
+}
+
+fn open_regular_with(
+    path: &Path,
+    follow: bool,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::io;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let no_follow = if follow { 0 } else { libc::O_NOFOLLOW };
+        options.custom_flags(libc::O_NONBLOCK | no_follow);
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(all(test, windows))]
+    if test_read::refused(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a regular file",
+        ));
+    }
+    if !meta.is_file() || (!follow && meta.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a regular file",
+        ));
+    }
+    Ok((file, meta))
+}
+
+/// Read a whole regular file with a byte limit, even if it grows during the read.
+pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let (file, meta) = open_regular(path)?;
+    read_open_regular(&file, &meta, max)
+}
+
+pub(crate) fn read_regular_own_path(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let (file, meta) = open_regular_own(path)?;
+    read_open_regular(&file, &meta, max)
+}
+
+pub(crate) fn read_open_regular(
+    file: &std::fs::File,
+    meta: &std::fs::Metadata,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file holds more than {max} bytes"),
+        )
+    };
+    if meta.len() > max as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take((max as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Read one owned regular entry, then confirm that the handle and path
+/// still describe the same revision and that no short read was accepted.
+pub(crate) fn read_regular_stable(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
+    let (file, before) = open_regular_own(path)?;
+    let identity = crate::docs::file_identity(&file)?;
+    let bytes = read_open_regular(&file, &before, max)?;
+    #[cfg(test)]
+    AFTER_STABLE_READ.with(|hook| {
+        if let Some(after) = hook.take() {
+            after();
+        }
+    });
+    let (current, after) = open_regular_own(path)?;
+    if identity != crate::docs::file_identity(&current)?
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+        || bytes.len() as u64 != after.len()
+    {
+        return Err(std::io::Error::other("the file changed while it was read"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_STABLE_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
 
 /// The sort and groups' order of the library in `dir`, from its `library.ini`, read once: on the
 /// event loop, a file that is not UTF-8 text is not read again and again with a wait between
@@ -61,10 +172,114 @@ const ORDER_BYTES: usize = 256 * 1024;
 /// large is the default order, as there.
 pub fn read_order(dir: &Path) -> Order {
     let path = dir.join(mdshared_app::library::order::FILE);
-    match mdshared_app::files::read_bounded(&path, ORDER_BYTES) {
+    match read_regular_bounded(&path, ORDER_BYTES) {
         Ok(bytes) => Order::parse(&mdshared_app::files::decode(&bytes).0),
         Err(_) => Order::default(),
     }
+}
+
+/// Read every group for operations that depend on knowing all the listed paths.
+#[cfg(test)]
+pub(crate) fn checked_groups(dir: &Path) -> std::io::Result<Library> {
+    let mut revisions = crate::app::disk_scan::Revisions::default();
+    let mut budget = usize::MAX;
+    checked_groups_with(
+        dir,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut revisions,
+        &mut budget,
+    )
+}
+
+pub(crate) fn checked_groups_with(
+    dir: &Path,
+    stop: &std::sync::atomic::AtomicBool,
+    revisions: &mut crate::app::disk_scan::Revisions,
+    budget: &mut usize,
+) -> std::io::Result<Library> {
+    use mdshared_app::{files, library};
+    use std::io::{Error, ErrorKind};
+    revisions.watch_group_dir(dir);
+    let mut result = Library {
+        dir: dir.to_owned(),
+        ..Library::default()
+    };
+    crate::app::disk_scan::charge(budget)?;
+    for entry in std::fs::read_dir(dir)? {
+        crate::app::disk_scan::charge(budget)?;
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::new(
+                ErrorKind::Interrupted,
+                "the check was cancelled",
+            ));
+        }
+        let file = entry?.path();
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            continue;
+        }
+        revisions.group_entry(&file);
+        revisions.watch(&file)?;
+        let meta = std::fs::metadata(&file)?;
+        if meta.is_dir() {
+            continue;
+        }
+        if result.groups.len() >= library::MAX_FILES {
+            return Err(Error::other("the library has too many group files"));
+        }
+        let bytes = read_regular_bounded(&file, library::MAX_FILE_BYTES).map_err(|e| {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let reason = if e.kind() == ErrorKind::FileTooLarge {
+                format!("{name} exceeds the group size limit")
+            } else {
+                format!("{name}: {e}")
+            };
+            Error::new(e.kind(), reason)
+        })?;
+        revisions.group_bytes(&file, &bytes);
+        revisions.capture_group_text(&file, &bytes)?;
+        let (text, invalid) = files::decode(&bytes);
+        if invalid || text.contains('\0') {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!("{} contains unreadable text", file.display()),
+            ));
+        }
+        let parsed = library::parse(&text, dir);
+        if parsed.entries.len() == library::MAX_ENTRIES
+            && let Some(last) = parsed.entries.last()
+        {
+            // Entry lines are one-based and outside fences. Parse the remaining complete lines
+            // to distinguish an exactly full group from a silently truncated listing.
+            let tail_offset: usize = text
+                .split_inclusive('\n')
+                .take(last.line)
+                .map(str::len)
+                .sum();
+            if !library::parse(&text[tail_offset..], dir).entries.is_empty() {
+                return Err(Error::other(format!(
+                    "{} has too many note entries",
+                    file.display()
+                )));
+            }
+        }
+        result.groups.push(library::Group {
+            name: parsed.name.unwrap_or_else(|| {
+                file.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+            stamp: files::stamp(&file),
+            file,
+            home: parsed.home,
+            sections: parsed.sections,
+            entries: parsed.entries,
+        });
+    }
+    Ok(result)
 }
 
 /// The stamp of the library folder's `library.ini`.
@@ -88,18 +303,170 @@ pub fn opened_stamp(dir: &Path) -> FileStamp {
 
 /// Reads the library in `dir` and its `library.ini`, without its notes' times: the read the
 /// event loop makes (the first list, after a write), as fast as the library's read alone.
+pub(crate) fn read_library_for_commit(dir: &Path) -> Option<LibraryRead> {
+    let read = read_library_now(dir);
+    after_commit_read();
+    (!read.changed()).then_some(read)
+}
+
+/// Filing needs all group entries, including a group the pane hides because
+/// another group lists its file as a note.
+pub(crate) fn read_parts_listing(dir: &Path) -> Option<Library> {
+    let order = order_stamp(dir);
+    let mut revisions = crate::app::disk_scan::Revisions::default();
+    let mut budget = 100_000;
+    let listing = checked_groups_with(dir, &Default::default(), &mut revisions, &mut budget);
+    let missing =
+        || matches!(dir.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let (library, absent) = match listing {
+        Ok(library) => (library, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && missing() => (
+            Library {
+                dir: dir.to_path_buf(),
+                ..Library::default()
+            },
+            true,
+        ),
+        Err(_) => return None,
+    };
+    after_commit_read();
+    ((if absent {
+        missing()
+    } else {
+        revisions.listings_current() && revisions.current()
+    }) && order == order_stamp(dir))
+    .then_some(library)
+}
+
+fn after_commit_read() {
+    #[cfg(test)]
+    AFTER_COMMIT_READ.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_COMMIT_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn read_library_now(dir: &Path) -> LibraryRead {
     let order_stamp = order_stamp(dir);
     let order = read_order(dir);
-    let library = mdshared_app::library::read(dir);
+    let read = read_groups(dir);
     LibraryRead {
-        library,
+        stamp: crate::docs::stamp_of(&read),
+        library: without_notes(&read),
         order,
         order_stamp,
         times: None,
         opened_stamp: FileStamp::Missing,
         since: 0,
     }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn read_groups(dir: &Path) -> Library {
+    mdshared_app::library::read(dir)
+}
+
+/// The pinned toolkit opens untitled notes by path inside `library::read`. On Unix use its
+/// parser with descriptor-checked reads for groups and titles until it offers that reader.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn read_groups(dir: &Path) -> Library {
+    use mdshared_app::{files, library};
+    let mut result = Library {
+        dir: dir.to_path_buf(),
+        ..Library::default()
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return result;
+    };
+    let mut files = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+                && path.is_file()
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    result.omitted = files.len().saturating_sub(library::MAX_FILES);
+    for file in files.into_iter().take(library::MAX_FILES) {
+        let stamp = files::stamp(&file);
+        let mut parsed = read_regular_bounded(&file, library::MAX_FILE_BYTES)
+            .map(|bytes| library::parse(&files::decode(&bytes).0, dir))
+            .unwrap_or_default();
+        resolve_entries(&mut parsed.entries);
+        result.groups.push(library::Group {
+            name: parsed.name.unwrap_or_else(|| {
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+            home: parsed.home,
+            file,
+            stamp,
+            sections: parsed.sections,
+            entries: parsed.entries,
+        });
+    }
+    result
+}
+
+pub(crate) fn resolve_entries(entries: &mut [mdshared_app::library::Entry]) {
+    for entry in entries {
+        entry.missing = !entry.path.exists();
+        if entry.title.is_empty() {
+            entry.title = regular_note_title(&entry.path);
+        }
+    }
+}
+
+fn regular_note_title(path: &Path) -> String {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = open_regular(path).and_then(|(file, _)| {
+        file.take(mdshared_app::library::TITLE_BYTES as u64)
+            .read_to_end(&mut bytes)
+    });
+    if read.is_ok() {
+        let text = mdshared_app::files::decode(&bytes).0;
+        let mut fence = None;
+        for line in text.lines().map(str::trim_start) {
+            if let Some(marker @ (b'`' | b'~')) = line.bytes().next() {
+                let len = line.bytes().take_while(|&b| b == marker).count();
+                if len >= 3 {
+                    match fence {
+                        Some((open, width)) if open == marker && len >= width => fence = None,
+                        None => fence = Some((marker, len)),
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+            if fence.is_none()
+                && let Some(rest) = line.strip_prefix('#')
+            {
+                let title = rest
+                    .trim_start_matches('#')
+                    .trim()
+                    .trim_end_matches('#')
+                    .trim();
+                if !title.is_empty() {
+                    return title.to_owned();
+                }
+            }
+        }
+    }
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// `library` in the order `order` chooses ([`mdshared_app::library::order::arranged`]). It may
@@ -239,6 +606,14 @@ pub enum Go {
     Page(isize),
 }
 
+pub struct DeleteApproval {
+    pub file: PathBuf,
+    pub identity: crate::docs::FileIdentity,
+    pub bytes: Vec<u8>,
+    // Keeping the original open also prevents its filesystem ID from being reused.
+    pub _original: std::fs::File,
+}
+
 #[derive(Default)]
 pub struct LibraryPane {
     /// The keyboard is in the pane: its keys move the cursor, and none reaches the text.
@@ -252,6 +627,7 @@ pub struct LibraryPane {
     /// or heading when the rows are made again.
     pub cur: Option<usize>,
     cur_id: Option<RowId>,
+    pub(crate) selection_revision: u64,
     /// The cursor moved: the next frame scrolls it into view, when the pane's height is known.
     reveal_cur: bool,
     /// The left pane shows the library, not the Files tree or the function list.
@@ -276,7 +652,7 @@ pub struct LibraryPane {
     pub moving: Option<Moving>,
     pub removing: Option<Removal>,
     /// The library file waiting for "Delete" in its question.
-    pub deleting: Option<PathBuf>,
+    pub deleting: Option<DeleteApproval>,
     /// The group or section a note being dragged would go into, while one is dragged. It is
     /// never where the note already is, so a drop with no mark changes nothing.
     pub drop: Option<usize>,
@@ -652,6 +1028,9 @@ impl LibraryPane {
     /// Puts the cursor on row `i` and has the next frame show it.
     pub fn set_cur(&mut self, i: usize) {
         if let Some(id) = self.id_at(i) {
+            if self.cur_id.as_ref() != Some(&id) {
+                self.selection_revision = self.selection_revision.wrapping_add(1);
+            }
             self.cur = Some(i);
             self.cur_id = Some(id);
             self.reveal_cur = true;
@@ -966,6 +1345,63 @@ pub fn list(r: Rect) -> Rect {
     Rect::new(r.x, ry, r.w, (r.bottom() - ry).max(0.0))
 }
 
+fn omitted_groups_label(omitted: usize) -> Option<String> {
+    match omitted {
+        0 => None,
+        1 => Some("1 group beyond the limit".into()),
+        n => Some(format!("{n} groups beyond the limit")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn release_known_the_library_names_the_number_of_groups_beyond_the_limit() {
+    assert_eq!(omitted_groups_label(0), None);
+    assert_eq!(
+        omitted_groups_label(1).as_deref(),
+        Some("1 group beyond the limit")
+    );
+    assert_eq!(
+        omitted_groups_label(71).as_deref(),
+        Some("71 groups beyond the limit")
+    );
+    let dir = std::env::temp_dir().join(format!("mdedit-group-limit-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let note = dir.join("one").join("sample.md");
+    std::fs::create_dir(note.parent().unwrap()).unwrap();
+    std::fs::write(note, "# Sample\n").unwrap();
+    let count = mdshared_app::library::MAX_FILES;
+    let mut durations = Vec::new();
+    let mut previous = 0;
+    for n in [count, count + 6] {
+        for k in previous..n {
+            std::fs::write(
+                dir.join(format!("group-{k:04}.md")),
+                "# Group\n- [Sample](one/sample.md)\n",
+            )
+            .unwrap();
+        }
+        previous = n;
+        let mut elapsed = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let read = read_library_now(&dir);
+            elapsed.push(start.elapsed());
+            assert_eq!(read.library.groups.len(), count);
+            assert_eq!(read.library.omitted, n - count);
+        }
+        elapsed.sort_unstable();
+        durations.push(elapsed);
+    }
+    for (count, times) in [count, count + 6].into_iter().zip(durations) {
+        println!(
+            "{count} group files, median {:?}, range {:?}–{:?}",
+            times[3], times[0], times[6]
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<usize>) {
     let pal = *c.pal;
     c.p.fill(r, pal.pane);
@@ -975,16 +1411,12 @@ pub fn draw(c: &mut Ctx, docs: &Docs, ui: &mut Ui, r: Rect, plan_ready: Option<u
     let mut area = list(r);
     // The pane's foot rows, each one row high and taken from the list so that no note shows
     // under them: "Plan ready" at the very bottom, and above it the count of a folder too large
-    // for the reader ("512 of 583 groups shown").
+    // for the reader. Search and hidden note files do not change this count.
     let mut bottom = r.bottom();
     if plan_ready.is_some() {
         bottom -= ROW_H;
     }
-    let omitted = omitted_label(
-        docs.library.groups.len(),
-        docs.library_stamp.groups.len(),
-        docs.library.omitted,
-    );
+    let omitted = omitted_groups_label(docs.library.omitted);
     let omitted_foot = omitted.as_ref().map(|_| {
         bottom -= ROW_H;
         Rect::new(r.x, bottom, r.w, ROW_H)
@@ -1540,5 +1972,77 @@ mod tests {
         pane.go(Go::Page(5));
         pane.go(Go::Page(-5));
         assert_eq!(pane.cur, Some(3));
+    }
+}
+
+/// Windows injects a descriptor refusal at open. Unix uses a real FIFO with no writer.
+#[cfg(test)]
+pub(crate) mod test_read {
+    use super::*;
+    #[cfg(windows)]
+    thread_local! { static REFUSE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
+    #[cfg(windows)]
+    thread_local! { static REFUSE_ONCE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
+    #[cfg(windows)]
+    pub(crate) fn refuse_next(path: PathBuf) {
+        REFUSE_ONCE.set(Some(path));
+    }
+    #[cfg(windows)]
+    pub(super) fn refused(path: &Path) -> bool {
+        REFUSE.with_borrow(|wanted| wanted.as_deref() == Some(path))
+            || REFUSE_ONCE.with_borrow_mut(|wanted| wanted.take_if(|p| p == path).is_some())
+    }
+    #[cfg(windows)]
+    pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
+        REFUSE.set(Some(path.to_owned()));
+        check();
+        REFUSE.set(None);
+    }
+    #[cfg(unix)]
+    pub(crate) fn with_fifo(path: &Path, check: impl FnOnce()) {
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        while_fifo(path, check);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn while_fifo(path: &Path, check: impl FnOnce()) {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        use std::sync::mpsc;
+        std::thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            // Supply EOF only if a regression blocks in open/read. The test then fails finitely.
+            let watchdog = scope.spawn(move || {
+                let mut timely = true;
+                let mut timeout = Duration::from_secs(2);
+                while wait.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    timely = false;
+                    timeout = Duration::from_millis(50);
+                    if !path
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_fifo())
+                    {
+                        continue;
+                    }
+                    let _peer = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(path);
+                }
+                timely
+            });
+            check();
+            drop(done);
+            assert!(watchdog.join().unwrap(), "reader waited for a FIFO writer");
+        });
     }
 }

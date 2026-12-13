@@ -75,6 +75,36 @@ fn planned(tag: &str) -> App {
     a
 }
 
+#[test]
+fn focus_loss_cancels_a_notes_plan_button() {
+    let mut a = planned("notes-plan-focus-button");
+    a.compose();
+    let c = a.notes_plan.as_ref().unwrap();
+    let (_, at) = c.hits.iter().find(|(h, _)| *h == Hit::Discard).unwrap();
+    a.ui.mouse = (at.cx(), at.cy());
+    a.notes_plan_press();
+    assert_eq!(a.notes_plan.as_ref().unwrap().pressed, Some(Hit::Discard));
+    a.on_window_event(WindowEvent::Focused(false));
+    a.notes_plan_release();
+    assert!(a.notes_plan_open());
+}
+
+#[test]
+fn focus_loss_closes_the_notes_plan_row_menu() {
+    let mut a = planned("notes-plan-focus-menu");
+    a.compose();
+    let c = a.notes_plan.as_ref().unwrap();
+    let sel = c
+        .selectable()
+        .into_iter()
+        .find(|s| matches!(s, Sel::Note(_)))
+        .unwrap();
+    a.notes_plan_menu(sel, 200.0, 200.0);
+    assert!(a.notes_plan.as_ref().unwrap().menu.is_some());
+    a.on_window_event(WindowEvent::Focused(false));
+    assert!(a.notes_plan.as_ref().unwrap().menu.is_none());
+}
+
 fn plan(a: &App) -> Arranged {
     a.task
         .as_ref()

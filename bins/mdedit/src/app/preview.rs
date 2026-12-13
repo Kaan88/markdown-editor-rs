@@ -228,8 +228,10 @@ impl App {
     pub(super) fn page_area(&self) -> Option<Rect> {
         let pane = self.preview.as_ref()?;
         let shown = pane.ended.is_none()
-            && pane.frame.width > 1
-            && self.docs.active_doc().is_some_and(previewable);
+            && self
+                .docs
+                .active_doc()
+                .is_some_and(|doc| previewable(doc) && pane.has_frame_for(doc.id));
         self.areas.preview.filter(|_| shown)
     }
 
@@ -903,6 +905,54 @@ mod tests {
         assert!(!a.picture_open(), "the old tab's answer was dropped");
     }
 
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn switching_markdown_tabs_hides_the_old_preview_until_the_new_frame() {
+        let (mut a, dir, mut server) = batch_picture();
+        assert!(red_box(&a).is_some());
+        assert!(
+            a.hits[Region::Preview.index()]
+                .iter()
+                .any(|(hit, _)| *hit == Hit::ScrollBar(Scroller::Page))
+        );
+
+        let other = dir.join("other.md");
+        std::fs::write(&other, "# Different tab\n").unwrap();
+        open_now(&mut a, &other);
+        a.preview_sync();
+        a.compose();
+        let waiting = pane_pixels(&a);
+        assert!(red_box(&a).is_none());
+        assert!(a.hits[Region::Preview.index()].is_empty());
+
+        settle_batches(&mut a, &mut server);
+        assert_ne!(pane_pixels(&a), waiting);
+    }
+
+    #[cfg(feature = "embedded-preview")]
+    #[test]
+    fn escape_from_a_visual_block_cancels_its_selection_drag() {
+        let (mut a, _, mut server) = batch_picture();
+        a.command(C::VisualEdit);
+        settle_batches(&mut a, &mut server);
+        let page = a.areas.preview.unwrap();
+        a.visual_press(page.cx(), page.y + 50.0);
+        settle_batches(&mut a, &mut server);
+        assert!(a.visual_block().is_some());
+        let text = crate::view::text_area(a.docs.active_doc().unwrap(), a.areas.text);
+        a.pointer_moved(text.x + 2.0, text.y + 3.0);
+        left(&mut a, ElementState::Pressed);
+        assert!(matches!(a.ui.drag, Some(Drag::Select { .. })));
+        a.pointer_moved(text.right() + 5.0, text.bottom() + 5.0);
+        assert!(a.ui.autoscroll_due.is_some());
+
+        a.key_pressed(crate::keys::Key::Name(KeyName::Escape), None);
+        assert!(a.visual_block().is_none());
+        assert!(a.ui.drag.is_none());
+        assert!(a.ui.autoscroll_due.is_none());
+        a.pointer_moved(text.cx(), text.cy());
+    }
+
     #[test]
     fn review63_a_picture_from_an_older_text_revision_cannot_open() {
         let (mut a, _, at) = review_picture();
@@ -911,6 +961,16 @@ mod tests {
         assert!(a.docs.active_doc().unwrap().modified());
         a.preview_picture(Instant::now() + platform::double_click_time());
         assert!(!a.picture_open(), "the old revision's answer was dropped");
+    }
+
+    #[test]
+    fn opening_the_keyboard_palette_cancels_a_pending_picture() {
+        let (mut a, _, at) = review_picture();
+        receive_picture_for_review(&mut a, at);
+        a.command(C::CommandPalette);
+        assert!(a.palette_open());
+        a.preview_picture(Instant::now() + platform::double_click_time());
+        assert!(!a.picture_open());
     }
 
     #[test]

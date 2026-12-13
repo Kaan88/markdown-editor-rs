@@ -7,6 +7,7 @@
 
 use super::App;
 use crate::app::preview::previewable;
+use crate::ui::Drag;
 use mdedit_core::selection::Selection;
 use mdedit_highlight::DocId;
 use mdshared_ui::gfx::Rect;
@@ -289,6 +290,13 @@ impl App {
             return;
         };
         if v.block.take().is_some() {
+            if matches!(
+                self.ui.drag,
+                Some(Drag::Select { .. } | Drag::Column { .. })
+            ) {
+                self.ui.drag = None;
+                self.ui.autoscroll_due = None;
+            }
             if let Some(p) = self.preview.as_mut() {
                 p.set_gap(None);
             }

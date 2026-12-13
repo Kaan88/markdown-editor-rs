@@ -36,8 +36,18 @@ impl App {
             return;
         }
         let (skip, wake) = (self.unsaved_paths(), self.docs.waker());
-        self.ui.results.replace.start_plan(wake, skip);
+        if self.ui.results.replace.start_plan(wake, skip) {
+            self.remember_replace_origin();
+        }
         self.ui.find_focused = false;
+    }
+
+    fn remember_replace_origin(&mut self) {
+        self.replace_origin = Some((
+            super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::ReplaceFiles),
+            self.ui.results.generation,
+            self.ui.results.replace.generation,
+        ));
     }
 
     /// Takes in what a worker of the replacement finished.
@@ -50,12 +60,23 @@ impl App {
             .as_ref()
             .map(|s| s.root.clone())
             .unwrap_or_default();
+        let same_results = self
+            .replace_origin
+            .as_ref()
+            .is_some_and(|(_, results, replace)| {
+                self.ui.results.open
+                    && self.ui.results.generation == *results
+                    && self.ui.results.replace.generation == *replace
+            });
         let Some(done) = self.ui.results.replace.finished() else {
             return;
         };
+        let present = self.replace_origin.take().is_none_or(|(origin, _, _)| {
+            same_results && origin.current(self, super::disk_scan::ReadLane::ReplaceFiles)
+        });
         match done {
             Finished::Plan(plan) => {
-                if plan.cancelled {
+                if plan.cancelled || !present {
                     return;
                 }
                 if plan.files.is_empty() {
@@ -69,24 +90,66 @@ impl App {
             }
             Finished::Applied(report) => {
                 // The matches are out of date: the report takes the panel's place.
-                self.ui.results.rows.clear();
-                self.show_outcome(Outcome::applied(report, &root));
+                self.replace_written(Outcome::applied(report, &root), present);
             }
-            Finished::Reverted(done) => self.show_outcome(Outcome::reverted(&done, &root)),
+            Finished::Reverted(done) => {
+                self.replace_written(Outcome::reverted(&done, &root), present)
+            }
+        }
+    }
+
+    fn replace_written(&mut self, outcome: Outcome, present: bool) {
+        // Apply and Undo hold the Results model while writing. Keep the receipt for Undo
+        // even after navigation, without opening the panel or changing focus.
+        if present {
+            self.show_workflow_outcome(outcome);
+        } else {
+            self.ui.results.retire_matches();
+            self.docs.set_toast(&outcome.title);
+            self.ui.results.replace.outcome = Some(outcome);
+            self.workflow_refresh_tabs();
+        }
+        if self.disk_exit.is_some() || self.disk_timed_exit {
+            self.resume_disk_exit();
         }
     }
 
     /// Shows a report in the panel and brings the open tabs up to date with the files.
     pub(super) fn show_outcome(&mut self, outcome: Outcome) {
+        self.install_outcome(outcome);
+        self.docs.check_changed();
+        self.ui.tree.refresh();
+    }
+
+    pub(super) fn show_workflow_outcome(&mut self, outcome: Outcome) {
+        self.install_outcome(outcome);
+        self.workflow_refresh_tabs();
+    }
+
+    pub(super) fn deliver_workflow_outcome(&mut self, outcome: Outcome, present: bool) {
+        if present {
+            self.show_workflow_outcome(outcome);
+        } else {
+            let detail = outcome.rows.iter().find_map(|row| match row {
+                crate::replace_ui::OutRow::Failed { name, why } => Some(format!("{name}: {why}")),
+                _ => None,
+            });
+            if let Some(detail) = detail {
+                self.docs
+                    .fail_toast(&format!("{}. {detail}", outcome.title));
+            } else {
+                self.docs.set_toast(&outcome.title);
+            }
+            self.workflow_refresh_tabs();
+        }
+    }
+
+    fn install_outcome(&mut self, outcome: Outcome) {
         let res = &mut self.ui.results;
+        res.retire_matches();
         res.replace.outcome = Some(outcome);
         res.replace.generation += 1;
         res.open = true;
-        res.scroll = 0.0;
-        res.selected = None;
-        res.generation += 1;
-        self.docs.check_changed();
-        self.ui.tree.refresh();
     }
 
     /// Undo replace: puts back the files the last replacement changed.
@@ -95,7 +158,9 @@ impl App {
             return;
         }
         let wake = self.docs.waker();
-        self.ui.results.replace.start_revert(wake);
+        if self.ui.results.replace.start_revert(wake) {
+            self.remember_replace_origin();
+        }
     }
 
     /// The confirmation's buttons: 0 Replace, 1 Cancel, 2 the backup option, 3 the skipped files.
@@ -130,8 +195,11 @@ impl App {
         }
         // The tabs edited since the plan was made are skipped too.
         let (skip, wake) = (self.unsaved_paths(), self.docs.waker());
-        self.ui.results.replace.start_apply(wake, skip);
+        let started = self.ui.results.replace.start_apply(wake, skip);
         self.close_dialog();
+        if started {
+            self.remember_replace_origin();
+        }
     }
 
     /// Keys of the confirmation: Up and Down move through the files, Space ticks, Enter replaces,

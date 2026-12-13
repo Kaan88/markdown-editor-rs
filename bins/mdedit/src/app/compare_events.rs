@@ -49,13 +49,17 @@ impl App {
         if self.compare.is_some() || self.docs.active_ready().is_none() {
             return;
         }
+        let Some(doc) = self.docs.active_doc().map(|doc| doc.id) else {
+            return;
+        };
+        let navigation = self.docs.navigation_revision;
         #[cfg(windows)]
         {
             if let Some(path) = platform::pick_files(self.start_dir().as_deref())
                 .into_iter()
                 .next()
             {
-                self.compare_with(&path);
+                self.compare_picked(doc, navigation, &path);
             }
         }
         #[cfg(not(windows))]
@@ -63,14 +67,17 @@ impl App {
             self.dialog_busy = true;
             let wake = self.docs.waker();
             platform::pick_files_async(self.start_dir().as_deref(), move |files| {
-                wake(Wake::Dialog(Picked::CompareFile(files)));
+                wake(Wake::Dialog(Picked::CompareFile(doc, navigation, files)));
             });
         }
     }
 
-    /// Opens `path` in the right pane against the active file.
-    pub(super) fn compare_with(&mut self, path: &Path) {
-        if self.compare.is_some() {
+    /// The picker belongs to the tab and navigation that opened it.
+    pub(super) fn compare_picked(&mut self, doc: DocId, navigation: u64, path: &Path) {
+        if self.compare.is_some()
+            || self.docs.navigation_revision != navigation
+            || self.docs.active_doc().map(|active| active.id) != Some(doc)
+        {
             return;
         }
         let Some(a_index) = self.docs.active() else {

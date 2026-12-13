@@ -20,7 +20,7 @@ pub enum Mark {
     /// The signature is not this account's, or the standing is one this version does not know:
     /// undo does nothing.
     Refused,
-    /// An unsigned move: never undone, wherever its files would go.
+    /// An unsigned move needs a separate review before Undo.
     UnsignedMove,
     /// Unsigned, and undo would write `PathBuf`, outside the library: refused.
     UnsignedOutside(PathBuf),
@@ -38,7 +38,7 @@ impl Mark {
     pub fn text(&self) -> &'static str {
         match self {
             Mark::Refused => "Made on another computer, or changed since: can\u{2019}t be undone",
-            Mark::UnsignedMove => "Made by an older mdedit: a move can\u{2019}t be undone",
+            Mark::UnsignedMove => "Made by an older mdedit: review the move before Undo",
             Mark::UnsignedOutside(_) => {
                 "Made by an older mdedit, and it reaches outside the library: can\u{2019}t be undone"
             }
