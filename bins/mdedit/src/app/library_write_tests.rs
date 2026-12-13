@@ -1524,6 +1524,11 @@ fn release_gate_a_bomless_utf16_library_group_is_kept_byte_for_byte() {
     for encode in [u16::to_le_bytes, u16::to_be_bytes] {
         let bytes: Vec<_> = "# Work\n".encode_utf16().flat_map(encode).collect();
         std::fs::write(&l.file, &bytes).unwrap();
+        // A rename can also stop because this fixture has no parseable UTF-8 heading.
+        // Test the writer's read guard directly so that independent refusal cannot mask it.
+        let why =
+            super::library_write::library_text(&l.file).expect_err("the writer rejects NUL text");
+        assert!(why.contains("UTF-8"), "{why}");
         a.library_rename_group(&l.file, "New name");
         assert_eq!(std::fs::read(&l.file).unwrap(), bytes);
     }
