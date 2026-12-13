@@ -930,3 +930,58 @@ fn move_apply_charges_the_per_link_lookups_in_the_ownership_scan() {
 fn move_apply_charges_the_initial_library_enumeration() {
     assert_move_budget_refusal("move-live-enumeration-limit", 1_000, 97_500);
 }
+
+#[test]
+fn move_apply_keeps_the_remaining_allowance_at_its_first_disk_mutation() {
+    let (mut a, l) = lib("move-live-mutation-limit");
+    let picture = l.plan.with_file_name("only.png");
+    std::fs::write(&picture, "picture").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![Picture](only.png)\n").unwrap();
+    let extra = l.dir.join("reference.md");
+    let link = "[Reference](missing.png)\n";
+    std::fs::write(&extra, link).unwrap();
+    std::fs::write(
+        l.library.join("ZZ Sources.md"),
+        format!("# ZZ Sources\n- [Reference](<{}>)\n", slash(&extra)),
+    )
+    .unwrap();
+    a.library_rows();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut budget = moving::MOVE_CHECK_BUDGET;
+    let revisions = moving::revalidate_move(&req, &stop, &mut budget).unwrap();
+    moving::check_move_snapshots(&revisions, a.move_revision.as_deref(), true, &mut budget)
+        .unwrap();
+    let after_snapshots = budget;
+    assert!(revisions.bindings_with_budget(&mut budget));
+    let mutation_cost = after_snapshots - budget;
+    assert!(mutation_cost > 1);
+    // Each repeated link adds one lookup to validation and leaves the later
+    // set of watched bindings identical. Leave the first guarded operation one short.
+    std::fs::write(&extra, link.repeat(budget + 2)).unwrap();
+    a.move_close();
+    open_card(&mut a);
+    a.move_write();
+
+    assert!(
+        a.mover.is_none(),
+        "Apply must make it past snapshot validation"
+    );
+    let outcome =
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .expect("a Move report");
+    assert!(
+        outcome.rows.iter().any(|row| matches!(
+            row, crate::replace_ui::OutRow::Failed { why, .. } if why.contains("work limit")
+        )),
+        "{:?}",
+        outcome.rows
+    );
+    assert!(l.plan.is_file() && picture.is_file());
+    assert!(!req.rows[0].to.exists());
+    let _ = std::fs::remove_dir_all(l.dir);
+}

@@ -938,6 +938,7 @@ for t in "" "-dark"; do
     shot "runs$t" $th --dialog runs
     shot "runs-finishing$t" $th --dialog runs --toast "Finishing the run…"
     shot "runs-checking-undo$t" $th --dialog runs --toast "Checking what Undo can remove…"
+    shot "runs-undoing$t" $th --dialog run-undo --toast "Undoing the run…"
     shot "runs-undo$t" $th --dialog run-undo
     shot "runs-undo-recycled$t" $th --dialog run-undo-recycled
     # Undo refuses when the original the notes were cut from is gone or has changed, and a record

@@ -4785,3 +4785,9 @@ text used for the new links. It prepares Undo and the Recycle Bin warning agains
 file identity and bytes. The window checks that revision when the user confirms and retains
 the separate approval for permanent removal. Move's existing work allowance includes the
 initial group enumeration and each link lookup in the ownership scan.
+
+## D-391 — 2026-12-13 — Make the Undo question dismissible
+
+D-390's read-only Undo preparation has its own worker slot. Escape or Close drops its result
+without waiting for disk. Confirmation runs Split Undo on the write worker, with the window's
+unsaved paths, the approved record revision and separate consent for permanent removal.

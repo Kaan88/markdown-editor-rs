@@ -61,6 +61,20 @@ fn in_the_way(dir: &Path) -> Option<String> {
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b || canon(a) == canon(b) || crate::docs::same_file_identity(a, b).unwrap_or(false)
 }
+fn find_carried<'a>(
+    files: &'a [Carried],
+    path: &Path,
+    budget: &mut usize,
+) -> std::io::Result<Option<&'a Carried>> {
+    for picture in files {
+        charge(budget)?;
+        if same_file(&picture.from, path) {
+            return Ok(Some(picture));
+        }
+    }
+    Ok(None)
+}
+
 struct Link {
     target: PathBuf,
     relative: String,
@@ -321,8 +335,10 @@ pub fn carry_checked(
                 return;
             }
             let t = &link.target;
-            if carry.files.iter().any(|c| same_file(&c.from, t)) {
-                continue;
+            match find_carried(&carry.files, t, budget) {
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(_) => return,
             }
             let plain = std::fs::symlink_metadata(t).is_ok_and(|m| {
                 m.is_file() && !m.file_type().is_symlink() && m.len() <= DIGEST_MAX_BYTES
@@ -369,24 +385,22 @@ pub fn carry_checked(
             });
         }
         // How many of its links change: those to what stays, and to notes that move too.
-        let place = |p: &Path| -> PathBuf {
-            if let Some(c) = carry.files.iter().find(|c| same_file(&c.from, p)) {
-                return c.to.clone();
+        for link in &found {
+            let now = match find_carried(&carry.files, &link.target, budget) {
+                Ok(Some(picture)) => &picture.to,
+                Ok(None) => place_of_rows
+                    .iter()
+                    .find(|(from, _)| same_file(from, &link.target))
+                    .map_or(&link.target, |(_, to)| to),
+                Err(_) => return,
+            };
+            let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
+            if (exists(&link.target) || exists(now))
+                && !resolve(to_dir, &link.relative).is_some_and(|p| same_file(&p, now))
+            {
+                carry.rewrites += 1;
             }
-            match place_of_rows.iter().find(|(f, _)| same_file(f, p)) {
-                Some((_, t)) => t.clone(),
-                None => p.to_path_buf(),
-            }
-        };
-        carry.rewrites = found
-            .iter()
-            .filter(|link| {
-                let now = place(&link.target);
-                let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
-                (exists(&link.target) || exists(&now))
-                    && !resolve(to_dir, &link.relative).is_some_and(|p| same_file(&p, &now))
-            })
-            .count();
+        }
         let row = &mut plan.rows[i];
         if let Some(v) = verdict {
             row.verdict = v;

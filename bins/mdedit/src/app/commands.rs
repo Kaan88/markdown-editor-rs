@@ -1191,6 +1191,9 @@ impl App {
             }
             return;
         }
+        if matches!(after, After::Exit | After::Restart) {
+            self.dismiss_undo_check();
+        }
         // Closing the window keeps unsaved text for the next start instead of asking; a restart is
         // the same close, and the next start is the new version.
         if matches!(after, After::Exit | After::Restart) && self.keep_unsaved() {
@@ -1415,6 +1418,7 @@ impl App {
             self.disk_timed_exit = true;
             return;
         }
+        self.dismiss_undo_check();
         if let Some(error) = self.task_rewrite_closing() {
             eprintln!("mdedit: the run record could not be updated: {error}");
         }
@@ -1808,6 +1812,7 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
+        self.dismiss_undo_check();
         self.end_held();
         self.picture_close();
         if kind != DialogKind::RunUndo {
@@ -1822,6 +1827,7 @@ impl App {
     }
 
     pub(super) fn close_dialog(&mut self) {
+        self.dismiss_undo_check();
         // Closed without an answer (Escape, a click beside it): the question is cancelled.
         if self.ui.pending.is_some() {
             self.cancel_pending();
@@ -2602,6 +2608,9 @@ impl App {
             self.close_dialog();
             return;
         }
+        if self.dismiss_undo_check() {
+            return;
+        }
         if self.ui.find_focused {
             self.ui.find_focused = false;
             if self.ui.field == BarField::Goto {
@@ -2702,6 +2711,7 @@ impl App {
             Wake::ClipboardImage => self.take_clipboard_image(),
             Wake::LibraryDeleteChecked => self.library_take_delete(),
             Wake::SplitWritten => self.split_take_written(),
+            Wake::UndoChecked => self.take_undo_check(),
             Wake::SplitPrepared => self.take_split_preview(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.

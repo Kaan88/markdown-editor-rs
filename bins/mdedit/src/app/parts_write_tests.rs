@@ -2418,3 +2418,19 @@ fn undo_is_refused_while_the_library_file_of_a_new_note_has_unsaved_changes() {
     assert_eq!((text(&c.src), text(&c.pasta), text(&group)), after);
     assert_ne!(record(&c.library).record.state, runs::State::Undone);
 }
+
+#[test]
+fn parts_undo_recovery_shot_requires_the_marker_dialog() {
+    let mut case = Case::new("parts-undo-recovery-shot");
+    let app = &mut case.a;
+    app.args.shot = Some(case.dir.join("recovery.png"));
+    app.split_background_in_test = true;
+    assert!(app.parts_demo("parts-undo-recovery-new"));
+    assert!(
+        app.ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == DialogKind::RunUndo)
+    );
+    assert!(app.ui.runs.recovery.is_some());
+}

@@ -885,6 +885,29 @@ fn report_title((parts, notes, heads, new): (usize, usize, usize, usize)) -> Str
     title
 }
 
+/// Only holds the scratch files a filing shot removes.
+struct PartsShotBin(PathBuf);
+
+impl crate::recycle::RecycleBin for PartsShotBin {
+    fn bin_refusal(&self, _: &Path) -> Option<crate::platform::BinRefusal> {
+        None
+    }
+
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_name().ok_or("the fixture file has no name")?;
+        std::fs::create_dir_all(&self.0).map_err(|e| e.to_string())?;
+        crate::docs::move_no_replace(path, &self.0.join(name)).map_err(|e| e.to_string())
+    }
+
+    fn open(&self) -> bool {
+        false
+    }
+
+    fn can_open(&self) -> bool {
+        false
+    }
+}
+
 /// A fixture bin that refuses the note and puts a directory in the run record's place.
 struct BinThatLosesTheRecord(PathBuf);
 
@@ -959,6 +982,8 @@ impl App {
         };
         let paths: Vec<_> = input.notes.iter().map(|n| n.path.clone()).collect();
         let source = input.source.path.clone();
+        let system_bin =
+            std::mem::replace(&mut self.recycle, Box::new(PartsShotBin(dir.join("bin"))));
         let settings = self.settings_override.replace(dir.join("settings.ini"));
         let library_pref = std::mem::take(&mut self.docs.prefs.library_dir);
         let records = dir.join("library").join(".runs");
@@ -1052,7 +1077,13 @@ impl App {
                     return false;
                 }
                 self.run_undo(path.clone());
-                if self.ui.runs.recovery.is_none() {
+                if self.ui.runs.recovery.is_none()
+                    || !self
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DialogKind::RunUndo)
+                {
                     return false;
                 }
             }
@@ -1132,6 +1163,7 @@ impl App {
                 self.recycle = bin;
             }
         }
+        self.recycle = system_bin;
         self.settings_override = settings;
         self.docs.prefs.library_dir = library_pref;
         true

@@ -94,6 +94,31 @@ fn keep_mode(path: &Path) -> io::Result<std::fs::Permissions> {
     Ok(meta.permissions())
 }
 
+pub(super) fn directory_identity(path: &Path) -> io::Result<crate::docs::FileIdentity> {
+    let mut open = std::fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        open.access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = open.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(io::Error::other("the directory entry changed"));
+    }
+    crate::docs::file_identity(&file)
+}
+
 pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(test)]
     if SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow().as_deref() == Some(path)) {

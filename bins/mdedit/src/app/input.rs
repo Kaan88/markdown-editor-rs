@@ -1611,6 +1611,12 @@ impl App {
             keys::Key::Name(n) => Some(n.clone()),
             keys::Key::Insert | keys::Key::Menu => None,
         };
+        if name == Some(KeyName::Escape) && self.dismiss_undo_check() {
+            if self.ui.dialog.is_some() {
+                self.close_dialog();
+            }
+            return;
+        }
         // An open picture takes every key: Escape closes it, and no other reaches the window.
         if self.picture_open() {
             if name == Some(KeyName::Escape) {

@@ -254,6 +254,7 @@ pub enum Wake {
     ClipboardImage,
     LibraryDeleteChecked,
     SplitWritten,
+    UndoChecked,
     SplitPrepared,
     /// The function list of a document is made.
     Outline,
@@ -565,6 +566,8 @@ struct App {
     delete_busy: bool,
     split_job: Option<disk_scan::Scan<plan_write::SplitWork>>,
     split_worker: disk_scan::Worker,
+    undo_check: Option<disk_scan::Scan<plan_write::PreparedUndo>>,
+    undo_check_worker: disk_scan::Worker,
     split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
     split_preview_worker: disk_scan::Worker,
     split_found: Option<plan::SplitFoundRef>,
@@ -817,6 +820,8 @@ impl App {
             delete_busy: false,
             split_job: None,
             split_worker: disk_scan::Worker::default(),
+            undo_check: None,
+            undo_check_worker: disk_scan::Worker::default(),
             split_preview: None,
             split_preview_worker: disk_scan::Worker::default(),
             split_found: None,
@@ -5034,6 +5039,10 @@ fn shot(mut app: App, path: &Path) -> i32 {
     if let Some(kind) = app.args.task_demo.clone()
         && !app.parts_demo(&kind)
     {
+        if kind == "parts-undo-recovery-new" {
+            eprintln!("mdedit: the Undo recovery shot did not produce its dialog");
+            return 1;
+        }
         app.task_demo(&kind);
     }
     if let Some(kind) = app.args.note_demo.clone() {

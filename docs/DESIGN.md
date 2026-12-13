@@ -5807,15 +5807,18 @@ pane uses the paths that passed read-back and any later recycling check. The fir
 bounded worker load checked against the verified note's identity and digest, and the report
 explains when the automatic open is skipped. The worker checks the bin's availability while
 preparing the source. Library links follow plan order, with the approved home checked against
-the text used for the link write, including when Finish retries it. The parent of a newly
-created library root is synced again if the earlier attempt left the directory behind.
+the text used for the link write, including when Finish retries it. Split flushes the parent
+of each library directory it creates. If that fails, it removes the same empty directory so
+a retry creates and flushes it again. A directory that cannot be safely removed is reported.
 A task advances after the accepted refresh and tab bookkeeping, keeps failed files selected,
 and drops its automatic AI request when its submitted instruction or connection changes.
-The plan retains its filename cache across the AI instruction panel. The opener and pane
-skip a note rejected by the final verification. The tab installs the checked load directly.
-Finish uses the run worker to hash the recorded notes and retry the links. Undo prepares
-the question and checks the Recycle Bin on the worker. It checks the run's revision and
-the approved removals again when the user confirms. The preview worker checks the decoded source against the
+The plan retains its filename cache across the AI instruction panel. When the checked load
+refuses a note, Split leaves the pane selection alone. The tab installs a successful checked load
+directly. Finish uses the run worker to hash recorded notes and retry links, and requests a fresh
+library listing if its worker could not supply one. Undo prepares its question on a separate worker.
+Escape and Close can discard that read. Confirmed Split Undo uses the write worker, rechecks
+the revision and permanent-removal consent, and uses the window's unsaved-tab snapshot.
+The preview worker checks the decoded source against the
 buffer, resolves candidate names and link paths, and checks the group's current home.
 It matches the result to plan edits so a selection or hover leaves it valid. Recycling
 keeps the source when any verified output has the same file identity. The result lists
@@ -5823,8 +5826,9 @@ skipped activity logs and notes that lack the identity evidence Undo requires.
 
 Move checks note contents during its ownership scan and uses filesystem identities and change
 times during commit. A single work allowance starts before Apply validation. It charges the
-initial group directory, the ownership scan's link lookups and later directory entries
-before filtering, including both proof comparisons and the checks and rescans during the write. The card and report explain the byte-limit fallback. Delete
+initial group directory, ownership link lookups, carried-picture comparisons and later directory
+entries before filtering. The same counter covers both proof comparisons and the checks and
+rescans during the write. The card and report explain the byte-limit fallback. Delete
 checks the real location on a worker. The library read generation includes changes to the
 shared order accepted from another window or from a sort or drag in this window.
 

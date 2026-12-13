@@ -32,7 +32,7 @@ const MOVING: &str = "Moving files…";
 const PICTURE_CHECK_LIMIT: &str =
     "Picture ownership could not be verified within the work limit. The picture was kept.";
 const MOVE_CHECK_LIMIT: &str = "Verification reached the work limit.";
-const MOVE_CHECK_BUDGET: usize = 100_000;
+pub(super) const MOVE_CHECK_BUDGET: usize = 100_000;
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
@@ -372,7 +372,7 @@ fn move_check_failure(budget: usize, changed: &'static str) -> &'static str {
     }
 }
 
-fn check_move_snapshots(
+pub(super) fn check_move_snapshots(
     current: &Revisions,
     original: Option<&Revisions>,
     has_pictures: bool,
@@ -985,6 +985,50 @@ mod picture_checks {
         );
         assert!(disk_scan::DURING_HASH.take().is_some());
     }
+    #[test]
+    fn the_move_ownership_scan_charges_each_carried_picture_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let home = dir.path().join("Work");
+        let inbox = home.join("Inbox");
+        std::fs::create_dir(&library).unwrap();
+        std::fs::create_dir_all(&inbox).unwrap();
+        let group = library.join("Work.md");
+        let note = inbox.join("note.md");
+        std::fs::write(inbox.join("a.png"), b"a").unwrap();
+        std::fs::write(inbox.join("b.png"), b"b").unwrap();
+        std::fs::write(
+            &group,
+            format!(
+                "# Work\nhome: {}\n\n## Projects\n\n- [Note](<{}>)\n",
+                super::super::library_write_tests::slash(&home),
+                super::super::library_write_tests::slash(&note)
+            ),
+        )
+        .unwrap();
+
+        let remaining = |order: [&str; 3]| {
+            let text = order
+                .map(|name| format!("![Picture]({name}.png)\n"))
+                .concat();
+            std::fs::write(&note, text).unwrap();
+            let mut budget = 100;
+            let plan = move_plan_on_disk(
+                &library,
+                &group,
+                &AtomicBool::new(false),
+                &mut Revisions::default(),
+                &mut budget,
+            )
+            .unwrap();
+            assert_eq!(plan.rows[0].carry.as_ref().unwrap().files.len(), 2);
+            budget
+        };
+        // The second order puts the repeatedly linked picture second in the carry list.
+        // Finding it takes one extra comparison in each of the two searches.
+        assert_eq!(remaining(["a", "b", "a"]) - remaining(["b", "a", "a"]), 2);
+    }
+
     #[test]
     fn picture_checks_charge_non_markdown_entries_on_each_scan() {
         let dir = tempfile::tempdir().unwrap();

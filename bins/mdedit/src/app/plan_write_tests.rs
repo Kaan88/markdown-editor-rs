@@ -2283,21 +2283,24 @@ fn split_resolves_group_link_paths_in_disk_preflight() {
 fn split_refuses_to_open_a_same_byte_replacement_after_verifying_it() {
     let (mut a, library, source, _) = planned("split-open-replaced-identity");
     let note = library.join("Trip/Tokyo/asakusa.md");
-    let replaced = note.clone();
+    let replaced = [note.clone(), note.with_file_name("nara.md")];
     super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
-        let bytes = std::fs::read(&replaced).unwrap();
-        std::fs::rename(&replaced, replaced.with_extension("previous")).unwrap();
-        std::fs::write(replaced, bytes).unwrap();
+        for path in replaced {
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::rename(&path, path.with_extension("previous")).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
     })));
+    assert!(!a.ui.library.on);
     a.plan_write();
     assert!(note.is_file());
-    let selected = a.ui.library.cur.map(|i| &a.ui.library.rows[i].kind);
     assert!(
-        matches!(
-            selected,
-            Some(crate::library_pane::Kind::Note { path, .. }) if path.ends_with("nara.md")
-        ),
-        "the pane must skip the rejected first note"
+        !a.ui.library.on,
+        "the pane must stay closed after rejecting the first note"
+    );
+    assert!(
+        a.ui.library.cur.is_none(),
+        "no unverified output should be selected"
     );
     assert_eq!(a.docs.active_doc().unwrap().path.as_ref(), Some(&source));
     assert!(toast(&a).contains("file identity changed"), "{}", toast(&a));
@@ -2417,8 +2420,9 @@ fn a_split_card_owns_its_cache_until_closed_or_dropped() {
 
 fn finish_recovery(a: &mut App) {
     let until = Instant::now() + std::time::Duration::from_secs(8);
-    while a.split_job.is_some() {
+    while a.split_job.is_some() || a.undo_check.is_some() {
         assert!(Instant::now() < until, "the recovery worker did not reply");
+        a.take_undo_check();
         a.split_take_written();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
@@ -2435,8 +2439,8 @@ fn split_undo_prepares_bin_consent_on_the_worker_and_keeps_the_run_revision() {
     a.split_background_in_test = true;
     a.run_undo_ask(saved.path.clone());
     assert!(
-        a.split_job.is_some(),
-        "Undo preparation must run on the worker"
+        a.undo_check.is_some() && !a.disk_busy(),
+        "Undo preparation must run on a dismissible worker"
     );
     assert!(
         a.ui.runs.asked.is_none(),
@@ -2449,7 +2453,13 @@ fn split_undo_prepares_bin_consent_on_the_worker_and_keeps_the_run_revision() {
     let bytes = std::fs::read(&saved.path).unwrap();
     std::fs::rename(&saved.path, saved.path.with_extension("previous")).unwrap();
     std::fs::write(&saved.path, bytes).unwrap();
-    assert!(!a.run_undo(saved.path));
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(
+        a.split_job.is_some(),
+        "confirmed Undo must run on the writer"
+    );
+    finish_recovery(&mut a);
     assert!(note.is_file());
     assert!(toast(&a).contains("record changed"), "{}", toast(&a));
 }
@@ -2461,11 +2471,14 @@ fn split_retry_flushes_the_library_parent_after_a_failed_sync() {
         *hook.borrow_mut() = Some(dir.canonicalize().unwrap());
     });
     a.plan_write();
-    let root_was_created = library.is_dir();
+    let root_was_rolled_back = !library.exists();
     a.plan_write();
     let retried_too_soon = library.join("Trip.md").exists();
     super::split_write::SYNC_DIRECTORY_ERROR.with(|hook| hook.borrow_mut().take());
-    assert!(root_was_created);
+    assert!(
+        root_was_rolled_back,
+        "the unflushed empty directory must be rolled back"
+    );
     assert!(
         !retried_too_soon,
         "retry accepted a directory whose parent still failed to sync"
@@ -2477,6 +2490,93 @@ fn split_retry_flushes_the_library_parent_after_a_failed_sync() {
     );
     a.plan_write();
     assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+}
+
+#[test]
+fn split_in_an_established_library_does_not_flush_its_traversal_only_parent() {
+    let (mut a, library, _, dir) = planned("split-established-parent");
+    std::fs::create_dir(&library).unwrap();
+    // Fault injection for a parent that allows traversal but refuses a flush.
+    super::split_write::SYNC_DIRECTORY_ERROR.set(Some(dir.canonicalize().unwrap()));
+    a.plan_write();
+    super::split_write::SYNC_DIRECTORY_ERROR.take();
+    assert!(
+        library.join("Trip/Tokyo/asakusa.md").is_file(),
+        "{}",
+        toast(&a)
+    );
+}
+
+#[test]
+fn split_confirmed_undo_asks_again_before_permanent_removal() {
+    let (mut a, library, _, dir) = planned("split-undo-permanent-again");
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    let note = &run.record.notes[0].path;
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&dir.join("bin")));
+    a.run_undo_ask(run.path.clone());
+    assert!(a.ui.runs.asked.as_ref().unwrap().permanent.is_empty());
+    // In the worker there is no Bin.
+    a.split_background_in_test = true;
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(a.disk_busy());
+    finish_recovery(&mut a);
+    assert!(note.is_file());
+    assert!(a.ui.runs.asked.as_ref().unwrap().permanent.contains(note));
+    assert!(toast(&a).contains("Recycle Bin changed"));
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(a.disk_busy());
+    finish_recovery(&mut a);
+    assert!(!note.exists());
+}
+
+#[test]
+fn split_confirmed_undo_keeps_an_unsaved_group_and_its_listed_notes() {
+    let (mut a, library, _, _) = planned("split-undo-unsaved-group");
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    let group = &run.record.group.file;
+    let original = read(group);
+    open_now(&mut a, group);
+    type_text(&mut a, "unsaved");
+    a.split_background_in_test = true;
+    a.run_undo_ask(run.path);
+    finish_recovery(&mut a);
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(a.disk_busy());
+    finish_recovery(&mut a);
+    assert_eq!(read(group), original);
+    assert!(run.record.notes.iter().all(|note| note.path.is_file()));
+}
+
+#[test]
+fn split_undo_preparation_can_be_dismissed_by_escape_and_window_close() {
+    let (mut a, library, _, _) = planned("split-undo-dismiss");
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    let note = &run.record.notes[0].path;
+    a.split_background_in_test = true;
+    a.open_runs();
+    a.run_undo_ask(run.path.clone());
+    assert!(a.undo_check.is_some() && !a.disk_busy());
+    press(&mut a, KeyName::Escape);
+    assert!(a.undo_check.is_none() && a.ui.dialog.is_none());
+    a.woken(Wake::UndoChecked);
+    assert!(a.ui.runs.asked.is_none() && a.ui.dialog.is_none());
+    assert!(note.is_file());
+
+    a.run_undo_ask(run.path);
+    assert!(a.undo_check.is_some());
+    a.on_window_event(winit::event::WindowEvent::CloseRequested);
+    assert!(
+        a.exit && a.disk_exit.is_none(),
+        "Close should not wait for preparation"
+    );
+    a.woken(Wake::UndoChecked);
+    assert!(a.undo_check.is_none() && a.ui.runs.asked.is_none() && note.is_file());
 }
 
 #[test]
