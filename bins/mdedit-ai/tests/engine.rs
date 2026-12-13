@@ -1133,9 +1133,20 @@ fn shutdown_signal_refuses_provider_work_already_claimed_by_the_editor() {
         json!({"op":"run", "id":2, "conn":{"kind":"openai", "base_url":base, "slot":""},
         "model":"test", "system":"system", "prompt":"text"}),
     );
-    drop(engine.input.take());
-    assert!(engine.events.recv_timeout(Duration::from_secs(8)).is_err());
-    assert!(engine.child.wait().unwrap().success());
+    engine.send(json!({"op":"hello"}));
+    let after = engine.next();
+    assert_eq!(after["ev"], "hello", "{after}");
+    // Keep stdin open until the lines have reached the engine. Otherwise EOF can cancel the
+    // jobs before a broken shutdown guard has a chance to admit them.
+    assert_eq!(
+        engine
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .unwrap_err(),
+        mpsc::RecvTimeoutError::Timeout
+    );
     assert!(network.try_recv().is_err());
+    drop(engine.input.take());
+    assert!(engine.child.wait().unwrap().success());
     std::fs::remove_file(stop).unwrap();
 }
