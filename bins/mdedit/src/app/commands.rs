@@ -849,14 +849,49 @@ impl App {
             }
             return;
         }
-        let Some(png) = platform::clipboard_png() else {
+        if let Some(png) = platform::clipboard_png() {
+            self.paste_document_png(path, &png);
+            #[cfg(target_os = "macos")]
             return;
-        };
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(tiff) = platform::clipboard_tiff() {
+            let Some(path) = path else {
+                self.docs.set_toast(image_paste::SAVE_FIRST);
+                return;
+            };
+            let (id, revision) = (doc.id, doc.revision);
+            let caret = doc.ready().map(|ready| {
+                (
+                    ready.history.state(),
+                    ready.view.sel,
+                    ready.view.extra.clone(),
+                )
+            });
+            self.paste_tiff(tiff, move |app, png| {
+                if app.docs.active_doc().is_some_and(|d| {
+                    d.id == id
+                        && d.revision == revision
+                        && d.path.as_ref() == Some(&path)
+                        && d.ready()
+                            .map(|r| (r.history.state(), r.view.sel, r.view.extra.clone()))
+                            == caret
+                }) {
+                    app.paste_document_png(Some(path), &png);
+                } else {
+                    app.docs
+                        .fail_toast("The editing position changed before the image was ready.");
+                }
+            });
+        }
+    }
+
+    fn paste_document_png(&mut self, path: Option<PathBuf>, png: &[u8]) {
         let Some(path) = path else {
             self.docs.set_toast(image_paste::SAVE_FIRST);
             return;
         };
-        match image_paste::save_png(&path, &png) {
+        match image_paste::save_png(&path, png) {
             Ok(saved) => {
                 if self.edit(EditOp::Paste(&saved.link)) {
                     self.docs
@@ -869,6 +904,46 @@ impl App {
             Err(e) => self
                 .docs
                 .fail_toast(&format!("Could not save the image: {e}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn paste_tiff(
+        &mut self,
+        tiff: Vec<u8>,
+        finish: impl FnOnce(&mut App, Vec<u8>) + 'static,
+    ) {
+        if self.clipboard_image.is_some() {
+            return;
+        }
+        let wake = self.docs.waker();
+        match self.clipboard_worker.start(
+            "clipboard-image",
+            move || wake(Wake::ClipboardImage),
+            move |_| platform::tiff_to_png(&tiff),
+        ) {
+            Ok(scan) => self.clipboard_image = Some((scan, Box::new(finish))),
+            Err(e) => self
+                .docs
+                .fail_toast(&format!("The image could not be converted: {e}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn take_clipboard_image(&mut self) {
+        if let Some(png) = self
+            .clipboard_image
+            .as_ref()
+            .and_then(|(scan, _)| scan.take())
+            && let Some((_, finish)) = self.clipboard_image.take()
+        {
+            if let Some(png) = png {
+                finish(self, png);
+            } else {
+                self.docs
+                    .fail_toast("The clipboard image could not be converted.");
+            }
+            self.redraw();
         }
     }
 
@@ -1085,7 +1160,29 @@ impl App {
 
     /// Does `after`, once no unsaved changes are in its way: while a document it would lose has
     /// some, that document is shown and the user is asked about it.
+    pub(super) fn disk_busy(&self) -> bool {
+        self.move_busy || self.delete_busy
+    }
+
+    pub(super) fn resume_disk_exit(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
+        if std::mem::take(&mut self.disk_timed_exit) {
+            self.disk_exit = None;
+            self.timed_exit();
+        } else if let Some(after) = self.disk_exit.take() {
+            self.request(after);
+        }
+    }
+
     pub(super) fn request(&mut self, after: After) {
+        if self.disk_busy() {
+            if matches!(after, After::Exit | After::Restart) {
+                self.disk_exit = Some(after);
+            }
+            return;
+        }
         // Closing the window keeps unsaved text for the next start instead of asking; a restart is
         // the same close, and the next start is the new version.
         if matches!(after, After::Exit | After::Restart) && self.keep_unsaved() {
@@ -1306,6 +1403,10 @@ impl App {
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
     pub(super) fn timed_exit(&mut self) {
+        if self.disk_busy() {
+            self.disk_timed_exit = true;
+            return;
+        }
         if let Some(error) = self.task_rewrite_closing() {
             eprintln!("mdedit: the run record could not be updated: {error}");
         }
@@ -1764,6 +1865,9 @@ impl App {
     }
 
     pub(super) fn command(&mut self, id: C) {
+        if self.disk_busy() && id != C::Exit {
+            return;
+        }
         // The find box has the keyboard: these are not for the document.
         let edits = matches!(
             id,
@@ -2586,6 +2690,8 @@ impl App {
             // The import's walk is done: its plan opens, unless the folder was let go of.
             Wake::Import => self.import_take(),
             Wake::MoveNotes => self.move_take(),
+            #[cfg(target_os = "macos")]
+            Wake::ClipboardImage => self.take_clipboard_image(),
             Wake::LibraryDeleteChecked => self.library_take_delete(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.

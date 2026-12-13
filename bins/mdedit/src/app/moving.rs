@@ -5,12 +5,12 @@
 //!
 //! The move itself is the core's: `preflight` refuses before the first file moves, `write` moves
 //! them by a rename that never replaces, and every library file it rewrites goes through the
-//! window's own gate ([`App::library_attempt_at`]): a file open with unsaved changes is refused,
-//! the file is read again, the new text is checked and written at once. The record it writes is
+//! same disk writer as the window: an unsaved tab blocks the write, and the library text
+//! is read again before replacement. The record it writes is
 //! listed in "AI runs…", whose undo is the core's `undo` through the same gate.
 
 use super::disk_scan::{self, Revisions, Scan};
-use super::library_write::Wrote;
+use super::library_write::{Wrote, library_attempt_on_disk};
 use super::*;
 use crate::commands::strings;
 use crate::move_ui::{Act as MAct, MoveCard};
@@ -20,15 +20,20 @@ use mdedit_core::moves::{
 };
 use mdedit_core::runs::{self, Record};
 use mdshared_app::paths::same_path;
-use std::sync::{Mutex, atomic::AtomicBool};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const CARRY_CHANGED: &str = "Open the move plan again. Picture links changed.";
 
+const CHECKING: &str = "Checking the move…";
+const MOVING: &str = "Moving files…";
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
-    Plan(PathBuf, Result<(Plan, Revisions), String>),
-    Apply(MoveRequest, Result<Revisions, String>),
+    Plan(PathBuf, Result<Box<(Plan, Revisions)>, String>),
+    Apply(Result<Box<(moves::Report, crate::library_pane::LibraryRead)>, String>),
 }
 
 fn move_plan_on_disk(
@@ -65,14 +70,6 @@ fn move_plan_on_disk(
     Ok(plan)
 }
 
-fn same_request(a: &MoveRequest, b: &MoveRequest) -> bool {
-    a.start == b.start
-        && a.library == b.library
-        && a.from_library == b.from_library
-        && a.group == b.group
-        && a.rows == b.rows
-}
-
 pub(super) fn revalidate_move(req: &MoveRequest, stop: &AtomicBool) -> Result<Revisions, String> {
     let mut revisions = Revisions::default();
     if let Some(group) = &req.group {
@@ -104,13 +101,34 @@ pub(super) fn revalidate_move(req: &MoveRequest, stop: &AtomicBool) -> Result<Re
 }
 
 /// The window's half of [`MoveGate`]: the library writer every other command uses.
-pub(super) struct MovesGate<'a> {
-    pub(super) app: &'a mut App,
+struct MovesGate {
+    dirty: Vec<(PathBuf, String)>,
 }
 
-impl MoveGate for MovesGate<'_> {
+impl MovesGate {
+    fn from_window(app: &App) -> Self {
+        Self {
+            dirty: app
+                .docs
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    let path = tab.path.as_ref().filter(|_| tab.modified())?;
+                    Some((path.clone(), tab.name()))
+                })
+                .collect(),
+        }
+    }
+}
+
+impl MoveGate for MovesGate {
     fn free(&mut self, file: &Path) -> Result<(), String> {
-        self.app.library_file_free(file)
+        match self.dirty.iter().find(|(path, _)| {
+            path == file || crate::docs::same_file_identity(path, file).unwrap_or(false)
+        }) {
+            Some((_, name)) => Err(strings::library_unsaved(name)),
+            None => Ok(()),
+        }
     }
 
     fn edit(
@@ -121,7 +139,8 @@ impl MoveGate for MovesGate<'_> {
         expect: &Expected,
     ) -> Result<(), String> {
         let mut why: Option<String> = None;
-        let wrote = self.app.library_attempt_at(
+        self.free(file)?;
+        let wrote = library_attempt_on_disk(
             file,
             base,
             |text| match moves::apply_edits(text, edits, expect, base) {
@@ -133,6 +152,7 @@ impl MoveGate for MovesGate<'_> {
             },
             // `apply_edits` has read the new text back against what it must say.
             |_, _| true,
+            || Ok(()),
         );
         match wrote {
             Wrote::Done => Ok(()),
@@ -144,7 +164,7 @@ impl MoveGate for MovesGate<'_> {
     /// A moved note whose links change (D-091): refused while a tab holds unsaved changes to
     /// it, then written whole, only while it says what the move read.
     fn rewrite(&mut self, file: &Path, before: &str, after: &str) -> Result<(), String> {
-        self.app.library_file_free(file)?;
+        self.free(file)?;
         let current = crate::library_pane::read_regular_own_path(file, before.len())
             .map_err(|e| e.to_string())?;
         if current != before.as_bytes() {
@@ -185,12 +205,13 @@ struct CheckedDisk {
     carried: std::collections::HashSet<PathBuf>,
     copying: Option<PathBuf>,
     checked: bool,
+    stale: bool,
 }
 
 impl CheckedDisk {
     fn check(&mut self, from: Option<&Path>) -> std::io::Result<()> {
         let picture = from.is_some_and(|p| self.carried.contains(p));
-        if (!self.checked || picture) && !self.revisions.current() {
+        if (!self.checked || picture) && (self.stale || !self.revisions.current()) {
             return Err(std::io::Error::other(if picture {
                 CARRY_CHANGED
             } else {
@@ -201,11 +222,8 @@ impl CheckedDisk {
         Ok(())
     }
 
-    fn changed(&mut self, path: &Path) {
-        let _ = self.revisions.refresh(path);
-        if let Some(parent) = path.parent() {
-            let _ = self.revisions.refresh(parent);
-        }
+    fn changed(&mut self, paths: &[(&Path, bool)]) {
+        self.stale |= !self.revisions.changed(paths);
     }
 }
 
@@ -215,8 +233,7 @@ impl Files for CheckedDisk {
         let result = self.inner.rename_new(from, to);
         match &result {
             Ok(()) => {
-                self.changed(from);
-                self.changed(to);
+                self.changed(&[(from, false), (to, true)]);
             }
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                 self.copying = self.carried.contains(from).then(|| from.to_owned());
@@ -230,7 +247,7 @@ impl Files for CheckedDisk {
         let copying = self.copying.take();
         self.check(copying.as_deref())?;
         self.inner.create_new(to, bytes)?;
-        self.changed(to);
+        self.changed(&[(to, true)]);
         Ok(())
     }
 
@@ -243,7 +260,7 @@ impl Files for CheckedDisk {
 
     fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
         self.inner.remove_file(path)?;
-        self.changed(path);
+        self.changed(&[(path, false)]);
         Ok(())
     }
 
@@ -257,14 +274,14 @@ impl Files for CheckedDisk {
             .collect();
         self.inner.create_dir_all(path)?;
         for folder in missing {
-            self.changed(folder);
+            self.changed(&[(folder, true)]);
         }
         Ok(())
     }
 
     fn remove_dir(&mut self, path: &Path) -> std::io::Result<()> {
         self.inner.remove_dir(path)?;
-        self.changed(path);
+        self.changed(&[(path, false)]);
         Ok(())
     }
 }
@@ -293,6 +310,9 @@ impl App {
     /// "Move the notes…" on a group's row: the plan for the group whose library file is `file`.
     /// A plan with nothing to move says why in a toast and opens nothing.
     pub(super) fn move_open_group(&mut self, file: &Path) {
+        if self.move_busy || self.delete_busy {
+            return;
+        }
         let Some(library) = self
             .library_dir()
             .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
@@ -304,23 +324,27 @@ impl App {
         self.move_work(move |stop| {
             let mut revisions = Revisions::default();
             let result = move_plan_on_disk(&library, &file, stop, &mut revisions)
-                .map(|plan| (plan, revisions));
+                .map(|plan| Box::new((plan, revisions)));
             MoveWork::Plan(library, result)
         });
     }
 
     fn move_work(&mut self, work: impl FnOnce(&AtomicBool) -> MoveWork + Send + 'static) {
-        static SERIAL: Mutex<()> = Mutex::new(());
         self.move_job = None;
         let wake = self.docs.waker();
-        match Scan::start("move-notes", &SERIAL, move || wake(Wake::MoveNotes), work) {
+        match self
+            .move_worker
+            .start("move-notes", move || wake(Wake::MoveNotes), work)
+        {
             Ok(job) => self.move_job = Some(job),
             Err(e) => self
                 .docs
                 .fail_toast(&format!("Could not check the move: {e}")),
         }
         #[cfg(test)]
-        if let Some(answer) = self.move_job.take().and_then(|job| job.wait()) {
+        if self.move_wait_in_test
+            && let Some(answer) = self.move_job.take().and_then(|job| job.wait())
+        {
             self.move_answer(answer);
         }
     }
@@ -329,6 +353,15 @@ impl App {
         if let Some(answer) = self.move_job.as_ref().and_then(Scan::take) {
             self.move_job = None;
             self.move_answer(answer);
+        } else if self
+            .move_progress
+            .as_ref()
+            .is_some_and(|p| p.load(Ordering::Acquire))
+            && let Some(card) = self.mover.as_mut()
+        {
+            card.progress = Some(MOVING);
+            card.tick += 1;
+            self.redraw();
         }
     }
 
@@ -345,30 +378,28 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok((plan, revisions)) => {
+                    Ok(checked) => {
+                        let (plan, revisions) = *checked;
                         self.move_open(MoveCard::new(plan));
-                        self.move_revision = Some(revisions);
+                        self.move_revision = Some(Arc::new(revisions));
                     }
                     Err(why) => self.docs.fail_toast(&why),
                 }
             }
-            MoveWork::Apply(approved, result) => {
-                if !self
-                    .mover
-                    .as_ref()
-                    .is_some_and(|card| same_request(&card.plan.request(), &approved))
-                    || self.library_dir().as_ref() != Some(&approved.library)
-                    || self.ui.settings.is_some()
-                {
-                    return;
-                }
-                self.move_write_checked(result);
+            MoveWork::Apply(result) => {
+                self.move_busy = false;
+                self.move_progress = None;
+                self.move_finish(result.map(|result| *result));
+                self.resume_disk_exit();
             }
         }
         self.redraw();
     }
 
     pub(super) fn move_close(&mut self) {
+        if self.move_busy {
+            return;
+        }
         self.move_job = None;
         self.move_revision = None;
         self.mover = None;
@@ -386,6 +417,9 @@ impl App {
     }
 
     pub(super) fn move_key(&mut self, key: crate::keys::Key) {
+        if self.move_busy {
+            return;
+        }
         let mods = self.mods;
         let Some(card) = self.mover.as_mut() else {
             return;
@@ -402,6 +436,9 @@ impl App {
     }
 
     pub(super) fn move_press(&mut self) {
+        if self.move_busy {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         if let Some(card) = self.mover.as_mut() {
             card.press(x, y);
@@ -410,6 +447,9 @@ impl App {
     }
 
     pub(super) fn move_release(&mut self) {
+        if self.move_busy {
+            return;
+        }
         let (x, y) = self.ui.mouse;
         let Some(card) = self.mover.as_mut() else {
             return;
@@ -429,56 +469,58 @@ impl App {
     /// reason; then the files move, the card closes, the library is read again and the report
     /// takes the results panel.
     pub(super) fn move_write(&mut self) {
-        if self.move_job.is_some() {
-            return;
-        }
-        let Some(card) = self.mover.as_ref() else {
-            return;
-        };
-        let req = card.plan.request();
-        if card.demo {
-            self.move_write_checked(Ok(Revisions::default()));
-            return;
-        }
-        self.move_work(move |stop| {
-            let result = revalidate_move(&req, stop);
-            MoveWork::Apply(req, result)
-        });
+        self.move_commit(revalidate_move);
     }
 
+    #[cfg(test)]
     pub(super) fn move_write_checked(&mut self, checked: Result<Revisions, String>) {
-        let Some(mut card) = self.mover.take() else {
+        self.move_commit(move |_, _| checked);
+    }
+
+    pub(super) fn move_commit(
+        &mut self,
+        validate: impl FnOnce(&MoveRequest, &AtomicBool) -> Result<Revisions, String> + Send + 'static,
+    ) {
+        if self.move_job.is_some() || self.disk_busy() {
+            return;
+        }
+        let Some(card) = self.mover.as_mut() else {
             return;
         };
         if card.demo {
-            card.refusal = Some("A demonstration of the move card: it moves nothing.".to_string());
+            card.refusal = Some("A demonstration of the move card: it moves nothing.".into());
             card.tick += 1;
-            self.mover = Some(card);
             return;
         }
         let req = card.plan.request();
-        let pre = checked.and_then(|revisions| {
-            if !revisions.current() {
-                return Err(if req.rows.iter().any(|r| r.carry.is_some()) {
-                    CARRY_CHANGED
-                } else {
-                    PLAN_CHANGED
+        card.progress = Some(CHECKING);
+        card.pressed = None;
+        card.drag = None;
+        card.tick += 1;
+        let original = self.move_revision.clone();
+        let mut gate = MovesGate::from_window(self);
+        let progress = Arc::new(AtomicBool::new(false));
+        let started = progress.clone();
+        let wake = self.docs.waker();
+        self.move_busy = true;
+        self.move_progress = Some(progress);
+        self.move_work(move |stop| {
+            let result = (|| {
+                let revisions = validate(&req, stop)?;
+                if !revisions.listings_current() {
+                    return Err(if req.rows.iter().any(|r| r.carry.is_some()) {
+                        CARRY_CHANGED
+                    } else {
+                        PLAN_CHANGED
+                    }
+                    .into());
                 }
-                .into());
-            }
-            if self
-                .move_revision
-                .as_ref()
-                .is_some_and(|original| !original.current())
-            {
-                return Err(PLAN_CHANGED.into());
-            }
-            // The pinned writer runs its own preflight. Its replacement can accept these revisions.
-            Ok(revisions)
-        });
-        let report = match pre {
-            Err(why) => Err(format!("The move could not start: {why}")),
-            Ok(revisions) => {
+                if original.is_some_and(|original| !original.listings_current()) {
+                    return Err(PLAN_CHANGED.into());
+                }
+                // The pinned writer repeats preflight. The next toolkit can consume the proof here.
+                started.store(true, Ordering::Release);
+                wake(Wake::MoveNotes);
                 let carried = req
                     .rows
                     .iter()
@@ -492,21 +534,44 @@ impl App {
                     carried,
                     copying: None,
                     checked: false,
+                    stale: false,
                 };
-                let mut gate = MovesGate { app: self };
                 let report = moves::write(&req, &mut gate, &mut files);
-                match report.start_error.clone() {
-                    Some(why) => Err(format!(
-                        "The move could not start: {}",
-                        why.strip_prefix("The run could not start: ")
-                            .unwrap_or(&why)
-                    )),
-                    None => Ok(report),
+                if let Some(why) = &report.start_error {
+                    return Err(why
+                        .strip_prefix("The run could not start: ")
+                        .unwrap_or(why)
+                        .to_owned());
                 }
+                Ok(Box::new((
+                    report,
+                    crate::library_pane::read_library_now(&req.library),
+                )))
+            })()
+            .map_err(|why: String| format!("The move could not start: {why}"));
+            MoveWork::Apply(result)
+        });
+        if self.move_busy && self.move_job.is_none() {
+            self.move_busy = false;
+            self.move_progress = None;
+            if let Some(card) = self.mover.as_mut() {
+                card.progress = None;
+                card.tick += 1;
             }
+        }
+        self.redraw();
+    }
+
+    fn move_finish(
+        &mut self,
+        report: Result<(moves::Report, crate::library_pane::LibraryRead), String>,
+    ) {
+        let Some(mut card) = self.mover.take() else {
+            return;
         };
-        let report = match report {
-            Ok(report) => report,
+        card.progress = None;
+        let (report, read) = match report {
+            Ok(result) => result,
             Err(why) => {
                 // Nothing moved: the card stays, with every tick, and the reason.
                 self.docs.set_toast(&why);
@@ -534,7 +599,10 @@ impl App {
             .collect();
         self.follow_moves(&report.moved);
         self.follow_moves(&report.carried);
-        self.library_rows();
+        self.docs.hold_library_read(read);
+        self.library_times_start();
+        self.ui.library.checked = Some(Instant::now());
+        self.library_build();
         let bases = crate::move_ui::bases(&card.plan);
         self.show_outcome(Outcome::moved(&report, &bases, &kept));
         self.redraw();
@@ -584,7 +652,7 @@ impl App {
     /// The answer: the move run the other way, through the same gate.
     pub(super) fn move_undo(&mut self, path: PathBuf, record: &Record, library: &Path) {
         let report = {
-            let mut gate = MovesGate { app: self };
+            let mut gate = MovesGate::from_window(self);
             moves::undo(&path, record, library, &mut gate, &mut disk())
         };
         self.ui.dialog = None;
@@ -594,7 +662,7 @@ impl App {
         }
         self.follow_moves(&report.moved);
         self.follow_moves(&report.carried);
-        self.library_rows();
+        self.library_changed();
         let from = record.moved.as_ref().and_then(|m| m.library_from.clone());
         let mut bases: Vec<&Path> = vec![&record.group.home];
         if let Some(from) = &from {
@@ -631,6 +699,13 @@ impl App {
     /// `--move-demo NAME`: the card over a plan made in the program, or the results panel after
     /// a move. Nothing is read or written: the folders are made up, and the card refuses to move.
     pub(super) fn move_demo(&mut self, name: &str) -> bool {
+        if matches!(name, "checking" | "moving")
+            && let Some(mut card) = crate::move_ui::demo("move")
+        {
+            card.progress = Some(if name == "checking" { CHECKING } else { MOVING });
+            self.move_open(card);
+            return true;
+        }
         if matches!(name, "ownership-changed" | "listing-changed") {
             if let Some(mut card) = crate::move_ui::demo("move") {
                 let why = if name == "ownership-changed" {

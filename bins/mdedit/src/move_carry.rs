@@ -101,13 +101,16 @@ impl Users {
             complete: true,
         };
         let mut seen = HashSet::new();
-        let mut targets = HashMap::new();
         for file in files {
             if stop.load(Ordering::Acquire) {
                 users.complete = false;
                 break;
             }
-            if revisions.watch(file).is_err() {
+            if revisions
+                .watch(file)
+                .and_then(|()| revisions.watch_target(file))
+                .is_err()
+            {
                 users.complete = false;
                 continue;
             }
@@ -143,13 +146,12 @@ impl Users {
             }
             let base = file.parent().unwrap_or(Path::new(""));
             for l in links(&text, base) {
-                let id = targets
-                    .entry(l.target.clone())
-                    .or_insert_with(|| crate::docs::path_identity(&l.target).ok());
-                if let Some(id) = *id {
-                    users.links.entry(id).or_default().insert(canonical.clone());
-                } else if l.target.exists() {
-                    users.complete = false;
+                match revisions.watch_target(&l.target) {
+                    Ok(Some(id)) => {
+                        users.links.entry(id).or_default().insert(canonical.clone());
+                    }
+                    Ok(None) => {}
+                    Err(_) => users.complete = false,
                 }
             }
             wikilink::scan(&text, |f| {
@@ -258,29 +260,12 @@ pub fn carry_checked(
     folders.dedup();
     let mut complete = true;
     for dir in &folders {
-        if revisions.watch(dir).is_err() {
-            complete = false;
-        }
-        match std::fs::read_dir(dir) {
-            Ok(entries) => {
-                for (i, entry) in entries.enumerate() {
-                    if stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if i >= 20_000 {
-                        complete = false;
-                        break;
-                    }
-                    let Ok(entry) = entry else {
-                        complete = false;
-                        continue;
-                    };
-                    if crate::docs::is_markdown_name(&entry.path()) {
-                        users.push(entry.path());
-                    }
-                }
-            }
+        match revisions.watch_directory(dir) {
+            Ok(paths) => users.extend(paths),
             Err(_) => complete = false,
+        }
+        if stop.load(Ordering::Acquire) {
+            return;
         }
     }
     let mut index = Users::read(&users, stop, revisions);

@@ -55,6 +55,8 @@ mod plan_demo;
 mod plan_ui;
 mod platform;
 mod preview_pane;
+#[path = "../../process_tree.rs"]
+mod process_tree;
 mod recall;
 mod recovery;
 mod recycle;

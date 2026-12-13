@@ -4655,3 +4655,31 @@ listener and wait on its process handle. The editor loads Windows IP Helper only
 for that listener. On Unix, block on the listener's lifetime lock. The
 courier attempts to attach at startup and when an update is received. The existing bounded
 focus and input checks cover a viewer whose lifetime cannot be observed.
+
+
+## D-379 — 2026-12-13 — Own the AI engine's providers through shutdown
+
+Detection and runs enter the engine's job registry before spawning a provider. On Windows
+the engine and providers enter Job Objects before their primary threads resume. On Unix the
+editor supervises the engine's process group. Off closes transport admission, drains queued
+credential changes in input order and ends only after the engine and its provider tree exit.
+An enabled connection selected during this interval looks up its settings on engine exit.
+This extends D-376.
+
+## D-380 — 2026-12-13 — Hold the Split lock from comparison through the checkpoint
+
+Split reads its source and record through bounded regular-file descriptors. At the current
+pin the app holds the toolkit run lock while it stages the signed checkpoint and replaces the
+compared record. For each new note it checkpoints its identity and digest before publishing
+the file. Split Undo preserves same-content replacements. Superseded read-only scans have one
+replaceable pending job; approved Move Apply keeps its selection fixed while the worker
+validates and commits. Delete rechecks every listed target, including missing ones, and on
+Unix keeps the group at an exclusive recovery path until the user removes it.
+
+## D-381 — 2026-12-13 — Observe one local viewer registration and bound TIFF decoding
+
+The viewer-exit wait follows the local authenticated registration. Linked tabs subscribe to
+one operating-system wait per endpoint, and unlinking drops the subscription immediately.
+The macOS TIFF paste fallback checks decoded bytes as well as compressed size and dimensions.
+It runs AppKit conversion on a worker and uses the result only for the original editing
+position or task.

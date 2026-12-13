@@ -88,8 +88,18 @@ impl App {
                 .set_toast(&crate::commands::strings::split_stale(&name));
             return false;
         }
-        let (len, sha256) = match std::fs::read(&path) {
-            Ok(bytes) => {
+        let mdshared_app::files::FileStamp::Present { size, .. } = ready.info.stamp else {
+            return false;
+        };
+        let cap = usize::try_from(size).unwrap_or(usize::MAX);
+        #[cfg(test)]
+        BEFORE_SOURCE_READ.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        });
+        let (len, sha256) = match crate::library_pane::read_regular_own_path(&path, cap) {
+            Ok(bytes) if bytes.len() as u64 == size => {
                 // And, for a UTF-8 file, its text is the tab's to the byte: a file changed with
                 // its size and time kept is caught here too.
                 let utf8 = matches!(ready.info.encoding, Encoding::Utf8 | Encoding::Utf8Bom);
@@ -104,6 +114,11 @@ impl App {
                     }
                 }
                 (bytes.len() as u64, mdshared_app::update::sha256_hex(&bytes))
+            }
+            Ok(_) => {
+                self.docs
+                    .set_toast(&crate::commands::strings::split_stale(&name));
+                return false;
             }
             Err(e) => {
                 self.docs.fail_toast(&format!(
@@ -564,4 +579,9 @@ impl App {
         self.show_outcome(outcome);
         self.redraw();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_SOURCE_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }

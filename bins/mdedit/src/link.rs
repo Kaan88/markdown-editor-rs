@@ -653,30 +653,22 @@ impl Courier {
         let (s, g, o) = (slot.clone(), gone.clone(), older.clone());
         std::thread::spawn(move || {
             let ended: Arc<dyn Fn() + Send + Sync> = Arc::new(ended);
+            let (slot, gone, signal) = (Arc::downgrade(&s), g.clone(), ended.clone());
+            let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(slot) = slot.upgrade() {
+                    let state = slot.state.lock().unwrap();
+                    if !state.closed && !gone.swap(true, Ordering::AcqRel) {
+                        drop(state);
+                        slot.wake.notify_all();
+                        signal();
+                    }
+                }
+            });
             let mut observed = false;
             let mut attach = || {
-                if observed {
-                    return true;
+                if !observed && let Some(wait) = observe() {
+                    observed = wait.subscribe(&callback);
                 }
-                let Some(wait) = observe() else {
-                    return false;
-                };
-                let (slot, gone, ended) = (Arc::downgrade(&s), g.clone(), ended.clone());
-                observed = std::thread::Builder::new()
-                    .name("viewer-exit".into())
-                    .spawn(move || {
-                        if wait()
-                            && let Some(slot) = slot.upgrade()
-                        {
-                            let state = slot.state.lock().unwrap();
-                            if !state.closed && !gone.swap(true, Ordering::AcqRel) {
-                                drop(state);
-                                slot.wake.notify_all();
-                                ended();
-                            }
-                        }
-                    })
-                    .is_ok();
                 observed
             };
             run(
@@ -1453,10 +1445,11 @@ mod tests {
             FAST,
             move || _ = ended_tx.send(()),
             move || {
-                exit.lock()
-                    .unwrap()
-                    .take()
-                    .map(|exit| Box::new(move || exit.recv().is_ok()) as crate::viewer_exit::Wait)
+                exit.lock().unwrap().take().map(|exit| {
+                    crate::viewer_exit::Wait::new("test-link-exit".into(), move || {
+                        exit.recv().is_ok()
+                    })
+                })
             },
             None,
         ));

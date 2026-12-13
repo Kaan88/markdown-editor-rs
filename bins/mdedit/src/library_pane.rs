@@ -60,6 +60,10 @@ pub(crate) fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::
     open_regular_with(path, true)
 }
 
+pub(crate) fn open_regular_own(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, false)
+}
+
 fn open_regular_with(
     path: &Path,
     follow: bool,
@@ -88,7 +92,7 @@ fn open_regular_with(
             "the path is not a regular file",
         ));
     }
-    if !meta.is_file() {
+    if !meta.is_file() || (!follow && meta.file_type().is_symlink()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the path is not a regular file",
@@ -104,7 +108,7 @@ pub(crate) fn read_regular_bounded(path: &Path, max: usize) -> std::io::Result<V
 }
 
 pub(crate) fn read_regular_own_path(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    let (file, meta) = open_regular_with(path, false)?;
+    let (file, meta) = open_regular_own(path)?;
     read_open_regular(&file, &meta, max)
 }
 
@@ -163,7 +167,7 @@ pub(crate) fn checked_groups_with(
 ) -> std::io::Result<Library> {
     use mdshared_app::{files, library};
     use std::io::{Error, ErrorKind};
-    revisions.watch_group_dir(dir)?;
+    revisions.watch_group_dir(dir);
     let mut result = Library {
         dir: dir.to_owned(),
         ..Library::default()
@@ -200,6 +204,7 @@ pub(crate) fn checked_groups_with(
             };
             Error::new(e.kind(), reason)
         })?;
+        revisions.group_bytes(&file, &bytes);
         let (text, invalid) = files::decode(&bytes);
         if invalid || text.contains('\0') {
             return Err(Error::new(

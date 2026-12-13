@@ -14,6 +14,8 @@ mod api;
 mod cli;
 mod keys;
 mod pictures;
+#[path = "../../process_tree.rs"]
+mod process_tree;
 mod proto;
 mod reply;
 mod resize;
@@ -31,7 +33,9 @@ use proto::{Fail, Out, Request};
 pub struct Job {
     transport: Arc<AtomicU8>,
     /// The CLI process of a run, killed on cancel.
-    pub child: Arc<Mutex<Option<std::process::Child>>>,
+    child: Arc<Mutex<Option<(std::process::Child, process_tree::Tree)>>>,
+    #[cfg(test)]
+    before_send: Arc<Mutex<Option<OnSend>>>,
     /// Called once, by the sender, as the request leaves: a run with pictures says `sent` then,
     /// and never for a run that failed before anything went (Fable's review of V1, 17).
     pub on_send: Arc<Mutex<Option<OnSend>>>,
@@ -57,14 +61,27 @@ impl Job {
 
     /// The final gate after all credentials and request bytes have been prepared. A shutdown
     /// publishes its signal independently of stdin, so a line already in the pipe cannot
-    /// admit a new transport after that signal. The guard covers the synchronous transport.
+    /// admit a new transport after that signal. The guard is released before I/O.
     pub fn send_with<T>(&self, notify: bool, send: impl FnOnce() -> T) -> Result<T, Fail> {
-        if self.is_cancelled() || stopping() {
-            return Err(Fail::new("cancelled", "Cancelled."));
+        #[cfg(test)]
+        if let Some(before) = self
+            .before_send
+            .lock()
+            .ok()
+            .and_then(|mut before| before.take())
+        {
+            before();
         }
-        if notify {
-            self.sending();
-        }
+        // A cross-process gate orders admission against Off. The job's atomic state orders
+        // admission against an individual cancellation. No network or event write holds the gate.
+        let admission = std::env::var_os("MDEDIT_AI_ADMISSION")
+            .map(|p| {
+                let lock = std::fs::File::options().read(true).write(true).open(p)?;
+                lock.lock()?;
+                Ok::<_, std::io::Error>(lock)
+            })
+            .transpose()
+            .map_err(|_| Fail::new("cancelled", "The AI engine is stopping."))?;
         if stopping()
             || self
                 .transport
@@ -73,21 +90,22 @@ impl Job {
         {
             return Err(Fail::new("cancelled", "Cancelled."));
         }
-        let result = if stopping() {
-            Err(Fail::new("cancelled", "Cancelled."))
-        } else {
-            Ok(send())
-        };
+        drop(admission);
+        let result = send();
+        if notify {
+            self.sending();
+        }
         self.transport.fetch_and(!STARTED, Ordering::Release);
-        result
+        Ok(result)
     }
 
     fn cancel(&self) {
         self.transport.fetch_or(CANCELLED, Ordering::AcqRel);
         if let Ok(mut c) = self.child.lock()
-            && let Some(c) = c.as_mut()
+            && let Some((child, tree)) = c.as_mut()
         {
-            let _ = c.kill();
+            let _ = tree.terminate();
+            let _ = child.kill();
         }
     }
 }
@@ -106,6 +124,8 @@ fn main() {
     // What a killed engine left of a Codex run's pictures goes now, off the greeting's path.
     spawn(|| cli::sweep(&std::env::temp_dir(), cli::PICTURES_STALE));
     let jobs: Jobs = Arc::default();
+    let key_out = out.clone();
+    let (keys, key_worker) = credential_worker(move |request| credential(request, &key_out));
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -113,6 +133,18 @@ fn main() {
             continue;
         }
         match serde_json::from_str::<Request>(&line) {
+            Ok(
+                req @ (Request::KeySet { id, .. }
+                | Request::KeyClear { id, .. }
+                | Request::KeyHas { id, .. }),
+            ) => {
+                if keys.send(req).is_err() {
+                    out.send(proto::error(
+                        id,
+                        &Fail::new("keystore", "The credential worker is unavailable."),
+                    ));
+                }
+            }
             Ok(req) => handle(req, &out, &jobs),
             Err(e) => out.send(proto::error(
                 0,
@@ -130,10 +162,71 @@ fn main() {
             job.cancel();
         }
     }
+    drop(keys);
+    if let Some(worker) = key_worker {
+        let _ = worker.join();
+    }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while BUSY.load(Ordering::Acquire) > 0 && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// One ordered input queue for credential operations. Dropping its sender lets the
+/// worker complete the queue before it exits.
+fn credential_worker(
+    mut handle: impl FnMut(Request) + Send + 'static,
+) -> (
+    std::sync::mpsc::Sender<Request>,
+    Option<std::thread::JoinHandle<()>>,
+) {
+    let (send, next) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("ai-credentials".into())
+        .spawn(move || {
+            for request in next {
+                handle(request);
+            }
+        })
+        .ok();
+    (send, worker)
+}
+
+#[cfg(test)]
+#[test]
+fn clear_of_a_slot_waits_for_the_earlier_set_and_both_drain() {
+    let (started, entered) = std::sync::mpsc::channel();
+    let (unblock, proceed) = std::sync::mpsc::channel();
+    let (seen, changes) = std::sync::mpsc::channel();
+    let (send, worker) = credential_worker(move |request| match request {
+        Request::KeySet { slot, .. } => {
+            assert_eq!(slot, "one");
+            started.send(()).unwrap();
+            proceed.recv().unwrap();
+            seen.send(true).unwrap();
+        }
+        Request::KeyClear { slot, .. } => {
+            assert_eq!(slot, "one");
+            seen.send(false).unwrap();
+        }
+        _ => panic!("unexpected credential operation"),
+    });
+    let set =
+        serde_json::from_str(r#"{"op":"key_set","id":1,"slot":"one","key":"dummy"}"#).unwrap();
+    let clear = serde_json::from_str(r#"{"op":"key_clear","id":2,"slot":"one"}"#).unwrap();
+    send.send(set).unwrap();
+    entered
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    send.send(clear).unwrap();
+    drop(send);
+    assert_eq!(
+        changes.recv_timeout(std::time::Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    unblock.send(()).unwrap();
+    worker.unwrap().join().unwrap();
+    assert_eq!(changes.into_iter().collect::<Vec<_>>(), [true, false]);
 }
 
 /// Answers being worked on.
@@ -274,33 +367,47 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             });
         }
         Request::Detect { id, cli, program } => {
-            let out = out.clone();
-            spawn(move || match cli::detect(cli, &program) {
-                Ok((path, version)) => out.send(proto::detected(id, &path, &version)),
-                Err(f) => out.send(proto::error(id, &f)),
+            let job = Job::default();
+            if let Ok(mut table) = jobs.lock() {
+                table.insert(id, job.clone());
+            }
+            let (out, jobs) = (out.clone(), jobs.clone());
+            spawn(move || {
+                let result = cli::detect(cli, &program, &job);
+                if jobs
+                    .lock()
+                    .ok()
+                    .and_then(|mut jobs| jobs.remove(&id))
+                    .is_none()
+                    || job.is_cancelled()
+                {
+                    return;
+                }
+                match result {
+                    Ok((path, version)) => out.send(proto::detected(id, &path, &version)),
+                    Err(f) => out.send(proto::error(id, &f)),
+                }
             });
         }
-        Request::KeySet { id, slot, key } => {
-            let out = out.clone();
-            spawn(move || match keys::set(&slot, &key) {
-                Ok(()) => out.send(proto::key(id, &slot, true)),
-                Err(f) => out.send(proto::error(id, &f)),
-            });
-        }
-        Request::KeyClear { id, slot } => {
-            let out = out.clone();
-            spawn(move || match keys::clear(&slot) {
-                Ok(()) => out.send(proto::key(id, &slot, false)),
-                Err(f) => out.send(proto::error(id, &f)),
-            });
-        }
-        Request::KeyHas { id, slot } => {
-            let out = out.clone();
-            spawn(move || match keys::get(&slot) {
-                Ok(k) => out.send(proto::key(id, &slot, k.is_some())),
-                Err(f) => out.send(proto::error(id, &f)),
-            });
-        }
+        Request::KeySet { .. } | Request::KeyClear { .. } | Request::KeyHas { .. } => {}
+    }
+}
+
+fn credential(req: Request, out: &Out) {
+    match req {
+        Request::KeySet { id, slot, key } => match keys::set(&slot, &key) {
+            Ok(()) => out.send(proto::key(id, &slot, true)),
+            Err(f) => out.send(proto::error(id, &f)),
+        },
+        Request::KeyClear { id, slot } => match keys::clear(&slot) {
+            Ok(()) => out.send(proto::key(id, &slot, false)),
+            Err(f) => out.send(proto::error(id, &f)),
+        },
+        Request::KeyHas { id, slot } => match keys::get(&slot) {
+            Ok(k) => out.send(proto::key(id, &slot, k.is_some())),
+            Err(f) => out.send(proto::error(id, &f)),
+        },
+        _ => {}
     }
 }
 

@@ -5763,19 +5763,23 @@ apply and undo.
 
 ## 109. Release review of disk approvals and engine shutdown
 
-Split reads matching files and final read-back bytes through bounded regular-file descriptors.
-The app uses the pinned record format and existing library gate. Delete builds its alias index on
-a cancellable worker and rechecks group revisions on confirmation. On Unix a private recovery
-directory retains the verified file. If a rename moved a replacement, mdedit puts it back without
-overwriting a new file at the original path, or reports where the replacement was retained.
+Move Apply locks the card's approved selection and reports checking and moving through the
+existing window wake channel. Its worker carries the preview and Apply revisions into the
+disk adapter. Picture ownership watches each resolved link target. After a rename the
+adapter reconciles the expected Markdown names in the watched directories. Delete checks
+all listed identities, including misses that could become aliases, before its handle-bound
+disposition on Windows or no-replace recovery move on Unix. The recovery notice names the
+retained path. See D-380.
 
-Move attaches the group's revision and proposed home to the preview. Apply checks the complete
-listing and re-derives the approved rows and picture ownership off the window thread. The write
-checks those revisions before starting and checks ownership inputs at each carried file. Exact
-paths distinguish names that differ by case. File identities also identify aliases of one object.
+Split holds the actual run lock when comparing a bounded record read and publishing each
+signed checkpoint. It stages each new note beside its destination and persists its creation
+identity and digest before the no-replace publish. Undo uses the receipt alongside the
+existing content and listing checks. Local credential work uses one ordered queue. The AI
+engine supervises detection and provider processes, and Off completes after the tree is down.
+The courier subscribes to one exit wait for the authenticated local viewer registration.
+On macOS the TIFF fallback checks the bit depths and number of samples and converts on a
+worker. See D-379 and D-381.
 
-AI Off signals the engine outside its request pipe. Provider sends check the shutdown signal and
-job state after request serialization. Local credential changes can drain, and Settings waits for
-engine exit before showing the completed Off state. The linked viewer's exit wakes mdedit through
-an OS lifetime wait instead of a periodic loopback connection. macOS image paste checks native
-data length before copying and reads TIFF dimensions before asking AppKit to rasterize it.
+On Windows a window that starts behind other windows can remain unfocused without receiving
+a focus-loss event. The native window's initial focus state seeds the editor's caret timer.
+A focused editor still blinks on the system interval. The courier adds no idle deadline.

@@ -405,7 +405,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     fn no_network(_: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
         Err("no network in a test".into())
     }

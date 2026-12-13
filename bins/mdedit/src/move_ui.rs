@@ -230,6 +230,8 @@ pub struct MoveCard {
     pub drag: Option<f32>,
     /// What the last Move was refused with: drawn in the footer until a tick changes.
     pub refusal: Option<String>,
+    /// Checking and committing both keep the approved selection fixed.
+    pub progress: Option<&'static str>,
     /// A card a shot draws: Move is refused, and nothing is moved.
     pub demo: bool,
     /// Rectangles recorded as the card is drawn (buttons and links whose size is their text's).
@@ -248,6 +250,7 @@ impl MoveCard {
             win: (0.0, 0.0),
             drag: None,
             refusal: None,
+            progress: None,
             demo: false,
             spots: Vec::new(),
         }

@@ -719,7 +719,12 @@ impl App {
                             "The AI engine stopped before confirming the API key change.",
                         );
                     }
-                    if !stopping {
+                    if stopping {
+                        if self.ai_conn() != Connection::Off && self.ui.settings.is_some() {
+                            self.ai.key_error = None;
+                            needs = true;
+                        }
+                    } else {
                         self.ai_engine_stopped(&why);
                     }
                     settings = true;

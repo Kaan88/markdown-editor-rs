@@ -29,11 +29,15 @@ jpeg-encoder = { version = "=0.7.1", default-features = false }
 # the system proxy from the registry), Security.framework on macOS. Linux has rustls with the
 # system's certificates. Plain HTTP for the local servers (Ollama, LM Studio).
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Only makes the GIF fixture: a GIF is never decoded here.

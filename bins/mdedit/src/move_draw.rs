@@ -302,7 +302,7 @@ impl MoveCard {
         }
         let problem = self.problem();
         for (hit, label, primary, r) in buttons {
-            if hit == MHit::Move && problem.is_some() {
+            if self.progress.is_some() || (hit == MHit::Move && problem.is_some()) {
                 disabled_button(p, pal, r, label);
             } else {
                 draw_dialog_button(
@@ -319,7 +319,11 @@ impl MoveCard {
         }
         let left = g.card.x + PAD;
         let mut limit = x - 8.0;
-        if let Some(reason) = problem.as_ref().or(self.refusal.as_ref()) {
+        if let Some(reason) = self
+            .progress
+            .or(problem.as_deref())
+            .or(self.refusal.as_deref())
+        {
             let room = (limit - left - 200.0).max(0.0);
             let w = p.measure(Face::Ui, 12.5, reason).min(room);
             p.text(
@@ -328,7 +332,11 @@ impl MoveCard {
                 limit - w,
                 footer.y + 36.0,
                 reason,
-                pal.warn,
+                if self.progress.is_some() {
+                    pal.text
+                } else {
+                    pal.warn
+                },
                 w + 2.0,
             );
             limit -= w + 16.0;

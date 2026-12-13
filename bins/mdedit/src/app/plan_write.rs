@@ -1546,12 +1546,15 @@ impl App {
                     &approval.record,
                     &library,
                     &mut gate,
-                    &mut crate::recycle::SparingUnsaved {
-                        unsaved: &unsaved,
-                        bin: &mut crate::recycle::ForUndo::with_approval(
-                            &mut *bin,
-                            &approval.permanent,
-                        ),
+                    &mut super::split_write::OwnedNotes {
+                        record: &approval.record,
+                        bin: crate::recycle::SparingUnsaved {
+                            unsaved: &unsaved,
+                            bin: &mut crate::recycle::ForUndo::with_approval(
+                                &mut *bin,
+                                &approval.permanent,
+                            ),
+                        },
                     },
                     &approval.plan,
                 )

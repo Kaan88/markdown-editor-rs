@@ -250,6 +250,8 @@ pub enum Wake {
     Library,
     /// A group's move plan or its picture ownership check is ready.
     MoveNotes,
+    #[cfg(target_os = "macos")]
+    ClipboardImage,
     LibraryDeleteChecked,
     /// The function list of a document is made.
     Outline,
@@ -338,6 +340,12 @@ fn bits(r: Option<Rect>) -> Option<(u32, u32, u32, u32)> {
 /// What the parts card last drew: its tick, a rename's caret and edit menu, and whether a part's
 /// row menu was open.
 type PartsFrame = (u64, Option<(bool, Option<Rect>)>, bool);
+
+#[cfg(target_os = "macos")]
+type ClipboardImage = (
+    disk_scan::Scan<Option<Vec<u8>>>,
+    Box<dyn FnOnce(&mut App, Vec<u8>)>,
+);
 
 struct App {
     started: Instant,
@@ -540,8 +548,21 @@ struct App {
     /// "Move the notes…": the card of a move's plan, while it is open.
     mover: Option<crate::move_ui::MoveCard>,
     move_job: Option<disk_scan::Scan<moving::MoveWork>>,
-    move_revision: Option<disk_scan::Revisions>,
-    delete_job: Option<disk_scan::Scan<library_write::DeleteWork>>,
+    move_worker: disk_scan::Worker,
+    #[cfg(test)]
+    move_wait_in_test: bool,
+    #[cfg(target_os = "macos")]
+    clipboard_image: Option<ClipboardImage>,
+    #[cfg(target_os = "macos")]
+    clipboard_worker: disk_scan::Worker,
+    move_busy: bool,
+    move_progress: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    move_revision: Option<std::sync::Arc<disk_scan::Revisions>>,
+    delete_job: Option<disk_scan::Scan<library_write::DeleteResult>>,
+    delete_worker: disk_scan::Worker,
+    delete_busy: bool,
+    disk_exit: Option<After>,
+    disk_timed_exit: bool,
     /// "A Markdown note from a file…": the card while it is open (5.8).
     note: Option<crate::note_ui::NoteCard>,
     /// "Add a folder to the library…" (5.7): the card of an import, and the folder a walk is
@@ -755,8 +776,21 @@ impl App {
             picture_eats_left_release: false,
             mover: None,
             move_job: None,
+            move_worker: Default::default(),
+            #[cfg(test)]
+            move_wait_in_test: true,
+            #[cfg(target_os = "macos")]
+            clipboard_image: None,
+            #[cfg(target_os = "macos")]
+            clipboard_worker: disk_scan::Worker::default(),
+            move_busy: false,
+            move_progress: None,
             move_revision: None,
             delete_job: None,
+            delete_worker: Default::default(),
+            delete_busy: false,
+            disk_exit: None,
+            disk_timed_exit: false,
             note: None,
             importer: None,
             import_job: None,
@@ -3814,6 +3848,9 @@ impl App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.disk_busy() {
+                    return;
+                }
                 // A viewer closed by hand is found out at the next click if the focus did not.
                 if state == ElementState::Pressed {
                     if self.picture_dismiss_press(button) {
@@ -3995,6 +4032,9 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
         };
+        // A window shown behind other windows may never receive a focus-loss event.
+        // Seed its state from the native window before scheduling the first caret blink.
+        self.focused = window.has_focus();
         mdshared_ui::window::created(&window);
         // macOS: the menu bar, with Quit as the Exit command, which asks about unsaved changes
         // (winit's ends the process at once).

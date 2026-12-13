@@ -227,4 +227,7 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release gate | Move keeps its card open when the proposed carried files change. | `move-ownership-changed`, `move-ownership-changed-dark` |
 | Release review | AI service shows that engine shutdown is in progress. | `settings-ai-stopping`, `settings-ai-stopping-dark` |
 | Release review | Move keeps the card open after a change to a group listing or selected note. | `move-listing-changed`, `move-listing-changed-dark` |
+| Release review | Move preserves the selection and disables the buttons while the worker checks and commits. | `move-checking`, `move-checking-dark`, `move-writing`, `move-writing-dark` |
+| Release review | Unix reports the path of the recoverable group file and explains it stays there until removed. | `library-delete-recovered-light`, `library-delete-recovered-dark` |
+| Release review | A clipboard image that cannot be converted or whose editing target changed reports the reason. | `paste-image-convert-*`, `paste-image-position-*`, `paste-image-task-*` |
 | Release review | Delete explains where a group can be recovered on Unix, or refuses when the checked listing changed. | `library-delete-recovered`, `library-delete-listing-changed` (each `-light` and `-dark`) |

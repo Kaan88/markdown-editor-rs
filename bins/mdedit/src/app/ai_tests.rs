@@ -1527,3 +1527,33 @@ fn turning_off_waits_for_engine_exit_and_keeps_a_queued_key_clear() {
     assert!(!a.ai.stopping());
     assert_eq!(a.ai.keys.get(slot), Some(&false));
 }
+
+#[test]
+fn settings_restarts_the_lookup_when_ai_is_reenabled_during_shutdown() {
+    engine();
+    let mut a = app();
+    a.docs.prefs.ai_connection = Connection::ClaudeApi;
+    a.open_settings();
+    assert!(a.ai.has_engine());
+    let mut prefs = a.docs.prefs.clone();
+    prefs.ai_connection = Connection::Off;
+    a.set_prefs(prefs.clone());
+    assert!(a.ai.stopping());
+    prefs.ai_connection = Connection::ClaudeApi;
+    a.set_prefs(prefs);
+    a.ai_settings_needs();
+    assert!(a.ai.key_error.is_none());
+    assert!(!a.ai.has_engine());
+    a.ai.wait_for_engine_end();
+    a.ai_wake();
+    assert!(
+        a.ai.has_engine(),
+        "the exit event restarts the Settings lookup"
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while !a.ai.keys.values().any(|&stored| stored) {
+        assert!(Instant::now() < until);
+        a.ai_wake();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

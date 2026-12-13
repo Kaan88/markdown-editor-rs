@@ -1590,3 +1590,62 @@ fn gap_plan_preflight_refuses_a_stream_at_write() {
         assert!(!library.join("Trip.md").exists());
     });
 }
+
+#[test]
+fn split_holds_the_run_lock_at_checkpoint_publication() {
+    let (mut a, _, _, _) = planned("split-checkpoint-lock");
+    super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(|run| {
+        let lock = run
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(".run-locks")
+            .join(run.file_name().unwrap())
+            .with_extension("lock");
+        let second = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock)
+            .unwrap();
+        assert!(matches!(
+            second.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    })));
+    a.plan_write();
+    assert!(a.plan.is_none(), "{}", toast(&a));
+}
+
+#[test]
+fn an_interrupted_split_checkpoints_its_first_note_before_publishing_the_second() {
+    let (mut a, library, _, _) = planned("split-interrupted-note");
+    let first = library.join("Trip/Tokyo/asakusa.md");
+    let second = library.join("Trip/Tokyo/nara.md");
+    let runs = library.clone();
+    let first_written = first.clone();
+    super::split_write::AFTER_PUBLISH.set(Some(Box::new(move |path| {
+        let saved = mdedit_core::runs::load(path, &runs).unwrap();
+        assert_eq!(saved.state, mdedit_core::runs::State::Writing);
+        assert!(saved.notes[0].created && !saved.notes[1].created);
+        assert!(first_written.is_file());
+        panic!("simulated exit after publishing a note");
+    })));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.plan_write()));
+    assert!(stopped.is_err());
+    let run = mdedit_core::runs::list(&library)
+        .into_iter()
+        .next()
+        .unwrap();
+    assert!(run.record.notes[0].created && first.is_file() && !second.exists());
+    // A replacement has the same bytes. Undo must keep that entry and its bytes.
+    let bytes = std::fs::read(&first).unwrap();
+    std::fs::rename(&first, first.with_extension("previous")).unwrap();
+    std::fs::write(&first, &bytes).unwrap();
+    let mut bin = super::split_write::OwnedNotes {
+        record: &run.record,
+        bin: mdedit_core::runs::Delete,
+    };
+    assert!(mdedit_core::runs::Bin::may_remove(&mut bin, &first).is_err());
+    assert_eq!(std::fs::read(first).unwrap(), bytes);
+}

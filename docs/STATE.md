@@ -63,15 +63,17 @@ Group moves use checked listings and deletion requires a complete scan. Group re
 no-replace operations. Saved prompts and note actions read bounded regular files. A failed rewrite
 keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
 
-Deletion and Move use cancellable workers for complete listings and note identities. The
-window checks the selected group and checked revisions before writing. Unix deletion retains
-the approved file at a recoverable pathname. Split checks relinked notes through bounded
-regular descriptors; File its parts checks its descriptor after the metadata guard.
+Deletion and Move Apply use workers for complete listings, identity and revision checks, and
+commit. Unix deletion keeps groups at a no-replace recovery path and reports where they are
+retained. Split reads the source and record through bounded descriptors and holds the run
+lock through its checkpoints. Each new note has a durable ownership receipt before
+publication. File its parts checks its descriptor after the metadata guard.
 
-AI Off withdraws provider requests and waits for engine shutdown while saved key operations
-finish. Changing the effective AI service, endpoint, model or effort invalidates Edit each's
-request ahead, including a promoted request. A linked viewer's lifetime is observed without
-idle network probes. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
+AI Off closes provider admission and waits for the supervised engine and provider processes
+while queued credential changes drain in order. Changing the effective AI service, endpoint, model or effort invalidates Edit each's
+request ahead, including a promoted request. A linked viewer uses one shared exit wait for
+the local registration. A window that starts without focus leaves its caret timer disarmed.
+The macOS TIFF paste worker checks the decoded byte budget. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
 from library and saved-prompt writes. Edit each holds deferred Apply across Settings and reuses
 a detached run record on retry. The timed exit drains queued run checkpoints.
 
@@ -91,7 +93,8 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 - gap review: `preview-switch-waiting-*`, history read refusals, `library-move-partial`, rewrite checkpoint warnings,
   AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
 - release gate: `library-delete-replaced-*`, the group-limit footer and split refusal,
-  `plan-split-relink*`, and `move-ownership-changed*`;
+  `plan-split-relink*`, `move-ownership-changed*`, `move-checking*`, `move-writing*`, and
+  `library-delete-recovered-*`, and the `paste-image-*` conversion and target-change notices;
 - mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
   focus outline (`settings-font-focus-*`).
 

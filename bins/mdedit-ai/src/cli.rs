@@ -116,16 +116,17 @@ fn command(program: &Path) -> Command {
 }
 
 /// The path and version of the program (`--version`).
-pub fn detect(cli: Cli, configured: &str) -> Result<(String, String), Fail> {
+pub fn detect(cli: Cli, configured: &str, job: &Job) -> Result<(String, String), Fail> {
     let program = find(cli, configured)?;
-    let mut child = command(&program)
+    let mut command = command(&program);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| start_fail(cli, &program, e))?;
-    let mut stdout = child.stdout.take();
+        .stderr(Stdio::null());
+    let mut stdout = start_job(job, &mut command, cli, &program, |child| {
+        child.stdout.take()
+    })?;
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(o) = stdout.as_mut() {
@@ -135,9 +136,15 @@ pub fn detect(cli: Cli, configured: &str) -> Result<(String, String), Fail> {
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => break,
-            Ok(Some(st)) => {
+        let status = job
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut process| process.as_mut().map(|(child, _)| child.try_wait()));
+        match status {
+            Some(Ok(Some(st))) if st.success() => break,
+            Some(Ok(Some(st))) => {
+                finish_job(job);
                 let how = st
                     .code()
                     .map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
@@ -149,12 +156,12 @@ pub fn detect(cli: Cli, configured: &str) -> Result<(String, String), Fail> {
                     ),
                 ));
             }
-            Ok(None) if std::time::Instant::now() < deadline => {
+            Some(Ok(None)) if !job.is_cancelled() && std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50))
             }
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                job.cancel();
+                finish_job(job);
                 return Err(Fail::new(
                     "cli",
                     format!("{} did not answer --version.", cli.name()),
@@ -162,6 +169,7 @@ pub fn detect(cli: Cli, configured: &str) -> Result<(String, String), Fail> {
             }
         }
     }
+    finish_job(job);
     let out = reader.join().unwrap_or_default();
     let version = out
         .lines()
@@ -181,6 +189,39 @@ fn start_fail(cli: Cli, program: &Path, e: std::io::Error) -> Fail {
             program.display()
         ),
     )
+}
+
+/// Serialize process creation and registration with cancellation. On Windows the tree
+/// contains the still-suspended child before it can start a descendant.
+fn start_job<T>(
+    job: &Job,
+    command: &mut Command,
+    cli: Cli,
+    path: &Path,
+    pipes: impl FnOnce(&mut std::process::Child) -> T,
+) -> Result<T, Fail> {
+    let mut slot = job.child.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut child, tree) = job
+        .send_with(false, || crate::process_tree::Tree::spawn(command, false))?
+        .map_err(|e| start_fail(cli, path, e))?;
+    let result = pipes(&mut child);
+    *slot = Some((child, tree));
+    Ok(result)
+}
+
+fn finish_job(job: &Job) -> Option<std::process::ExitStatus> {
+    loop {
+        let mut slot = job.child.lock().ok()?;
+        let (child, _) = slot.as_mut()?;
+        if let Some(status) = child.try_wait().ok()? {
+            let (mut child, tree) = slot.take()?;
+            let _ = tree.end(&mut child);
+            return Some(status);
+        }
+        // Keep registration visible to Cancel and Off while the process exits.
+        drop(slot);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// What a run of a CLI gave: its JSON lines are read by `line`, which returns the text so far
@@ -205,26 +246,12 @@ fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = job
-        .send_with(false, || command.spawn())?
-        .map_err(|e| start_fail(cli, &program, e))?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    // Registered, then the cancel looked at again under the same lock: a cancel that came
-    // while the program was starting found no program to kill, so it is killed here before
-    // it is given the text. `Job::cancel` sets the flag before it takes the lock, so one of the
-    // two always sees the other.
-    {
-        let mut c = job.child.lock().unwrap_or_else(|e| e.into_inner());
-        if job.is_cancelled() || crate::stopping() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Fail::new("cancelled", "Cancelled."));
-        }
-        *c = Some(child);
-    }
+    let (stdin, stdout, stderr) = start_job(job, &mut command, cli, &program, |child| {
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    })?;
     job.sending();
+    let wait_job = job.clone();
+    let exited = std::thread::spawn(move || finish_job(&wait_job));
     // The text goes in on its own thread, so a large text cannot block against a full stdout.
     let text = stdin_text.to_string();
     let writer = std::thread::spawn(move || {
@@ -255,14 +282,9 @@ fn run(
             }
         }
     }
+    let status = exited.join().ok().flatten();
     let _ = writer.join();
     let stderr = err_reader.join().unwrap_or_default();
-    let status = job
-        .child
-        .lock()
-        .ok()
-        .and_then(|mut c| c.take())
-        .and_then(|mut c| c.wait().ok());
     match status {
         Some(s) => Ok((s, stderr)),
         None => Err(classify(cli, &tail(&stderr))),
@@ -666,3 +688,53 @@ pub fn run_codex(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn cancelling_detection_stops_the_registered_version_process() {
+    let path = std::env::temp_dir().join(format!("mdedit-ai-slow-version-{}", std::process::id()));
+    #[cfg(windows)]
+    let path = path.with_extension("cmd");
+    #[cfg(windows)]
+    std::fs::write(
+        &path,
+        "@powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep 14\"\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&path, "#!/bin/sh\nsleep 14\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let job = Job::default();
+    let detector = job.clone();
+    let program = path.to_string_lossy().into_owned();
+    let (finished, result) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        finished
+            .send(detect(Cli::ClaudeCode, &program, &detector))
+            .unwrap();
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if job.child.lock().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the version process was never registered"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    job.cancel();
+    assert!(
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .is_err()
+    );
+    worker.join().unwrap();
+    assert!(job.child.lock().unwrap().is_none());
+    std::fs::remove_file(path).unwrap();
+}

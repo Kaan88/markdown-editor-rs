@@ -502,7 +502,7 @@ pub fn rows_of(pages: &[Page]) -> Vec<Row> {
 
 impl App {
     pub(super) fn open_settings(&mut self) {
-        if self.ui.settings.is_some() {
+        if self.disk_busy() || self.ui.settings.is_some() {
             return;
         }
         self.move_job = None;
@@ -1299,6 +1299,9 @@ impl App {
     /// Asks the engine for what Settings › AI shows and does not know yet: whether the program is
     /// there, whether a key is stored, the models.
     pub(super) fn ai_settings_needs(&mut self) {
+        if self.ai.stopping() {
+            return;
+        }
         let c = self.docs.prefs.ai_connection;
         // A shot never starts the engine.
         if c == Connection::Off || self.ui.settings.is_none() || self.args.shot.is_some() {

@@ -290,6 +290,8 @@ pub fn parse_event(line: &str) -> Option<Event> {
 pub struct Client {
     input: Sender<EngineInput>,
     stop: Arc<StopSignal>,
+    tree: Arc<crate::process_tree::Tree>,
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
     stopping: bool,
     coordinated_stop: Arc<std::sync::atomic::AtomicBool>,
     unsent: Arc<Mutex<HashSet<u64>>>,
@@ -320,11 +322,28 @@ impl StopSignal {
                 builder
             };
             match builder.create(&dir) {
-                Ok(()) => return Ok(Self(dir)),
+                Ok(()) => {
+                    let signal = Self(dir);
+                    std::fs::File::create_new(signal.admission())?;
+                    return Ok(signal);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    fn admission(&self) -> PathBuf {
+        self.0.join("admission")
+    }
+
+    fn signal(&self) -> std::io::Result<()> {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.admission())?;
+        lock.lock()?;
+        std::fs::File::create_new(self.path()).map(drop)
     }
 
     fn path(&self) -> PathBuf {
@@ -335,6 +354,7 @@ impl StopSignal {
 impl Drop for StopSignal {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.path());
+        let _ = std::fs::remove_file(self.admission());
         let _ = std::fs::remove_dir(&self.0);
     }
 }
@@ -388,20 +408,16 @@ impl Client {
     fn start_command(mut cmd: Command, wake: Waker) -> Result<Client, String> {
         let stop = Arc::new(StopSignal::new().map_err(|e| e.to_string())?);
         cmd.env("MDEDIT_AI_STOP_FILE", stop.path())
+            .env("MDEDIT_AI_ADMISSION", stop.admission())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW: the engine is a console program; no console flashes up.
-            cmd.creation_flags(0x0800_0000);
-        }
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = crate::process_tree::Tree::spawn(&mut cmd, true)
             .map_err(|e| format!("The AI engine could not be started: {e}"))?;
+        let tree = Arc::new(tree);
+        let stop_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
+            let _ = tree.end(&mut child);
             return Err("The AI engine could not be started.".into());
         };
         let child = Arc::new(Mutex::new(child));
@@ -419,22 +435,22 @@ impl Client {
             })
             .map_err(|e| e.to_string())?;
         let (hello_tx, hello_rx) = mpsc::channel::<()>();
-        let (tx2, wake2, watch) = (tx.clone(), wake.clone(), child.clone());
+        let (tx2, wake2, watch, startup_tree) =
+            (tx.clone(), wake.clone(), child.clone(), tree.clone());
         std::thread::Builder::new()
             .name("ai-wait".into())
             .spawn(move || {
                 if hello_rx.recv_timeout(HELLO).is_err() {
-                    if let Ok(mut c) = watch.lock() {
-                        let _ = c.kill();
-                    }
-                    reap_engine(&watch);
+                    let _ = startup_tree.terminate();
+                    reap_engine(&watch, &startup_tree);
                     let _ = tx2.send(Event::Ended("The AI engine did not start.".into()));
                     wake2(Wake::Ai);
                 }
             })
             .ok();
         let reaper = child.clone();
-        let stop_on_exit = stop.clone();
+        let stop_on_exit = stop_requested.clone();
+        let exit_tree = tree.clone();
         let version = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let said = version.clone();
         let coordinated_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -456,10 +472,10 @@ impl Client {
                         said.store(n, std::sync::atomic::Ordering::Release);
                         if let Some((watch, ready)) = hello.take() {
                             let _ = watch.send(());
-                            if !coordinated && stop_on_exit.path().exists() {
-                                if let Ok(mut child) = reaper.lock() {
-                                    let _ = child.kill();
-                                }
+                            if !coordinated
+                                && stop_on_exit.load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                let _ = exit_tree.terminate();
                             } else {
                                 let _ = ready.send(());
                             }
@@ -474,24 +490,20 @@ impl Client {
                     }
                 }
                 if hello.is_none() {
-                    if stop_on_exit.path().exists() {
-                        reap_engine(&reaper);
-                    }
+                    // EOF is separate from process exit, and Off can race with EOF.
+                    reap_engine(&reaper, &exit_tree);
                     let _ = tx.send(Event::Ended("The AI engine stopped.".into()));
                     wake(Wake::Ai);
                     #[cfg(test)]
                     let _ = end_queued_tx.send(());
-                }
-                if let Ok(mut c) = reaper.lock() {
-                    // EOF on stdout is not process exit. Leave the watchdog able to kill a
-                    // child that closed the pipe and stayed alive.
-                    let _ = c.try_wait();
                 }
             })
             .map_err(|e| e.to_string())?;
         Ok(Client {
             input,
             stop,
+            tree,
+            stop_requested,
             stopping: false,
             coordinated_stop,
             unsent,
@@ -544,22 +556,18 @@ impl Client {
             return;
         }
         self.stopping = true;
+        self.stop_requested
+            .store(true, std::sync::atomic::Ordering::Release);
         // Publish without waiting for a pipe write claimed by the writer thread.
-        let signalled = std::fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(self.stop.path())
-            .is_ok();
-        // Older engines cannot see the independent signal. End them immediately and report
-        // any key change for which they gave no confirmation.
-        if (!signalled
+        let signalled = self.stop.signal().is_ok();
+        // An older engine cannot see the signal. Terminate its whole tree immediately.
+        if !signalled
             || (self.version() != 0
                 && !self
                     .coordinated_stop
-                    .load(std::sync::atomic::Ordering::Acquire)))
-            && let Ok(mut child) = self.child.lock()
+                    .load(std::sync::atomic::Ordering::Acquire))
         {
-            let _ = child.kill();
+            let _ = self.tree.terminate();
         }
         self.unsent.lock().unwrap().retain(|id| local.contains(id));
         self.input = mpsc::channel().0;
@@ -569,16 +577,16 @@ impl Client {
     fn watch_exit(&self) {
         let child = self.child.clone();
         let stop = self.stop.clone();
+        let tree = self.tree.clone();
         if std::thread::Builder::new()
             .name("ai-end".into())
             .spawn(move || {
-                reap_engine(&child);
+                reap_engine(&child, &tree);
                 drop(stop);
             })
             .is_err()
-            && let Ok(mut child) = self.child.lock()
         {
-            let _ = child.kill();
+            let _ = self.tree.terminate();
         }
     }
 
@@ -597,16 +605,14 @@ impl Client {
 /// a little more than the engine gives its own work after its input ends (5 s).
 const ENGINE_END: Duration = Duration::from_secs(6);
 
-fn reap_engine(child: &Mutex<Child>) {
+fn reap_engine(child: &Mutex<Child>, tree: &crate::process_tree::Tree) {
     let until = std::time::Instant::now() + ENGINE_END;
     loop {
         let Ok(mut child) = child.lock() else { return };
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        if std::time::Instant::now() >= until {
-            if child.kill().is_ok() {
-                let _ = child.wait();
+        if !matches!(child.try_wait(), Ok(None)) || std::time::Instant::now() >= until {
+            // A wrapper may have exited first. Always end its descendants and wait for the job.
+            while tree.end(&mut child).is_err() {
+                std::thread::sleep(Duration::from_millis(50));
             }
             return;
         }

@@ -551,8 +551,10 @@ fn cancelling_at_the_send_boundary_reaches_no_openai_server() {
         }
     });
     let job = Job::default();
+    let (sent, events) = std::sync::mpsc::channel();
+    *job.on_send.lock().unwrap() = Some(Box::new(move || sent.send(()).unwrap()));
     let cancel = job.clone();
-    *job.on_send.lock().unwrap() = Some(Box::new(move || cancel.cancel()));
+    *job.before_send.lock().unwrap() = Some(Box::new(move || cancel.cancel()));
     let result = run_openai(
         &format!("http://127.0.0.1:{port}/v1"),
         "",
@@ -563,6 +565,10 @@ fn cancelling_at_the_send_boundary_reaches_no_openai_server() {
         &[],
         &job,
         &|_| {},
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "a cancelled request was reported as sent"
     );
     drop(done);
     assert!(!server.join().unwrap(), "the transport reached the server");

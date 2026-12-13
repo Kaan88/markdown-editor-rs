@@ -1,5 +1,7 @@
 //! Wait for the viewer lifetime without sending it periodic requests.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub(crate) fn settings() -> Option<PathBuf> {
     std::env::var_os("MD_SISTER_MDVIEW_SETTINGS")
@@ -15,8 +17,22 @@ fn endpoint_dirs(settings: &Path) -> impl Iterator<Item = PathBuf> {
     let folder = mdshared_app::paths::comparable(parent);
     let hash = mdshared_app::update::sha256_hex(folder.as_os_str().as_encoded_bytes());
     let name = format!("mdshared-instance-v2-{hash}");
-    std::iter::once(parent.join("instance-v2"))
-        .chain(runtime_dirs().into_iter().map(move |dir| dir.join(&name)))
+    std::iter::once(parent.join("instance-v2")).chain(
+        runtime_dirs()
+            .into_iter()
+            .filter(|dir| {
+                #[cfg(unix)]
+                return dir
+                    .symlink_metadata()
+                    .is_ok_and(|meta| private(&meta, true));
+                #[cfg(windows)]
+                {
+                    let _ = dir;
+                    true
+                }
+            })
+            .map(move |dir| dir.join(&name)),
+    )
 }
 
 #[cfg(windows)]
@@ -56,6 +72,7 @@ fn runtime_dirs() -> Vec<PathBuf> {
     vec![std::ffi::OsString::from_vec(path).into()]
 }
 
+#[cfg(windows)]
 fn records(settings: &Path) -> impl Iterator<Item = PathBuf> {
     endpoint_dirs(settings).flat_map(|dir| {
         std::fs::read_dir(dir)
@@ -72,37 +89,190 @@ fn records(settings: &Path) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-pub(crate) type Wait = Box<dyn FnOnce() -> bool + Send>;
+type Callback = dyn Fn() + Send + Sync;
+
+pub(crate) struct Wait {
+    endpoint: String,
+    wait: Box<dyn FnOnce() -> bool + Send>,
+}
+
+type Observers = Mutex<HashMap<String, Vec<Weak<Callback>>>>;
+
+impl Wait {
+    pub(crate) fn new(endpoint: String, wait: impl FnOnce() -> bool + Send + 'static) -> Self {
+        Self {
+            endpoint,
+            wait: Box::new(wait),
+        }
+    }
+
+    /// One operating-system wait per registration. Subscriptions hold the callback, and
+    /// unlinking drops it even when the viewer keeps running all day.
+    pub(crate) fn subscribe(self, callback: &Arc<Callback>) -> bool {
+        static WAITING: OnceLock<Observers> = OnceLock::new();
+        let waiting = WAITING.get_or_init(Observers::default);
+        let mut jobs = waiting.lock().unwrap();
+        if let Some(subscribers) = jobs.get_mut(&self.endpoint) {
+            subscribers.retain(|s| s.strong_count() != 0);
+            subscribers.push(Arc::downgrade(callback));
+            return true;
+        }
+        jobs.insert(self.endpoint.clone(), vec![Arc::downgrade(callback)]);
+        let endpoint = self.endpoint.clone();
+        let launched = std::thread::Builder::new()
+            .name("viewer-exit".into())
+            .spawn(move || {
+                let exited = (self.wait)();
+                let callbacks = waiting
+                    .lock()
+                    .unwrap()
+                    .remove(&endpoint)
+                    .unwrap_or_default();
+                if exited {
+                    for callback in callbacks.into_iter().filter_map(|c| c.upgrade()) {
+                        callback();
+                    }
+                }
+            });
+        if launched.is_err() {
+            jobs.remove(&self.endpoint);
+        }
+        launched.is_ok()
+    }
+}
 
 #[cfg(unix)]
 pub(crate) fn observe(settings: &Path) -> Option<Wait> {
-    // The pinned registration keeps an exclusive lock on this descriptor for the listener's
-    // lifetime. Waiting for a shared lock neither opens a socket nor wakes the viewer.
-    let mut held = records(settings).filter_map(|record| {
-        let suffix = record
-            .file_name()?
-            .to_str()?
-            .strip_prefix("instance.port")?;
-        let path = record.with_file_name(format!("instance.lock{suffix}"));
-        held_lock(&path)
+    let scope = host_scope()?;
+    // Match the pinned toolkit's private endpoint order and namespace. Foreign registrations
+    // in synchronized settings and legacy decimal records cannot witness authenticated delivery.
+    let mut endpoints = endpoint_dirs(settings).filter_map(|dir| {
+        let m = dir.symlink_metadata().ok()?;
+        if !private(&m, true) {
+            return None;
+        }
+        let lock = dir.join(format!("instance.lock.{scope}"));
+        let file = held_lock(&lock)?;
+        let record = dir.join(format!("instance.port.{scope}"));
+        Some((file, record, dir))
     });
-    let file = held
-        .next()
-        .or_else(|| held_lock(&settings.with_file_name("instance.lock")))?;
-    if held.next().is_some() {
+    let (file, record, dir) = endpoints.next()?;
+    if endpoints.next().is_some() {
         return None;
     }
-    Some(Box::new(move || file.lock_shared().is_ok()))
+    let (gate, meta) =
+        crate::library_pane::open_regular_own(&dir.join(format!("publishing.lock.{scope}")))
+            .ok()?;
+    if !private(&meta, false) || gate.try_lock_shared().is_err() {
+        return None;
+    }
+    let (mut port, meta) = crate::library_pane::open_regular_own(&record).ok()?;
+    if !private(&meta, false) || meta.len() != 34 {
+        return None;
+    }
+    use std::io::Read;
+    let mut bytes = [0; 34];
+    port.read_exact(&mut bytes).ok()?;
+    if bytes[..2] == [0, 0] {
+        return None;
+    }
+    let id = crate::docs::file_identity(&file).ok()?;
+    let current = held_lock(&dir.join(format!("instance.lock.{scope}")))?;
+    if crate::docs::file_identity(&current).ok()? != id {
+        return None;
+    }
+    let key = format!("{id:?}-{}", mdshared_app::update::sha256_hex(&bytes));
+    Some(Wait::new(key, move || file.lock_shared().is_ok()))
+}
+
+#[cfg(unix)]
+fn private(meta: &std::fs::Metadata, directory: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no arguments and returns the effective UID of this process.
+    let owner = unsafe { libc::geteuid() };
+    meta.uid() == owner
+        && if directory {
+            meta.is_dir() && meta.mode() & 0o777 == 0o700
+        } else {
+            meta.is_file() && meta.mode() & 0o077 == 0
+        }
 }
 
 #[cfg(unix)]
 fn held_lock(path: &Path) -> Option<std::fs::File> {
-    let (file, _) = crate::library_pane::open_regular(path).ok()?;
-    matches!(
-        file.try_lock_shared(),
-        Err(std::fs::TryLockError::WouldBlock)
-    )
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|meta| private(&meta, false))
+    {
+        return None;
+    }
+    let (file, meta) = crate::library_pane::open_regular_own(path).ok()?;
+    (private(&meta, false)
+        && matches!(
+            file.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ))
     .then_some(file)
+}
+
+// Mirrors single/private_unix.rs at the pinned toolkit revision.
+#[cfg(unix)]
+fn host_scope() -> Option<String> {
+    let host = system_id().or_else(|| {
+        let mut name = [0; 256];
+        // SAFETY: name is writable for the length passed to gethostname.
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+            return None;
+        }
+        let name = name.split(|&c| c == 0).next()?;
+        (!name.is_empty()).then(|| mdshared_app::update::sha256_hex(&[b"hostname:", name].concat()))
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(ns) = std::fs::metadata("/proc/self/ns/net") {
+            return Some(format!("{host}.{}", ns.ino()));
+        }
+    }
+    Some(host)
+}
+
+#[cfg(target_os = "linux")]
+fn system_id() -> Option<String> {
+    let id = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .into_iter()
+        .find_map(|path| {
+            let id = crate::library_pane::read_regular_bounded(Path::new(path), 128).ok()?;
+            let id = id.trim_ascii();
+            (id.len() == 32
+                && id.iter().all(u8::is_ascii_hexdigit)
+                && id.iter().any(|&b| b != b'0'))
+            .then(|| id.to_ascii_lowercase())
+        })?;
+    Some(mdshared_app::update::sha256_hex(
+        &[b"machine:", id.as_slice()].concat(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn system_id() -> Option<String> {
+    static HOST: OnceLock<String> = OnceLock::new();
+    if let Some(id) = HOST.get() {
+        return Some(id.clone());
+    }
+    let mut id = [0u8; 16];
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    // SAFETY: gethostuuid writes a 16-byte UUID and reads the live timeout.
+    if unsafe { libc::gethostuuid(id.as_mut_ptr(), &timeout) } != 0 || id == [0; 16] {
+        return None;
+    }
+    Some(
+        HOST.get_or_init(|| mdshared_app::update::sha256_hex(&[b"uuid:", id.as_slice()].concat()))
+            .clone(),
+    )
 }
 
 #[cfg(windows)]
@@ -111,8 +281,8 @@ pub(crate) fn observe(settings: &Path) -> Option<Wait> {
     use windows_sys::Win32::{
         Foundation::WAIT_OBJECT_0,
         System::Threading::{
-            INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            QueryFullProcessImageNameW, WaitForSingleObject,
+            GetProcessTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
         },
     };
     let mut pids = records(settings)
@@ -163,8 +333,28 @@ pub(crate) fn observe(settings: &Path) -> Option<Wait> {
     if pids.any(|(other, _)| other != pid) {
         return None;
     }
+    let (mut birth, mut exit, mut kernel, mut user) = (
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    // SAFETY: the handle is live and all four output FILETIMEs are writable.
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut birth,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let key = format!("{pid}-{}-{}", birth.dwHighDateTime, birth.dwLowDateTime);
     // SAFETY: the closure owns the process handle throughout the wait.
-    Some(Box::new(move || unsafe {
+    Some(Wait::new(key, move || unsafe {
         WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0
     }))
 }
@@ -263,23 +453,77 @@ fn windows_registry_finds_the_owner_of_the_exact_loopback_listener() {
 #[cfg(all(unix, test))]
 #[test]
 fn viewer_lifetime_lock_signals_without_a_socket() {
-    let dir = std::env::temp_dir().join(format!("mdedit-viewer-lock-{}", std::process::id()));
-    let registry = dir.join("instance-v2");
-    std::fs::create_dir_all(&registry).unwrap();
-    let lock = registry.join("instance.lock.test");
-    let record = registry.join("instance.port.test");
-    let file = std::fs::File::create(lock).unwrap();
-    file.lock().unwrap();
-    std::fs::write(record, [0; 34]).unwrap();
-    let wait = observe(&dir.join("settings.ini")).unwrap();
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let scope = host_scope().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("instance-v2");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&registry)
+        .unwrap();
+    let register = |scope: &str| {
+        std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(registry.join(format!("publishing.lock.{scope}")))
+            .unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(registry.join(format!("instance.lock.{scope}")))
+            .unwrap();
+        file.lock().unwrap();
+        let record = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(registry.join(format!("instance.port.{scope}")))
+            .unwrap();
+        use std::io::Write;
+        (&record).write_all(&[9; 34]).unwrap();
+        file
+    };
+    let foreign = register("another-host");
+    let settings = dir.path().join("settings.ini");
+    assert!(observe(&settings).is_none());
+    let local = register(&scope);
+    let wait = observe(&settings).unwrap();
     let (ended, end) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || ended.send(wait()).unwrap());
+    let callback: Arc<Callback> = Arc::new(move || ended.send(()).unwrap());
+    assert!(wait.subscribe(&callback));
     assert!(
         end.recv_timeout(std::time::Duration::from_millis(150))
             .is_err()
     );
-    drop(file);
-    assert!(end.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
-    thread.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    drop(local);
+    assert!(end.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+    drop(foreign);
+}
+
+#[cfg(test)]
+#[test]
+fn relinking_reuses_one_exit_wait_and_drops_the_old_subscription() {
+    let (exited, wait) = std::sync::mpsc::channel();
+    let (called, heard) = std::sync::mpsc::channel();
+    let old = called.clone();
+    let first: Arc<Callback> = Arc::new(move || old.send(1).unwrap());
+    let next: Arc<Callback> = Arc::new(move || called.send(2).unwrap());
+    assert!(Wait::new("shared-exit-test".into(), move || wait.recv().is_ok()).subscribe(&first));
+    drop(first);
+    assert!(
+        Wait::new("shared-exit-test".into(), || panic!(
+            "a second operating-system wait started"
+        ))
+        .subscribe(&next)
+    );
+    exited.send(()).unwrap();
+    assert_eq!(
+        heard
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        2
+    );
+    assert!(heard.try_recv().is_err());
 }

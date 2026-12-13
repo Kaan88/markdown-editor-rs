@@ -1508,6 +1508,9 @@ impl App {
     }
 
     pub(super) fn key(&mut self, event: &KeyEvent) {
+        if self.disk_busy() {
+            return;
+        }
         if event.state != ElementState::Pressed {
             return;
         }
@@ -1573,6 +1576,9 @@ impl App {
     }
 
     pub(super) fn ime_commit(&mut self, text: &str) {
+        if self.disk_busy() {
+            return;
+        }
         if self.parts_takes_ime() {
             self.parts_text(text);
             return;

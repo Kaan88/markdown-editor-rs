@@ -253,6 +253,11 @@ shot toast-repeat-newest-dark --dark --toast "File path copied" --toast "Image s
 # A failure has a warning glyph, a confirmation a tick ("!" starts a failure).
 shot toast-failed-light --light --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
 shot toast-failed-dark --dark --toast "File path copied" --toast "!Could not copy to the clipboard" "$fx/sample.rs"
+for theme in light dark; do
+    shot "paste-image-convert-$theme" "--$theme" --toast '!The clipboard image could not be converted.' "$fx/sample.rs"
+    shot "paste-image-position-$theme" "--$theme" --toast '!The editing position changed before the image was ready.' "$fx/sample.rs"
+    shot "paste-image-task-$theme" "--$theme" --toast '!The task changed before the image was ready.' "$fx/sample.rs"
+done
 shot toasts-short-light --light --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot toasts-short-dark --dark --size 520x220 --toast "Path copied" --toast "File path copied" --toast "Image saved as a.png" "$fx/sample.rs"
 shot menu-recent --light --menu recent "$fx/sample.rs" "$fx/sample.md" "$fx/sample.toml"
@@ -1018,6 +1023,8 @@ for t in "" "-dark"; do
     th=--light
     [ -n "$t" ] && th=--dark
     shot "move-notes$t" $th --move-demo move
+    shot "move-checking$t" $th --move-demo checking
+    shot "move-writing$t" $th --move-demo moving
     shot "move-ownership-changed$t" $th --move-demo ownership-changed
     shot "move-listing-changed$t" $th --move-demo listing-changed
     shot "move-notes-small$t" $th --size 800x600 --move-demo move

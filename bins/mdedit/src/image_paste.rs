@@ -57,11 +57,39 @@ pub(crate) fn bounded_tiff(bytes: &[u8]) -> Option<()> {
     if dir < 8 || count > 1024 || long(entries.checked_add(count * 12)?)? != 0 {
         return None;
     }
-    let (mut width, mut height) = (None, None);
+    let (mut width, mut height, mut samples, mut bits, mut photometric) =
+        (None, None, None, None, None);
     for at in (0..count).map(|i| entries + i * 12) {
         let field = match word(at)? {
             256 => &mut width,
             257 => &mut height,
+            258 => {
+                if bits.is_some() || word(at + 2)? != 3 {
+                    return None;
+                }
+                let n = usize::try_from(long(at + 4)?).ok()?;
+                if !(1..=8).contains(&n) {
+                    return None;
+                }
+                let start = if n <= 2 {
+                    at + 8
+                } else {
+                    usize::try_from(long(at + 8)?).ok()?
+                };
+                let values = (0..n)
+                    .map(|i| word(start.checked_add(i * 2)?))
+                    .collect::<Option<Vec<u16>>>()?;
+                if values
+                    .iter()
+                    .any(|n| !matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64))
+                {
+                    return None;
+                }
+                bits = Some(values);
+                continue;
+            }
+            262 => &mut photometric,
+            277 => &mut samples,
             330 => return None, // A sub-IFD can carry another raster.
             _ => continue,
         };
@@ -74,8 +102,30 @@ pub(crate) fn bounded_tiff(bytes: &[u8]) -> Option<()> {
             _ => return None,
         });
     }
-    let pixels = u64::from(width?) * u64::from(height?);
-    (pixels > 0 && pixels <= MAX_PIXELS).then_some(())
+    let (width, height) = (u64::from(width?), u64::from(height?));
+    let pixels = width * height;
+    let samples = samples.unwrap_or(1);
+    if !(1..=8).contains(&samples) {
+        return None;
+    }
+    let (depth, highest) = match bits {
+        Some(bits) if bits.len() == samples as usize => (
+            bits.iter().map(|b| u64::from(*b)).sum::<u64>(),
+            u64::from(*bits.iter().max()?),
+        ),
+        Some(_) => return None,
+        None => (u64::from(samples), 1), // TIFF's default is one bit per sample.
+    };
+    // Allow for color expansion and aligned native rows, including very narrow images.
+    let native = if photometric.unwrap_or(1) > 1 || samples > 2 {
+        4 * highest.div_ceil(8)
+    } else {
+        1
+    };
+    let bytes_per_pixel = depth.div_ceil(8).max(native);
+    let stride = width.checked_mul(bytes_per_pixel)?.next_multiple_of(64);
+    (pixels > 0 && pixels <= MAX_PIXELS && stride.checked_mul(height)? <= MAX_BYTES as u64)
+        .then_some(())
 }
 
 /// The toast for an unsaved document: there is no folder to put the image in.
@@ -631,6 +681,31 @@ mod tests {
             bounded_png_copy(SIGNATURE.len(), || SIGNATURE.to_vec()),
             Some(SIGNATURE.to_vec())
         );
+    }
+
+    #[test]
+    fn tiff_bounds_the_actual_raster_bytes() {
+        let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+        bytes.extend(4u16.to_le_bytes());
+        for (tag, kind, count, value) in [
+            (256u16, 4u16, 1u32, 8000u32),
+            (257, 4, 1, 8000),
+            (258, 3, 4, 62),
+            (277, 3, 1, 4),
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(count.to_le_bytes());
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(0u32.to_le_bytes());
+        for _ in 0..4 {
+            bytes.extend(16u16.to_le_bytes());
+        }
+        assert_eq!(bounded_tiff(&bytes), None, "RGBA16 requires 512 MB");
+        bytes[18..22].copy_from_slice(&2000u32.to_le_bytes());
+        bytes[30..34].copy_from_slice(&2000u32.to_le_bytes());
+        assert_eq!(bounded_tiff(&bytes), Some(()), "RGBA16 requires 32 MB here");
     }
 
     #[test]

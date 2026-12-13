@@ -875,10 +875,27 @@ impl App {
         {
             return false;
         }
-        let Some(png) = crate::platform::clipboard_png() else {
-            return false;
-        };
-        self.notes_add_picture(png)
+        if let Some(png) = crate::platform::clipboard_png() {
+            return self.notes_add_picture(png);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(tiff) = crate::platform::clipboard_tiff() {
+            let origin = self.task.as_ref().map(|s| (s.id, s.task));
+            self.paste_tiff(tiff, move |app, png| {
+                if app
+                    .task
+                    .as_ref()
+                    .is_some_and(|s| Some((s.id, s.task)) == origin)
+                {
+                    app.notes_add_picture(png);
+                } else {
+                    app.docs
+                        .fail_toast("The task changed before the image was ready.");
+                }
+            });
+            return true;
+        }
+        false
     }
 
     /// The picture `png` is kept in a file of its own in the pasted folder and added to the

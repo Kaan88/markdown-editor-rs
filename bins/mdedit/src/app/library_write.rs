@@ -14,7 +14,7 @@ use crate::library_pane::{DeleteApproval, Edit, EditKind, Kind, Moving, Removal,
 use crate::ui::{BarField, DialogKind, LibAct, Popup, PopupKind};
 use mdshared_app::library::{self, Parsed};
 use mdshared_app::paths::{canonical_or_absolute, same_path};
-use std::sync::{Mutex, atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 
 fn delete_revision(path: &Path) -> std::io::Result<DeleteApproval> {
     let (file, meta) = crate::library_pane::open_regular(path)?;
@@ -47,7 +47,7 @@ fn delete_revision_from(
 
 pub(super) fn deletion_recovery_notice(group: &str, path: &Path) -> String {
     format!(
-        "{} Recoverable at {}.",
+        "{} Recoverable at {} (kept until you remove it).",
         strings::library_deleted(group),
         path.display()
     )
@@ -62,7 +62,10 @@ enum Deleted {
 }
 
 #[cfg(windows)]
-fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
+fn delete_confirmed(
+    approval: DeleteApproval,
+    check: impl Fn() -> bool,
+) -> std::io::Result<Deleted> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::{
         Foundation::GENERIC_READ,
@@ -81,6 +84,9 @@ fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
     let current = delete_revision_from(&approval.file, file, meta)?;
     if current.identity != approval.identity || current.bytes != approval.bytes {
         return Ok(Deleted::Changed);
+    }
+    if !check() {
+        return Err(std::io::Error::other(DELETE_LISTING_CHANGED));
     }
     drop(approval);
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -101,7 +107,10 @@ fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
 }
 
 #[cfg(not(windows))]
-fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
+fn delete_confirmed(
+    approval: DeleteApproval,
+    check: impl Fn() -> bool,
+) -> std::io::Result<Deleted> {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -114,26 +123,33 @@ fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
         .file
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent directory"))?;
-    let recovery = loop {
+    let (recovery, saved) = loop {
+        if !check() {
+            return Err(std::io::Error::other(DELETE_LISTING_CHANGED));
+        }
         let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(".mdedit-deleted-{}-{nonce}", std::process::id()));
-        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => break path,
+        let recovery = parent.join(format!(".mdedit-deleted-{}-{nonce}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&recovery) {
+            Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
-    };
-    let saved = recovery.join(approval.file.file_name().unwrap_or_default());
-    #[cfg(test)]
-    DELETE_BEFORE_RENAME.with(|hook| {
-        if let Some(hook) = hook.take() {
-            hook(&approval.file);
+        let saved = recovery.join(approval.file.file_name().unwrap_or_default());
+        #[cfg(test)]
+        DELETE_BEFORE_RENAME.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook(&approval.file, &saved);
+            }
+        });
+        match crate::docs::move_no_replace(&approval.file, &saved) {
+            Ok(()) => break (recovery, saved),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                let _ = std::fs::remove_dir(&recovery);
+                return Err(e);
+            }
         }
-    });
-    if let Err(e) = std::fs::rename(&approval.file, &saved) {
-        let _ = std::fs::remove_dir(&recovery);
-        return Err(e);
-    }
+    };
     if std::fs::symlink_metadata(&saved).is_ok_and(|meta| meta.is_file())
         && delete_revision(&saved)
             .is_ok_and(|now| now.identity == approval.identity && now.bytes == approval.bytes)
@@ -155,7 +171,7 @@ fn delete_confirmed(approval: DeleteApproval) -> std::io::Result<Deleted> {
 
 #[cfg(all(unix, test))]
 thread_local! {
-    static DELETE_BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static DELETE_BEFORE_RENAME: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) const DELETE_LISTING_CHANGED: &str =
@@ -169,6 +185,11 @@ pub(super) struct DeleteWork {
     result: Result<DeleteSnapshot, String>,
 }
 
+pub(super) enum DeleteResult {
+    Checked(Box<DeleteWork>),
+    Committed(Result<String, String>),
+}
+
 fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteSnapshot, String> {
     let mut revisions = Revisions::default();
     let read =
@@ -176,26 +197,14 @@ fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteS
             format!("The library could not be checked in full: {e}. The file was kept.")
         })?;
     let approval = delete_revision(file).map_err(|e| strings::library_failed(&e.to_string()))?;
-    let mut identities = std::collections::HashMap::new();
     for (group, entry) in read.entries() {
         disk_scan::cancelled(stop).map_err(|e| e.to_string())?;
-        let identity = match identities.entry(&entry.path) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let value = match crate::docs::path_identity(&entry.path) {
-                    Ok(id) => Some(id),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(_) if std::fs::metadata(&entry.path).is_ok_and(|m| !m.is_file()) => None,
-                    Err(e) => {
-                        return Err(format!(
-                            "Could not check {}: {e}. The file was kept.",
-                            entry.path.display()
-                        ));
-                    }
-                };
-                *slot.insert(value)
-            }
-        };
+        let identity = revisions.watch_target(&entry.path).map_err(|e| {
+            format!(
+                "Could not check {}: {e}. The file was kept.",
+                entry.path.display()
+            )
+        })?;
         if entry.path == file || identity == Some(approval.identity) {
             return Err(strings::library_is_a_note(
                 &file.file_name().unwrap_or_default().to_string_lossy(),
@@ -212,6 +221,23 @@ fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteS
             .into_owned()
     });
     Ok((approval, name, parsed.entries.len(), revisions))
+}
+
+fn delete_commit(
+    approval: DeleteApproval,
+    group: &str,
+    revisions: &Revisions,
+) -> Result<String, String> {
+    match delete_confirmed(approval, || revisions.listings_current()) {
+        #[cfg(windows)]
+        Ok(Deleted::Removed) => Ok(strings::library_deleted(group)),
+        #[cfg(not(windows))]
+        Ok(Deleted::Kept(saved)) => Ok(deletion_recovery_notice(group, &saved)),
+        Ok(Deleted::Changed) => {
+            Err("The library file changed. Open the delete question again.".into())
+        }
+        Err(e) => Err(strings::library_failed(&e.to_string())),
+    }
 }
 
 /// On Windows this handle prevents any writer or replacement of the destination during the
@@ -446,6 +472,49 @@ fn remove_empty_folders(made: &[PathBuf]) {
     }
 }
 
+pub(super) fn library_attempt_on_disk<G>(
+    file: &Path,
+    dir: &Path,
+    change: impl FnOnce(&str) -> Option<String>,
+    ok: impl Fn(&Parsed, &Parsed) -> bool,
+    check: impl FnOnce() -> Result<G, String>,
+) -> Wrote {
+    let (text, bom) = match library_text(file) {
+        Ok(read) => read,
+        Err(why) => return Wrote::Refused(strings::library_failed(&why)),
+    };
+    let Some(new) = change(&text) else {
+        return Wrote::Nothing;
+    };
+    if new.contains('\0') || !ok(&library::parse(&text, dir), &library::parse(&new, dir)) {
+        return Wrote::Refused(strings::library_failed(
+            "the file would not read back as its notes",
+        ));
+    }
+    // A file grown past what the reader takes would be read as no group at all, its notes
+    // gone from the pane (review of #53, F18).
+    if new.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
+        return Wrote::Refused(strings::library_failed(&format!(
+            "the file would be larger than the {} KB the library reads",
+            library::MAX_FILE_BYTES / 1024
+        )));
+    }
+    #[cfg(test)]
+    between::run();
+    // Read again just before it is replaced: a file another program wrote since the read
+    // above would lose that write to this one (review of #53, F1).
+    if library_text(file).ok() != Some((text, bom)) {
+        return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
+    }
+    let _guard = match check() {
+        Ok(guard) => guard,
+        Err(why) => return Wrote::Refused(why),
+    };
+    if let Err(e) = library_put_text(file, &new, bom) {
+        return Wrote::Refused(strings::library_failed(&e.to_string()));
+    }
+    Wrote::Done
+}
 impl App {
     /// The name of the group whose library file is `file`.
     fn library_group_name(&self, file: &Path) -> String {
@@ -580,42 +649,11 @@ impl App {
         if let Err(why) = self.library_file_free(file) {
             return Wrote::Refused(why);
         }
-        let (text, bom) = match library_text(file) {
-            Ok(read) => read,
-            Err(why) => return Wrote::Refused(strings::library_failed(&why)),
-        };
-        let Some(new) = change(&text) else {
-            return Wrote::Nothing;
-        };
-        if new.contains('\0') || !ok(&library::parse(&text, dir), &library::parse(&new, dir)) {
-            return Wrote::Refused(strings::library_failed(
-                "the file would not read back as its notes",
-            ));
+        let result = library_attempt_on_disk(file, dir, change, ok, check);
+        if matches!(result, Wrote::Done) {
+            self.library_changed();
         }
-        // A file grown past what the reader takes would be read as no group at all, its notes
-        // gone from the pane (review of #53, F18).
-        if new.len() + if bom { 3 } else { 0 } > library::MAX_FILE_BYTES {
-            return Wrote::Refused(strings::library_failed(&format!(
-                "the file would be larger than the {} KB the library reads",
-                library::MAX_FILE_BYTES / 1024
-            )));
-        }
-        #[cfg(test)]
-        between::run();
-        // Read again just before it is replaced: a file another program wrote since the read
-        // above would lose that write to this one (review of #53, F1).
-        if library_text(file).ok() != Some((text, bom)) {
-            return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
-        }
-        let _guard = match check() {
-            Ok(guard) => guard,
-            Err(why) => return Wrote::Refused(why),
-        };
-        if let Err(e) = library_put_text(file, &new, bom) {
-            return Wrote::Refused(strings::library_failed(&e.to_string()));
-        }
-        self.library_changed();
-        Wrote::Done
+        result
     }
 
     /// [`library_attempt`](Self::library_attempt) with a refusal said in a toast.
@@ -1348,22 +1386,21 @@ impl App {
     }
 
     fn library_check_delete(&mut self, file: PathBuf, approved: Option<DeleteApproval>) {
-        static SERIAL: Mutex<()> = Mutex::new(());
         let Some(dir) = self.library_delete_dir(&file) else {
             return;
         };
         let wake = self.docs.waker();
-        match Scan::start(
+        self.delete_job = None;
+        match self.delete_worker.start(
             "library-delete",
-            &SERIAL,
             move || wake(Wake::LibraryDeleteChecked),
             move |stop| {
                 let result = delete_snapshot(&dir, &file, stop);
-                DeleteWork {
+                DeleteResult::Checked(Box::new(DeleteWork {
                     dir,
                     approved,
                     result,
-                }
+                }))
             },
         ) {
             Ok(scan) => self.delete_job = Some(scan),
@@ -1371,11 +1408,26 @@ impl App {
                 .docs
                 .fail_toast(&strings::library_failed(&e.to_string())),
         }
+        self.library_wait_delete_fixture();
+    }
+
+    fn library_wait_delete_fixture(&mut self) {
         // Offscreen screenshots and tests have no window event loop. Both still use the worker.
         if (cfg!(test) || self.args.shot.is_some())
             && let Some(work) = self.delete_job.take().and_then(|job| job.wait())
         {
-            self.library_finish_delete(work);
+            self.library_accept_delete(work);
+        }
+    }
+
+    fn library_accept_delete(&mut self, result: DeleteResult) {
+        match result {
+            DeleteResult::Checked(work) => self.library_finish_delete(*work),
+            DeleteResult::Committed(result) => {
+                self.delete_busy = false;
+                self.library_show_delete(result);
+                self.resume_disk_exit();
+            }
         }
     }
 
@@ -1387,7 +1439,7 @@ impl App {
     pub(super) fn library_take_delete(&mut self) {
         if let Some(work) = self.delete_job.as_ref().and_then(Scan::take) {
             self.delete_job = None;
-            self.library_finish_delete(work);
+            self.library_accept_delete(work);
         }
     }
 
@@ -1410,14 +1462,24 @@ impl App {
         if self.library_delete_dir(&current.file).is_none() {
             return;
         }
-        if !revisions.current() {
-            self.docs.fail_toast(DELETE_LISTING_CHANGED);
-            return;
-        }
         if let Some(approved) = work.approved {
             if approved.identity == current.identity && approved.bytes == current.bytes {
                 drop(approved);
-                self.library_delete_approved(current, &name);
+                let wake = self.docs.waker();
+                self.delete_busy = true;
+                match self.delete_worker.start(
+                    "library-delete",
+                    move || wake(Wake::LibraryDeleteChecked),
+                    move |_| DeleteResult::Committed(delete_commit(current, &name, &revisions)),
+                ) {
+                    Ok(job) => self.delete_job = Some(job),
+                    Err(e) => {
+                        self.delete_busy = false;
+                        self.docs
+                            .fail_toast(&strings::library_failed(&e.to_string()));
+                    }
+                }
+                self.library_wait_delete_fixture();
             } else {
                 self.library_delete_question(current, &name, notes, true);
             }
@@ -1472,29 +1534,21 @@ impl App {
                     return false;
                 }
             };
-        revisions.current() && self.library_delete_approved(approval, &group)
+        self.library_show_delete(delete_commit(approval, &group, &revisions))
     }
 
-    fn library_delete_approved(&mut self, approval: DeleteApproval, group: &str) -> bool {
-        let message = match delete_confirmed(approval) {
-            #[cfg(windows)]
-            Ok(Deleted::Removed) => strings::library_deleted(group),
-            #[cfg(not(windows))]
-            Ok(Deleted::Kept(saved)) => deletion_recovery_notice(group, &saved),
-            Ok(Deleted::Changed) => {
-                self.docs
-                    .fail_toast("The library file changed. Open the delete question again.");
-                return false;
+    fn library_show_delete(&mut self, result: Result<String, String>) -> bool {
+        match result {
+            Ok(message) => {
+                self.library_changed();
+                self.docs.confirm_toast(&message);
+                true
             }
-            Err(e) => {
-                self.docs
-                    .fail_toast(&strings::library_failed(&e.to_string()));
-                return false;
+            Err(why) => {
+                self.docs.fail_toast(&why);
+                false
             }
-        };
-        self.library_changed();
-        self.docs.confirm_toast(&message);
-        true
+        }
     }
 
     /// The picker answered: the note waiting for a place goes there.
@@ -1810,19 +1864,76 @@ mod unix_delete_tests {
         let original = dir.join("original");
         std::fs::write(&file, b"approved").unwrap();
         let approval = delete_revision(&file).unwrap();
-        DELETE_BEFORE_RENAME.set(Some(|file| {
+        DELETE_BEFORE_RENAME.set(Some(|file, _saved| {
             std::fs::rename(file, file.with_file_name("original")).unwrap();
             std::fs::write(file, b"replacement").unwrap();
         }));
-        assert!(matches!(delete_confirmed(approval), Ok(Deleted::Changed)));
+        assert!(matches!(
+            delete_confirmed(approval, || true),
+            Ok(Deleted::Changed)
+        ));
         assert_eq!(std::fs::read(file).unwrap(), b"replacement");
         assert_eq!(std::fs::read(original).unwrap(), b"approved");
+    }
+
+    #[test]
+    fn a_recovery_name_collision_never_replaces_the_file_that_arrived_first() {
+        let dir = super::super::files_tests::scratch("delete-unix-collision");
+        let group = dir.join("Work.md");
+        std::fs::write(&group, b"approved").unwrap();
+        let approval = delete_revision(&group).unwrap();
+        let foreign = std::cell::RefCell::new(None);
+        COLLISION.with(|cell| cell.set(None));
+        DELETE_BEFORE_RENAME.set(Some(|_, saved| {
+            std::fs::write(saved, b"foreign copy").unwrap();
+            COLLISION.with(|cell| cell.set(Some(saved.to_owned())));
+        }));
+        let Deleted::Kept(saved) = delete_confirmed(approval, || true).unwrap() else {
+            panic!("the approved file should be recoverable");
+        };
+        COLLISION.with(|cell| *foreign.borrow_mut() = cell.take());
+        assert_eq!(
+            std::fs::read(foreign.into_inner().unwrap()).unwrap(),
+            b"foreign copy"
+        );
+        assert_eq!(std::fs::read(saved).unwrap(), b"approved");
+    }
+
+    thread_local! {
+        static COLLISION: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
     }
 }
 
 #[cfg(test)]
 mod delete_scan_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_external_listed_path_cannot_become_an_alias_during_delete() {
+        let dir = super::super::files_tests::scratch("delete-missing-listed-alias");
+        let library = dir.join("library");
+        std::fs::create_dir(&library).unwrap();
+        let group = library.join("Work.md");
+        let alias = dir.join("listed-elsewhere.md");
+        std::fs::write(&group, "# Work\n").unwrap();
+        let other = format!(
+            "# Other\n- [listed](<{}>)\n",
+            alias.display().to_string().replace('\\', "/")
+        );
+        std::fs::write(library.join("Other.md"), other).unwrap();
+        let (approval, name, _, proof) =
+            delete_snapshot(&library, &group, &AtomicBool::new(false)).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&group, &alias).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&group, &alias).unwrap();
+        assert!(
+            delete_commit(approval, &name, &proof)
+                .unwrap_err()
+                .contains("library changed")
+        );
+        assert!(group.is_file() && alias.is_file());
+    }
 
     #[test]
     fn a_listing_changed_since_the_worker_read_cannot_authorize_delete() {

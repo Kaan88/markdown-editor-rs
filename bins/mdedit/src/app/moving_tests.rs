@@ -686,3 +686,71 @@ fn case_distinct_pictures_are_both_in_the_approved_request_on_a_case_sensitive_v
         assert!(a.mover.is_some() && upper.exists() && lower.exists());
     }
 }
+
+#[test]
+fn apply_waits_for_its_worker_without_blocking_window_input_or_exit() {
+    let (mut a, l) = lib("move-async-apply");
+    open_card(&mut a);
+    a.move_wait_in_test = false;
+    let window = std::thread::current().id();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, ready) = std::sync::mpsc::channel();
+    a.move_commit(move |request, stop| {
+        assert_ne!(std::thread::current().id(), window);
+        entered.send(()).unwrap();
+        ready.recv().unwrap();
+        super::moving::revalidate_move(request, stop)
+    });
+    started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(l.plan.exists());
+    assert_eq!(
+        a.mover.as_ref().unwrap().progress,
+        Some("Checking the move…")
+    );
+    a.move_close();
+    assert!(a.mover.is_some());
+    a.timed_exit();
+    assert!(!a.exit, "the run still needs a results checkpoint");
+    release.send(()).unwrap();
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while a.move_busy {
+        assert!(Instant::now() < until);
+        a.move_take();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(a.exit);
+    assert!(!l.plan.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_an_external_image_alias_after_the_scan_invalidates_apply() {
+    let (mut a, l) = lib("move-retargeted-image");
+    let picture = l.plan.with_file_name("only.png");
+    let remote = l.dir.join("somewhere");
+    std::fs::create_dir_all(&remote).unwrap();
+    let unrelated = remote.join("other.png");
+    let alias = remote.join("alias.png");
+    let reader = remote.join("reader.md");
+    std::fs::write(&picture, b"picture").unwrap();
+    std::fs::write(&unrelated, b"other picture").unwrap();
+    std::os::unix::fs::symlink(&unrelated, &alias).unwrap();
+    std::fs::write(&reader, "![picture](alias.png)\n").unwrap();
+    std::fs::write(&l.plan, "# Plan\n![picture](only.png)\n").unwrap();
+    std::fs::write(
+        l.library.join("other.md"),
+        format!("# Other\n- [Reader](<{}>)\n", slash(&reader)),
+    )
+    .unwrap();
+    open_card(&mut a);
+    let req = a.mover.as_ref().unwrap().plan.request();
+    assert_eq!(req.rows[0].carry.as_ref().unwrap().files.len(), 1);
+    let proof =
+        super::moving::revalidate_move(&req, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&picture, &alias).unwrap();
+    a.move_write_checked(Ok(proof));
+    assert!(a.mover.is_some() && l.plan.exists() && picture.exists());
+}

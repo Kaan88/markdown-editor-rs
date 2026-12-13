@@ -373,6 +373,25 @@ mod tests {
     use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
 
     #[test]
+    fn an_unfocused_linked_window_discards_an_armed_caret_blink() {
+        let mut a = super::super::files_tests::app();
+        let now = Instant::now();
+        a.docs.links.link(
+            1,
+            std::path::PathBuf::from("/linked.md").into(),
+            Some(1),
+            None,
+            now,
+        );
+        a.focused = false;
+        a.ui.caret_due = Some(now);
+        let before = a.ui.caret_on;
+        a.timers(now);
+        assert!(a.ui.caret_due.is_none());
+        assert_eq!(a.ui.caret_on, before);
+    }
+
+    #[test]
     fn the_viewer_giving_up_side_by_side_ends_it_here_and_opens_nothing() {
         let mut a = app();
         a.docs.links.side_by_side = true;

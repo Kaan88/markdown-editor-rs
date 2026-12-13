@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 pub(super) fn cancelled(stop: &AtomicBool) -> io::Result<()> {
     if stop.load(Ordering::Acquire) {
@@ -21,33 +21,85 @@ pub(super) struct Scan<T> {
     result: mpsc::Receiver<T>,
 }
 
-impl<T: Send + 'static> Scan<T> {
-    pub(super) fn start(
+type Task = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+pub(super) struct Worker(Option<Arc<WorkerState>>);
+
+#[derive(Default)]
+struct WorkerState {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: Option<Task>,
+    closed: bool,
+}
+
+impl Worker {
+    pub(super) fn start<T: Send + 'static>(
+        &mut self,
         name: &str,
-        serial: &'static Mutex<()>,
         wake: impl FnOnce() + Send + 'static,
         work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Scan<T>> {
+        let state = match &self.0 {
+            Some(state) => state,
+            None => {
+                let state = Arc::new(WorkerState::default());
+                let worker = state.clone();
+                std::thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || {
+                        loop {
+                            let mut queue = worker.queue.lock().unwrap();
+                            while !queue.closed && queue.pending.is_none() {
+                                queue = worker.ready.wait(queue).unwrap();
+                            }
+                            if queue.closed {
+                                return;
+                            }
+                            let task = queue.pending.take();
+                            drop(queue);
+                            if let Some(task) = task {
+                                task();
+                            }
+                        }
+                    })?;
+                self.0.insert(state)
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (send, result) = mpsc::channel();
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let Ok(_serial) = serial.lock() else { return };
-                if cancelled(&flag).is_ok() {
-                    let result = work(&flag);
-                    if cancelled(&flag).is_ok()
-                        && send.send(result).is_ok()
-                        && cancelled(&flag).is_ok()
-                    {
-                        wake();
-                    }
+        state.queue.lock().unwrap().pending = Some(Box::new(move || {
+            if cancelled(&flag).is_ok() {
+                let result = work(&flag);
+                if cancelled(&flag).is_ok() && send.send(result).is_ok() && cancelled(&flag).is_ok()
+                {
+                    wake();
                 }
-            })?;
-        Ok(Self { stop, result })
+            }
+        }));
+        state.ready.notify_one();
+        Ok(Scan { stop, result })
     }
+}
 
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(state) = &self.0 {
+            let mut queue = state.queue.lock().unwrap();
+            queue.closed = true;
+            queue.pending = None;
+            state.ready.notify_one();
+        }
+    }
+}
+
+impl<T> Scan<T> {
     pub(super) fn take(&self) -> Option<T> {
         self.result.try_recv().ok()
     }
@@ -67,13 +119,16 @@ impl<T> Drop for Scan<T> {
 
 /// Revisions of the inputs used by a worker. A missing note or directory is also an
 /// input, since it can acquire a new link before the window commits.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Revisions {
     paths: HashMap<PathBuf, Revision>,
-    groups: Option<(PathBuf, Revision, HashSet<PathBuf>)>,
+    listings: HashMap<PathBuf, (usize, String)>,
+    targets: HashMap<PathBuf, Target>,
+    directories: HashMap<PathBuf, HashSet<PathBuf>>,
+    groups: Option<(PathBuf, HashSet<PathBuf>)>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Revision {
     Missing,
     Present {
@@ -106,27 +161,76 @@ impl Revision {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Missing,
+    Other,
+    File(crate::docs::FileIdentity),
+}
+
+impl Target {
+    fn read(path: &Path) -> io::Result<Self> {
+        match crate::docs::path_identity(path) {
+            Ok(id) => Ok(Self::File(id)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::Missing),
+            Err(_) if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) => Ok(Self::Other),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn markdown_members(path: &Path) -> io::Result<HashSet<PathBuf>> {
+    let mut result = HashSet::new();
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            for (i, entry) in entries.enumerate() {
+                if i >= 20_000 {
+                    return Err(io::Error::other("directory has too many entries"));
+                }
+                let path = entry?.path();
+                if crate::docs::is_markdown_name(&path) {
+                    result.insert(path);
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(result)
+}
+
 impl Revisions {
-    pub(crate) fn watch_group_dir(&mut self, path: &Path) -> io::Result<()> {
-        self.groups = Some((path.to_owned(), Revision::read(path)?, HashSet::new()));
-        Ok(())
+    pub(crate) fn watch_group_dir(&mut self, path: &Path) {
+        self.groups = Some((path.to_owned(), HashSet::new()));
     }
 
     pub(crate) fn group_entry(&mut self, path: &Path) {
-        if let Some((_, _, entries)) = &mut self.groups {
+        if let Some((_, entries)) = &mut self.groups {
             entries.insert(path.to_owned());
         }
     }
 
+    pub(crate) fn group_bytes(&mut self, path: &Path, bytes: &[u8]) {
+        self.listings.insert(
+            path.to_owned(),
+            (bytes.len(), mdshared_app::update::sha256_hex(bytes)),
+        );
+    }
+
+    pub(crate) fn listings_current(&self) -> bool {
+        self.current()
+            && self.listings.iter().all(|(path, (len, digest))| {
+                crate::library_pane::read_regular_bounded(path, *len)
+                    .is_ok_and(|bytes| mdshared_app::update::sha256_hex(&bytes) == *digest)
+            })
+    }
+
     fn group_dir_current(&self) -> bool {
-        let Some((dir, revision, expected)) = &self.groups else {
+        let Some((dir, expected)) = &self.groups else {
             return true;
         };
-        if Revision::read(dir).is_ok_and(|now| now == *revision) {
-            return true;
-        }
-        // The run writer and the opened-notes log also touch the library directory.
-        // Revisit names only when its timestamp changed. The group files are checked separately.
+        // Group names are a separate part of the proof. Timestamp granularity can hide
+        // a new entry even when all of the previously read groups are unchanged.
         let Ok(read) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -157,15 +261,80 @@ impl Revisions {
         Ok(())
     }
 
-    pub(super) fn refresh(&mut self, path: &Path) -> io::Result<()> {
-        if let Some(rev) = self.paths.get_mut(path) {
-            *rev = Revision::read(path)?;
+    /// Resolve through aliases, including missing targets that can later appear.
+    pub(crate) fn watch_target(
+        &mut self,
+        path: &Path,
+    ) -> io::Result<Option<crate::docs::FileIdentity>> {
+        let target = match self.targets.entry(path.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(Target::read(path)?),
+        };
+        Ok(match target {
+            Target::File(id) => Some(id),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn watch_directory(&mut self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let names = markdown_members(path)?;
+        let mut paths: Vec<_> = names.iter().cloned().collect();
+        paths.sort();
+        self.directories.insert(path.to_owned(), names);
+        Ok(paths)
+    }
+
+    /// Update only what this mutation accounts for. In particular a new Markdown file in a
+    /// watched parent still invalidates ownership after an unrelated rename in that directory.
+    pub(super) fn changed(&mut self, paths: &[(&Path, bool)]) -> bool {
+        let mut parents = HashSet::new();
+        for &(path, present) in paths {
+            if let Some(rev) = self.paths.get_mut(path) {
+                let Ok(now) = Revision::read(path) else {
+                    return false;
+                };
+                *rev = now;
+            }
+            if let Some(rev) = self.targets.get_mut(path) {
+                let Ok(now) = Target::read(path) else {
+                    return false;
+                };
+                *rev = now;
+            }
+            let Some(parent) = path.parent() else {
+                continue;
+            };
+            if let Some(names) = self.directories.get_mut(parent) {
+                if crate::docs::is_markdown_name(path) {
+                    if present {
+                        names.insert(path.to_owned());
+                    } else {
+                        names.remove(path);
+                    }
+                }
+                parents.insert(parent);
+            }
         }
-        Ok(())
+        for (parent, names) in &self.directories {
+            if parents.contains(parent.as_path())
+                && !markdown_members(parent).is_ok_and(|found| found == *names)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub(crate) fn current(&self) -> bool {
         self.group_dir_current()
+            && self
+                .targets
+                .iter()
+                .all(|(p, rev)| Target::read(p).is_ok_and(|now| now == *rev))
+            && self
+                .directories
+                .iter()
+                .all(|(p, names)| markdown_members(p).is_ok_and(|now| now == *names))
             && self
                 .paths
                 .iter()
@@ -178,39 +347,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_own_rename_cannot_absorb_a_new_note_in_the_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("from.md");
+        let after = dir.path().join("to.md");
+        std::fs::write(&before, "# Moved").unwrap();
+        let mut revisions = Revisions::default();
+        revisions.watch_directory(dir.path()).unwrap();
+        std::fs::rename(&before, &after).unwrap();
+        std::fs::write(dir.path().join("new-reader.md"), "![](picture.png)").unwrap();
+        assert!(!revisions.changed(&[(&before, false), (&after, true)]));
+        assert!(!revisions.current());
+    }
+
+    #[test]
     fn superseded_scan_delivers_and_wakes_only_for_the_current_job() {
-        static SERIAL: Mutex<()> = Mutex::new(());
+        let mut worker = Worker::default();
         let (started, entered) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let (awake, wakes) = mpsc::channel();
         let old_wake = awake.clone();
-        let first = Scan::start(
-            "old-scan",
-            &SERIAL,
-            move || {
-                let _ = old_wake.send(1);
-            },
-            move |stop| {
-                started.send(()).unwrap();
-                wait.recv().unwrap();
-                assert!(cancelled(stop).is_err());
-                1
-            },
-        )
-        .unwrap();
+        let first = worker
+            .start(
+                "old-scan",
+                move || {
+                    let _ = old_wake.send(1);
+                },
+                move |stop| {
+                    started.send(()).unwrap();
+                    wait.recv().unwrap();
+                    assert!(cancelled(stop).is_err());
+                    1
+                },
+            )
+            .unwrap();
         entered
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         drop(first);
-        let second = Scan::start(
-            "new-scan",
-            &SERIAL,
-            move || {
-                let _ = awake.send(2);
-            },
-            |_| 2,
-        )
-        .unwrap();
+        let superseded: Vec<_> = (0..64)
+            .map(|_| {
+                worker
+                    .start(
+                        "must-not-start",
+                        || panic!("superseded wake"),
+                        |_| panic!("superseded pending scan ran"),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let second = worker
+            .start(
+                "new-scan",
+                move || {
+                    let _ = awake.send(2);
+                },
+                |_| 2,
+            )
+            .unwrap();
         release.send(()).unwrap();
         assert_eq!(
             wakes
@@ -219,5 +413,6 @@ mod tests {
             2
         );
         assert_eq!(second.wait(), Some(2));
+        assert!(superseded.iter().all(|scan| scan.wait().is_none()));
     }
 }
