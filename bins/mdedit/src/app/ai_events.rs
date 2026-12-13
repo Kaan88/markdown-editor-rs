@@ -510,6 +510,14 @@ impl App {
     }
 
     /// The bar for a failed run.
+    fn ai_termination_failure(&mut self, text: String) {
+        self.ai_set_bar(Bar {
+            text,
+            action: None,
+            severity: Severity::Error,
+        });
+    }
+
     pub(super) fn ai_failed(&mut self, kind: &str, message: String, retry_after: Option<u64>) {
         let action = match kind {
             "cancelled" => return,
@@ -670,6 +678,7 @@ impl App {
                         self.ai.key_error = Some(message);
                         settings = true;
                     }
+                    None if kind == "termination" => self.ai_termination_failure(message),
                     None => {}
                 },
                 Event::Models { id, list } => {
@@ -1721,6 +1730,9 @@ impl App {
                 "auth",
                 "Claude API did not accept the key (401). Check it in Settings.".into(),
                 None,
+            ),
+            "provider-termination" => self.ai_termination_failure(
+                "Could not confirm the provider stopped. A helper was still running.".into(),
             ),
             "bar-url-refused" => self.ai_failed(
                 "bad_request",

@@ -1785,3 +1785,192 @@ fn split_recycle_verifies_the_file_actually_moved_into_staging() {
     assert_eq!(std::fs::read(&note).unwrap(), bytes);
     assert!(system.calls.borrow().is_empty());
 }
+
+#[test]
+fn split_undo_preserves_a_collision_in_its_staging_folder() {
+    let (mut a, library, _, dir) = planned("split-disposal-collision");
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let other = saved.clone();
+    super::split_write::BEFORE_DISPOSE_MOVE.set(Some(Box::new(move |path| {
+        std::fs::write(path, b"sync created this").unwrap();
+        other.replace(Some(path.to_owned()));
+    })));
+    let mut system = crate::recycle::FolderBin::new(&dir.join("bin"));
+    let mut bin = super::split_write::OwnedNotes {
+        record: &run.record,
+        bin: crate::recycle::Through(&mut system),
+    };
+    let error = mdedit_core::runs::Bin::recycle(&mut bin, &note).unwrap_err();
+    let saved = saved.take().unwrap();
+    assert!(
+        error.contains(&saved.parent().unwrap().display().to_string()),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(saved).unwrap(), b"sync created this");
+    assert!(note.is_file());
+    assert!(system.calls.borrow().is_empty());
+}
+
+#[test]
+fn split_undo_keeps_created_notes_from_a_record_without_receipts() {
+    let (mut a, library, _, dir) = planned("split-no-undo-receipt");
+    a.plan_write();
+    let mut run = mdedit_core::runs::list(&library).pop().unwrap();
+    run.record.originals.clear();
+    let note = library.join("Trip/Tokyo/asakusa.md");
+    let mut system = crate::recycle::FolderBin::new(&dir.join("bin"));
+    let mut bin = super::split_write::OwnedNotes {
+        record: &run.record,
+        bin: crate::recycle::Through(&mut system),
+    };
+    let error = mdedit_core::runs::Bin::recycle(&mut bin, &note).unwrap_err();
+    assert!(error.contains("no creation receipt"), "{error}");
+    assert!(note.is_file());
+    assert!(system.calls.borrow().is_empty());
+}
+
+#[test]
+fn split_opens_the_first_verified_note() {
+    let (mut a, library, _, _) = planned("split-first-verified");
+    let first = library.join("Trip/Tokyo/asakusa.md");
+    super::split_write::BEFORE_VERIFY.set(Some(Box::new(move || {
+        std::fs::remove_file(first).unwrap();
+    })));
+    a.plan_write();
+    assert!(
+        a.docs
+            .active_doc()
+            .and_then(|doc| doc.path.as_ref())
+            .is_some_and(|path| path.ends_with("Trip/Tokyo/nara.md"))
+    );
+    assert!(a.ui.library.rows.iter().any(|row| matches!(
+        &row.kind,
+        crate::library_pane::Kind::Note { .. }
+    ) && row.label == "Nara"));
+}
+
+#[test]
+fn split_keeps_plan_order_when_a_later_note_is_already_there() {
+    let dir = scratch("split-batch-link-order");
+    let mut a = app_in(&dir);
+    let source = dir.join("Trip.md");
+    std::fs::write(
+        &source,
+        "# Days\n\n## First\n\none\n\n## Second\n\ntwo\n\n## Third\n\nthree\n",
+    )
+    .unwrap();
+    open_now(&mut a, &source);
+    assert!(a.plan_open_active());
+    let card = a.plan.as_ref().unwrap();
+    let third = card.targets[2].path.clone();
+    std::fs::create_dir_all(third.parent().unwrap()).unwrap();
+    std::fs::write(third, card.plan.note_text(2)).unwrap();
+    a.plan_write();
+    let listing = std::fs::read_to_string(dir.join("library/Trip.md")).unwrap();
+    assert!(
+        listing.find("[Second]").unwrap() < listing.find("[Third]").unwrap(),
+        "{listing}"
+    );
+}
+
+#[test]
+fn split_prepares_the_source_and_disk_check_on_its_worker() {
+    let dir = scratch("split-preview-worker");
+    let mut a = app_in(&dir);
+    let source = dir.join("Trip.md");
+    std::fs::write(&source, FLAT).unwrap();
+    open_now(&mut a, &source);
+    a.split_background_in_test = true;
+    assert!(a.plan_open_active());
+    assert!(a.plan.is_none());
+    assert!(a.split_preview.is_some());
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while a.split_preview.is_some() {
+        a.take_split_preview();
+        assert!(Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(a.plan.is_some());
+}
+
+#[test]
+fn split_refuses_a_section_redirected_between_batches() {
+    let (mut a, library, _, dir) = planned("split-batch-containment");
+    let outside = dir.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let section = library.join("Trip/Tokyo");
+    let target = outside.clone();
+    super::split_write::AFTER_PUBLISH.set(Some(Box::new(move |_| {
+        crate::docs::move_no_replace(&section, &section.with_extension("previous")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, section).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(target.parent().unwrap())
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .args(["/D", "/C", "mklink", "/J", r"library\Trip\Tokyo", "outside"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    })));
+    a.plan_write();
+    assert!(!outside.join("nara.md").exists());
+    assert!(library.join("Trip/Tokyo.previous/asakusa.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn split_neither_follows_an_activity_log_symlink_nor_waits_for_a_fifo() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("run.json");
+    let log = record.with_extension("done");
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"keep").unwrap();
+    std::os::unix::fs::symlink(&other, &log).unwrap();
+    assert!(super::split_write::note_done(&record, "done").is_err());
+    assert_eq!(std::fs::read(other).unwrap(), b"keep");
+    std::fs::remove_file(&log).unwrap();
+    crate::library_pane::test_read::while_fifo(&log, || {
+        assert!(super::split_write::note_done(&record, "done").is_err());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn split_preserves_the_unix_mode_of_its_checkpoint() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut a, library, _, _) = planned("split-record-mode");
+    super::split_write::AFTER_PUBLISH.set(Some(Box::new(|path| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    })));
+    a.plan_write();
+    let run = mdedit_core::runs::list(&library).pop().unwrap();
+    assert_eq!(
+        run.path.metadata().unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn split_reports_a_skipped_activity_log_and_still_finishes() {
+    let (mut a, library, _, _) = planned("split-log-directory");
+    super::split_write::BEFORE_CHECKPOINT.set(Some(Box::new(|record| {
+        std::fs::create_dir(record.with_extension("done")).unwrap();
+    })));
+    a.plan_write();
+    assert!(a.plan.is_none());
+    assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
+    let report = a.ui.results.replace.outcome.as_ref().unwrap();
+    assert!(report.rows.iter().any(|row| matches!(row,
+        crate::replace_ui::OutRow::Skipped { name, why } if name == "Split activity log" && why.contains(".done"))));
+}

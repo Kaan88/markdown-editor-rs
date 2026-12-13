@@ -218,14 +218,18 @@ pub(super) struct WrittenSplit {
     request: Request,
     report: runs::Report,
     read: Option<crate::library_pane::LibraryRead>,
+    recycled: Option<Result<Vec<String>, String>>,
+    log_warning: Option<String>,
 }
 
 fn split_on_disk(
     mut request: Request,
     source: crate::plan_ui::Source,
+    rest: Option<String>,
+    bin: Option<&mut (dyn crate::recycle::RecycleBin + 'static)>,
 ) -> Result<WrittenSplit, String> {
     let result = (|| {
-        plan_preflight_on_disk(&source, &request)?;
+        plan_check_on_disk(&source, &mut request, rest)?;
         let group_created = request.group.created;
         if group_created {
             let text = new_group_text(&request)?;
@@ -236,7 +240,7 @@ fn split_on_disk(
             request.group.created = false;
         }
         let mut gate = SplitGate(&request.library);
-        let report = super::split_write::write(&request, &source, group_created, &mut gate);
+        let mut report = super::split_write::write(&request, &source, group_created, &mut gate);
         if let Some(why) = &report.start_error {
             let why = why.strip_prefix("The run could not start: ").unwrap_or(why);
             return Err(if group_created {
@@ -248,14 +252,61 @@ fn split_on_disk(
                 why.to_owned()
             });
         }
+        #[cfg(test)]
+        super::split_write::BEFORE_RECYCLE.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        });
+        let binned = bin.map(|bin| super::split_write::recycle_source(&mut report, &request, bin));
+        let log_warning = report.record_path.as_deref().and_then(|path| {
+            let record = report.record.as_ref()?;
+            let state = if record.source.recycled {
+                "recycled"
+            } else {
+                record.state.as_str()
+            };
+            super::split_write::note_done(path, state).err().map(|e| {
+                format!(
+                    "Could not append to the Split activity log at {} ({e}).",
+                    path.with_extension("done").display()
+                )
+            })
+        });
         let read = crate::library_pane::read_library_for_commit(&request.library);
+        let recycled = binned.map(|result| {
+            result.map(|()| {
+                read.as_ref().map_or_else(Vec::new, |read| {
+                    read.library
+                        .groups
+                        .iter()
+                        .filter(|group| {
+                            group
+                                .entries
+                                .iter()
+                                .any(|entry| same_path(&entry.path, &request.source))
+                        })
+                        .map(|group| group.name.clone())
+                        .collect()
+                })
+            })
+        });
         Ok(WrittenSplit {
             request,
             report,
             read,
+            recycled,
+            log_warning,
         })
     })();
     result.map_err(|why: String| format!("The run could not start: {why}"))
+}
+
+pub(super) fn split_log_skipped(outcome: &mut Outcome, why: String) {
+    outcome.rows.push(crate::replace_ui::OutRow::Skipped {
+        name: "Split activity log".into(),
+        why,
+    });
 }
 
 const SPLIT_WRITING: &str = "Writing the notes…";
@@ -276,9 +327,10 @@ impl App {
         let Some(screen) = self.plan.as_ref() else {
             return;
         };
-        let request = match plan_request(screen).and_then(|request| {
+        let (request, rest) = match plan_request(screen).and_then(|(request, rest)| {
             self.library_file_free(&request.group.file)?;
-            Ok(request)
+            self.library_file_free(&request.source)?;
+            Ok((request, rest))
         }) {
             Ok(request) => request,
             Err(why) => {
@@ -289,6 +341,7 @@ impl App {
             }
         };
         let source = screen.source.clone();
+        let recycle = screen.recycle_on();
         if self.ai.split.is_some() {
             self.ai.cancel_split();
             self.docs.ai_status = None;
@@ -297,14 +350,32 @@ impl App {
         // The worker path has its own test with an asynchronous completion.
         #[cfg(test)]
         if !self.split_background_in_test {
-            self.split_written(split_on_disk(request, source));
+            let revision = self.library_read_revision;
+            let bin = recycle.then_some(&mut *self.recycle);
+            let result = split_on_disk(request, source, rest, bin);
+            self.split_written(result, revision);
             return;
         }
         let wake = self.docs.waker();
+        let revision = self.library_read_revision;
         match self.split_worker.start(
             "write-split",
             move || wake(Wake::SplitWritten),
-            move |_| split_on_disk(request, source),
+            move |_| {
+                #[cfg(not(test))]
+                let mut bin = crate::recycle::SystemBin;
+                #[cfg(test)]
+                let mut bin = crate::recycle::NoBin;
+                (
+                    split_on_disk(
+                        request,
+                        source,
+                        rest,
+                        recycle.then_some(&mut bin as &mut dyn crate::recycle::RecycleBin),
+                    ),
+                    revision,
+                )
+            },
         ) {
             Ok(job) => {
                 self.split_job = Some(job);
@@ -320,22 +391,24 @@ impl App {
     }
 
     pub(super) fn split_take_written(&mut self) {
-        if let Some(result) = self
+        if let Some((result, revision)) = self
             .split_job
             .as_ref()
             .and_then(super::disk_scan::Scan::take)
         {
             self.split_job = None;
-            self.split_written(result);
+            self.split_written(result, revision);
             self.resume_disk_exit();
         }
     }
 
-    fn split_written(&mut self, result: Result<WrittenSplit, String>) {
+    fn split_written(&mut self, result: Result<WrittenSplit, String>, revision: u64) {
         let WrittenSplit {
             request,
-            mut report,
+            report,
             read,
+            recycled,
+            log_warning,
         } = match result {
             Ok(written) => written,
             Err(why) => {
@@ -351,19 +424,13 @@ impl App {
                 return;
             }
         };
-        let Some(screen) = self.plan.take() else {
+        if self.plan.take().is_none() {
             return;
-        };
+        }
         let library = request.library.clone();
         let of_window = self.task_plan.is_some();
         let later_of_window =
             of_window && self.task_parked.as_ref().is_some_and(|t| t.split_opened);
-        // 8. The original in the Recycle Bin, when the box was ticked (5.4): last, and only when
-        //    every note was written, read back and listed, the record is closed, and the source is
-        //    still the file that was read.
-        let binned = screen
-            .recycle_on()
-            .then(|| self.plan_recycle(&mut report, &request, &library));
         self.plan = None;
         self.plan_parked = None;
         self.task_plan_done(true);
@@ -384,7 +451,7 @@ impl App {
                 failure.why,
                 strings::LINKS_PENDING_NEXT
             ));
-        } else if let Some(Err(why)) = &binned {
+        } else if let Some(Err(why)) = &recycled {
             self.docs.fail_toast(&format!(
                 "The notes are written. {} could not be put in the Recycle Bin: {why}. It is where it was.",
                 shown(&request.source)
@@ -394,23 +461,26 @@ impl App {
         self.ui.tree.refresh();
         // The report can open the Notes pane at the first written note.
         if !self.ui.library.on {
-            if let Some(read) = read
+            if revision == self.library_read_revision
+                && let Some(read) = read
                 && self.library_dir().as_deref() == Some(read.library.dir.as_path())
             {
                 self.docs.hold_library_read(read);
             }
         } else {
-            self.library_after_disk_change(read);
+            self.library_after_disk_change(read, revision);
         }
         let mut outcome = Outcome::run(&report, &library);
-        if let Some(result) = &binned {
-            // A source that is itself a note of the library: its line now leads nowhere (5.4).
-            let listed = if result.is_ok() {
-                runs::listed_in(&library, &request.source)
-            } else {
-                Vec::new()
-            };
-            outcome.recycled(&request.source, result, &listed);
+        if let Some(warning) = log_warning {
+            split_log_skipped(&mut outcome, warning);
+        }
+        if let Some(result) = recycled {
+            let listed = result.as_deref().unwrap_or_default();
+            outcome.recycled(
+                &request.source,
+                &result.as_ref().map(|_| ()).map_err(|why| why.clone()),
+                listed,
+            );
         }
         self.show_outcome(outcome);
         self.open_notes_of(&report, &request);
@@ -427,30 +497,10 @@ impl App {
         }
         self.redraw();
     }
-
-    /// Step 8 of 4.3: the source of the run in `report` to the Recycle Bin. Its drive is asked
-    /// again first, since the card's answer may be a while old. `Err` follows "could not be put in
-    /// the Recycle Bin: ", and the source is then where it was.
-    fn plan_recycle(
-        &mut self,
-        report: &mut runs::Report,
-        request: &Request,
-        library: &Path,
-    ) -> Result<(), String> {
-        if let Some(why) = self.recycle.refusal(&request.source) {
-            return Err(lower_first(&why));
-        }
-        runs::recycle_source(
-            report,
-            request,
-            library,
-            &mut crate::recycle::Through(&mut *self.recycle),
-        )
-    }
 }
 
 /// The request a plan makes: every ticked note and the rest, at the names the screen worked out.
-fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
+fn plan_request(screen: &PlanScreen) -> Result<(Request, Option<String>), String> {
     let source = screen
         .source
         .path
@@ -468,7 +518,7 @@ fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
         (screen.dest.file.clone(), false)
     };
     let mut notes = Vec::new();
-    let mut taken: Vec<PathBuf> = Vec::new();
+    let mut rest_stem = None;
     for (i, note) in screen.plan.notes().iter().enumerate() {
         if !note.ticked() {
             continue;
@@ -477,7 +527,6 @@ fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
             continue;
         };
         let text = screen.plan.note_text(i);
-        taken.push(target.path.clone());
         notes.push(NewNote {
             path: target.path.clone(),
             from_source: text.clone(),
@@ -500,8 +549,8 @@ fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
         };
         let folder = library::note_folder(&home, &[]);
         let text = screen.plan.rest_text();
-        let (path, already) = free_or_same(&folder, &stem, &text, &taken)?;
-        taken.push(path.clone());
+        let path = folder.join(format!("{stem}.md"));
+        rest_stem = Some(stem);
         notes.push(NewNote {
             path: path.clone(),
             from_source: text.clone(),
@@ -517,7 +566,7 @@ fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
                 .collect(),
             heading_shift: 0,
             title_added: true,
-            already,
+            already: false,
         });
     }
     if notes.is_empty() {
@@ -548,39 +597,69 @@ fn plan_request(screen: &PlanScreen) -> Result<Request, String> {
         ),
         None => (String::new(), None),
     };
-    Ok(Request {
-        library: root,
-        source,
-        instruction,
-        sent,
-        group: Group {
-            name: screen.dest.name.clone(),
-            file,
-            created,
-            home,
+    Ok((
+        Request {
+            library: root,
+            source,
+            instruction,
+            sent,
+            group: Group {
+                name: screen.dest.name.clone(),
+                file,
+                created,
+                home,
+            },
+            folders,
+            notes,
+            pictures: Vec::<NewPicture>::new(),
         },
-        folders,
-        notes,
-        pictures: Vec::<NewPicture>::new(),
-    })
+        rest_stem,
+    ))
 }
 
-/// Why the plan cannot be written, or `None` when it can: the destination-dependent half of D2,
-/// worked out again whenever the group the notes go to changes.
-pub(super) fn plan_blocked(app: &App, screen: &PlanScreen) -> Option<String> {
-    match plan_request(screen) {
-        Ok(request) => plan_preflight(app, screen, &request).err(),
-        Err(why) => Some(why),
+fn resolve_rest(req: &mut Request, stem: Option<String>) -> Result<(), String> {
+    if let Some(stem) = stem
+        && let Some((rest, notes)) = req.notes.split_last_mut()
+    {
+        let folder = library::note_folder(&req.group.home, &[]);
+        let taken: Vec<_> = notes.iter().map(|note| note.path.clone()).collect();
+        let (path, already) = free_or_same(&folder, &stem, &rest.text, &taken)?;
+        rest.link_path = crate::library_pane::link_path(&req.library, &path);
+        rest.path = path;
+        rest.already = already;
     }
+    Ok(())
 }
 
-/// Everything D2 checks before the first byte is written: the group's file's name is free, the
-/// two caps are clear, no library file involved has unsaved changes, the source is still the
-/// file the plan was made from, and a dry run of the link insertion and its check passes against
-/// the library file as it reads now. `Err` is the reason, as the card says it.
-pub(super) fn plan_preflight(app: &App, screen: &PlanScreen, req: &Request) -> Result<(), String> {
-    app.library_file_free(&req.group.file)?;
-    plan_preflight_on_disk(&screen.source, req)
+/// Only the window can know whether a tab has unsaved changes.
+pub(super) fn plan_blocked(app: &App, screen: &PlanScreen) -> Option<String> {
+    let (req, _rest) = match plan_request(screen) {
+        Ok(request) => request,
+        Err(why) => return Some(why),
+    };
+    let local = app
+        .library_file_free(&req.group.file)
+        .and_then(|()| app.library_file_free(&req.source))
+        .err();
+    #[cfg(test)]
+    if !app.split_background_in_test {
+        let mut req = req;
+        return local.or_else(|| plan_check_on_disk(&screen.source, &mut req, _rest).err());
+    }
+    local
+}
+
+pub(super) fn split_check_input(screen: &PlanScreen) -> Result<(Request, Option<String>), String> {
+    plan_request(screen)
+}
+
+pub(super) fn plan_check_on_disk(
+    source: &crate::plan_ui::Source,
+    req: &mut Request,
+    rest: Option<String>,
+) -> Result<(), String> {
+    resolve_rest(req, rest)?;
+    plan_preflight_on_disk(source, req)
 }
 
 fn plan_preflight_on_disk(source: &crate::plan_ui::Source, req: &Request) -> Result<(), String> {
@@ -778,7 +857,7 @@ fn shown(path: &Path) -> String {
 }
 
 /// A sentence of the card ("This drive has no Recycle Bin") as the middle of another one.
-fn lower_first(s: &str) -> String {
+pub(super) fn lower_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) => c.to_lowercase().chain(chars).collect(),

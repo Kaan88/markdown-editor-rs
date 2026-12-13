@@ -93,6 +93,7 @@ impl App {
     /// file has been saved, added or removed since. Nothing is read at the start: the first
     /// list pays for it.
     pub(super) fn library_load(&mut self) {
+        self.library_read_revision = self.library_read_revision.wrapping_add(1);
         let Some(dir) = self.library_dir() else {
             self.docs.forget_library();
             return;
@@ -192,7 +193,8 @@ impl App {
 
     /// Reads the library on its own thread; the rows on screen stay as they are until a result
     /// is taken. One read at a time: a caller that finds one running waits for its result.
-    fn library_start_read(&mut self) {
+    pub(super) fn library_start_read(&mut self) {
+        self.library_read_revision = self.library_read_revision.wrapping_add(1);
         let Some(dir) = self.library_dir() else {
             return;
         };
@@ -229,6 +231,7 @@ impl App {
     /// Asks a read still running to stop and forgets it: its result will not be looked at, and
     /// nothing of it reaches the rows.
     pub(super) fn library_read_abandon(&mut self) {
+        self.library_read_revision = self.library_read_revision.wrapping_add(1);
         if let Some(job) = self.library_job.take() {
             job.cancel();
         }
@@ -282,9 +285,12 @@ impl App {
     pub(super) fn library_after_disk_change(
         &mut self,
         read: Option<crate::library_pane::LibraryRead>,
+        revision: u64,
     ) {
+        let current = self.library_read_revision == revision;
         self.library_read_abandon();
-        if let Some(read) = read
+        if current
+            && let Some(read) = read
             && self.library_accept_checked(read)
         {
             self.library_times_start();
@@ -303,6 +309,7 @@ impl App {
         {
             return false;
         }
+        self.library_read_revision = self.library_read_revision.wrapping_add(1);
         self.docs.hold_library_read(read);
         // The rows moved under a name being typed: it is dropped rather than put on the wrong
         // row.

@@ -372,3 +372,22 @@ fn successful_provider_exit_preserves_a_new_browser_and_an_existing_handoff() {
     assert!(fresh_alive, "normal completion killed the login window");
     assert!(existing_alive, "handoff touched an existing browser");
 }
+
+#[test]
+fn a_provider_pipe_left_open_is_drained_without_waiting_for_eof() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"from the wrapper").unwrap();
+    let inherited = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        drop(writer);
+    });
+    let job = Job::default();
+    let mut pipe = pipe_ready(&job, Some(reader)).unwrap();
+    let mut read = Vec::new();
+    assert!(drain_pipe(&mut pipe, |chunk| read.extend_from_slice(chunk)).unwrap());
+    assert_eq!(read, b"from the wrapper");
+    assert!(pipe.is_some(), "the helper still holds the writer");
+    assert!(!drain_pipe(&mut pipe, |_| unreachable!()).unwrap());
+    drop(pipe);
+    inherited.join().unwrap();
+}

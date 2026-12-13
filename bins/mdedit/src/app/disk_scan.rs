@@ -139,6 +139,8 @@ enum Revision {
         kind: std::fs::FileType,
         #[cfg(unix)]
         inode: (u64, u64, i64, i64),
+        #[cfg(windows)]
+        change_time: Option<(crate::docs::FileIdentity, i64)>,
     },
 }
 
@@ -158,8 +160,42 @@ impl Revision {
             kind: m.file_type(),
             #[cfg(unix)]
             inode: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            #[cfg(windows)]
+            change_time: if m.is_file() {
+                change_time(path).ok()
+            } else {
+                None
+            },
         })
     }
+}
+
+#[cfg(windows)]
+fn change_time(path: &Path) -> io::Result<(crate::docs::FileIdentity, i64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let (file, _) = crate::library_pane::open_regular(path)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is live and info is the writable buffer for this information class.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if info.ChangeTime == 0 {
+        return Err(io::Error::other(
+            "the filesystem does not provide a file change time",
+        ));
+    }
+    Ok((crate::docs::file_identity(&file)?, info.ChangeTime))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,6 +264,9 @@ impl Revisions {
     pub(super) fn note_copied(&mut self, from: &Path, to: &Path) {
         if let Some(digest) = self.notes.get(from).cloned() {
             self.notes.insert(to.to_owned(), digest);
+            if let Some(revision) = self.paths.get(from).cloned() {
+                self.paths.entry(to.to_owned()).or_insert(revision);
+            }
         }
     }
 
@@ -354,9 +393,49 @@ impl Revisions {
         true
     }
 
+    pub(super) fn move_listings_current(&self) -> bool {
+        Self::bytes_current(&self.listings) && self.bindings_current()
+    }
+
+    pub(super) fn picture_inputs_within_limit(&self) -> bool {
+        let size = self
+            .notes
+            .values()
+            .fold(0usize, |total, (len, _)| total.saturating_add(*len));
+        #[cfg(windows)]
+        if self.notes.keys().any(|path| {
+            !matches!(
+                self.paths.get(path),
+                Some(Revision::Present {
+                    change_time: Some(_),
+                    ..
+                })
+            )
+        }) {
+            return false;
+        }
+        size <= crate::move_carry::OWNERSHIP_BYTES_MAX
+    }
+
+    pub(super) fn picture_check_cost(&self) -> usize {
+        self.paths
+            .len()
+            .saturating_add(self.targets.len())
+            .saturating_add(
+                self.directories
+                    .values()
+                    .map(|entries| entries.len().max(1))
+                    .sum::<usize>(),
+            )
+            .saturating_add(self.groups.as_ref().map_or(1, |(_, entries)| entries.len()))
+    }
+
     pub(crate) fn current(&self) -> bool {
-        Self::bytes_current(&self.notes)
-            && self.group_dir_current()
+        Self::bytes_current(&self.notes) && self.bindings_current()
+    }
+
+    pub(super) fn bindings_current(&self) -> bool {
+        self.group_dir_current()
             && self
                 .directories
                 .iter()

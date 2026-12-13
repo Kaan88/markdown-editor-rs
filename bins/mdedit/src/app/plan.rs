@@ -12,6 +12,124 @@ use crate::plan_ui::{Act, Dest, Init, PlanScreen, headings_of, split_reader};
 use mdedit_core::encoding::Encoding;
 use mdshared_app::library::folder_name;
 
+pub(super) enum SplitPreview {
+    Open(Result<Box<PreviewInput>, String>),
+    Check(crate::plan_ui::Dest, u64, Option<String>),
+}
+
+pub(super) struct PreviewInput {
+    doc: DocId,
+    revision: u64,
+    name: String,
+    path: PathBuf,
+    stamp: mdshared_app::files::FileStamp,
+    buffer: mdedit_core::Buffer,
+    encoding: Option<String>,
+    utf8: bool,
+    root: PathBuf,
+    groups: Vec<Dest>,
+    library_revision: u64,
+    read: Option<crate::library_pane::LibraryRead>,
+    found: std::collections::HashMap<PathBuf, Option<crate::plan_ui::Found>>,
+    len: u64,
+    sha256: String,
+}
+
+impl PreviewInput {
+    fn prepare(mut self) -> Result<Box<Self>, String> {
+        let stale = || crate::commands::strings::split_stale(&self.name);
+        if mdshared_app::files::stamp(&self.path) != self.stamp {
+            return Err(stale());
+        }
+        let mdshared_app::files::FileStamp::Present { size, .. } = self.stamp else {
+            return Err(stale());
+        };
+        #[cfg(test)]
+        BEFORE_SOURCE_READ.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        });
+        let cap = usize::try_from(size).unwrap_or(usize::MAX);
+        let bytes = crate::library_pane::read_regular_own_path(&self.path, cap).map_err(|e| {
+            format!(
+                "{} could not be read: {e}. The notes are made from the file on disk.",
+                self.name
+            )
+        })?;
+        if bytes.len() as u64 != size {
+            return Err(stale());
+        }
+        if self.utf8 {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            let mut held = String::with_capacity(self.buffer.len_bytes());
+            self.buffer.text(0..self.buffer.len_bytes(), &mut held);
+            if body != held.as_bytes() {
+                return Err(stale());
+            }
+        }
+        self.len = size;
+        self.sha256 = mdshared_app::update::sha256_hex(&bytes);
+        let read = crate::library_pane::read_library_now(&self.root);
+        self.groups = read
+            .library
+            .groups
+            .iter()
+            .map(|g| {
+                let home = g
+                    .home
+                    .clone()
+                    .unwrap_or_else(|| self.root.join(folder_name(&g.name)));
+                Dest {
+                    name: g.name.clone(),
+                    file: g.file.clone(),
+                    home,
+                    is_new: false,
+                }
+            })
+            .collect();
+        self.read = (!read.changed()).then_some(read);
+        let found = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        let cache = found.clone();
+        let disk = split_reader();
+        drop(self.make_screen(Box::new(move |path| {
+            let result = disk(path);
+            cache.borrow_mut().insert(path.to_owned(), result);
+            result
+        })));
+        self.found = std::mem::take(&mut *found.borrow_mut());
+        Ok(Box::new(self))
+    }
+
+    fn make_screen(&self, reader: crate::plan_ui::Reader) -> PlanScreen {
+        let stem = std::path::Path::new(&self.name)
+            .file_stem()
+            .map_or_else(|| self.name.clone(), |s| s.to_string_lossy().into_owned());
+        let dest = self
+            .groups
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(&stem))
+            .cloned()
+            .unwrap_or_else(|| Dest::new(&self.root, &stem, true));
+        let mut screen = PlanScreen::new(Init {
+            doc: mdedit_core::split::document(&self.buffer),
+            name: &self.name,
+            path: Some(&self.path),
+            headings: &headings_of(&self.buffer),
+            level: None,
+            encoding: self.encoding.clone(),
+            dest,
+            groups: self.groups.clone(),
+            root: self.root.clone(),
+            reader,
+        });
+        crate::plan_ui::relink_new_group(&mut screen);
+        screen.source.len = self.len;
+        screen.source.sha256 = self.sha256.clone();
+        screen
+    }
+}
+
 impl App {
     /// The plan screen, the move card, the import card or the Markdown note card is open and in
     /// front: any of them is over everything and takes every event, and each route below hands
@@ -39,7 +157,9 @@ impl App {
         let (w, h) = self.logical();
         screen.resize(w, h);
         screen.scale = self.scale;
+        self.split_preview = None;
         self.plan = Some(screen);
+        self.check_split_preview();
         self.plan_parked = None;
         self.caret_reset();
         self.redraw();
@@ -69,131 +189,180 @@ impl App {
                 .set_toast(&crate::commands::strings::split_lossy(&name));
             return false;
         }
-        let buffer = ready.buffer.clone();
-        let encoding = match ready.info.encoding {
-            Encoding::Utf8 | Encoding::Utf8Bom => None,
-            e => Some(format!("{}, written as UTF-8", e.label())),
-        };
-        // The notes are cut from this file: its length and digest are kept with the plan, and a
-        // plan shown again after the file changed refuses to write (A8).
-        let path = doc.path.clone().unwrap_or_default();
-        // The tab must hold what the file holds: the notes come from the tab and the digest from
-        // the disk, so a tab that has not read the file again since another program saved it
-        // would cut notes of the old text and let step 8 bin the newer file (audit 4, A F1).
-        let stale = doc.is_loading()
-            || doc.changed_on_disk
-            || mdshared_app::files::stamp(&path) != ready.info.stamp;
-        if stale {
+        if doc.is_loading() || doc.changed_on_disk {
             self.docs
                 .set_toast(&crate::commands::strings::split_stale(&name));
             return false;
         }
-        let mdshared_app::files::FileStamp::Present { size, .. } = ready.info.stamp else {
-            return false;
-        };
-        let cap = usize::try_from(size).unwrap_or(usize::MAX);
-        #[cfg(test)]
-        BEFORE_SOURCE_READ.with(|hook| {
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        });
-        let (len, sha256) = match crate::library_pane::read_regular_own_path(&path, cap) {
-            Ok(bytes) if bytes.len() as u64 == size => {
-                // And, for a UTF-8 file, its text is the tab's to the byte: a file changed with
-                // its size and time kept is caught here too.
-                let utf8 = matches!(ready.info.encoding, Encoding::Utf8 | Encoding::Utf8Bom);
-                if utf8 {
-                    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-                    let mut held = String::with_capacity(ready.buffer.len_bytes());
-                    ready.buffer.text(0..ready.buffer.len_bytes(), &mut held);
-                    if body != held.as_bytes() {
-                        self.docs
-                            .set_toast(&crate::commands::strings::split_stale(&name));
-                        return false;
-                    }
-                }
-                (bytes.len() as u64, mdshared_app::update::sha256_hex(&bytes))
-            }
-            Ok(_) => {
-                self.docs
-                    .set_toast(&crate::commands::strings::split_stale(&name));
-                return false;
-            }
-            Err(e) => {
-                self.docs.fail_toast(&format!(
-                    "{name} could not be read: {e}. The notes are made from the file on disk."
-                ));
-                return false;
-            }
-        };
-        // Where the notes go: no library folder, no plan. A window with no session has none
-        // (A11), and the empty path would make the confinement check void (A6).
-        let Some(root) = self
-            .library_dir()
-            .filter(|d| !d.as_os_str().is_empty() && d.is_absolute())
-        else {
+        let Some(root) = self.library_dir().filter(|dir| dir.is_absolute()) else {
             self.docs
                 .set_toast(crate::commands::strings::LIBRARY_NO_FOLDER);
             return false;
         };
-        self.library_load();
-        let headings = headings_of(&buffer);
-        let stem = std::path::Path::new(&name)
-            .file_stem()
-            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-        let groups: Vec<Dest> = self
-            .docs
-            .library
-            .groups
-            .iter()
-            .map(|g| Dest {
-                name: g.name.clone(),
-                file: g.file.clone(),
-                home: g
-                    .home
-                    .clone()
-                    .unwrap_or_else(|| root.join(folder_name(&g.name))),
-                is_new: false,
-            })
-            .collect();
-        let dest = groups
-            .iter()
-            .find(|g| g.name.eq_ignore_ascii_case(&stem))
-            .cloned()
-            .unwrap_or_else(|| Dest::new(&root, &stem, true));
-        let mut screen = PlanScreen::new(Init {
-            doc: mdedit_core::split::document(&buffer),
-            name: &name,
-            path: Some(&path),
-            headings: &headings,
-            level: None,
-            encoding,
-            dest,
-            groups,
+        let input = PreviewInput {
+            doc: doc.id,
+            revision: doc.revision,
+            name,
+            path: doc.path.clone().unwrap_or_default(),
+            stamp: ready.info.stamp,
+            buffer: ready.buffer.clone(),
+            encoding: match ready.info.encoding {
+                Encoding::Utf8 | Encoding::Utf8Bom => None,
+                e => Some(format!("{}, written as UTF-8", e.label())),
+            },
+            utf8: matches!(ready.info.encoding, Encoding::Utf8 | Encoding::Utf8Bom),
             root,
-            reader: split_reader(),
-        });
-        crate::plan_ui::relink_new_group(&mut screen);
-        screen.source.len = len;
-        screen.source.sha256 = sha256;
+            groups: Vec::new(),
+            library_revision: self.library_read_revision,
+            read: None,
+            found: Default::default(),
+            len: 0,
+            sha256: String::new(),
+        };
+        #[cfg(test)]
+        if !self.split_background_in_test {
+            return self.open_split_preview(input.prepare());
+        }
+        self.start_split_preview(move || SplitPreview::Open(input.prepare()))
+    }
+
+    fn open_split_preview(&mut self, prepared: Result<Box<PreviewInput>, String>) -> bool {
+        let mut prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                self.docs.fail_toast(&why);
+                self.redraw();
+                return false;
+            }
+        };
+        if !self.docs.active_doc().is_some_and(|doc| {
+            doc.id == prepared.doc
+                && doc.revision == prepared.revision
+                && !doc.modified()
+                && !doc.changed_on_disk
+        }) || self.library_dir().as_ref() != Some(&prepared.root)
+        {
+            return false;
+        }
+        if prepared.library_revision == self.library_read_revision
+            && let Some(read) = prepared.read.take()
+        {
+            self.library_read_revision = self.library_read_revision.wrapping_add(1);
+            self.docs.hold_library_read(read);
+        }
+        let found = std::mem::take(&mut prepared.found);
+        let found = std::cell::RefCell::new(found);
+        let reader = split_reader();
+        // The first construction uses the worker's probes. Later local plan edits
+        // use the pinned card's bounded preview reader; Write always checks anew.
+        let mut screen = prepared.make_screen(Box::new(move |path| {
+            found
+                .borrow_mut()
+                .remove(path)
+                .unwrap_or_else(|| reader(path))
+        }));
         screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
-        // The Recycle Bin box (5.4), for this one document: disabled when its drive has no bin or
-        // the system refuses, and otherwise while lines are in no note (the card works that out).
         screen.recycle = Some(crate::plan_ui::RecycleBox {
             wanted: false,
-            refused: self.recycle.refusal(&path),
+            refused: self.recycle.refusal(&prepared.path),
         });
-        screen.blocked = self.plan_blocked(&screen);
-        screen.blocked_for = Some(screen.dest.clone());
         self.plan_open(screen);
         true
     }
 
-    /// Why nothing can be written to the group the plan names: the same checks the write makes
-    /// before it writes anything (D2). Nothing is created to find out.
-    fn plan_blocked(&self, screen: &PlanScreen) -> Option<String> {
-        super::plan_write::plan_blocked(self, screen)
+    fn start_split_preview(
+        &mut self,
+        work: impl FnOnce() -> SplitPreview + Send + 'static,
+    ) -> bool {
+        let wake = self.docs.waker();
+        self.split_preview = None;
+        match self.split_preview_worker.start(
+            "check-split",
+            move || wake(Wake::SplitPrepared),
+            move |_| work(),
+        ) {
+            Ok(job) => {
+                self.split_preview = Some(job);
+                true
+            }
+            Err(e) => {
+                self.docs
+                    .fail_toast(&format!("Could not check the Split plan: {e}"));
+                self.redraw();
+                false
+            }
+        }
+    }
+
+    pub(super) fn check_split_preview(&mut self) {
+        let Some(screen) = self
+            .plan
+            .as_ref()
+            .filter(|screen| screen.source.path.is_some())
+        else {
+            return;
+        };
+        let blocked = super::plan_write::plan_blocked(self, screen);
+        let check = if blocked.is_none() && !(cfg!(test) && self.split_runs_inline()) {
+            super::plan_write::split_check_input(screen)
+                .ok()
+                .map(|(request, rest)| (screen.dest.clone(), screen.source.clone(), request, rest))
+        } else {
+            None
+        };
+        if let Some(screen) = self.plan.as_mut() {
+            screen.blocked = blocked;
+            screen.blocked_for = Some(screen.dest.clone());
+            screen.tick += 1;
+        }
+        self.split_preview = None;
+        if let Some((dest, source, mut request, rest)) = check
+            && let Some(screen) = self.plan.as_ref()
+        {
+            let tick = screen.tick;
+            self.start_split_preview(move || {
+                SplitPreview::Check(
+                    dest,
+                    tick,
+                    super::plan_write::plan_check_on_disk(&source, &mut request, rest).err(),
+                )
+            });
+        }
+    }
+
+    fn split_runs_inline(&self) -> bool {
+        #[cfg(test)]
+        return !self.split_background_in_test;
+        #[cfg(not(test))]
+        false
+    }
+
+    pub(super) fn take_split_preview(&mut self) {
+        let Some(result) = self
+            .split_preview
+            .as_ref()
+            .and_then(super::disk_scan::Scan::take)
+        else {
+            return;
+        };
+        self.split_preview = None;
+        match result {
+            SplitPreview::Open(input) if !self.plan_card_held() && !self.disk_busy() => {
+                self.open_split_preview(input);
+            }
+            SplitPreview::Check(dest, tick, blocked) if !self.disk_busy() => {
+                if let Some(screen) = self
+                    .plan
+                    .as_mut()
+                    .filter(|screen| screen.dest == dest && screen.tick == tick)
+                {
+                    screen.blocked = screen.blocked.take().or(blocked);
+                    screen.tick += 1;
+                    self.redraw();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The destination or the plan changed: work the blocked reason out again, and repaint the
@@ -212,17 +381,12 @@ impl App {
         if screen.blocked_for.as_ref() == Some(&screen.dest) {
             return;
         }
-        let blocked = self.plan_blocked(screen);
-        let Some(screen) = self.plan.as_mut() else {
-            return;
-        };
-        screen.blocked = blocked;
-        screen.blocked_for = Some(screen.dest.clone());
-        screen.tick += 1;
+        self.check_split_preview();
     }
 
     /// Closes the screen; a plan that was changed is kept to be shown again.
     pub(super) fn plan_close(&mut self) {
+        self.split_preview = None;
         // A split still out is for this screen: it stops with it.
         if self.ai.split.is_some() {
             self.ai.cancel_split();
@@ -250,10 +414,6 @@ impl App {
         match self.plan_parked.take() {
             Some(mut screen) => {
                 screen.ai_offer = self.docs.prefs.ai_connection != mdedit_core::ai::Connection::Off;
-                if screen.source.path.is_some() {
-                    screen.blocked = self.plan_blocked(&screen);
-                    screen.blocked_for = Some(screen.dest.clone());
-                }
                 self.plan_open(screen);
                 true
             }
@@ -461,8 +621,11 @@ impl App {
         if name.starts_with("folder") {
             return self.import_demo(name);
         }
-        if matches!(name, "split-bin-report" | "split-bin-kept") {
-            self.plan_bin_report_demo(name == "split-bin-report");
+        if matches!(
+            name,
+            "split-bin-report" | "split-bin-kept" | "split-verification-report"
+        ) {
+            self.plan_bin_report_demo(name);
             return true;
         }
         let sample = if name == "split-writing" {
@@ -491,7 +654,8 @@ impl App {
     /// `--plan-demo split-bin-report|split-bin-kept`: the report of a split whose original was
     /// put in the Recycle Bin, and is still listed in a group of the library; or whose original
     /// stayed, with the reason. Made in memory: nothing is read or written.
-    fn plan_bin_report_demo(&mut self, recycled: bool) {
+    fn plan_bin_report_demo(&mut self, name: &str) {
+        let recycled = name == "split-bin-report";
         use mdedit_core::runs::{Group, Kind, NoteRec, Record, Report, Source, State};
         let library = std::env::temp_dir()
             .join("mdedit-runs-demo")
@@ -577,11 +741,16 @@ impl App {
         if recycled {
             outcome.recycled(&source, &Ok(()), &["Trips".to_string()]);
         } else {
-            outcome.recycled(
-                &source,
-                &Err("it has changed since the notes were cut from it".to_string()),
-                &[],
-            );
+            let why = if name == "split-verification-report" {
+                super::plan_write::split_log_skipped(
+                    &mut outcome,
+                    "The activity log is not a regular file. It was left in place.".into(),
+                );
+                "the notes or their listing changed before recycling"
+            } else {
+                "it has changed since the notes were cut from it"
+            };
+            outcome.recycled(&source, &Err(why.into()), &[]);
         }
         self.show_outcome(outcome);
         self.redraw();

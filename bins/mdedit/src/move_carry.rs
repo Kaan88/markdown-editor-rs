@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 const USERS_MAX: usize = 10_000;
+pub(crate) const OWNERSHIP_BYTES_MAX: usize = 128 * 1024 * 1024;
 const TEXT_MAX: usize = 8 * 1024 * 1024;
 fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
@@ -101,6 +102,7 @@ impl Users {
             complete: true,
         };
         let mut seen = HashSet::new();
+        let mut remaining = OWNERSHIP_BYTES_MAX;
         for file in files {
             if stop.load(Ordering::Acquire) {
                 users.complete = false;
@@ -135,10 +137,11 @@ impl Users {
                 }
                 Ok(_) => {}
             }
-            let Ok(bytes) = read_regular_bounded(file, TEXT_MAX) else {
+            let Ok(bytes) = read_regular_bounded(file, TEXT_MAX.min(remaining)) else {
                 users.complete = false;
                 continue;
             };
+            remaining -= bytes.len();
             revisions.note_bytes(file, &bytes);
             let (text, invalid) = mdshared_app::files::decode(&bytes);
             if invalid || text.contains('\0') {

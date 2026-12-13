@@ -228,6 +228,9 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | AI service shows that engine shutdown is in progress. | `settings-ai-stopping`, `settings-ai-stopping-dark` |
 | Release review | AI service reports that shutdown could not be confirmed. | `settings-ai-shutdown-failed`, `settings-ai-shutdown-failed-dark` |
 | Release review | Split reports that its worker is writing the approved notes. | `plan-split-writing`, `plan-split-writing-dark` |
+| Release review | Split reports a skipped activity log and a source kept after its listing changed. | `plan-split-verification-report`, `plan-split-verification-report-dark` |
+| Release review | The Move report names a picture kept when verification reached its work limit. | `move-picture-check-limit`, `move-picture-check-limit-dark` |
+| Release review | The AI bar reports an unconfirmed provider termination. | `ai-provider-termination`, `ai-provider-termination-dark` |
 | Release review | Move keeps the card open after a change to a group listing or selected note. | `move-listing-changed`, `move-listing-changed-dark` |
 | Release review | Move preserves the selection and disables the buttons while the worker checks and commits. | `move-checking`, `move-checking-dark`, `move-writing`, `move-writing-dark` |
 | Release review | Unix reports the path of the recoverable group file and explains it stays there until removed. | `library-delete-recovered-light`, `library-delete-recovered-dark` |

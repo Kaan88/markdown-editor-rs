@@ -67,6 +67,41 @@ fn same_record(bytes: &[u8], library: &Path, expected: &Record) -> bool {
         .is_some_and(|now| now == *expected || now.to_json(library) == expected.to_json(library))
 }
 
+// A staging directory is never armed for recursive cleanup. If an operation
+// cannot prove ownership, its error names the directory left for inspection.
+fn staging(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(parent)
+        .map(tempfile::TempDir::keep)
+}
+
+fn kept(stage: &Path, error: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!(
+        "{error}. The staging folder was kept at {}",
+        stage.display()
+    ))
+}
+
+fn keep_mode(path: &Path) -> io::Result<std::fs::Permissions> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.permissions().readonly() {
+        return Err(io::Error::other(format!(
+            "{} is read-only or not a regular file",
+            path.display()
+        )));
+    }
+    Ok(meta.permissions())
+}
+
+fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 struct Checkpoint<'a> {
     path: &'a Path,
     library: &'a Path,
@@ -78,6 +113,7 @@ impl<'a> Checkpoint<'a> {
     fn open(path: &'a Path, library: &'a Path, initial: &Record) -> io::Result<Self> {
         let lock = guard(path, library)?;
         let current = record_bytes(path)?;
+        keep_mode(path)?;
         if !same_record(&current.1, library, initial) {
             return Err(io::Error::other("the run record changed"));
         }
@@ -94,13 +130,36 @@ impl<'a> Checkpoint<'a> {
             .path
             .parent()
             .ok_or_else(|| io::Error::other("the record has no folder"))?;
-        let stage = tempfile::Builder::new()
-            .prefix(".mdedit-split-run-")
-            .tempdir_in(parent)?;
-        let draft = record.create(stage.path())?;
+        let mode = keep_mode(self.path)?;
+        let stage = staging(parent, ".mdedit-split-run-")?;
+        self.publish(record, parent, &stage, mode)
+            .map_err(|e| kept(&stage, e))
+    }
+
+    fn publish(
+        &mut self,
+        record: &Record,
+        parent: &Path,
+        stage: &Path,
+        mode: std::fs::Permissions,
+    ) -> io::Result<()> {
+        let draft = record.create(stage)?;
+        let name = draft
+            .file_name()
+            .ok_or_else(|| io::Error::other("the draft has no name"))?;
+        let lock_path = stage.join(".run-locks").join(name).with_extension("lock");
+        let lock = crate::library_pane::open_regular_own(&lock_path)?.0;
+        let lock_id = crate::docs::file_identity(&lock)?;
+        drop(lock);
         // The pinned public close API signs against the supplied library root. Only the
         // private draft is handed to it, so relative paths survive moving the library.
         record.close(&draft, self.library)?;
+        #[cfg(unix)]
+        {
+            let (file, _) = crate::library_pane::open_regular_own(&draft)?;
+            file.set_permissions(mode.clone())?;
+            file.sync_all()?;
+        }
         let next = record_bytes(&draft)?;
         if !same_record(&next.1, self.library, record) {
             return Err(io::Error::other(
@@ -119,13 +178,10 @@ impl<'a> Checkpoint<'a> {
         if !record_bytes(&draft).is_ok_and(|current| current == next)
             || !record_bytes(self.path).is_ok_and(|current| current == self.current)
             || !entry_is(parent, std::fs::Metadata::is_dir)
-            || !entry_is(stage.path(), std::fs::Metadata::is_dir)
-            || !entry_is(
-                &stage.path().join(runs::RUNS_DIR),
-                std::fs::Metadata::is_dir,
-            )
+            || !entry_is(stage, std::fs::Metadata::is_dir)
+            || !entry_is(&stage.join(runs::RUNS_DIR), std::fs::Metadata::is_dir)
             || !entry_is(&draft, std::fs::Metadata::is_file)
-            || !entry_is(self.path, std::fs::Metadata::is_file)
+            || keep_mode(self.path).ok() != Some(mode)
         {
             return Err(io::Error::other(format!(
                 "the run record changed. It was kept at {}",
@@ -135,6 +191,17 @@ impl<'a> Checkpoint<'a> {
         // Rename the entry. The pinned files::replace resolves the destination's symlink.
         std::fs::rename(&draft, self.path)?;
         self.current = next;
+        sync_dir(parent)?;
+        if !crate::library_pane::open_regular_own(&lock_path)
+            .and_then(|(file, _)| crate::docs::file_identity(&file))
+            .is_ok_and(|id| id == lock_id)
+        {
+            return Err(io::Error::other("the draft lock changed"));
+        }
+        std::fs::remove_file(&lock_path)?;
+        std::fs::remove_dir(stage.join(".run-locks"))?;
+        std::fs::remove_dir(stage.join(runs::RUNS_DIR))?;
+        std::fs::remove_dir(stage)?;
         Ok(())
     }
 }
@@ -147,39 +214,55 @@ fn creation_identity(file: &std::fs::File) -> io::Result<String> {
 }
 
 struct Draft {
-    _stage: tempfile::TempDir,
+    stage: PathBuf,
     path: PathBuf,
     receipt: Original,
 }
 
-fn stage_note(note: &runs::NewNote, digest: &str) -> io::Result<Option<Draft>> {
+fn stage_note(note: &runs::NewNote, digest: &str, roots: &[PathBuf]) -> io::Result<Option<Draft>> {
+    let parent = approved_parent(&note.path, roots)?;
     if note.already || note.path.symlink_metadata().is_ok() {
         return Ok(None);
     }
-    let parent = note
-        .path
-        .parent()
-        .ok_or_else(|| io::Error::other("the note has no folder"))?;
-    let stage = tempfile::Builder::new()
-        .prefix(".mdedit-split-")
-        .tempdir_in(parent)?;
-    let path = stage.path().join("note");
-    let mut file = std::fs::File::create_new(&path)?;
-    file.write_all(note.text.as_bytes())?;
-    file.sync_all()?;
+    let stage = staging(&parent, ".mdedit-split-")?;
+    let path = stage.join("note");
+    let mut file = std::fs::File::create_new(&path).map_err(|e| kept(&stage, e))?;
+    file.write_all(note.text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| kept(&stage, e))?;
     let receipt = Original {
         path: note.path.clone(),
         sha256: digest.into(),
         written: String::new(),
         len: note.text.len() as u64,
         bom: false,
-        text: creation_identity(&file)?,
+        text: creation_identity(&file).map_err(|e| kept(&stage, e))?,
     };
     Ok(Some(Draft {
-        _stage: stage,
+        stage,
         path,
         receipt,
     }))
+}
+
+fn approved_parent(path: &Path, roots: &[PathBuf]) -> io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the note has no folder"))?;
+    let parent = parent.canonicalize()?;
+    let plain = if cfg!(windows) {
+        mdshared_app::paths::canonical_or_absolute(&parent)
+    } else {
+        parent.clone()
+    };
+    if roots.iter().any(|root| plain.starts_with(root)) {
+        Ok(parent)
+    } else {
+        Err(io::Error::other(format!(
+            "{} resolves outside the approved folders",
+            path.display()
+        )))
+    }
 }
 
 /// Save the identity of every draft in the batch before any of them becomes visible.
@@ -190,11 +273,12 @@ fn publish_batch<'a>(
     checkpoint: &mut Checkpoint<'_>,
     report: &mut Report,
     written: &mut Vec<&'a runs::NewNote>,
+    roots: &[PathBuf],
 ) -> io::Result<()> {
     let mut staged = Vec::new();
     for (i, note) in notes.iter().enumerate() {
         let index = start + i;
-        match stage_note(note, &record.notes[index].sha256) {
+        match stage_note(note, &record.notes[index].sha256, roots) {
             Ok(Some(draft)) => {
                 record.notes[index].created = true;
                 record.originals.push(draft.receipt.clone());
@@ -213,10 +297,27 @@ fn publish_batch<'a>(
     checkpoint.save(record)?;
     let mut unmade = Vec::new();
     for (index, note, draft) in staged {
-        match crate::docs::move_no_replace(&draft.path, &note.path) {
+        let publish = || {
+            let (file, _) = crate::library_pane::open_regular_own(&draft.path)?;
+            if creation_identity(&file)? != draft.receipt.text
+                || draft.stage.canonicalize()? != draft.stage
+                || draft.stage.parent() != Some(approved_parent(&note.path, roots)?.as_path())
+            {
+                return Err(io::Error::other("the note or staging folder changed"));
+            }
+            drop(file);
+            crate::docs::move_no_replace(&draft.path, &note.path)
+        };
+        match publish() {
             Ok(()) => {
                 report.notes_written.push(note.path.clone());
                 written.push(note);
+                if let Err(e) = std::fs::remove_dir(&draft.stage) {
+                    report.note_failures.push(Failure {
+                        path: note.path.clone(),
+                        why: kept(&draft.stage, e).to_string(),
+                    });
+                }
                 #[cfg(test)]
                 AFTER_PUBLISH.with(|hook| {
                     if let Some(hook) = hook.take() {
@@ -227,14 +328,10 @@ fn publish_batch<'a>(
             Err(e) => {
                 record.notes[index].created = false;
                 unmade.push(&note.path);
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    existing_note(note, report, written);
-                } else {
-                    report.note_failures.push(Failure {
-                        path: note.path.clone(),
-                        why: e.to_string(),
-                    });
-                }
+                report.note_failures.push(Failure {
+                    path: note.path.clone(),
+                    why: kept(&draft.stage, e).to_string(),
+                });
             }
         }
     }
@@ -271,11 +368,6 @@ pub(super) struct OwnedNotes<'a, B> {
 impl<B: runs::Bin> OwnedNotes<'_, B> {
     fn note_receipt(&self, path: &Path) -> Result<Option<&Original>, String> {
         if self.record.kind != Kind::Split
-            || !self
-                .record
-                .originals
-                .iter()
-                .any(|o| o.text.starts_with(CREATED))
             || !self
                 .record
                 .notes
@@ -354,21 +446,22 @@ fn dispose_staged(
     dispose: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let parent = path.parent().ok_or("the note has no folder")?;
-    let stage = tempfile::Builder::new()
-        .prefix(".mdedit-split-undo-")
-        .tempdir_in(parent)
-        .map_err(|e| e.to_string())?;
     let name = path.file_name().ok_or("the note has no name")?;
-    let saved = stage.path().join(name);
+    let folder = staging(parent, ".mdedit-split-undo-").map_err(|e| e.to_string())?;
+    let saved = folder.join(name);
+    #[cfg(test)]
+    BEFORE_DISPOSE_MOVE.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook(&saved);
+        }
+    });
     #[cfg(test)]
     BEFORE_DISPOSE.with(|hook| {
         if let Some(hook) = hook.take() {
             hook(path);
         }
     });
-    crate::docs::move_no_replace(path, &saved).map_err(|e| e.to_string())?;
-    // A recursive temporary-folder cleanup must not remove an unverified file.
-    let folder = stage.keep();
+    crate::docs::move_no_replace(path, &saved).map_err(|e| kept(&folder, e).to_string())?;
     let result = crate::library_pane::open_regular_own(&saved)
         .map_err(|e| e.to_string())
         .and_then(|(file, _)| verify_owned(&file, receipt))
@@ -448,6 +541,10 @@ pub(super) fn write(
     let mut report = Report::default();
     let root = comparable(&req.library);
     let home = comparable(&req.group.home);
+    let roots = [
+        mdshared_app::paths::canonical_or_absolute(&req.library),
+        mdshared_app::paths::canonical_or_absolute(&req.group.home),
+    ];
     let inside = |p: &Path| {
         !p.components().any(|c| c == Component::ParentDir) && {
             let p = comparable(p);
@@ -524,7 +621,6 @@ pub(super) fn write(
         }
     };
     report.record_path = Some(path.clone());
-    record.note_done(&path, "started");
     let mut checkpoint = match Checkpoint::open(&path, &req.library, &record) {
         Ok(checkpoint) => checkpoint,
         Err(e) => {
@@ -541,10 +637,12 @@ pub(super) fn write(
         {
             missing.push(dir.to_owned());
         }
-        let made = missing
-            .into_iter()
-            .rev()
-            .try_for_each(|dir| match std::fs::create_dir(&dir) {
+        let made = missing.into_iter().rev().try_for_each(|dir| {
+            let real = mdshared_app::paths::canonical_or_absolute(&dir);
+            if !roots.contains(&real) {
+                approved_parent(&dir, &roots)?;
+            }
+            match std::fs::create_dir(&dir) {
                 Ok(()) => {
                     record.folders.push(dir);
                     Ok(())
@@ -556,7 +654,8 @@ pub(super) fn write(
                     Ok(())
                 }
                 Err(e) => Err(e),
-            });
+            }
+        });
         if let Err(e) = made {
             report.folder_failures.push(Failure {
                 path: folder.clone(),
@@ -581,6 +680,7 @@ pub(super) fn write(
             &mut checkpoint,
             &mut report,
             &mut written,
+            &roots,
         ) {
             report.close_error = Some(e.to_string());
             report.record = Some(record);
@@ -594,14 +694,24 @@ pub(super) fn write(
             hook();
         }
     });
+    let candidates: std::collections::HashSet<_> = written.iter().map(|n| &n.path).collect();
     let mut links = Vec::new();
-    for note in written {
-        if let Err(why) = verify(&note.path, &note.from_source) {
+    for note in req
+        .notes
+        .iter()
+        .filter(|note| candidates.contains(&note.path))
+    {
+        if let Err(why) = approved_parent(&note.path, &roots)
+            .map_err(|e| e.to_string())
+            .and_then(|_| verify(&note.path, &note.from_source))
+        {
             let failure = |why| Failure {
                 path: note.path.clone(),
                 why,
             };
             report.check_failures.push(failure(why));
+            report.notes_written.retain(|path| path != &note.path);
+            report.notes_present.retain(|path| path != &note.path);
         } else {
             links.push(Link::new(note));
         }
@@ -652,7 +762,6 @@ pub(super) fn write(
     match saved {
         Ok(()) => {
             report.closed = true;
-            record.note_done(&path, record.state.as_str());
             runs::prune(&req.library, started_secs);
         }
         Err(e) => report.close_error = Some(e.to_string()),
@@ -661,13 +770,167 @@ pub(super) fn write(
     report
 }
 
+/// Recheck every output and its listing after publication, immediately before handing the
+/// verified source to the bin. The pinned recycle path appends to a pathname-based activity log.
+pub(super) fn recycle_source(
+    report: &mut Report,
+    req: &Request,
+    bin: &mut dyn crate::recycle::RecycleBin,
+) -> Result<(), String> {
+    if !report.closed
+        || !report.note_failures.is_empty()
+        || !report.check_failures.is_empty()
+        || !report.folder_failures.is_empty()
+        || !report.link_failures.is_empty()
+        || report.group_failure.is_some()
+        || report.notes_written.len() + report.notes_present.len() != req.notes.len()
+        || req.notes.is_empty()
+        || !report.linked.contains(&req.group.file)
+    {
+        return Err("not every note was written, read back and listed".into());
+    }
+    let (Some(record), Some(path)) = (&mut report.record, &report.record_path) else {
+        return Err("the run did not start".into());
+    };
+    if record.state != State::Done || record.source.path != req.source {
+        return Err("the run's record is not closed as done".into());
+    }
+    if let Some(why) = bin.refusal(&req.source) {
+        return Err(super::plan_write::lower_first(&why));
+    }
+    let mut checkpoint = Checkpoint::open(path, &req.library, record).map_err(|e| e.to_string())?;
+    let mut revisions = super::disk_scan::Revisions::default();
+    for note in &req.notes {
+        revisions.watch(&note.path).map_err(|e| e.to_string())?;
+        revisions
+            .watch_target(&note.path)
+            .map_err(|e| e.to_string())?;
+        let checked = if let Some(receipt) = record
+            .originals
+            .iter()
+            .find(|receipt| receipt.path == note.path && receipt.text.starts_with(CREATED))
+        {
+            crate::library_pane::open_regular_own(&note.path)
+                .map_err(|e| e.to_string())
+                .and_then(|(file, _)| verify_owned(&file, receipt))
+        } else {
+            verify(&note.path, &note.text)
+        };
+        checked.map_err(|why| format!("{} changed: {why}", note.path.display()))?;
+    }
+    revisions
+        .watch(&req.group.file)
+        .map_err(|e| e.to_string())?;
+    revisions
+        .watch_target(&req.group.file)
+        .map_err(|e| e.to_string())?;
+    let bytes = read_regular_own_path(&req.group.file, mdshared_app::library::MAX_FILE_BYTES)
+        .map_err(|e| format!("{} changed: {e}", req.group.file.display()))?;
+    let (text, invalid) = mdshared_app::files::decode(&bytes);
+    if invalid || text.contains('\0') {
+        return Err(format!(
+            "{} contains unreadable text",
+            req.group.file.display()
+        ));
+    }
+    let parsed = mdshared_app::library::parse(&text, &req.library);
+    if !req.notes.iter().all(|note| {
+        parsed.entries.iter().any(|entry| {
+            mdshared_app::paths::same_path(&entry.path, &note.path)
+                && entry.sections == note.sections
+        })
+    }) {
+        return Err(format!(
+            "{} no longer lists every note",
+            req.group.file.display()
+        ));
+    }
+    if record
+        .added
+        .iter()
+        .any(|entry| entry.file == req.group.file && entry.written != sha256_hex(text.as_bytes()))
+    {
+        return Err(format!(
+            "{} changed after the notes were listed",
+            req.group.file.display()
+        ));
+    }
+    let size = usize::try_from(record.source.len).map_err(|e| e.to_string())?;
+    revisions.watch(&req.source).map_err(|e| e.to_string())?;
+    revisions
+        .watch_target(&req.source)
+        .map_err(|e| e.to_string())?;
+    let bytes = read_regular_own_path(&req.source, size).map_err(|e| e.to_string())?;
+    if bytes.len() != size || sha256_hex(&bytes) != record.source.sha256 {
+        return Err("the source changed since the notes were cut from it".into());
+    }
+    if !revisions.current() {
+        return Err("the notes or their listing changed before recycling".into());
+    }
+    bin.recycle(&req.source)?;
+    record.source.recycled = true;
+    if let Err(e) = checkpoint.save(record) {
+        report.close_error = Some(e.to_string());
+    }
+    Ok(())
+}
+
+/// The log is optional. Refuse streams and aliases instead of letting them delay completion.
+pub(super) fn note_done(record_path: &Path, state: &str) -> io::Result<()> {
+    let parent = record_path
+        .parent()
+        .ok_or_else(|| io::Error::other("the record has no folder"))?;
+    if !parent.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("the run folder changed"));
+    }
+    let path = record_path.with_extension("done");
+    let mut options = std::fs::File::options();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > RECORD_MAX as u64 {
+        return Err(io::Error::other(
+            "the activity log is not a small regular file",
+        ));
+    }
+    writeln!(file, "{} {state}", runs::now_utc().1)
+}
+
 #[cfg(test)]
 type PathHook = std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>>;
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static BEFORE_DISPOSE_MOVE: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_DISPOSE: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_CHECKPOINT: PathHook = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_PUBLISH: PathHook = const { std::cell::Cell::new(None) };
+    pub(super) static BEFORE_RECYCLE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_VERIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[test]
+fn a_read_only_record_is_refused_before_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("run.json");
+    std::fs::write(&record, b"keep").unwrap();
+    let mut mode = record.metadata().unwrap().permissions();
+    let original = mode.clone();
+    mode.set_readonly(true);
+    std::fs::set_permissions(&record, mode).unwrap();
+    let result = keep_mode(&record);
+    std::fs::set_permissions(&record, original).unwrap();
+    assert!(result.unwrap_err().to_string().contains("read-only"));
+    assert_eq!(std::fs::read(record).unwrap(), b"keep");
 }

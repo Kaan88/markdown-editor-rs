@@ -68,7 +68,9 @@ commit. Delete checks listed-target bindings after bulk reads. Unix deletion kee
 no-replace recovery path and reports where they are retained. Move checks ownership input
 digests, defers document edits during commit and hands resolved destinations to the window.
 Split reads the source and record through bounded descriptors. Its worker holds the run lock
-through batched checkpoints and records each note's identity before publication. File its parts
+through batched checkpoints and records each note's identity before publication. Worker checks
+cover preview preflight and recycling. Undo keeps notes from older Splits that have no identity
+receipt. File its parts
 checks its descriptor after the metadata guard. See D-383.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm

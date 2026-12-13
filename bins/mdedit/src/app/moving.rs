@@ -29,6 +29,8 @@ const CARRY_CHANGED: &str = "Open the move plan again. Picture links changed.";
 
 const CHECKING: &str = "Checking the move…";
 const MOVING: &str = "Moving files…";
+const PICTURE_CHECK_LIMIT: &str =
+    "Picture ownership could not be verified within the work limit. The picture was kept.";
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
 
 pub(super) enum MoveWork {
@@ -37,6 +39,7 @@ pub(super) enum MoveWork {
 }
 
 pub(super) struct AppliedMove {
+    revision: u64,
     report: moves::Report,
     read: Option<crate::library_pane::LibraryRead>,
     destinations: Vec<(PathBuf, PathBuf)>,
@@ -212,12 +215,24 @@ struct CheckedDisk {
     copying: Option<PathBuf>,
     checked: bool,
     stale: bool,
+    pictures_verified: bool,
+    picture_budget: usize,
 }
 
 impl CheckedDisk {
     fn check(&mut self, from: Option<&Path>) -> std::io::Result<()> {
         let picture = from.is_some_and(|p| self.carried.contains(p));
-        if (!self.checked || picture) && (self.stale || !self.revisions.current()) {
+        if !self.checked && !self.carried.is_empty() {
+            self.pictures_verified = self.revisions.picture_inputs_within_limit();
+        }
+        if picture {
+            self.picture_budget = self
+                .picture_budget
+                .checked_sub(self.revisions.picture_check_cost())
+                .filter(|_| self.pictures_verified)
+                .ok_or_else(|| std::io::Error::other(PICTURE_CHECK_LIMIT))?;
+        }
+        if (!self.checked || picture) && (self.stale || !self.revisions.bindings_current()) {
             return Err(std::io::Error::other(if picture {
                 CARRY_CHANGED
             } else {
@@ -275,7 +290,7 @@ impl Files for CheckedDisk {
     }
 
     fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()> {
-        if !self.checked && !self.revisions.current() {
+        if !self.checked && !self.revisions.bindings_current() {
             return Err(std::io::Error::other(PLAN_CHANGED));
         }
         let missing: Vec<_> = path
@@ -508,6 +523,7 @@ impl App {
         card.drag = None;
         card.tick += 1;
         let original = self.move_revision.clone();
+        let revision = self.library_read_revision;
         let mut gate = MovesGate::from_window(self);
         let progress = Arc::new(AtomicBool::new(false));
         let started = progress.clone();
@@ -517,7 +533,7 @@ impl App {
         self.move_work(move |stop| {
             let result = (|| {
                 let revisions = validate(&req, stop)?;
-                if !revisions.listings_current() {
+                if !revisions.move_listings_current() {
                     return Err(if req.rows.iter().any(|r| r.carry.is_some()) {
                         CARRY_CHANGED
                     } else {
@@ -525,7 +541,7 @@ impl App {
                     }
                     .into());
                 }
-                if original.is_some_and(|original| !original.listings_current()) {
+                if original.is_some_and(|original| !original.move_listings_current()) {
                     return Err(PLAN_CHANGED.into());
                 }
                 // The pinned writer repeats preflight. The next toolkit can consume the proof here.
@@ -545,6 +561,8 @@ impl App {
                     copying: None,
                     checked: false,
                     stale: false,
+                    pictures_verified: false,
+                    picture_budget: 100_000,
                 };
                 let report = moves::write(&req, &mut gate, &mut files);
                 if let Some(why) = &report.start_error {
@@ -563,6 +581,7 @@ impl App {
                     .collect();
                 Ok(Box::new(AppliedMove {
                     report,
+                    revision,
                     read: crate::library_pane::read_library_for_commit(&req.library),
                     destinations,
                 }))
@@ -590,6 +609,7 @@ impl App {
             report,
             read,
             destinations,
+            revision,
         } = match report {
             Ok(result) => result,
             Err(why) => {
@@ -621,7 +641,7 @@ impl App {
         for (from, to) in destinations {
             self.docs.follow_resolved_move(&from, &to);
         }
-        self.library_after_disk_change(read);
+        self.library_after_disk_change(read, revision);
         let bases = crate::move_ui::bases(&card.plan);
         self.show_outcome(Outcome::moved(&report, &bases, &kept));
         self.redraw();
@@ -739,11 +759,11 @@ impl App {
             }
             return false;
         }
-        if name == "results" {
+        if matches!(name, "results" | "picture-check-limit") {
             let plan = crate::move_ui::demo_plan();
             let library = plan.library.clone();
             let ticked: Vec<&moves::Row> = plan.rows.iter().filter(|r| r.ticked).collect();
-            let report = moves::Report {
+            let mut report = moves::Report {
                 record_path: Some(
                     library
                         .join(runs::RUNS_DIR)
@@ -778,6 +798,22 @@ impl App {
                 closed: true,
                 ..Default::default()
             };
+            if name == "picture-check-limit" {
+                let path = report
+                    .carried
+                    .pop()
+                    .map_or_else(|| library.join("Work/Inbox/diagram.png"), |(path, _)| path);
+                report.moved.truncate(1);
+                report.lines = 1;
+                report.carried.clear();
+                report.rewritten.clear();
+                report.links = 0;
+                report.emptied.clear();
+                report.failed.push(runs::Failure {
+                    path,
+                    why: PICTURE_CHECK_LIMIT.into(),
+                });
+            }
             let kept: Vec<(PathBuf, String)> = plan
                 .rows
                 .iter()
@@ -805,5 +841,47 @@ impl App {
             }
             None => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod picture_checks {
+    use super::*;
+
+    #[test]
+    fn apply_checks_later_pictures_without_rereading_note_contents_and_bounds_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        let first = dir.path().join("first.png");
+        let second = dir.path().join("second.png");
+        let text = b"![first](first.png) ![second](second.png)";
+        std::fs::write(&note, text).unwrap();
+        let mut revisions = Revisions::default();
+        revisions.watch(&note).unwrap();
+        revisions.note_bytes(&note, text);
+        let picture_budget = 2 * revisions.picture_check_cost();
+        let mut files = CheckedDisk {
+            inner: disk(),
+            revisions,
+            carried: [first.clone(), second.clone()].into_iter().collect(),
+            copying: None,
+            checked: false,
+            stale: false,
+            pictures_verified: false,
+            picture_budget,
+        };
+        assert!(files.check(Some(&first)).is_ok());
+        disk_scan::DURING_HASH.set(Some(Box::new(|| {
+            panic!("Apply reread the ownership notes")
+        })));
+        assert!(files.check(Some(&second)).is_ok());
+        assert!(
+            files
+                .check(Some(&second))
+                .unwrap_err()
+                .to_string()
+                .contains("work limit")
+        );
+        assert!(disk_scan::DURING_HASH.take().is_some());
     }
 }

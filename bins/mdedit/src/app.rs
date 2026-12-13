@@ -254,6 +254,7 @@ pub enum Wake {
     ClipboardImage,
     LibraryDeleteChecked,
     SplitWritten,
+    SplitPrepared,
     /// The function list of a document is made.
     Outline,
     /// The system's wish for less motion changed.
@@ -562,8 +563,10 @@ struct App {
     delete_job: Option<disk_scan::Scan<library_write::DeleteResult>>,
     delete_worker: disk_scan::Worker,
     delete_busy: bool,
-    split_job: Option<disk_scan::Scan<Result<plan_write::WrittenSplit, String>>>,
+    split_job: Option<disk_scan::Scan<(Result<plan_write::WrittenSplit, String>, u64)>>,
     split_worker: disk_scan::Worker,
+    split_preview: Option<disk_scan::Scan<plan::SplitPreview>>,
+    split_preview_worker: disk_scan::Worker,
     #[cfg(test)]
     split_background_in_test: bool,
     disk_exit: Option<After>,
@@ -577,6 +580,7 @@ struct App {
     import_dir: Option<PathBuf>,
     /// The library being read again on its own thread after a library file was saved, with at
     /// most one running at a time. The rows on screen stay until the result is taken.
+    library_read_revision: u64,
     library_job: Option<mdshared_app::job::Job<Option<crate::library_pane::LibraryRead>>>,
     /// The notes' times read on a thread after a read on the event loop, which takes none
     /// (`library_times_start`): the folder they are of, and the times.
@@ -616,8 +620,13 @@ struct App {
 }
 
 impl App {
-    fn seed_window_focus(&mut self, has_focus: bool) {
+    /// Initializes input for the first frame, including windows that receive no focus event.
+    fn start_window_input(&mut self, has_focus: bool, now: Instant, blink: Option<Duration>) {
         self.focused = has_focus;
+        self.ui.caret_on = true;
+        self.ui.caret_due = blink
+            .filter(|_| self.focused)
+            .map(|interval| now + interval);
     }
 
     /// Brings the shadow in line with the window's scale, focus and the margin in force (0 when
@@ -800,6 +809,8 @@ impl App {
             delete_busy: false,
             split_job: None,
             split_worker: disk_scan::Worker::default(),
+            split_preview: None,
+            split_preview_worker: disk_scan::Worker::default(),
             #[cfg(test)]
             split_background_in_test: false,
             disk_exit: None,
@@ -808,6 +819,7 @@ impl App {
             importer: None,
             import_job: None,
             import_dir: None,
+            library_read_revision: 0,
             library_job: None,
             library_times_job: None,
             library_opens: Default::default(),
@@ -3966,6 +3978,11 @@ impl App {
     }
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    static TEST_STARTUP_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -4045,9 +4062,6 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
         };
-        // A window shown behind other windows may never receive a focus-loss event.
-        // Seed its state from the native window before scheduling the first caret blink.
-        self.seed_window_focus(window.has_focus());
         mdshared_ui::window::created(&window);
         // macOS: the menu bar, with Quit as the Exit command, which asks about unsaved changes
         // (winit's ends the process at once).
@@ -4091,6 +4105,14 @@ impl ApplicationHandler<Wake> for App {
                 return;
             }
         }
+        let input = (window.has_focus(), platform::caret_blink_time());
+        #[cfg(all(test, windows))]
+        let input = TEST_STARTUP_FOCUS.with(|focus| {
+            focus
+                .take()
+                .map_or(input, |focused| (focused, Some(Duration::from_millis(500))))
+        });
+        self.start_window_input(input.0, Instant::now(), input.1);
         self.window = Some(window);
         self.trace.stage("surface");
         // The hidden first frame waits a little for the text and its colours.

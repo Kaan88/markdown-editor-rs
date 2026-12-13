@@ -125,7 +125,7 @@ fn main() {
     let out = Out::stdout();
     out.send(proto::hello());
     // What a killed engine left of a Codex run's pictures goes now, off the greeting's path.
-    spawn(|| cli::sweep(&std::env::temp_dir(), cli::PICTURES_STALE));
+    let _ = spawn(|| cli::sweep(&std::env::temp_dir(), cli::PICTURES_STALE));
     let jobs: Jobs = Arc::default();
     let key_out = out.clone();
     let (keys, key_worker) = credential_worker(move |request| credential(request, &key_out));
@@ -250,10 +250,10 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
     match req {
         Request::Hello => out.send(proto::hello()),
         Request::Cancel { id } => {
-            let job = jobs.lock().ok().and_then(|mut j| j.remove(&id));
-            if let Some(job) = job {
+            if let Ok(jobs) = jobs.lock()
+                && let Some(job) = jobs.get(&id)
+            {
                 job.cancel();
-                out.send(proto::error(id, &Fail::new("cancelled", "Cancelled.")));
             }
         }
         Request::Run {
@@ -271,8 +271,7 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             if let Ok(mut j) = jobs.lock() {
                 j.insert(id, job.clone());
             }
-            let (out, jobs) = (out.clone(), jobs.clone());
-            spawn(move || {
+            spawn_job(out, jobs, id, move |out, jobs| {
                 let progress = |chars: usize| out.send(proto::delta(id, chars));
                 // The pictures are made ready and checked before anything is sent; `sent` says
                 // what goes as it goes: the sender calls `Job::sending` where the request leaves.
@@ -305,15 +304,9 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
                         }
                     }
                 };
-                // A cancelled run was already answered.
-                let still = jobs.lock().ok().and_then(|mut j| j.remove(&id)).is_some();
-                if !still || job.is_cancelled() {
-                    return;
-                }
-                match r {
-                    Ok(text) => out.send(proto::done(id, &reply::unwrap_fence(&text))),
-                    Err(f) => out.send(proto::error(id, &f)),
-                }
+                complete_job(&jobs, &out, id, &job, r, |text| {
+                    proto::done(id, &reply::unwrap_fence(&text))
+                });
             });
         }
         Request::Prepare {
@@ -326,20 +319,18 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             if let Ok(mut j) = jobs.lock() {
                 j.insert(id, job.clone());
             }
-            let (out, jobs) = (out.clone(), jobs.clone());
-            spawn(move || {
+            spawn_job(out, jobs, id, move |out, jobs| {
                 let opts = pictures::options(long_side, strip);
                 for (i, p) in images.iter().enumerate() {
                     if job.is_cancelled() {
-                        return;
+                        break;
                     }
                     let r = pictures::prepare_one(&p.path, &opts);
                     out.send(pictures::picture_event(id, i, &p.path, &r));
                 }
-                let still = jobs.lock().ok().and_then(|mut j| j.remove(&id)).is_some();
-                if still && !job.is_cancelled() {
-                    out.send(proto::prepared(id, images.len()));
-                }
+                complete_job(&jobs, &out, id, &job, Ok(()), |()| {
+                    proto::prepared(id, images.len())
+                });
             });
         }
         Request::Models { id, conn } => {
@@ -347,8 +338,7 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             if let Ok(mut j) = jobs.lock() {
                 j.insert(id, job.clone());
             }
-            let (out, jobs) = (out.clone(), jobs.clone());
-            spawn(move || {
+            spawn_job(out, jobs, id, move |out, jobs| {
                 let r = match &conn {
                     proto::Conn::ClaudeApi => api::models_claude(&job),
                     proto::Conn::Openai { base_url, slot } => {
@@ -359,14 +349,7 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
                         "A command-line program has no model list.",
                     )),
                 };
-                let still = jobs.lock().ok().and_then(|mut j| j.remove(&id)).is_some();
-                if !still || job.is_cancelled() {
-                    return;
-                }
-                match r {
-                    Ok(list) => out.send(proto::models(id, &list)),
-                    Err(f) => out.send(proto::error(id, &f)),
-                }
+                complete_job(&jobs, &out, id, &job, r, |list| proto::models(id, &list));
             });
         }
         Request::Detect { id, cli, program } => {
@@ -374,22 +357,11 @@ fn handle(req: Request, out: &Out, jobs: &Jobs) {
             if let Ok(mut table) = jobs.lock() {
                 table.insert(id, job.clone());
             }
-            let (out, jobs) = (out.clone(), jobs.clone());
-            spawn(move || {
+            spawn_job(out, jobs, id, move |out, jobs| {
                 let result = cli::detect(cli, &program, &job);
-                if jobs
-                    .lock()
-                    .ok()
-                    .and_then(|mut jobs| jobs.remove(&id))
-                    .is_none()
-                    || job.is_cancelled()
-                {
-                    return;
-                }
-                match result {
-                    Ok((path, version)) => out.send(proto::detected(id, &path, &version)),
-                    Err(f) => out.send(proto::error(id, &f)),
-                }
+                complete_job(&jobs, &out, id, &job, result, |(path, version)| {
+                    proto::detected(id, &path, &version)
+                });
             });
         }
         Request::KeySet { .. } | Request::KeyClear { .. } | Request::KeyHas { .. } => {}
@@ -414,7 +386,46 @@ fn credential(req: Request, out: &Out) {
     }
 }
 
-fn spawn(f: impl FnOnce() + Send + 'static) {
+fn complete_job<T>(
+    jobs: &Jobs,
+    out: &Out,
+    id: u64,
+    job: &Job,
+    result: Result<T, Fail>,
+    success: impl FnOnce(T) -> serde_json::Value,
+) {
+    let cancelled = jobs
+        .lock()
+        .ok()
+        .and_then(|mut table| table.remove(&id).map(|_| job.is_cancelled()));
+    let Some(cancelled) = cancelled else { return };
+    let result = if cancelled
+        && !matches!(&result, Err(f) if matches!(f.kind, "termination" | "provider_io"))
+    {
+        Err(Fail::new("cancelled", "Cancelled."))
+    } else {
+        result
+    };
+    match result {
+        Ok(value) => out.send(success(value)),
+        Err(f) => out.send(proto::error(id, &f)),
+    }
+}
+
+fn spawn_job(out: &Out, jobs: &Jobs, id: u64, work: impl FnOnce(Out, Jobs) + Send + 'static) {
+    let (worker_out, worker_jobs) = (out.clone(), jobs.clone());
+    if let Err(e) = spawn(move || work(worker_out, worker_jobs)) {
+        if let Ok(mut jobs) = jobs.lock() {
+            jobs.remove(&id);
+        }
+        out.send(proto::error(
+            id,
+            &Fail::new("cli", format!("Could not start the provider worker: {e}")),
+        ));
+    }
+}
+
+fn spawn(f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     BUSY.fetch_add(1, Ordering::AcqRel);
     let r = std::thread::Builder::new()
         .name("ai".into())
@@ -425,4 +436,38 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     if r.is_err() {
         BUSY.fetch_sub(1, Ordering::AcqRel);
     }
+    r.map(|_| ())
+}
+
+#[test]
+fn cancel_waits_for_the_owner_and_reports_termination_failure() {
+    #[derive(Clone, Default)]
+    struct Mail(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Mail {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mail = Mail::default();
+    let out = Out::test_writer(mail.clone());
+    let jobs: Jobs = Arc::default();
+    let job = Job::default();
+    jobs.lock().unwrap().insert(9, job.clone());
+    handle(Request::Cancel { id: 9 }, &out, &jobs);
+    assert!(mail.0.lock().unwrap().is_empty());
+    assert!(jobs.lock().unwrap().contains_key(&9) && job.is_cancelled());
+    complete_job(
+        &jobs,
+        &out,
+        9,
+        &job,
+        Err::<(), _>(Fail::new("termination", "The helper did not stop.")),
+        |_| unreachable!(),
+    );
+    let message: serde_json::Value = serde_json::from_slice(&mail.0.lock().unwrap()).unwrap();
+    assert_eq!(message["kind"], "termination");
 }

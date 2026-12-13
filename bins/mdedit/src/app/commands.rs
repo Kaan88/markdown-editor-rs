@@ -2705,6 +2705,7 @@ impl App {
             Wake::ClipboardImage => self.take_clipboard_image(),
             Wake::LibraryDeleteChecked => self.library_take_delete(),
             Wake::SplitWritten => self.split_take_written(),
+            Wake::SplitPrepared => self.take_split_preview(),
             // The task window's folder is read: the pass after this adds its files, or nothing
             // when it was stopped.
             Wake::Task => self.task_add_take(),

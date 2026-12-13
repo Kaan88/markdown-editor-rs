@@ -856,3 +856,16 @@ fn picture_ownership_detects_a_same_size_edit_with_restored_mtime() {
     assert!(a.mover.is_some());
     assert!(l.plan.is_file() && picture.is_file());
 }
+
+#[test]
+fn a_snapshot_checked_before_a_newer_library_read_cannot_replace_its_rows() {
+    let (mut a, l) = lib("move-superseded-refresh");
+    let stale = crate::library_pane::read_library_for_commit(&l.library).unwrap();
+    let revision = a.library_read_revision;
+    std::fs::write(&l.file, "# Updated\n").unwrap();
+    a.library_rows();
+    assert_eq!(a.docs.library.groups[0].name, "Updated");
+    a.library_after_disk_change(Some(stale), revision);
+    assert_eq!(a.docs.library.groups[0].name, "Updated");
+    assert!(a.library_job.is_some());
+}

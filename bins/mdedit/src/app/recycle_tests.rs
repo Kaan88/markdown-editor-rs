@@ -636,3 +636,33 @@ fn undos_bin_says_what_it_takes_can_be_taken_back() {
     assert!(spare.recoverable());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_source_is_kept_when_a_verified_note_or_listing_disappears() {
+    for listing in [false, true] {
+        let tag = if listing {
+            "split-recycle-listing"
+        } else {
+            "split-recycle-note"
+        };
+        let (mut a, library, source, _, calls) = planned(tag, |_| {});
+        tick(&mut a);
+        let target = if listing {
+            library.join("Trip.md")
+        } else {
+            library.join("Trip/Tokyo/asakusa.md")
+        };
+        super::split_write::BEFORE_RECYCLE.set(Some(Box::new(move || {
+            std::fs::remove_file(target).unwrap();
+        })));
+        press(&mut a, KeyName::Enter);
+        assert!(source.is_file());
+        assert!(calls.borrow().is_empty());
+        assert!(
+            rows(&a).iter().any(|row| row.contains("Trip.md")
+                && (row.contains("changed") || row.contains("could not"))),
+            "{:?}",
+            rows(&a)
+        );
+    }
+}

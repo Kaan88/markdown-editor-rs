@@ -615,6 +615,7 @@ for t in "" "-dark"; do
     shot "parts-review-whitespace-match$t" "$th" --size 1280x800 --task-demo parts-review-whitespace-match
     shot "parts-report-copy-source-changed$t" "$th" --size 1280x800 --task-demo parts-report-copy-source-changed
     shot "ai-base-url-refused$t" "$th" --size 1280x800 --ai-demo bar-url-refused "$fx/sample.rs"
+    shot "ai-provider-termination$t" "$th" --size 1280x800 --ai-demo provider-termination "$fx/sample.rs"
     shot "ai-redirect-refused$t" "$th" --size 1280x800 --ai-demo bar-redirect-refused "$fx/sample.rs"
     # Loopback ignores the system proxy. A refusal from the local server is an ordinary connection error.
     shot "settings-ai-loopback-unavailable$t" "$th" "${custom[@]}" --pref ai_custom_0_model=gpt-4.1-mini --ai-demo settings-error --settings-section ai-rewrite "$fx/sample.rs"
@@ -908,6 +909,7 @@ for t in "" "-dark"; do
     shot "plan-split-bin-system$t" $th --plan-demo split-bin-system
     shot "plan-split-bin-report$t" $th --plan-demo split-bin-report
     shot "plan-split-bin-kept$t" $th --plan-demo split-bin-kept
+    shot "plan-split-verification-report$t" $th --plan-demo split-verification-report
 done
 
 # Split by AI (5.2), with a connection chosen and a made-up answer (no request is made): the panel
@@ -1031,6 +1033,7 @@ for t in "" "-dark"; do
     shot "move-listing-changed$t" $th --move-demo listing-changed
     shot "move-notes-small$t" $th --size 800x600 --move-demo move
     shot "move-results$t" $th --move-demo results
+    shot "move-picture-check-limit$t" $th --move-demo picture-check-limit
 done
 
 # "A Markdown note from a file." (5.8): what is sent, the request out, the answer's changes, the

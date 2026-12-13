@@ -244,6 +244,11 @@ impl Out {
         Out(Arc::new(Mutex::new(Box::new(std::io::stdout()))))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_writer(writer: impl Write + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(writer))))
+    }
+
     pub fn send(&self, v: Value) {
         if let Ok(mut w) = self.0.lock() {
             let _ = writeln!(w, "{v}");

@@ -190,10 +190,21 @@ type DeleteCommit = Result<(String, Option<crate::library_pane::LibraryRead>), S
 
 pub(super) enum DeleteResult {
     Checked(Box<DeleteWork>),
-    Committed(Box<DeleteCommit>),
+    Committed(Box<DeleteCommit>, u64),
 }
 
 fn delete_snapshot(dir: &Path, file: &Path, stop: &AtomicBool) -> Result<DeleteSnapshot, String> {
+    let real = file.canonicalize().ok();
+    let root = dir.canonicalize().ok();
+    if !real.as_ref().is_some_and(|real| {
+        real.is_file()
+            && real
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && root.as_deref() == real.parent()
+    }) {
+        return Err(strings::LIBRARY_NOT_IN_FOLDER.into());
+    }
     let mut revisions = Revisions::default();
     let read =
         crate::library_pane::checked_groups_with(dir, stop, &mut revisions).map_err(|e| {
@@ -1363,17 +1374,12 @@ impl App {
     /// directly in the folder (as the folder is really spelled, so a link out of it does not
     /// count) and ends in `.md`. The only files the window ever deletes.
     pub(super) fn library_own_file(&self, file: &Path) -> bool {
-        let Some(dir) = self.library_dir().and_then(|d| d.canonicalize().ok()) else {
-            return false;
-        };
-        let Ok(real) = file.canonicalize() else {
-            return false;
-        };
-        real.is_file()
-            && real
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-            && real.parent() == Some(dir.as_path())
+        file.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && self
+                .library_dir()
+                .zip(file.parent())
+                .is_some_and(|(dir, parent)| same_path(&dir, parent))
     }
 
     fn library_delete_dir(&mut self, file: &Path) -> Option<PathBuf> {
@@ -1426,11 +1432,11 @@ impl App {
     fn library_accept_delete(&mut self, result: DeleteResult) {
         match result {
             DeleteResult::Checked(work) => self.library_finish_delete(*work),
-            DeleteResult::Committed(result) => {
+            DeleteResult::Committed(result, revision) => {
                 self.delete_busy = false;
                 match *result {
                     Ok((message, read)) => {
-                        self.library_after_disk_change(read);
+                        self.library_after_disk_change(read, revision);
                         self.docs.confirm_toast(&message);
                     }
                     Err(why) => self.docs.fail_toast(&why),
@@ -1476,18 +1482,20 @@ impl App {
                 drop(approved);
                 let wake = self.docs.waker();
                 self.delete_busy = true;
+                let revision = self.library_read_revision;
                 match self.delete_worker.start(
                     "library-delete",
                     move || wake(Wake::LibraryDeleteChecked),
                     move |_| {
-                        DeleteResult::Committed(Box::new(
-                            delete_commit(current, &name, &revisions).map(|message| {
+                        DeleteResult::Committed(
+                            Box::new(delete_commit(current, &name, &revisions).map(|message| {
                                 (
                                     message,
                                     crate::library_pane::read_library_for_commit(&work.dir),
                                 )
-                            }),
-                        ))
+                            })),
+                            revision,
+                        )
                     },
                 ) {
                     Ok(job) => self.delete_job = Some(job),
@@ -1925,6 +1933,26 @@ mod unix_delete_tests {
 #[cfg(test)]
 mod delete_scan_tests {
     use super::*;
+
+    #[test]
+    fn a_lexically_owned_entry_still_needs_the_workers_disk_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = super::super::files_tests::app();
+        a.session_path = Some(dir.path().join("settings.ini"));
+        let folder = dir.path().join("library");
+        std::fs::create_dir(&folder).unwrap();
+        let missing = folder.join("gone.md");
+        assert!(
+            a.library_own_file(&missing),
+            "the window only checks the name"
+        );
+        assert_eq!(
+            delete_snapshot(&folder, &missing, &AtomicBool::new(false))
+                .err()
+                .as_deref(),
+            Some(strings::LIBRARY_NOT_IN_FOLDER)
+        );
+    }
 
     #[test]
     fn an_alias_added_while_hashing_the_listing_prevents_disposition() {

@@ -372,24 +372,101 @@ mod tests {
     use mdedit_core::Position;
     use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
 
+    #[cfg(windows)]
     #[test]
-    fn an_unfocused_linked_window_discards_an_armed_caret_blink() {
-        let mut a = super::super::files_tests::app();
+    fn native_startup_uses_focus_for_its_first_caret_deadline() {
+        use std::os::windows::process::CommandExt;
+        use winit::{
+            application::ApplicationHandler,
+            event_loop::{ActiveEventLoop, EventLoop},
+            platform::windows::EventLoopBuilderExtWindows,
+            window::WindowId,
+        };
+        const CHILD: &str = "MDEDIT_R5_NATIVE_STARTUP_TEST";
+
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .args([
+                    "--exact",
+                    "app::handoff::tests::native_startup_uses_focus_for_its_first_caret_deadline",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            std::process::exit(2);
+        });
+
+        struct FirstFrame;
+        impl ApplicationHandler<Wake> for FirstFrame {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                for focused in [true, false] {
+                    let mut a = app();
+                    a.args.behind = true;
+                    a.args.no_session = true;
+                    // Both test windows stay behind. Supply the two native focus values
+                    // to the resume route before it schedules its first frame.
+                    crate::app::TEST_STARTUP_FOCUS.set(Some(focused));
+                    let before = Instant::now();
+                    a.resumed(event_loop);
+                    assert!(a.window.is_some(), "the native window started");
+                    assert_eq!(a.focused, focused);
+                    let blink = std::time::Duration::from_millis(500);
+                    match a.ui.caret_due {
+                        Some(deadline) => {
+                            assert!(focused);
+                            assert!((before + blink..=Instant::now() + blink).contains(&deadline));
+                        }
+                        None => assert!(!focused),
+                    }
+                }
+                // Win32 event-loop TLS must not be torn down on a reusable test-harness
+                // thread. This child owns the loop and ends after observing both frames.
+                std::process::exit(0);
+            }
+
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+
+        EventLoop::<Wake>::with_user_event()
+            .with_any_thread(true)
+            .build()
+            .unwrap()
+            .run_app(&mut FirstFrame)
+            .unwrap();
+        panic!("the test window never resumed");
+    }
+
+    #[test]
+    fn first_input_startup_schedules_a_caret_only_for_a_focused_window() {
         let now = Instant::now();
-        a.docs.links.link(
-            1,
-            std::path::PathBuf::from("/linked.md").into(),
-            Some(1),
-            None,
-            now,
-        );
-        a.seed_window_focus(false);
-        assert!(!a.focused);
-        a.ui.caret_due = Some(now);
-        let before = a.ui.caret_on;
-        a.timers(now);
-        assert!(a.ui.caret_due.is_none());
-        assert_eq!(a.ui.caret_on, before);
+        let blink = std::time::Duration::from_millis(500);
+        for focused in [true, false] {
+            let mut a = app();
+            a.docs
+                .links
+                .link(1, PathBuf::from("/linked.md").into(), Some(1), None, now);
+            a.start_window_input(focused, now, Some(blink));
+            assert_eq!(a.focused, focused);
+            assert_eq!(a.ui.caret_due, focused.then_some(now + blink));
+            if !focused {
+                a.ui.caret_due = Some(now);
+                let before = a.ui.caret_on;
+                a.timers(now);
+                assert_eq!(a.ui.caret_on, before);
+                assert!(a.ui.caret_due.is_none());
+            }
+        }
     }
 
     #[test]

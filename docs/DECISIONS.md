@@ -4707,3 +4707,25 @@ the system Recycle Bin or Trash is first verified in a private staging folder, s
 it from the bin uses that folder. Delete hashes listings before its final listed-target checks.
 Move verifies note content even if a sync preserves timestamps, defers document edits during
 commit, and accepts the worker's library refresh only while it is current.
+
+## D-384 — 2026-12-13 — Keep the bounded Split adapter at the pinned toolkit revision
+
+The main branch calls the pinned toolkit writer all at once. It offers no boundary for
+checking the opened note, checkpointing its creation identity before publication, or holding
+a lock from a bounded record comparison through replacement. Keep the existing adapter and
+make staging cleanup nonrecursive. It removes proved entries or empty directories and reports
+anything left. Legacy Split records without creation evidence keep their notes. Preview
+preflight and recycling run on workers. Recycling rechecks the notes, listing and source before
+disposition. The optional activity log refuses symlinks and streams.
+
+Move bounds ownership hashing at 128 MiB and commit metadata checks at 100,000 entries. Once
+indexed, notes are checked through identity and file change time during commit. Pictures whose
+ownership cannot be confirmed stay in place. The library read generation keeps a commit
+snapshot from replacing a newer read or a recorded invalidation.
+
+## D-385 — 2026-12-13 — Confirm provider cancellation before replying
+
+A request stays registered until its worker reports the result of cancellation. An unconfirmed
+termination reaches the editor even if the original request was dismissed. The CLI reads only
+bytes ready on its pipes and closes the read ends on wrapper exit. The detached Unix helper
+limitation in D-382 still applies.
