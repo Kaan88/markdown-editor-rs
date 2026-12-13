@@ -480,7 +480,8 @@ fn a_group_is_pointed_at_a_folder_the_owner_already_has() {
     a.library_group_home_picked(&l.file, outside.clone());
     assert!(
         read(&l.file).contains(&format!("home: {}\n", slash(&outside))),
-        "{}",
+        "{}\n{}",
+        toast(&a),
         read(&l.file)
     );
     pick(&mut a, LibAct::NewNote, 1);
@@ -1536,24 +1537,18 @@ fn release_gate_a_bomless_utf16_library_group_is_kept_byte_for_byte() {
 
 #[cfg(windows)]
 #[test]
-fn release_gate_windows_holds_the_destination_against_a_writer_through_source_removal() {
+fn pin_move_reports_when_windows_keeps_the_source_after_the_destination_write() {
     let (mut a, l) = lib("move-locked-destination");
     let work = l.file.with_file_name("work.md");
     std::fs::write(&work, "# Work\n## Projects\n").unwrap();
-    // A writer owning the destination must prevent its proof from authorizing source removal.
-    let changed = work.clone();
-    let holding = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let save = holding.clone();
-    super::library_write::between::set(move || {
-        super::library_write::between::set(move || {
-            *save.borrow_mut() = Some(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(changed)
-                    .unwrap(),
-            )
-        });
-    });
+    // The source can be read but cannot be replaced while another Windows process holds it.
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&l.file)
+        .unwrap();
     assert!(!a.library_move(
         &l.file,
         5,
@@ -1562,8 +1557,10 @@ fn release_gate_windows_holds_the_destination_against_a_writer_through_source_re
         &work,
         &["Projects".into()]
     ));
-    assert!(holding.borrow().is_some());
+    drop(held);
     assert_eq!(read(&l.file), l.text());
+    assert!(read(&work).contains("[Taxes 2026]"), "{}", toast(&a));
+    assert!(toast(&a).contains("incomplete"), "{}", toast(&a));
 }
 
 #[test]
@@ -2035,7 +2032,7 @@ fn a_move_across_files_by_a_stale_line_writes_neither_file() {
 }
 
 #[test]
-fn a_move_that_cannot_remove_the_old_listing_refuses_rollback() {
+fn a_source_revision_change_refuses_a_move_before_either_write() {
     let (mut a, l) = lib("libw-move-rollback");
     let work = l.dir.join("library").join("work.md");
     let destination = "# Work\r\n\r\n## Projects\r\n";
@@ -2046,13 +2043,7 @@ fn a_move_that_cannot_remove_the_old_listing_refuses_rollback() {
     super::library_write::between::set(move || std::fs::write(file, changed).unwrap());
 
     assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
-    assert_eq!(
-        read(&work),
-        format!(
-            "# Work\r\n\r\n- [Taxes 2026]({})\r\n\r\n## Projects\r\n",
-            slash(&l.taxes)
-        )
-    );
+    assert_eq!(read(&work), destination);
     assert_eq!(read(&l.file), changed_source);
     assert!(toast(&a).contains("original listing changed"));
 }
@@ -2069,21 +2060,17 @@ fn a_move_does_not_discard_a_concurrent_title_edit_on_the_source_row() {
 
     assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
     assert_eq!(read(&l.file), changed_source);
-    assert!(read(&work).contains("[Taxes 2026]"));
+    assert_eq!(read(&work), "# Work\n");
     assert!(toast(&a).contains("original listing changed"));
 }
 
 #[test]
-fn a_move_leaves_the_source_if_the_destination_changes_before_removal() {
+fn a_move_leaves_the_source_if_the_reviewed_destination_changes() {
     let (mut a, l) = lib("libw-move-concurrent-destination");
     let work = l.dir.join("library").join("work.md");
     std::fs::write(&work, "# Work\n").unwrap();
     let edited = work.clone();
-    super::library_write::between::set(move || {
-        super::library_write::between::set(move || {
-            std::fs::write(edited, "# Updated Work\n").unwrap();
-        });
-    });
+    super::library_write::between::set(move || std::fs::write(edited, "# Updated Work\n").unwrap());
     assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
     assert_eq!(read(&l.file), l.text());
     assert_eq!(read(&work), "# Updated Work\n");
@@ -2128,6 +2115,38 @@ fn a_note_moved_between_groups_is_written_there_as_it_was_written() {
         assert!(!read(&l.file).contains("trip"), "{}", read(&l.file));
         let _ = std::fs::remove_dir_all(&l.dir);
     }
+}
+
+#[test]
+fn pin_library_worker_retries_a_busy_cross_group_edit() {
+    use mdshared_app::library::LibraryLock;
+    let (mut a, l) = lib("move-busy-worker");
+    let root = l.file.parent().unwrap();
+    let work = root.join("work.md");
+    std::fs::write(&work, "# Work\n").unwrap();
+    let lock = LibraryLock::try_acquire(root).unwrap();
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert_eq!(toast(&a), crate::commands::strings::LIBRARY_WRITE_BUSY);
+    assert_eq!(read(&work), "# Work\n");
+    assert_eq!(read(&l.file), l.text());
+
+    a.split_background_in_test = true;
+    assert!(!a.library_move(&l.file, 5, "Taxes 2026", &l.taxes, &work, &[]));
+    assert!(
+        a.split_job.is_some(),
+        "the busy edit stays with the disk worker"
+    );
+    std::thread::sleep(Duration::from_millis(70));
+    assert!(a.split_job.as_ref().unwrap().take().is_none());
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < deadline, "{}", toast(&a));
+        a.split_take_written();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(read(&work).contains("[Taxes 2026]"), "{}", toast(&a));
+    assert!(!read(&l.file).contains("[Taxes 2026]"));
 }
 
 #[test]

@@ -239,6 +239,7 @@ pub(crate) fn checked_groups_with(
             Error::new(e.kind(), reason)
         })?;
         revisions.group_bytes(&file, &bytes);
+        revisions.capture_group_text(&file, &bytes)?;
         let (text, invalid) = files::decode(&bytes);
         if invalid || text.contains('\0') {
             return Err(Error::new(

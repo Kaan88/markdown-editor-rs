@@ -198,11 +198,7 @@ fn verified_link_removal(
     base: &Path,
     added: &runs::Added,
 ) -> Option<String> {
-    // The pinned verifier strips a BOM too. Here a leading FEFF already belongs to the body.
-    if text.starts_with('\u{FEFF}') {
-        return None;
-    }
-    runs::with_removals_verified(text, links, headings, base, added)
+    runs::with_removals_verified_body(text, links, headings, base, added)
 }
 
 pub(super) struct SplitGate<'a> {
@@ -362,14 +358,19 @@ struct CompletedUndo {
 pub(super) enum UndoQuestion {
     Refused(String),
     Recovery(Box<crate::ui::UndoRecoveryApproval>),
-    Move(Box<runs::Record>),
+    Move(Box<super::MoveUndoReview>),
     Ready(Box<crate::ui::UndoApproval>, usize, bool, Vec<PathBuf>),
 }
 
 fn read_run(path: &Path, library: &Path) -> Option<(runs::Record, crate::ui::RunRevision)> {
-    let revision = super::split_write::record_bytes(path).ok()?;
-    let record = runs::load(path, library)?;
-    Some((record, revision))
+    let identity = || {
+        crate::library_pane::open_regular_own(path)
+            .and_then(|(file, _)| crate::docs::file_identity(&file))
+            .ok()
+    };
+    let before = identity()?;
+    let (record, revision) = runs::load_with_revision(path, library)?;
+    (identity() == Some(before)).then_some((record, (before, revision)))
 }
 
 fn read_runs(library: &Path) -> crate::ui::RunsDialog {
@@ -410,7 +411,7 @@ fn finish_run(
     let read = if let Some((record, before)) = read_run(&path, &library) {
         if expected.is_some_and(|asked| {
             record != asked && record.to_json(&library) != asked.to_json(&library)
-        }) || !super::split_write::record_bytes(&path).is_ok_and(|now| now == before)
+        }) || !read_run(&path, &library).is_some_and(|(_, now)| now == before)
         {
             report.error = Some("The run record changed. Open AI runs again.".into());
             None
@@ -427,6 +428,12 @@ fn finish_run(
         report.error = Some("The record of that run cannot be read.".into());
         None
     };
+    show_toolkit_write_busy(
+        report
+            .error
+            .iter_mut()
+            .chain(report.failures.iter_mut().map(|f| &mut f.why)),
+    );
     let recovery = report
         .recovery
         .take()
@@ -449,6 +456,7 @@ fn prepare_undo(
     bin: &dyn crate::recycle::RecycleBin,
     unsaved: &[PathBuf],
     stop: &std::sync::atomic::AtomicBool,
+    return_root: Option<&(PathBuf, runs::RecordRevision)>,
 ) -> UndoQuestion {
     let cancelled = || super::disk_scan::cancelled(stop).is_err();
     let stopped = || UndoQuestion::Refused("Undo check cancelled.".into());
@@ -464,7 +472,15 @@ fn prepare_undo(
         return UndoQuestion::Recovery(Box::new(recovery_approval(path, Some(library), recovery)));
     }
     if record.kind == runs::Kind::Move {
-        return UndoQuestion::Move(Box::new(record));
+        if return_root.is_some_and(|(_, expected)| *expected != revision.1) {
+            return UndoQuestion::Refused("The move changed. Open the Undo question again.".into());
+        }
+        return UndoQuestion::Move(Box::new(super::moving::prepare_move_undo(
+            record,
+            revision.1,
+            library,
+            return_root.map(|(root, _)| root.as_path()),
+        )));
     }
     let mut plan = runs::prepare(&record, library);
     if cancelled() {
@@ -495,12 +511,12 @@ fn prepare_undo(
     if cancelled() {
         return stopped();
     }
-    if !super::split_write::record_bytes(path).is_ok_and(|now| now == revision) {
+    if !read_run(path, library).is_some_and(|(_, now)| now == revision) {
         return UndoQuestion::Refused(
             "The run record changed while checking Undo. Open the question again.".into(),
         );
     }
-    let revision = (record.kind == runs::Kind::Split).then_some(revision);
+    let revision = Some(revision);
     UndoQuestion::Ready(
         Box::new(crate::ui::UndoApproval {
             run: path.to_owned(),
@@ -536,7 +552,8 @@ fn undo_split(
 ) -> FinishedUndo {
     let (unsaved, tabs) = open;
     let parts = approval.record.kind == runs::Kind::Parts;
-    let result = if approval.revision.is_none() && read_run(&path, &library).is_none() {
+    let current = read_run(&path, &library);
+    let result = if current.is_none() {
         UndoResult::Unreadable
     } else if undo_needs_consent(&approval, bin) {
         UndoResult::NeedsConsent(prepare_undo(
@@ -545,10 +562,13 @@ fn undo_split(
             bin,
             unsaved,
             &Default::default(),
+            None,
         ))
-    } else if approval.revision.as_ref().is_some_and(|expected| {
-        !super::split_write::record_bytes(&path).is_ok_and(|current| &current == expected)
-    }) {
+    } else if approval
+        .revision
+        .as_ref()
+        .is_some_and(|expected| !current.is_some_and(|(_, current)| &current == expected))
+    {
         UndoResult::Changed
     } else {
         let mut gate = SplitGate {
@@ -578,6 +598,13 @@ fn undo_split(
                 &approval.plan,
             )
         };
+        show_toolkit_write_busy(
+            report
+                .refusal
+                .iter_mut()
+                .chain(&mut report.mark_error)
+                .chain(report.failures.iter_mut().map(|f| &mut f.why)),
+        );
         if let Some(recovery) = report.recovery.take() {
             let recovery = recovery_approval(&path, Some(&library), recovery);
             return FinishedUndo {
@@ -608,6 +635,14 @@ fn undo_split(
         path,
         library,
         result,
+    }
+}
+
+fn show_toolkit_write_busy<'a>(messages: impl Iterator<Item = &'a mut String>) {
+    for message in messages {
+        if let Some(words) = strings::toolkit_write_busy(message) {
+            *message = words.into();
+        }
     }
 }
 
@@ -741,9 +776,13 @@ pub(super) fn split_on_disk(
             make_split_library(&request.library).map_err(|e| e.to_string())?;
         }
         if group_created {
-            let text = new_group_text(&request)?;
             make_split_library(&request.library)
                 .map_err(|e| format!("{} could not be made: {e}", request.library.display()))?;
+            let _lock = super::library_write::coordinated(|| {
+                library::LibraryLock::try_acquire(&request.library)
+            })
+            .map_err(super::library_write::library_io_notice)?;
+            let text = new_group_text(&request)?;
             create_new(&request.group.file, text.as_bytes())
                 .map_err(|e| format!("{} could not be made: {e}", shown(&request.group.file)))?;
             request.group.created = false;
@@ -758,6 +797,7 @@ pub(super) fn split_on_disk(
             super::split_write::write(&request, &source, group_created, &mut gate, &mut openable);
         if let Some(why) = &report.start_error {
             let why = why.strip_prefix("The run could not start: ").unwrap_or(why);
+            let why = strings::toolkit_write_busy(why).unwrap_or(why);
             return Err(if group_created {
                 format!(
                     "{why} The group file was kept at {}.",
@@ -767,6 +807,12 @@ pub(super) fn split_on_disk(
                 why.to_owned()
             });
         }
+        show_toolkit_write_busy(
+            report
+                .close_error
+                .iter_mut()
+                .chain(report.link_failures.iter_mut().map(|f| &mut f.why)),
+        );
         #[cfg(test)]
         super::split_write::BEFORE_RECYCLE.with(|hook| {
             if let Some(hook) = hook.take() {
@@ -913,7 +959,13 @@ impl App {
         if !self.split_background_in_test {
             let revision = self.library_read_revision;
             let bin = recycle.then_some(&mut *self.recycle);
-            let result = split_on_disk(request, source, rest, bin, open);
+            let result = {
+                let turn = self.library_opens.writer_turn();
+                let _turn = turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                split_on_disk(request, source, rest, bin, open)
+            };
             self.split_written(result, revision, true);
             return;
         }
@@ -950,10 +1002,16 @@ impl App {
             ReadLane::WorkflowWrite,
         ));
         let wake = self.docs.waker();
+        let turn = self.library_opens.writer_turn();
         match self.split_worker.start(
             "write-split",
             move || wake(Wake::SplitWritten),
-            move |_| work(),
+            move |_| {
+                let _turn = turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                super::library_write::on_disk_writer(work)
+            },
         ) {
             Ok(job) => {
                 self.split_job = Some(job);
@@ -1526,42 +1584,6 @@ pub(super) fn lower_first(s: &str) -> String {
         Some(c) => c.to_lowercase().chain(chars).collect(),
         None => String::new(),
     }
-}
-
-fn lock_undo_recovery(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::{Error, ErrorKind};
-    let changed = || Error::other("the run record changed");
-    let runs = std::fs::canonicalize(path.parent().ok_or_else(changed)?)?;
-    let folder = runs.parent().ok_or_else(changed)?.join(".run-locks");
-    match std::fs::create_dir(&folder) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::AlreadyExists && folder.symlink_metadata()?.is_dir() => {}
-        Err(e) => return Err(e),
-    }
-    let lock = folder
-        .join(path.file_name().ok_or_else(changed)?)
-        .with_extension("lock");
-    if lock.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-        return Err(Error::other("the run lock is not a regular file"));
-    }
-    let mut options = std::fs::File::options();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(lock)?;
-    if !file.metadata()?.is_file() {
-        return Err(Error::other("the run lock is not a regular file"));
-    }
-    file.try_lock().map_err(Error::from)?;
-    Ok(file)
 }
 
 impl App {
@@ -2147,11 +2169,20 @@ impl App {
 
     /// "Undo this run" on the report: the question first, then the undo.
     pub(super) fn run_undo_ask(&mut self, path: PathBuf) {
+        self.run_undo_ask_at(path, None);
+    }
+
+    pub(super) fn run_undo_ask_at(
+        &mut self,
+        path: PathBuf,
+        return_root: Option<(PathBuf, runs::RecordRevision)>,
+    ) {
         if self.disk_busy() {
             return;
         }
         self.ui.runs.asked = None;
         self.ui.runs.recovery = None;
+        self.ui.runs.move_review = None;
         let Some(library) = self.library_dir() else {
             self.refuse_undo_question(path, strings::LIBRARY_NO_FOLDER);
             return;
@@ -2165,6 +2196,7 @@ impl App {
                 &*self.recycle,
                 &unsaved,
                 &Default::default(),
+                return_root.as_ref(),
             );
             self.undo_prepared(path, &library, question);
         } else {
@@ -2179,7 +2211,8 @@ impl App {
                     let bin = crate::recycle::SystemBin;
                     #[cfg(test)]
                     let bin = crate::recycle::NoBin;
-                    let question = prepare_undo(&path, &library, &bin, &unsaved, stop);
+                    let question =
+                        prepare_undo(&path, &library, &bin, &unsaved, stop, return_root.as_ref());
                     PreparedUndo {
                         origin,
                         path,
@@ -2255,7 +2288,7 @@ impl App {
             UndoQuestion::Recovery(recovery) => {
                 return self.show_approved_undo_recovery(path, *recovery);
             }
-            UndoQuestion::Move(record) => return self.move_undo_ask(path, &record, library),
+            UndoQuestion::Move(review) => return self.move_undo_ask(path, review),
             UndoQuestion::Ready(approval, recycled, can_open_bin, gone) => {
                 (*approval, recycled, can_open_bin, gone)
             }
@@ -2360,17 +2393,20 @@ impl App {
             let path = path.clone();
             if self.ui.runs.recovery.is_some() {
                 self.clear_undo_recovery(&path);
+            } else if self
+                .ui
+                .runs
+                .move_review
+                .as_ref()
+                .is_some_and(|r| r.choose_root)
+            {
+                self.choose_move_return_folder(path);
             } else if self.run_undo(path) {
                 self.open_runs();
             }
         } else {
             self.close_dialog();
         }
-    }
-
-    fn show_undo_recovery(&mut self, path: PathBuf, recovery: runs::UndoRecovery) {
-        let approval = recovery_approval(&path, self.library_dir().as_deref(), recovery);
-        self.show_approved_undo_recovery(path, approval);
     }
 
     fn show_approved_undo_recovery(
@@ -2384,7 +2420,12 @@ impl App {
         );
         self.ui.runs.asked = None;
         self.ui.runs.bin = false;
-        self.ui.runs.undo = Some((path, words, true));
+        let can_clear = approval.token.is_ok();
+        let words = match &approval.token {
+            Ok(_) => words,
+            Err(why) => format!("{why}\n\n{words}"),
+        };
+        self.ui.runs.undo = Some((path, words, can_clear));
         self.ui.runs.recovery = Some(approval);
         self.open_dialog(DialogKind::RunUndo);
         self.redraw();
@@ -2478,6 +2519,16 @@ impl App {
             self.refuse_run_undo(path, strings::LIBRARY_NO_FOLDER);
             return false;
         };
+        if self
+            .ui
+            .runs
+            .undo
+            .as_ref()
+            .is_some_and(|(run, _, _)| *run == path)
+            && let Some(review) = self.ui.runs.move_review.take()
+        {
+            return self.move_undo(path, library, review);
+        }
         let Some(approval) = self.ui.runs.asked.take().filter(|asked| asked.run == path) else {
             // Keep the read error visible if the stale question was already disabled.
             if !self
@@ -2494,42 +2545,7 @@ impl App {
             }
             return false;
         };
-        if approval.record.kind != runs::Kind::Move {
-            return self.start_split_undo(path, library, approval);
-        }
-        let Some(record) = runs::load(&path, &library) else {
-            self.refuse_run_undo(
-                path,
-                "Undo stopped because the record of that run cannot be read.",
-            );
-            return false;
-        };
-        if record.kind != runs::Kind::Move {
-            self.refuse_run_undo(path, "The run record changed. Open it again to confirm.");
-            return false;
-        }
-        if record.kind == runs::Kind::Move {
-            if let Some(recovery) = pending_undo_recovery(&path) {
-                self.show_undo_recovery(path, recovery);
-                return false;
-            }
-            // The answer was given to what the question said: the record as it was then, and
-            // what undo would put back and leave. With either changed since, the question is
-            // asked again with what undo does now, and nothing is undone on the old answer
-            // (release review 1.8.0, 12). The shared `moves::undo` plans again by itself just
-            // after this; it has no way to be handed the approved plan.
-            if !self.move_undo_approved(&path, &approval, &record, &library) {
-                self.move_undo_ask(path, &record, &library);
-                self.docs.set_toast(
-                    "The move or its files changed while the question was open. Check what undo does now.",
-                );
-                return false;
-            }
-            self.move_undo(path, &record, &library);
-            return true;
-        }
-
-        false
+        self.start_split_undo(path, library, approval)
     }
 
     fn start_split_undo(
@@ -2549,6 +2565,10 @@ impl App {
 
         let revision = self.library_read_revision;
         if self.split_runs_inline() || self.args.shot.is_some() {
+            let turn = self.library_opens.writer_turn();
+            let _turn = turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let undone = undo_split(
                 path,
                 library,
@@ -2695,6 +2715,7 @@ impl App {
             .asked
             .as_ref()
             .is_some_and(|asked| same_path(&asked.run, &path))
+            && self.ui.runs.move_review.is_none()
         {
             self.run_undo_ask(path.clone());
         }
@@ -3101,51 +3122,36 @@ fn clear_recovery_on_disk(
     library: &Path,
     approval: &crate::ui::UndoRecoveryApproval,
 ) -> Result<Box<crate::ui::RunsDialog>, String> {
-    {
-        let _lock = lock_undo_recovery(path)
-            .map_err(|why| format!("The recovery marker could not be cleared: {why}"))?;
-        #[cfg(test)]
-        super::library_write::between::run();
-        if approval.snapshot.is_none()
-            || approval.snapshot != undo_recovery_snapshot(path, &approval.marker, library)
-        {
-            return Err(
-                "The recovery marker or run record changed. Open AI runs and review it again."
-                    .into(),
-            );
-        }
-        std::fs::remove_file(&approval.marker)
-            .map_err(|why| format!("The recovery marker could not be cleared: {why}"))?;
-    }
+    #[cfg(test)]
+    super::library_write::between::run();
+    let approved = approval.token.as_ref().map_err(Clone::clone)?;
+    super::library_write::coordinated(|| runs::clear_undo_intent_if_current(path, approved))
+        .map_err(run_io_notice)?;
     Ok(Box::new(read_runs(library)))
+}
+
+fn run_io_notice(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        strings::RUN_WRITE_BUSY.into()
+    } else if matches!(
+        error.kind(),
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+    ) {
+        "The recovery marker or run record changed. Open AI runs and review it again.".into()
+    } else {
+        error.to_string()
+    }
 }
 
 fn recovery_approval(
     path: &Path,
-    library: Option<&Path>,
+    _library: Option<&Path>,
     recovery: runs::UndoRecovery,
 ) -> crate::ui::UndoRecoveryApproval {
-    let marker = recovery.marker;
-    let snapshot = library.and_then(|library| undo_recovery_snapshot(path, &marker, library));
-    crate::ui::UndoRecoveryApproval { marker, snapshot }
-}
-
-fn undo_recovery_snapshot(
-    path: &Path,
-    marker: &Path,
-    library: &Path,
-) -> Option<(
-    crate::docs::FileIdentity,
-    mdshared_app::files::FileStamp,
-    Vec<u8>,
-    crate::ui::RunRevision,
-)> {
-    let (_, revision) = read_run(path, library)?;
-    let stamp = mdshared_app::files::stamp(marker);
-    let (file, meta) = crate::library_pane::open_regular_own(marker).ok()?;
-    let identity = crate::docs::file_identity(&file).ok()?;
-    let bytes = crate::library_pane::read_open_regular(&file, &meta, 4096).ok()?;
-    (stamp == mdshared_app::files::stamp(marker)).then_some((identity, stamp, bytes, revision))
+    crate::ui::UndoRecoveryApproval {
+        marker: recovery.marker,
+        token: runs::read_undo_intent(path).map_err(run_io_notice),
+    }
 }
 
 fn pending_undo_recovery(path: &Path) -> Option<runs::UndoRecovery> {

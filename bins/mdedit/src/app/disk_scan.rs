@@ -763,7 +763,9 @@ pub(crate) struct Revisions {
     notes: HashMap<PathBuf, (usize, String)>,
     targets: HashMap<PathBuf, Target>,
     directories: HashMap<PathBuf, HashSet<PathBuf>>,
-    groups: Option<(PathBuf, HashSet<PathBuf>)>,
+    groups: Vec<(PathBuf, HashSet<PathBuf>)>,
+    pub(super) checked_group_texts: Option<Vec<(PathBuf, Vec<u8>)>>,
+    checked_group_bytes: usize,
     pub(crate) ownership_limit_hit: bool,
 }
 
@@ -893,11 +895,11 @@ fn markdown_members(path: &Path, budget: &mut usize) -> io::Result<HashSet<PathB
 
 impl Revisions {
     pub(crate) fn watch_group_dir(&mut self, path: &Path) {
-        self.groups = Some((path.to_owned(), HashSet::new()));
+        self.groups.push((path.to_owned(), HashSet::new()));
     }
 
     pub(crate) fn group_entry(&mut self, path: &Path) {
-        if let Some((_, entries)) = &mut self.groups {
+        if let Some((_, entries)) = self.groups.last_mut() {
             entries.insert(path.to_owned());
         }
     }
@@ -914,6 +916,17 @@ impl Revisions {
             path.to_owned(),
             (bytes.len(), mdshared_app::update::sha256_hex(bytes)),
         );
+    }
+
+    pub(crate) fn capture_group_text(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if let Some(groups) = &mut self.checked_group_texts {
+            self.checked_group_bytes = self.checked_group_bytes.saturating_add(bytes.len());
+            if self.checked_group_bytes > 128 * 1024 * 1024 {
+                return Err(io::Error::other("the group snapshot exceeded 128 MiB"));
+            }
+            groups.push((path.to_owned(), bytes.to_vec()));
+        }
+        Ok(())
     }
 
     pub(super) fn note_copied(&mut self, from: &Path, to: &Path) {
@@ -946,9 +959,12 @@ impl Revisions {
     }
 
     fn group_dir_current(&self, budget: &mut usize) -> bool {
-        let Some((dir, expected)) = &self.groups else {
-            return true;
-        };
+        self.groups
+            .iter()
+            .all(|(dir, expected)| Self::group_names_current(dir, expected, budget))
+    }
+
+    fn group_names_current(dir: &Path, expected: &HashSet<PathBuf>, budget: &mut usize) -> bool {
         // Group names are a separate part of the proof. Timestamp granularity can hide
         // a new entry even when all of the previously read groups are unchanged.
         if charge(budget).is_err() {

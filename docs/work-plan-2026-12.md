@@ -251,3 +251,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | Folder import publishes the approved files in the background. | `import-adding` (both themes) |
 | Release review | Replace All shows its report and Undo replace after clearing the search. | `replace-files-report`, `replace-files-report-dark` |
 | Release review | Opening a result from a changed file explains why no match was selected. | `result-changed-on-open` (both themes) |
+| Toolkit pin | Move reports a busy library in English and Turkish. Legacy Undo asks for a return folder and reviews the return paths, exact edits and notes kept to preserve links. | `move-library-busy`, `move-legacy-return-folder`, `move-legacy-review-kept`, `move-legacy-review-edits` (both themes) |

@@ -244,6 +244,9 @@ fn delete_commit(
     group: &str,
     revisions: &Revisions,
 ) -> Result<String, String> {
+    let dir = approval.file.parent().ok_or(strings::LIBRARY_NO_FOLDER)?;
+    let _lock =
+        coordinated(|| library::LibraryLock::try_acquire(dir)).map_err(library_io_notice)?;
     match delete_confirmed(approval, || revisions.listings_current()) {
         #[cfg(windows)]
         Ok(Deleted::Removed) => Ok(strings::library_deleted(group)),
@@ -254,35 +257,6 @@ fn delete_commit(
         }
         Err(e) => Err(strings::library_failed(&e.to_string())),
     }
-}
-
-/// On Windows this handle prevents any writer or replacement of the destination during the
-/// source edit. Other systems still verify the same directory entry after that edit.
-fn destination_proof(path: &Path, expected: &str) -> Result<std::fs::File, String> {
-    let changed = || "the destination changed after the new listing was written".to_string();
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-        std::fs::File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(path)
-            .map_err(|_| changed())?
-    };
-    #[cfg(not(windows))]
-    let (file, _) = crate::library_pane::open_regular(path).map_err(|_| changed())?;
-    let meta = file.metadata().map_err(|_| changed())?;
-    if !meta.is_file() {
-        return Err(changed());
-    }
-    let bytes = crate::library_pane::read_open_regular(&file, &meta, library::MAX_FILE_BYTES)
-        .map_err(|_| changed())?;
-    let (text, invalid) = mdshared_app::files::decode(&bytes);
-    if invalid || text != expected {
-        return Err(changed());
-    }
-    Ok(file)
 }
 
 /// Whether two folders are one folder on disk: each asked of the disk where it exists, by
@@ -324,7 +298,49 @@ pub(super) fn library_put_text(file: &Path, text: &str, bom: bool) -> std::io::R
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     }
     bytes.extend_from_slice(text.as_bytes());
-    mdshared_app::files::replace(file, &bytes)
+    mdshared_app::files::replace_coordinated(file, &bytes)
+}
+
+pub(super) fn library_io_notice(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::WouldBlock {
+        strings::LIBRARY_WRITE_BUSY.into()
+    } else {
+        strings::library_failed(&e.to_string())
+    }
+}
+
+/// Call on an existing disk writer. Preserve the submitted work while a sibling finishes.
+pub(super) fn retry_busy<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..8 {
+        match work() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            result => return result,
+        }
+    }
+    work()
+}
+
+thread_local! {
+    static DISK_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn on_disk_writer<T>(work: impl FnOnce() -> T) -> T {
+    let previous = DISK_WRITER.replace(true);
+    let result = work();
+    DISK_WRITER.set(previous);
+    result
+}
+
+/// Disk commits can wait briefly and keep their inputs intact. A window-thread
+/// caller takes only the nonblocking first attempt.
+pub(super) fn coordinated<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    if DISK_WRITER.get() {
+        retry_busy(work)
+    } else {
+        work()
+    }
 }
 
 /// Why a write was refused when the file changed between its read and its write.
@@ -495,6 +511,10 @@ pub(super) fn library_attempt_on_disk<G>(
     ok: impl Fn(&Parsed, &Parsed) -> bool,
     check: impl FnOnce() -> Result<G, String>,
 ) -> Wrote {
+    let _lock = match coordinated(|| library::LibraryLock::try_acquire(dir)) {
+        Ok(lock) => lock,
+        Err(e) => return Wrote::Refused(library_io_notice(e)),
+    };
     let (text, bom) = match library_text(file) {
         Ok(read) => read,
         Err(why) => return Wrote::Refused(strings::library_failed(&why)),
@@ -517,17 +537,23 @@ pub(super) fn library_attempt_on_disk<G>(
     }
     #[cfg(test)]
     between::run();
-    // Read again just before it is replaced: a file another program wrote since the read
-    // above would lose that write to this one (review of #53, F1).
-    if library_text(file).ok() != Some((text, bom)) {
-        return Wrote::Refused(strings::library_failed(LIBRARY_CHANGED_MEANWHILE));
-    }
     let _guard = match check() {
         Ok(guard) => guard,
         Err(why) => return Wrote::Refused(why),
     };
-    if let Err(e) = library_put_text(file, &new, bom) {
-        return Wrote::Refused(strings::library_failed(&e.to_string()));
+    if let Err(e) = coordinated(|| {
+        // Recheck on every attempt, including after waiting for a target writer.
+        if !library_text(file)
+            .is_ok_and(|(current, current_bom)| current == text && current_bom == bom)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                LIBRARY_CHANGED_MEANWHILE,
+            ));
+        }
+        library_put_text(file, &new, bom)
+    }) {
+        return Wrote::Refused(library_io_notice(e));
     }
     Wrote::Done
 }
@@ -591,12 +617,29 @@ impl App {
         read: &library::order::Order,
         order: &library::order::Order,
     ) {
-        let (order, warning) = commit_order_on_disk(dir, read, order);
-        if let Some(why) = warning {
-            self.docs.fail_toast(&why);
+        let (dir, read, order) = (dir.to_owned(), read.clone(), order.clone());
+        let work = move || {
+            let (order, warning) = commit_order_on_disk(&dir, &read, &order);
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                if let Some(why) = warning {
+                    app.docs.fail_toast(&why);
+                } else if present && app.docs.library.dir == dir {
+                    // A write after ours still has to be noticed at the next poll.
+                    app.library_accept_order(order, stamp);
+                    app.docs.rearrange_library();
+                    app.library_build();
+                } else {
+                    app.library_after_disk_change(None, u64::MAX);
+                }
+            }))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(deliver) = work() {
+                deliver(self, true);
+            }
+        } else if !self.disk_busy() {
+            self.start_split_work(work);
         }
-        // A write after ours still has to be noticed at the next poll.
-        self.library_accept_order(order, stamp);
     }
 
     /// Rewrites a library file. `change` makes the new text from the old, or `None` when there
@@ -637,6 +680,15 @@ impl App {
         if let Err(why) = self.library_file_free(file) {
             return Wrote::Refused(why);
         }
+        let turn = self.library_opens.writer_turn();
+        #[cfg(test)]
+        let _turn = turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(test))]
+        let Ok(_turn) = turn.try_lock() else {
+            return Wrote::Refused(strings::LIBRARY_WRITE_BUSY.into());
+        };
         let result = library_attempt_on_disk(file, dir, change, ok, check);
         if matches!(result, Wrote::Done) {
             self.library_changed();
@@ -1146,14 +1198,17 @@ impl App {
         #[cfg(test)]
         between::run();
         // The destination can change after the identity check. Let the OS refuse replacement.
-        let renamed = crate::docs::move_no_replace(file, &to);
+        let renamed = (|| {
+            let dir = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+            let _lock = library::LibraryLock::try_acquire(dir)?;
+            crate::docs::move_no_replace(file, &to)
+        })();
         if let Err(e) = renamed {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 self.docs
                     .set_toast(&strings::library_exists(&format!("{stem}.md")));
             } else {
-                self.docs
-                    .fail_toast(&strings::library_failed(&e.to_string()));
+                self.docs.fail_toast(&library_io_notice(e));
             }
             return;
         }
@@ -1261,13 +1316,16 @@ impl App {
         }
         // A new file, made without replacing: a file of that name that appeared since the look
         // above is refused, not written over (audit 4, RB3).
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|()| mdshared_app::files::create_new(&file, text.as_bytes()))
-        {
+        let created = (|| {
+            std::fs::create_dir_all(&dir)?;
+            let _lock = library::LibraryLock::try_acquire(&dir)?;
+            mdshared_app::files::create_new(&file, text.as_bytes())
+        })();
+        if let Err(e) = created {
             let why = if e.kind() == std::io::ErrorKind::AlreadyExists {
                 strings::library_exists(&format!("{stem}.md"))
             } else {
-                strings::library_failed(&e.to_string())
+                library_io_notice(e)
             };
             self.docs.set_toast(&why);
             return;
@@ -1601,11 +1659,13 @@ impl App {
                     move || wake(Wake::LibraryDeleteChecked),
                     move |_| {
                         DeleteResult::Committed(
-                            Box::new(delete_commit(current, &name, &revisions).map(|message| {
-                                (
-                                    message,
-                                    crate::library_pane::read_library_for_commit(&work.dir),
-                                )
+                            Box::new(on_disk_writer(|| {
+                                delete_commit(current, &name, &revisions).map(|message| {
+                                    (
+                                        message,
+                                        crate::library_pane::read_library_for_commit(&work.dir),
+                                    )
+                                })
                             })),
                             revision,
                             Box::new(origin),
@@ -1891,11 +1951,11 @@ pub(super) fn commit_order_on_disk(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     };
-    match regular.and_then(|()| order.write_merged(dir, read)) {
+    match regular.and_then(|()| coordinated(|| order.write_merged_coordinated(dir, read))) {
         Ok(written) => (written, None),
         Err(e) => (
             crate::library_pane::read_order(dir),
-            Some(strings::library_failed(&e.to_string())),
+            Some(library_io_notice(e)),
         ),
     }
 }
@@ -1964,17 +2024,6 @@ impl ListingMove {
         let result = library_attempt_on_disk(file, dir, change, ok, check);
         self.changed |= result == Wrote::Done;
         result
-    }
-
-    #[cfg(not(windows))]
-    fn library_attempt_at(
-        &mut self,
-        file: &Path,
-        dir: &Path,
-        change: impl FnOnce(&str) -> Option<String>,
-        ok: impl Fn(&Parsed, &Parsed) -> bool,
-    ) -> Wrote {
-        self.library_attempt_checked(file, dir, change, ok, || Ok(()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2047,132 +2096,126 @@ impl ListingMove {
                 return false;
             }
         }
-        // And the note's line is looked at where it is before the new place is written: a line
-        // number the pane holds from before the file changed would list the note in both, with
-        // the "half" toast (audit 4, C12a). One read; the removal checks it again.
-        // The note as it is written there: it goes into the other file the same, its link as the
-        // owner wrote it, not rebuilt from its title and path (review of #53, F5). A note
-        // written with a whole path is linked by the library's rule as before: a path of the
-        // owner's disk is not carried into another file (the leak tests).
-        let original = library_text(from).and_then(|(text, _)| {
-            move_source_row(&text, &dir, line, note)
+        let prepare = || {
+            let (src, src_bom) = library_text(from)?;
+            let (dst, dst_bom) = library_text(to)?;
+            move_source_row(&src, &dir, line, note)
                 .filter(|(_, row)| row.title.is_empty() || row.title == title)
-                .map(|row| (library::written_note(&text, line), row))
                 .ok_or_else(|| {
                     format!(
-                        "the note's line in {} has changed since the pane read it",
+                        "the original listing in {} has changed since the pane read it",
                         self.library_group_name(from)
                     )
-                })
-        });
-        let (written, source_row) = match original {
-            Ok(original) => original,
+                })?;
+            let src_after =
+                library::remove_note(&src, line).ok_or("the original listing changed")?;
+            let written = library::written_note(&src, line)
+                .filter(|w| !whole_path(w))
+                .map(|w| {
+                    if w.starts_with('#') {
+                        format!("- {w}")
+                    } else {
+                        w
+                    }
+                });
+            let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
+            let dst_after = match (before, written.as_deref()) {
+                (Some(b), Some(w)) if b.holds(&dst, &dir) => {
+                    library::add_written_before(&dst, b.line, w)
+                }
+                (Some(b), None) if b.holds(&dst, &dir) => {
+                    library::add_note_before(&dst, b.line, title, &link)
+                }
+                (Some(_), _) => None,
+                (None, Some(w)) => library::add_written_in_group(&dst, section, w),
+                (None, None) => Some(library::add_note_in_group(&dst, section, title, &link)),
+            }
+            .ok_or("the destination listing changed")?;
+            Ok::<_, String>((src, src_bom, src_after, dst, dst_bom, dst_after))
+        };
+        let (src, src_bom, src_after, dst, dst_bom, dst_after) = match prepare() {
+            Ok(prepared) => prepared,
             Err(why) => {
                 self.failure(&strings::library_failed(&why));
                 return false;
             }
         };
-        let written = written.filter(|w| !whole_path(w)).map(|w| {
-            if w.starts_with('#') {
-                format!("- {w}")
-            } else {
-                w
+        #[cfg(test)]
+        between::run();
+        let edit = || {
+            library::move_listing(
+                &dir,
+                library::GroupEdit {
+                    file: from,
+                    before: &src,
+                    after: &src_after,
+                    bom: src_bom,
+                },
+                library::GroupEdit {
+                    file: to,
+                    before: &dst,
+                    after: &dst_after,
+                    bom: dst_bom,
+                },
+            )
+        };
+        let result = coordinated(|| match edit() {
+            Err(e)
+                if !e.destination_written && e.error.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                Err(e.error)
             }
+            result => Ok(result),
+        })
+        .unwrap_or_else(|error| {
+            Err(library::MoveListingError {
+                destination_written: false,
+                error,
+            })
         });
-        let link = crate::library_pane::link_path(to.parent().unwrap_or(Path::new("")), note);
-        // A rendered target can be trimmed by the reader (e.g. a leading space of a relative
-        // path). Verify the added entry before committing either half of the move.
-        let matches_note = |parsed: &Parsed| {
-            parsed
-                .entries
-                .iter()
-                .filter(|e| same_path(&e.path, note))
-                .count()
-        };
-        let mut written_destination = None;
-        let added = self.library_write(
-            to,
-            |t| {
-                let after = match (before, written.as_deref()) {
-                    (Some(b), Some(w)) if b.holds(t, &dir) => {
-                        library::add_written_before(t, b.line, w)
-                    }
-                    (Some(b), None) if b.holds(t, &dir) => {
-                        library::add_note_before(t, b.line, title, &link)
-                    }
-                    (Some(_), _) => None,
-                    (None, Some(w)) => library::add_written_in_group(t, section, w),
-                    (None, None) => Some(library::add_note_in_group(t, section, title, &link)),
-                }?;
-                written_destination = Some(after.clone());
-                Some(after)
-            },
-            |b, a| a.entries.len() == b.entries.len() + 1 && matches_note(a) == matches_note(b) + 1,
-        );
-        if !added {
-            return false;
-        }
-        let Some(written_destination) = written_destination else {
-            return false;
-        };
-        #[cfg(not(windows))]
-        let mut source_edit = None;
-        let removed = self.library_attempt_checked(
-            from,
-            &dir,
-            |t| {
-                if move_source_row(t, &dir, line, note).as_ref() != Some(&source_row) {
-                    return None;
-                }
-                let after = library::remove_note(t, line)?;
-                #[cfg(not(windows))]
-                {
-                    source_edit = Some((t.to_owned(), after.clone()));
-                }
-                Some(after)
-            },
-            |b, a| a.entries.len() + 1 == b.entries.len(),
-            || destination_proof(to, &written_destination),
-        );
         let there = self.library_group_name(to);
-        let here = self.library_group_name(from);
-        let why =
-            match removed {
-                Wrote::Done => {
-                    // On Unix this is the last available safeguard until a two-group transaction
-                    // can protect both listings. Never overwrite a newer source to restore a row.
-                    #[cfg(not(windows))]
-                    if destination_proof(to, &written_destination).is_err() {
-                        let restored = if let Some((before, after)) = source_edit {
-                            self.library_attempt_at(
-                                from,
-                                &dir,
-                                |current| (current == after).then_some(before),
-                                |_, _| true,
-                            )
-                        } else {
-                            Wrote::Nothing
-                        };
-                        self.failure(&strings::library_move_half(
-                        title, &there, &here,
-                        if restored == Wrote::Done {
-                            "the destination changed and the original listing was restored"
-                        } else {
-                            "the destination changed and the original listing could not be restored"
-                        },
-                    ));
-                        return false;
+        match result {
+            Ok(()) => {
+                self.changed = true;
+                self.success(&strings::library_moved(title, &there));
+                true
+            }
+            Err(e) if e.destination_written => {
+                self.changed = true;
+                let here = self.library_group_name(from);
+                self.failure(&strings::library_move_half(
+                    title,
+                    &there,
+                    &here,
+                    &e.to_string(),
+                ));
+                false
+            }
+            Err(e) => {
+                let why = if e.error.kind() == std::io::ErrorKind::InvalidInput {
+                    strings::library_failed("the groups would not read back as their notes")
+                } else if e.error.kind() == std::io::ErrorKind::InvalidData {
+                    let changed = |file: &Path, text: &str, bom| {
+                        library_text(file)
+                            .ok()
+                            .as_ref()
+                            .map(|(t, b)| (t.as_str(), *b))
+                            != Some((text, bom))
+                    };
+                    if changed(from, &src, src_bom) {
+                        strings::library_failed("the original listing changed")
+                    } else if changed(to, &dst, dst_bom) {
+                        strings::library_failed("the destination changed")
+                    } else {
+                        library_io_notice(e.error)
                     }
-                    self.success(&strings::library_moved(title, &there));
-                    return true;
-                }
-                Wrote::Nothing => "the original listing changed".into(),
-                Wrote::Refused(why) => why,
-            };
-        // The replace API cannot bind a rollback to both files' current contents. Leave the
-        // destination alone so a later edit cannot cost the note its last listing.
-        self.failure(&strings::library_move_half(title, &there, &here, &why));
-        false
+                } else {
+                    library_io_notice(e.error)
+                };
+                self.failure(&why);
+                false
+            }
+        }
     }
 }
 

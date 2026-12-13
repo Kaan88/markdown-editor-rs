@@ -129,6 +129,7 @@ pub(crate) mod modal;
 #[cfg(test)]
 mod motion_tests;
 mod moving;
+pub(crate) use moving::MoveUndoReview;
 #[cfg(test)]
 mod moving_tests;
 mod note;
@@ -298,6 +299,7 @@ pub enum Picked {
     NoteFile(PathBuf, Vec<PathBuf>),
     /// The folder "Add a folder to the library…" was pointed at.
     ImportFolder(Option<PathBuf>),
+    MoveReturnFolder(PathBuf, u64, Option<PathBuf>),
     /// The folder chosen for a group's notes, and the library file it is for.
     GroupHome(PathBuf, Option<PathBuf>),
     /// Save as for document `doc`; `after` is what waits for the save (`After::Nothing` for the

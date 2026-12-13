@@ -1034,8 +1034,16 @@ impl App {
         let file = file.to_owned();
         let section = section.to_vec();
         let work = move || {
-            let result = library::put::put_note(&file, &section, &path, &dir)
-                .map(|title| (title, crate::library_pane::read_library_for_commit(&dir)));
+            use library::put::CoordinatedPutError::{Lock, Put};
+            let result = super::library_write::coordinated(|| {
+                match library::put::put_note_coordinated(&file, &section, &path, &dir) {
+                    Ok(title) => Ok(Ok(title)),
+                    Err(Put(e)) => Ok(Err(Put(e))),
+                    Err(Lock(e)) => Err(e),
+                }
+            })
+            .unwrap_or_else(|error| Err(Lock(error)))
+            .map(|title| (title, crate::library_pane::read_library_for_commit(&dir)));
             super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
                 let (title, read) = match result {
                     Ok(written) => written,
@@ -1045,9 +1053,10 @@ impl App {
                             .unwrap_or(file.as_os_str())
                             .to_string_lossy();
                         let why = match e {
-                            library::put::PutError::Changed => {
+                            Put(library::put::PutError::Changed) => {
                                 format!("{name} changed while you were adding the note. Try again.")
                             }
+                            Lock(e) => super::library_write::library_io_notice(e),
                             e => format!("Could not add the note to {name} because {e}."),
                         };
                         app.docs.fail_toast(&why);

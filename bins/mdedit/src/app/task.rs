@@ -515,9 +515,7 @@ impl RewriteClose {
     }
 }
 
-/// Saves the run's state and totals only if the previous checkpoint still matches. The pinned
-/// toolkit's close also compares its own snapshot under the lock, but cannot take our expected
-/// record as an argument.
+/// Saves the run's state and totals only while the previous checkpoint is current.
 fn save_rewrite_checkpoint(
     path: &Path,
     record: &mut runs::Record,
@@ -530,7 +528,6 @@ fn save_rewrite_checkpoint(
         return Err(io::Error::other(why));
     }
     let needs_write = record.state != state || record.sent != sent;
-    let expected = record.to_json(library);
     let mut next = record.clone();
     next.sent = sent;
     next.state = runs::State::LinksPending; // the longest state in the record format
@@ -540,16 +537,24 @@ fn save_rewrite_checkpoint(
         ));
     }
     next.state = state;
-    let unchanged = runs::load(path, library)
-        .is_some_and(|saved| saved == *record || saved.to_json(library) == expected);
-    if !unchanged {
+    if needs_write {
+        next.close_if_current(path, library, record)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    io::Error::new(
+                        error.kind(),
+                        "The run record changed before it could be updated.",
+                    )
+                } else {
+                    error
+                }
+            })?;
+    } else if !runs::load_with_revision(path, library)
+        .is_some_and(|(saved, _)| saved.to_json(library) == record.to_json(library))
+    {
         return Err(io::Error::other(
             "The run record changed before it could be updated.",
         ));
-    }
-    if needs_write {
-        // Replace with an expected-revision close when the toolkit exposes one.
-        next.close(path, library)?;
     }
     *record = next;
     Ok(())
@@ -561,17 +566,6 @@ pub(super) fn write_rewrite_record(
     library: &Path,
     file: &runs::RewriteFile,
 ) -> Result<(), String> {
-    let bom = if file.bom { &b"\xef\xbb\xbf"[..] } else { &[] };
-    let before = crate::library_pane::read_regular_own_path(
-        &file.path,
-        file.before.len().saturating_add(bom.len()),
-    );
-    if !before.is_ok_and(|bytes| bytes.strip_prefix(bom) == Some(file.before.as_bytes())) {
-        return Err(
-            "The file changed since it was read. Nothing was taken from the review.".into(),
-        );
-    }
-    // The toolkit owns the locked journal and its final read and replace.
     runs::rewrite_into(path, record, library, file)
 }
 
@@ -2567,6 +2561,9 @@ impl App {
         let work = move || {
             let result = super::plan_write::make_split_library(&root)
                 .and_then(|()| {
+                    let _lock = super::library_write::coordinated(|| {
+                        mdshared_app::library::LibraryLock::try_acquire(&root)
+                    })?;
                     let count = super::plan_write::library_files(&root)?;
                     if count >= mdshared_app::library::MAX_FILES {
                         return Err(std::io::Error::other(
@@ -2612,9 +2609,7 @@ impl App {
                             "{stem}.md"
                         )));
                     }
-                    Err(e) => {
-                        app.task_say(&crate::commands::strings::library_failed(&e.to_string()))
-                    }
+                    Err(e) => app.task_say(&super::library_write::library_io_notice(e)),
                 },
             ))
         };
@@ -4892,7 +4887,7 @@ impl App {
                 let now = Instant::now();
                 if now < until {
                     self.task_rewrite_retry = Some(RewriteRetry {
-                        due: (now + Duration::from_millis(2)).min(until),
+                        due: (now + Duration::from_millis(40)).min(until),
                         until,
                         review: fr,
                         original: file.before,
@@ -4900,7 +4895,7 @@ impl App {
                     });
                 } else {
                     self.docs
-                        .fail_toast("The run record is busy. Apply again to retry.");
+                        .fail_toast(crate::commands::strings::RUN_WRITE_BUSY);
                     self.redraw();
                 }
             }

@@ -4,10 +4,11 @@ use super::super::*;
 use crate::parts_ui::{File, Report, ReportRow, Review, Status};
 use mdshared_app::{
     files,
-    parts::{Check, NewNoteEdit, NoteEdit, PlacedParts, Plan},
+    parts::{NewNoteEdit, NoteEdit, PlacedParts, Plan},
     paths::{canonical_or_absolute, same_path},
     runs::{self, PartsNewNote, PartsNote, PartsOptions, RewriteFile},
 };
+use std::io;
 
 #[cfg(test)]
 #[path = "parts_write_tests.rs"]
@@ -247,22 +248,6 @@ impl PartsCommit {
             verify_bytes(file)
                 .map_err(|why| Refusal(format!("{why} Nothing was written. Ask again.")))?;
             parts_file_free(&file.path, &self.unsaved)?;
-        }
-        if input.take {
-            let source_text = mdshared_app::split::Text::new(body(&source.text));
-            if let Some(part) = plan.parts().iter().find(|part| {
-                part.ticked
-                    && !part.keep_in_source()
-                    && part.checks.contains(&Check::AlreadyThere)
-                    && part
-                        .note
-                        .and_then(|i| input.notes.get(i))
-                        .is_none_or(|note| {
-                            !exact_duplicate(&source_text, part.range.clone(), &note.text)
-                        })
-            }) {
-                return Err(format!("The match for source line {} ignores trailing whitespace. Mark the part to keep in the source before applying", part.range.start + 1).into());
-            }
         }
         let mut destinations = Vec::new();
         let mut note_records = Vec::new();
@@ -671,8 +656,13 @@ impl PartsCommit {
             detail,
         });
         if commit.is_ok() && !cuts {
-            record.state = runs::State::Done;
-            if let Err(why) = record.close(&run, library) {
+            let mut done = record.clone();
+            done.state = runs::State::Done;
+            let closed = runs::load_with_revision(&run, library)
+                .filter(|(saved, _)| saved.to_json(library) == record.to_json(library))
+                .ok_or_else(|| io::Error::other("The run record changed. Review it again."))
+                .and_then(|(_, revision)| done.close_if_revision(&run, library, &revision));
+            if let Err(why) = closed {
                 warnings.push(format!("The record could not be marked done: {why}."));
             }
         }
@@ -828,67 +818,6 @@ fn body(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
-/// The toolkit proves at least one whitespace-folded occurrence outside an opaque block.
-/// Its receipt cannot identify that occurrence. Require every folded occurrence to be exact,
-/// so a verbatim copy in a hidden block cannot vouch for a different visible copy.
-fn exact_duplicate(
-    source: &mdshared_app::split::Text,
-    range: std::ops::Range<usize>,
-    destination: &str,
-) -> bool {
-    use mdshared_app::split::{Lines, Text, line_count};
-    let destination = Text::new(body(destination));
-    let Some(source_lines) = range
-        .map(|i| source.as_str().get(source.line_range(i)))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
-    let target_lines = (0..line_count(&destination))
-        .filter_map(|i| destination.as_str().get(destination.line_range(i)))
-        .collect::<Vec<_>>();
-    let exact = line_matches(&source_lines, &target_lines);
-    if exact == 0 {
-        return false;
-    }
-    let folded_source = source_lines
-        .iter()
-        .map(|s| s.trim_end_matches([' ', '\t']))
-        .collect::<Vec<_>>();
-    let folded_target = target_lines
-        .iter()
-        .map(|s| s.trim_end_matches([' ', '\t']))
-        .collect::<Vec<_>>();
-    exact == line_matches(&folded_source, &folded_target)
-}
-
-/// Count overlapping occurrences in linear time, using the pattern's prefix lengths.
-fn line_matches(pattern: &[&str], text: &[&str]) -> usize {
-    if pattern.is_empty() || pattern.len() > text.len() {
-        return 0;
-    }
-    let mut prefixes = vec![0; pattern.len()];
-    let advance = |mut matched: usize, line: &str, prefixes: &[usize]| {
-        while matched > 0 && pattern[matched] != line {
-            matched = prefixes[matched - 1];
-        }
-        matched + usize::from(pattern[matched] == line)
-    };
-    for i in 1..pattern.len() {
-        prefixes[i] = advance(prefixes[i - 1], pattern[i], &prefixes);
-    }
-    let mut matched = 0;
-    let mut count = 0;
-    for line in text {
-        matched = advance(matched, line, &prefixes);
-        if matched == pattern.len() {
-            count += 1;
-            matched = prefixes[matched - 1];
-        }
-    }
-    count
-}
-
 fn record_body(text: &str, original_had_bom: bool) -> &str {
     // A cut can expose an ordinary U+FEFF as the first character. Only the original
     // byte order mark is represented by the record's `bom` flag.
@@ -935,7 +864,15 @@ fn check_writable(file: &File) -> Result<(), String> {
 
 fn checked_write(file: &File, after: &str) -> Result<(), String> {
     verify_bytes(file)?;
-    if after != file.text && files::replace(&file.path, after.as_bytes()).is_err() {
+    if after != file.text
+        && let Err(error) = super::library_write::coordinated(|| {
+            verify_bytes(file).map_err(io::Error::other)?;
+            files::replace_coordinated(&file.path, after.as_bytes())
+        })
+    {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Err(crate::commands::strings::RUN_WRITE_BUSY.into());
+        }
         // Explain the failure in this task's words, without adding a path.
         verify_bytes(file)?;
         check_writable(file)?;
@@ -1021,6 +958,9 @@ fn source_edit(
 }
 
 fn record_update_error(error: std::io::Error, failed: &[PathBuf]) -> String {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return crate::commands::strings::RUN_WRITE_BUSY.into();
+    }
     let mut why = error.to_string();
     for path in failed {
         if let Some(name) = path.file_name() {

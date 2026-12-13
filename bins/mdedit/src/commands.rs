@@ -659,6 +659,18 @@ pub mod strings {
     pub fn library_failed(e: &str) -> String {
         format!("The library file could not be written: {e}")
     }
+    pub const LIBRARY_WRITE_BUSY: &str = "Another window is writing the library. Try again shortly. / Başka bir pencere kitaplığa yazıyor. Biraz sonra yeniden deneyin.";
+    pub const RUN_WRITE_BUSY: &str = "Another window is writing this run or its files. Try again shortly. / Başka bir pencere bu çalıştırmaya veya dosyalarına yazıyor. Biraz sonra yeniden deneyin.";
+    pub fn toolkit_write_busy(reason: &str) -> Option<&'static str> {
+        if reason.contains("The library is busy") {
+            Some(LIBRARY_WRITE_BUSY)
+        } else if reason.contains(&std::io::Error::from(std::io::ErrorKind::WouldBlock).to_string())
+        {
+            Some(RUN_WRITE_BUSY)
+        } else {
+            None
+        }
+    }
     pub fn library_unsaved(name: &str) -> String {
         format!("Save or close {name} first: it has changes that are not saved.")
     }

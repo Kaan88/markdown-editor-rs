@@ -210,7 +210,9 @@ impl<'a> Checkpoint<'a> {
         drop(lock);
         // The pinned public close API signs against the supplied library root. Only the
         // private draft is handed to it, so relative paths survive moving the library.
-        record.close(&draft, self.library)?;
+        let (_, revision) = runs::load_with_revision(&draft, self.library)
+            .ok_or_else(|| io::Error::other("the draft run could not be read"))?;
+        record.close_if_revision(&draft, self.library, &revision)?;
         #[cfg(unix)]
         {
             let (file, _) = crate::library_pane::open_regular_own(&draft)?;
@@ -245,7 +247,7 @@ impl<'a> Checkpoint<'a> {
                 self.path.display()
             )));
         }
-        // Rename the entry. The pinned files::replace resolves the destination's symlink.
+        // Rename the checked directory entry without following its final component.
         std::fs::rename(&draft, self.path)?;
         self.current = next;
         sync_dir(parent)?;

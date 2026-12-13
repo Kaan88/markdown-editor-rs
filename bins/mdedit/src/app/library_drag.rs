@@ -306,10 +306,11 @@ impl App {
                 (read, None)
             };
             super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                let busy = notice.as_deref() == Some(crate::commands::strings::LIBRARY_WRITE_BUSY);
                 if let Some(why) = notice {
                     app.docs.fail_toast(&why);
                 }
-                if app.docs.library.dir == library.dir && present {
+                if app.docs.library.dir == library.dir && present && !busy {
                     app.library_accept_order(order, stamp);
                     app.docs.rearrange_library();
                     app.library_build();

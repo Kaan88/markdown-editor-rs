@@ -4887,3 +4887,24 @@ and allocation failure.
 
 This replaces the 1.8.0 release brief's rule that nothing rated Medium or higher could remain,
 and defines which STATE entries hold a release under the first check in RELEASE.
+
+## D-398 — 2026-12-14 — Coordinate library changes and review legacy moves
+
+**Decision.** Adopt the release-lock toolkit at `0cb5ec49`. Group writers, sort
+order and the opened-note log use the same library lock. A move between two
+groups checks both group texts and writes the destination before removing the
+source listing. Checked Move writes a signed journal before transferring files.
+AI runs prepares and confirms Move Undo on disk workers, tied to the reviewed
+journal revision. An unsigned 1.7.x move requires a separate approval showing
+the paths and exact edits. A whole-library return also needs a folder chosen
+by the user. A file whose return would break a link is listed as kept.
+
+The same pin takes the toolkit's picture fixes. The preview uses the owned
+pixel buffer and retries a failed display update once per view or text.
+Keep the original 1.0.6 manifest parser as a test fixture so that checking
+release compatibility no longer needs a second toolkit dependency.
+
+**Limit.** Other programs that write without the lock can still act between
+the final check and the filesystem operation. An interrupted move between
+group files can leave a listing in both. Repin to the merge of toolkit PR #387
+in a separate pin-only change.

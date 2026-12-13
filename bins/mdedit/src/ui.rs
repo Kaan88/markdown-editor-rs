@@ -1435,6 +1435,7 @@ pub struct RunsDialog {
     pub asked: Option<UndoApproval>,
     /// An interrupted undo whose recovery the user is reviewing.
     pub recovery: Option<UndoRecoveryApproval>,
+    pub move_review: Option<Box<crate::app::MoveUndoReview>>,
     /// The question's run put its original in the Recycle Bin and undo waits for it: the
     /// question offers "Open the Recycle Bin" (5.4), where the system can open it.
     pub bin: bool,
@@ -1442,15 +1443,10 @@ pub struct RunsDialog {
 
 pub struct UndoRecoveryApproval {
     pub marker: PathBuf,
-    pub snapshot: Option<(
-        crate::docs::FileIdentity,
-        mdshared_app::files::FileStamp,
-        Vec<u8>,
-        RunRevision,
-    )>,
+    pub token: Result<mdedit_core::runs::UndoIntentApproval, String>,
 }
 
-pub type RunRevision = (crate::docs::FileIdentity, Vec<u8>);
+pub type RunRevision = (crate::docs::FileIdentity, mdedit_core::runs::RecordRevision);
 
 pub struct UndoApproval {
     pub run: PathBuf,

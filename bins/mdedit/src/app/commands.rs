@@ -1141,6 +1141,11 @@ impl App {
                     self.import_folder_picked(dir);
                 }
             }
+            Picked::MoveReturnFolder(path, dialog, dir) => {
+                if let Some(dir) = dir {
+                    self.move_return_folder_picked(path, dialog, dir);
+                }
+            }
             Picked::GroupHome(file, dir) => {
                 if let Some(dir) = dir {
                     self.library_group_home_picked(&file, dir);
@@ -1928,6 +1933,7 @@ impl App {
         if kind != DialogKind::RunUndo {
             self.ui.runs.asked = None;
             self.ui.runs.recovery = None;
+            self.ui.runs.move_review = None;
         }
         self.ui.popup = None;
         self.ui.hide_tip();
@@ -1954,6 +1960,7 @@ impl App {
         }
         self.ui.runs.asked = None;
         self.ui.runs.recovery = None;
+        self.ui.runs.move_review = None;
         self.ui.dialog = None;
         self.ui.library.removing = None;
         self.ui.library.deleting = None;

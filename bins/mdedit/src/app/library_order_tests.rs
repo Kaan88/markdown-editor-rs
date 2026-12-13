@@ -490,6 +490,23 @@ fn opening_a_listed_note_is_written_in_opened_ini_and_sorts_it_first() {
     );
 }
 
+#[test]
+fn pin_open_log_retries_with_the_original_timestamp() {
+    use mdshared_app::library::{LibraryLock, times::Times};
+    let (mut a, l) = Two::new("opened-log-busy");
+    let note = &l.note["cherry"];
+    let when = SystemTime::UNIX_EPOCH + Duration::from_secs(123_456);
+    let lock = LibraryLock::try_acquire(&l.lib).unwrap();
+    a.library_opens
+        .record(l.lib.clone(), note.clone(), when, None);
+    std::thread::sleep(Duration::from_millis(70));
+    assert!(!l.lib.join(OPENED_FILE).exists());
+    drop(lock);
+    a.library_opens_drain();
+    let times = Times::read(&a.docs.library);
+    assert_eq!(times.get(note).unwrap().opened, Some(when));
+}
+
 // ---- the manual sort's drags ------------------------------------------------------------------
 
 /// Presses row `from` and carries it to `(x, y)`, moving, without letting go.

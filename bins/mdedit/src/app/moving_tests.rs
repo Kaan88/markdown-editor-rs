@@ -285,6 +285,172 @@ fn undo_from_ai_runs_puts_the_move_back() {
 }
 
 #[test]
+fn pin_move_undo_keeps_the_reviewed_journal_on_the_worker() {
+    use mdedit_core::runs;
+
+    let (mut a, l) = lib("checked-move-undo-worker");
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let to = l.dir.join("Work/Projects/plan.md");
+    let run = runs::list(&l.library).pop().unwrap();
+    assert_eq!(run.record.version, runs::RECORD_VERSION_MOVE_OWNERS);
+    a.run_undo_ask(run.path.clone());
+    assert!(a.ui.runs.undo.as_ref().unwrap().2);
+
+    a.split_background_in_test = true;
+    let turn = a.library_opens.writer_turn();
+    let stopped = turn.lock().unwrap();
+    assert!(!a.run_undo(run.path.clone()));
+    let job = a
+        .split_job
+        .as_ref()
+        .expect("confirmed Move Undo was dispatched");
+    assert!(job.take().is_none());
+    assert!(to.exists() && !l.plan.exists());
+    drop(stopped);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while a.split_job.is_some() {
+        assert!(Instant::now() < deadline);
+        a.split_take_written();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(l.plan.exists() && !to.exists(), "{}", toast(&a));
+    assert_eq!(
+        runs::load(&run.path, &l.library).unwrap().state,
+        runs::State::Undone
+    );
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_released_move_shows_pairs_and_edits_before_tokened_undo() {
+    use mdedit_core::runs;
+
+    let (mut a, l) = lib("unsigned-v1-move");
+    let original = l.library.join("incoming/plan.md");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, "# Plan\n").unwrap();
+    std::fs::write(
+        &l.file,
+        format!(
+            "# Work\nhome: {}\n\n## Projects\n\n- [Plan](incoming/plan.md)\n",
+            slash(&l.dir.join("Work"))
+        ),
+    )
+    .unwrap();
+    a.library_changed();
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let target = l.dir.join("Work/Projects/plan.md");
+    let run = runs::list(&l.library).pop().unwrap();
+    let mut old = run.record;
+    old.version = runs::RECORD_VERSION;
+    old.originals.clear();
+    std::fs::write(&run.path, old.to_json(&l.library)).unwrap();
+    assert!(!original.exists() && target.exists());
+
+    a.run_undo_ask(run.path.clone());
+    let (_, body, can) =
+        a.ui.runs
+            .undo
+            .as_ref()
+            .expect("the older move is reviewable");
+    assert!(*can, "{body}");
+    for part in ["plan.md", "Before:", "After:", "incoming/plan.md"] {
+        assert!(body.contains(part), "missing {part}: {body}");
+    }
+    assert!(target.exists() && !original.exists(), "review is read-only");
+    assert!(a.run_undo(run.path.clone()), "{}", toast(&a));
+    assert_eq!(read(&original), "# Plan\n");
+    assert!(!target.exists());
+    let saved = runs::load(&run.path, &l.library).unwrap();
+    assert_eq!(saved.version, runs::RECORD_VERSION_MOVE_OWNERS);
+    assert_eq!(saved.state, runs::State::Undone);
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_legacy_review_names_the_note_kept_to_preserve_a_link() {
+    use mdedit_core::runs;
+    let (mut a, l) = lib("signed-v1-kept-link");
+    let home = l.dir.join("Work");
+    let library = &l.library;
+    let original = library.join("Work/plan.md");
+    let other = library.join("Work/budget.md");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, "[Costs](budget.md)\n").unwrap();
+    std::fs::write(&other, "# Budget\n").unwrap();
+    std::fs::write(
+        &l.file,
+        format!(
+            "# Work\nhome: {}\n\n- [Plan](Work/plan.md)\n- [Costs](Work/budget.md)\n",
+            slash(&home)
+        ),
+    )
+    .unwrap();
+    a.library_changed();
+    open_card(&mut a);
+    press(&mut a, KeyName::Enter);
+    let run = runs::list(library).pop().unwrap();
+    let mut old = run.record;
+    old.version = runs::RECORD_VERSION;
+    old.originals.clear();
+    old.close(&run.path, library).unwrap();
+    let note = home.join("plan.md");
+    let budget = home.join("budget.md");
+    assert!(note.is_file() && budget.is_file());
+    std::fs::write(&budget, "# Budget\n\nUpdated after moving.\n").unwrap();
+    a.run_undo_ask(run.path);
+    let (_, body, can) = a.ui.runs.undo.as_ref().unwrap();
+    assert!(!*can, "{body}");
+    assert!(
+        body.contains("Kept:") && body.contains("restored link"),
+        "{body}"
+    );
+    assert!(note.is_file() && budget.is_file());
+    let _ = std::fs::remove_dir_all(l.dir);
+}
+
+#[test]
+fn pin_released_library_move_reviews_the_independently_chosen_return_folder() {
+    use mdedit_core::{moves, runs};
+    let dir = scratch("unsigned-v1-whole-library");
+    let old = dir.join("previous-library");
+    let new = dir.join("library");
+    std::fs::create_dir_all(old.join("Work")).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let body = "# Work\n\n- [Plan](Work/plan.md)\n";
+    std::fs::write(old.join("Work.md"), body).unwrap();
+    std::fs::write(old.join("Work/plan.md"), "# Plan\n").unwrap();
+    let mut a = app_in(&dir);
+    a.move_open(crate::move_ui::MoveCard::new(moves::plan_library(
+        &old, &new,
+    )));
+    // Exercise the same writer, including its signed Move journal.
+    a.move_wait_in_test = true;
+    a.move_write();
+    let mut run = runs::list(&new)
+        .pop()
+        .unwrap_or_else(|| panic!("missing move: {}", toast(&a)));
+    run.record.version = runs::RECORD_VERSION;
+    run.record.originals.clear();
+    std::fs::write(&run.path, run.record.to_json(&new)).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    a.run_undo_ask(run.path.clone());
+    assert!(a.ui.runs.move_review.as_ref().unwrap().choose_root);
+    let serial = a.ui.dialog.as_ref().unwrap().serial;
+    a.move_return_folder_picked(run.path.clone(), serial, old.clone());
+    let (_, review, can) = a.ui.runs.undo.as_ref().unwrap();
+    assert!(*can && review.contains("previous-library"), "{review}");
+    assert!(new.join("Work/plan.md").is_file());
+    assert!(a.run_undo(run.path), "{}", toast(&a));
+    assert_eq!(read(&old.join("Work/plan.md")), "# Plan\n");
+    assert_eq!(read(&old.join("Work.md")), body);
+    assert!(!new.join("Work/plan.md").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_tab_open_on_a_moved_note_follows_it() {
     let (mut a, l) = lib("move-tab");
     open_now(&mut a, &l.plan);

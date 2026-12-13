@@ -5,6 +5,7 @@ use crate::{
     parts_ui::{Files, Hit},
     replace_ui::OutRow,
 };
+use mdshared_app::parts::Check;
 use mdshared_app::update::sha256_hex;
 use std::fs;
 
@@ -896,11 +897,12 @@ fn a_whitespace_insensitive_duplicate_cannot_cut_a_hard_break() {
         r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
     );
     let part = &c.a.parts_review.as_ref().unwrap().plan.parts()[0];
-    assert!(part.ticked && part.checks.contains(&Check::AlreadyThere));
+    assert!(part.ticked && !part.checks.contains(&Check::AlreadyThere));
     c.a.parts_apply();
-    c.refused("ignores trailing whitespace");
-    assert_eq!(text(&c.src), with_break);
-    assert_eq!(text(&c.pasta), without_break);
+    assert!(!text(&c.src).contains("First line"));
+    let actual = text(&c.pasta);
+    assert!(actual.contains(without_break));
+    assert!(actual.contains("First line  \nSecond line."));
 }
 
 #[test]
@@ -920,14 +922,15 @@ fn extra_trailing_space_in_the_visible_destination_cannot_prove_a_cut() {
         r#"{"parts":[{"from":3,"to":4,"note":0,"confidence":1}]}"#,
     );
     assert!(
-        c.a.parts_review.as_ref().unwrap().plan.parts()[0]
+        !c.a.parts_review.as_ref().unwrap().plan.parts()[0]
             .checks
             .contains(&Check::AlreadyThere)
     );
     c.a.parts_apply();
-    c.refused("ignores trailing whitespace");
-    assert_eq!(text(&c.src), source);
-    assert_eq!(text(&c.pasta), destination);
+    assert!(!text(&c.src).contains("First line"));
+    let actual = text(&c.pasta);
+    assert!(actual.contains(destination));
+    assert_eq!(actual.matches("First line\nSecond line.").count(), 2);
 }
 
 #[test]
@@ -2222,8 +2225,8 @@ fn pin_final_undo_refuses_a_rewritten_record_even_if_its_plan_is_the_same() {
 
     c.undo_enter();
 
-    let out = c.a.ui.results.replace.outcome.as_ref().unwrap();
-    assert!(out.title.contains("undo plan changed"), "{}", out.title);
+    let why = c.a.docs.toast_line().unwrap().text;
+    assert!(why.contains("record changed"), "{why}");
     assert!(c.new_note().is_file());
     assert_eq!(text(&c.src), filed_source);
 }

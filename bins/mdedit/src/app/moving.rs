@@ -10,16 +10,15 @@
 //! listed in "AI runs…", whose undo is the core's `undo` through the same gate.
 
 use super::disk_scan::{self, Revisions, Scan};
-use super::library_write::{Wrote, library_attempt_on_disk};
 use super::*;
 use crate::commands::strings;
 use crate::move_ui::{Act as MAct, MoveCard};
 use crate::replace_ui::Outcome;
 use mdedit_core::moves::{
-    self, Disk, Edit, Expected, Files, MoveGate, Plan, Request as MoveRequest,
+    self, CheckedGroup, Disk, Edit, Expected, Files, GateLocking, MoveDirectoryReceipt, MoveGate,
+    Plan, Request as MoveRequest,
 };
 use mdedit_core::runs::{self, Record};
-use mdshared_app::paths::same_path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -35,6 +34,25 @@ const MOVE_CHECK_LIMIT: &str = "Verification reached the work limit.";
 pub(super) const MOVE_CHECK_BUDGET: usize = 100_000;
 const MOVE_PREVIEW_BUDGET: usize = 250_000;
 const PLAN_CHANGED: &str = "The library changed. Reopen the plan.";
+const LEGACY_RETURN_FOLDER: &str =
+    "This older move needs a separate review. Choose the library folder to return the files to.";
+
+fn move_busy_notice(reason: &str) -> bool {
+    strings::toolkit_write_busy(reason).is_some()
+}
+
+fn retry_move_start(mut write: impl FnMut() -> moves::Report) -> moves::Report {
+    for _ in 0..8 {
+        let report = write();
+        if report.record_path.is_some()
+            || !report.start_error.as_deref().is_some_and(move_busy_notice)
+        {
+            return report;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    write()
+}
 
 pub(super) enum MoveWork {
     Plan(
@@ -53,6 +71,126 @@ pub(super) struct AppliedMove {
     report: moves::Report,
     read: Option<crate::library_pane::LibraryRead>,
     destinations: Vec<(PathBuf, PathBuf)>,
+}
+
+pub(crate) struct MoveUndoReview {
+    pub(super) record: Record,
+    pub(super) revision: runs::RecordRevision,
+    legacy: Option<moves::LegacyMoveApproval>,
+    plan: Option<moves::UndoPlan>,
+    sentence: String,
+    can_undo: bool,
+    pub(crate) choose_root: bool,
+}
+
+struct MoveUndoFinished {
+    report: moves::Report,
+    destinations: Vec<(PathBuf, PathBuf)>,
+    read: Option<crate::library_pane::LibraryRead>,
+    bases: Vec<PathBuf>,
+    path: PathBuf,
+}
+
+fn legacy_review_text(
+    observed: moves::LegacyMoveReview,
+    edits: &[moves::LegacyMoveEdit],
+    kept: &[(PathBuf, String)],
+    actionable: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut text = "Review this older move before returning its files.".to_owned();
+    for (path, why) in kept.iter().chain(&observed.conflicts) {
+        let _ = write!(text, "\n\nKept: {}\n{why}", path.display());
+    }
+    if !observed.files.is_empty() {
+        text.push_str("\n\nCurrent path → return path");
+        for pair in observed.files {
+            let _ = write!(text, "\n{}\n→ {}\n", pair.to.display(), pair.from.display());
+        }
+    }
+    for edit in edits {
+        let _ = write!(
+            text,
+            "\n{} → {}\nBefore:\n{}\nAfter:\n{}\n",
+            edit.current_path.display(),
+            edit.return_path.display(),
+            edit.before,
+            edit.after,
+        );
+    }
+    if !actionable {
+        text.push_str("\n\nThe files were kept. Review the paths above for manual recovery.");
+    }
+    text
+}
+
+pub(super) fn prepare_move_undo(
+    record: Record,
+    revision: runs::RecordRevision,
+    library: &Path,
+    return_root: Option<&Path>,
+) -> MoveUndoReview {
+    let unsigned = matches!(runs::standing(&record), runs::Standing::Unsigned);
+    let choose_root = unsigned
+        && return_root.is_none()
+        && record
+            .moved
+            .as_ref()
+            .is_some_and(|m| m.library_from.is_some());
+    let mut review = MoveUndoReview {
+        record,
+        revision,
+        legacy: None,
+        plan: None,
+        sentence: String::new(),
+        can_undo: false,
+        choose_root,
+    };
+    if choose_root {
+        review.sentence = LEGACY_RETURN_FOLDER.into();
+        return review;
+    }
+    if review.record.version == runs::RECORD_VERSION {
+        let outcome = match return_root {
+            Some(root) => moves::review_legacy_move_with_return_root(
+                &review.record,
+                &review.revision,
+                library,
+                root,
+            ),
+            None => {
+                moves::review_legacy_move_with_approval(&review.record, &review.revision, library)
+            }
+        };
+        match outcome {
+            Ok((observed, token)) => {
+                let kept = if unsigned {
+                    Vec::new()
+                } else {
+                    moves::prepare(&review.record, library).kept
+                };
+                review.sentence = legacy_review_text(
+                    observed,
+                    token.as_ref().map_or(&[], moves::LegacyMoveApproval::edits),
+                    &kept,
+                    token.is_some(),
+                );
+                review.can_undo = token.is_some();
+                review.legacy = token;
+            }
+            Err(why) => review.sentence = why,
+        }
+    } else {
+        let plan = moves::prepare(&review.record, library);
+        review.sentence = plan.sentence();
+        for (path, why) in &plan.kept {
+            use std::fmt::Write;
+            let _ = write!(review.sentence, "\nKept: {}\n{why}", path.display());
+        }
+        review.can_undo = plan.acts();
+        review.plan = Some(plan);
+    }
+    review
 }
 
 fn checked_move_groups(
@@ -113,6 +251,7 @@ pub(super) fn revalidate_move(
     budget: &mut usize,
 ) -> Result<Revisions, String> {
     let mut revisions = Revisions::default();
+    revisions.checked_group_texts = Some(Vec::new());
     if let Some(group) = &req.group {
         let current = move_plan_on_disk(&req.library, &group.file, stop, &mut revisions, budget)?;
         if current.group != req.group || current.start != req.start {
@@ -136,6 +275,9 @@ pub(super) fn revalidate_move(
         }
     } else {
         checked_move_groups(&req.library, stop, &mut revisions, budget)?;
+        if let Some(source) = &req.from_library {
+            checked_move_groups(source, stop, &mut revisions, budget)?;
+        }
     }
     Ok(revisions)
 }
@@ -178,27 +320,23 @@ impl MoveGate for MovesGate {
         edits: &[Edit],
         expect: &Expected,
     ) -> Result<(), String> {
-        let mut why: Option<String> = None;
         self.free(file)?;
-        let wrote = library_attempt_on_disk(
-            file,
-            base,
-            |text| match moves::apply_edits(text, edits, expect, base) {
-                Ok(new) => Some(new),
-                Err(e) => {
-                    why = Some(e);
-                    None
-                }
-            },
-            // `apply_edits` has read the new text back against what it must say.
-            |_, _| true,
-            || Ok(()),
-        );
-        match wrote {
-            Wrote::Done => Ok(()),
-            Wrote::Nothing => Err(why.unwrap_or_else(|| "the file was not changed".to_string())),
-            Wrote::Refused(why) => Err(why),
-        }
+        let (text, bom) = super::library_write::library_text(file)?;
+        let new = moves::apply_edits_body(&text, edits, &expect.for_body(bom), base)?;
+        let bytes = if bom { format!("\u{feff}{new}") } else { new };
+        mdshared_app::files::replace(file, bytes.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    fn edit_with_publication(
+        &mut self,
+        file: &Path,
+        _: &Path,
+        _: &[Edit],
+        _: &Expected,
+        publish: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.free(file)?;
+        publish()
     }
 
     /// A moved note whose links change (D-091): refused while a tab holds unsaved changes to
@@ -214,6 +352,17 @@ impl MoveGate for MovesGate {
             ));
         }
         mdshared_app::files::replace(file, after.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    fn rewrite_with_publication(
+        &mut self,
+        file: &Path,
+        _: &str,
+        _: &str,
+        publish: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.free(file)?;
+        publish()
     }
 }
 
@@ -300,6 +449,10 @@ impl CheckedDisk {
 }
 
 impl Files for CheckedDisk {
+    fn provides_move_proofs(&self) -> bool {
+        true
+    }
+
     fn rename_new(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
         self.check(Some(from))?;
         let result = self.inner.rename_new(from, to);
@@ -334,8 +487,34 @@ impl Files for CheckedDisk {
         )
     }
 
+    fn create_move_copy(
+        &mut self,
+        to: &Path,
+        bytes: &[u8],
+        checkpoint: &mut dyn FnMut(&std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let copying = self.copying.take();
+        self.check(copying.as_deref())?;
+        self.inner.create_move_copy(to, bytes, checkpoint)?;
+        if let Some(from) = copying {
+            self.revisions.note_copied(&from, to);
+        }
+        self.changed(&[(to, true)]);
+        Ok(())
+    }
+
     fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
         self.inner.remove_file(path)?;
+        self.changed(&[(path, false)]);
+        Ok(())
+    }
+
+    fn remove_move_copy(
+        &mut self,
+        path: &Path,
+        accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
+    ) -> std::io::Result<()> {
+        self.inner.remove_move_copy(path, accept)?;
         self.changed(&[(path, false)]);
         Ok(())
     }
@@ -359,6 +538,18 @@ impl Files for CheckedDisk {
         self.inner.remove_dir(path)?;
         self.changed(&[(path, false)]);
         Ok(())
+    }
+
+    fn create_move_dir_with_receipt(
+        &mut self,
+        path: &Path,
+    ) -> std::io::Result<MoveDirectoryReceipt> {
+        if !self.checked {
+            self.check_bindings()?;
+        }
+        let receipt = self.inner.create_move_dir_with_receipt(path)?;
+        self.changed(&[(path, true)]);
+        Ok(receipt)
     }
 }
 
@@ -621,6 +812,7 @@ impl App {
         card.drag = None;
         card.tick += 1;
         let original = self.move_revision.clone();
+        let turn = self.library_opens.writer_turn();
         let revision = self.library_read_revision;
         let mut gate = MovesGate::from_window(self);
         let progress = Arc::new(AtomicBool::new(false));
@@ -631,16 +823,28 @@ impl App {
         let origin =
             super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::WorkflowWrite);
         self.move_work(move |stop| {
+            let _turn = turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = (|| {
                 let mut picture_budget = MOVE_CHECK_BUDGET;
-                let revisions = validate(&req, stop, &mut picture_budget)?;
+                let mut revisions = validate(&req, stop, &mut picture_budget)?;
                 check_move_snapshots(
                     &revisions,
                     original.as_deref(),
                     req.rows.iter().any(|row| row.carry.is_some()),
                     &mut picture_budget,
                 )?;
-                // The pinned writer repeats preflight. The next toolkit can consume the proof here.
+                let group_texts = revisions.checked_group_texts.take();
+                let groups = group_texts
+                    .as_ref()
+                    .map(|groups| {
+                        groups
+                            .iter()
+                            .map(|(file, bytes)| CheckedGroup::from_bytes(file, bytes))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?;
                 started.store(true, Ordering::Release);
                 wake(Wake::MoveNotes);
                 let carried = req
@@ -660,8 +864,21 @@ impl App {
                     pictures_verified: false,
                     picture_budget,
                 };
-                let report = moves::write(&req, &mut gate, &mut files);
-                if let Some(why) = &report.start_error {
+                let report = retry_move_start(|| {
+                    moves::write_with_locking(
+                        &req,
+                        &mut gate,
+                        &mut files,
+                        groups.as_deref(),
+                        GateLocking::Toolkit,
+                    )
+                });
+                if let Some(why) = &report.start_error
+                    && report.record_path.is_none()
+                {
+                    if let Some(message) = strings::toolkit_write_busy(why) {
+                        return Err(message.into());
+                    }
                     return Err(why
                         .strip_prefix("The run could not start: ")
                         .unwrap_or(why)
@@ -751,76 +968,257 @@ impl App {
         self.redraw();
     }
 
-    /// Tabs open on a file that moved follow it, so they do not show it as gone.
-    fn follow_moves(&mut self, moved: &[(PathBuf, PathBuf)]) {
-        for (from, to) in moved {
-            self.docs
-                .follow_resolved_move(from, &mdshared_app::paths::canonical_or_absolute(to));
-        }
-    }
-
-    // ---- undo, from "AI runs…" ----
-
-    /// The question before undoing a move: what goes back and what stays.
-    pub(super) fn move_undo_ask(&mut self, path: PathBuf, record: &Record, library: &Path) {
-        let plan = moves::prepare(record, library);
-        if let Some(why) = &plan.refusal {
-            self.docs.set_toast(why);
-        }
-        self.ui.runs.asked = Some(crate::ui::UndoApproval {
-            run: path.clone(),
-            record: record.clone(),
-            plan: mdedit_core::runs::UndoPlan::default(),
-            permanent: Vec::new(),
-            revision: None,
-        });
-        self.ui.runs.undo = Some((path, plan.sentence(), plan.acts()));
+    pub(super) fn move_undo_ask(&mut self, path: PathBuf, review: Box<MoveUndoReview>) {
+        self.ui.runs.undo = Some((
+            path,
+            review.sentence.clone(),
+            review.can_undo || review.choose_root,
+        ));
+        self.ui.runs.move_review = Some(review);
+        self.docs.clear_toast();
         self.open_dialog(DialogKind::RunUndo);
-    }
-
-    /// Whether the answer still holds: the record is the one the question was asked of, and
-    /// undo would do now exactly what the question said then.
-    pub(super) fn move_undo_approved(
-        &self,
-        path: &Path,
-        approval: &crate::ui::UndoApproval,
-        record: &Record,
-        library: &Path,
-    ) -> bool {
-        let now = moves::prepare(record, library);
-        approval.record == *record
-            && self.ui.runs.undo.as_ref().is_some_and(|(run, said, can)| {
-                same_path(run, path) && *can == now.acts() && *said == now.sentence()
-            })
-    }
-
-    /// The answer: the move run the other way, through the same gate.
-    pub(super) fn move_undo(&mut self, path: PathBuf, record: &Record, library: &Path) {
-        let report = {
-            let mut gate = MovesGate::from_window(self);
-            moves::undo(&path, record, library, &mut gate, &mut disk())
-        };
-        self.ui.dialog = None;
-        self.ui.runs.undo = None;
-        if let Some(why) = &report.start_error {
-            self.docs.set_toast(why);
-        }
-        self.follow_moves(&report.moved);
-        self.follow_moves(&report.carried);
-        self.library_changed();
-        let from = record.moved.as_ref().and_then(|m| m.library_from.clone());
-        let mut bases: Vec<&Path> = vec![&record.group.home];
-        if let Some(from) = &from {
-            bases.push(from);
-        }
-        bases.push(library);
-        self.show_outcome(Outcome::move_undone(&report, &bases));
         self.redraw();
+    }
+
+    pub(super) fn choose_move_return_folder(&mut self, path: PathBuf) {
+        let Some(dialog) = self.ui.dialog.as_ref().map(|dialog| dialog.serial) else {
+            return;
+        };
+        #[cfg(windows)]
+        if let Some(dir) = crate::platform::pick_folder(None) {
+            self.move_return_folder_picked(path, dialog, dir);
+        }
+        #[cfg(not(windows))]
+        if !self.dialog_busy {
+            self.dialog_busy = true;
+            let wake = self.docs.waker();
+            crate::platform::pick_folder_async(None, move |folder| {
+                wake(Wake::Dialog(Picked::MoveReturnFolder(path, dialog, folder)));
+            });
+        }
+    }
+
+    pub(super) fn move_return_folder_picked(
+        &mut self,
+        path: PathBuf,
+        dialog: u64,
+        returned: PathBuf,
+    ) {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.serial == dialog && d.kind == DialogKind::RunUndo)
+            && self
+                .ui
+                .runs
+                .undo
+                .as_ref()
+                .is_some_and(|(run, _, _)| *run == path)
+            && let Some(review) = self.ui.runs.move_review.take().filter(|r| r.choose_root)
+        {
+            self.run_undo_ask_at(path, Some((returned, review.revision)));
+        }
+    }
+
+    /// Confirm on the disk writer, bound to the exact record and the review the user saw.
+    pub(super) fn move_undo(
+        &mut self,
+        path: PathBuf,
+        library: PathBuf,
+        review: Box<MoveUndoReview>,
+    ) -> bool {
+        if !review.can_undo {
+            return false;
+        }
+        let mut gate = MovesGate::from_window(self);
+        let revision = self.library_read_revision;
+        let report_work = move || {
+            if let Some(approved) = &review.plan
+                && let Some((record, revision)) = runs::load_with_revision(&path, &library)
+                && (revision != review.revision || moves::prepare(&record, &library) != *approved)
+            {
+                return Err((
+                    path,
+                    Box::new(prepare_move_undo(record, revision, &library, None)),
+                ));
+            }
+            let mut files = disk();
+            let report = if let Some(legacy) = &review.legacy {
+                moves::undo_legacy_with_approval(
+                    &path,
+                    &review.record,
+                    legacy,
+                    &library,
+                    &mut gate,
+                    &mut files,
+                    GateLocking::Toolkit,
+                )
+            } else {
+                moves::undo_with_revision(
+                    &path,
+                    &review.record,
+                    &review.revision,
+                    &library,
+                    &mut gate,
+                    &mut files,
+                    GateLocking::Toolkit,
+                )
+            };
+            let destinations: Vec<_> = report
+                .moved
+                .iter()
+                .chain(&report.carried)
+                .map(|(from, to)| (from.clone(), mdshared_app::paths::canonical_or_absolute(to)))
+                .collect();
+            let read = crate::library_pane::read_library_for_commit(&library);
+            let mut bases = vec![review.record.group.home.clone(), library];
+            bases.extend(review.record.moved.and_then(|m| m.library_from));
+            Ok(MoveUndoFinished {
+                report,
+                destinations,
+                read,
+                bases,
+                path,
+            })
+        };
+        let deliver = move |app: &mut App, present, finished| {
+            let MoveUndoFinished {
+                mut report,
+                destinations,
+                read,
+                bases,
+                path,
+            } = match finished {
+                Ok(finished) => finished,
+                Err((path, review)) => {
+                    if present {
+                        app.move_undo_ask(path, review);
+                    }
+                    app.docs.fail_toast("The move or its files changed while the question was open. Review Undo again.");
+                    return false;
+                }
+            };
+            app.docs.clear_toast();
+            if let Some(why) = report.start_error.as_mut() {
+                if let Some(message) = strings::toolkit_write_busy(why) {
+                    *why = message.into();
+                }
+                app.docs.fail_toast(why);
+            }
+            for (from, to) in destinations {
+                app.docs.follow_resolved_move(&from, &to);
+            }
+            if !report.rewritten.is_empty() {
+                app.parts_refresh_tabs(&report.rewritten);
+            }
+            app.library_after_disk_change(read.filter(|_| present), revision);
+            app.workflow_refresh_tabs();
+            let ok = report.start_error.is_none() && report.rolled_back.is_none();
+            let mut outcome = Outcome::move_undone(
+                &report,
+                &bases.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+            );
+            outcome.run = Some(path);
+            if present {
+                app.close_dialog();
+            }
+            app.deliver_workflow_outcome(outcome, present);
+            app.redraw();
+            ok
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            deliver(self, true, report_work())
+        } else {
+            if self.start_split_work(move || {
+                let finished = report_work();
+                super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                    deliver(app, present, finished);
+                }))
+            }) {
+                self.docs.set_toast("Undoing the move…");
+                self.redraw();
+            }
+            false
+        }
     }
 
     /// `--move-demo NAME`: the card over a plan made in the program, or the results panel after
     /// a move. Nothing is read or written: the folders are made up, and the card refuses to move.
     pub(super) fn move_demo(&mut self, name: &str) -> bool {
+        if name == "legacy-return-folder" && self.args.shot.is_some() {
+            let Ok(scratch) = tempfile::tempdir() else {
+                return false;
+            };
+            let library = scratch.path();
+            let Ok((path, record)) =
+                runs::start_rewrite(library, "", None, &library.join("note.md"))
+            else {
+                return false;
+            };
+            let Some((_, revision)) = runs::load_with_revision(&path, library) else {
+                return false;
+            };
+            self.move_undo_ask(
+                path,
+                Box::new(MoveUndoReview {
+                    record,
+                    revision,
+                    legacy: None,
+                    plan: None,
+                    sentence: LEGACY_RETURN_FOLDER.into(),
+                    can_undo: false,
+                    choose_root: true,
+                }),
+            );
+            return true;
+        }
+        if matches!(
+            name,
+            "library-busy" | "legacy-review-kept" | "legacy-review-edits"
+        ) {
+            if name == "library-busy" {
+                let Some(mut card) = crate::move_ui::demo("move") else {
+                    return false;
+                };
+                card.refusal = Some(strings::LIBRARY_WRITE_BUSY.into());
+                self.move_open(card);
+                return true;
+            }
+            let root = Path::new("D:/Notes");
+            let observed = moves::LegacyMoveReview {
+                files: vec![moves::LegacyMoveFile {
+                    from: root.join("Work/plan.md"),
+                    to: root.join("Projects/plan.md"),
+                    expected_sha256: String::new(),
+                    current_sha256: None,
+                }],
+                conflicts: Vec::new(),
+            };
+            let kept = [(
+                root.join("Projects/budget.md"),
+                "Returning this note would break its link to Costs.md.".into(),
+            )];
+            let edits = [moves::LegacyMoveEdit {
+                current_path: root.join("Work.md"),
+                return_path: root.join("Work.md"),
+                before: "- [Plan](Projects/plan.md)".into(),
+                after: "- [Plan](Work/plan.md)".into(),
+            }];
+            let (kept, edits, can) = if name == "legacy-review-kept" {
+                (&kept[..], &[][..], false)
+            } else {
+                (&[][..], &edits[..], true)
+            };
+            let text = legacy_review_text(observed, edits, kept, can);
+            self.ui.runs.undo = Some((root.join(".runs/old-move.json"), text, can));
+            self.open_dialog(DialogKind::RunUndo);
+            // Show the rewritten lines in this capture instead of the first screen of paths.
+            if can && let Some(dialog) = self.ui.dialog.as_mut() {
+                dialog.scroll = 140.0;
+            }
+            return true;
+        }
         if matches!(name, "checking" | "moving")
             && let Some(mut card) = crate::move_ui::demo("move")
         {

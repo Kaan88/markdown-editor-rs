@@ -1635,6 +1635,23 @@ Close and timed exit wait for Apply or Undo replace to finish and deliver the re
 existing Cancel button still stops the batch between files. After File them moves notes, an
 open Find in Files search retires its old results and searches the same folder and query again.
 
+D-398 coordinates library edits with the toolkit's nonblocking `.library.lock`. The opened log
+keeps each note's original timestamp while the writer retries. A cross-group listing move
+compares both group bodies and their BOMs, writes the destination first and reports a partial
+write if it cannot remove the source line. Move uses the complete checked group bytes from
+the worker and hands the toolkit file and directory creation receipts for its signed journal.
+
+Move Undo captures the journal byte revision on the preparation worker. Confirmation checks the
+same revision on the write worker. Legacy review lists the current and return paths, exact
+rewrites and kept files. An unsigned whole-library move needs a return folder chosen in the
+picker, then confirmation of that review. The window applies moved-tab paths and cache
+invalidations when the worker finishes. Clearing an interrupted Undo uses the toolkit's token
+for the marker and journal shown together.
+
+The preview passes received frames to the display by ownership. Invalid frames clear the old
+pixels and request at most one replay for the current view and text. An empty frame has no
+source-scroll position. The external pipe advertises full-frame support before its first request.
+
 Decisions without the owner: the dialog is one more `DialogKind` with the dialogs' own
 conventions (Enter replaces, Escape cancels; Up, Down, Home, End and Space move and tick in the
 list); the preview shows the first few lines of the file under the pointer (or the cursor row), not

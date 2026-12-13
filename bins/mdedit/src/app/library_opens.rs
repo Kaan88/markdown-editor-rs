@@ -14,7 +14,7 @@
 
 use mdshared_app::library;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
 /// The most opens kept waiting for the library's first read; older ones are dropped.
@@ -35,6 +35,7 @@ enum Job {
 /// The writer of the log of opens, and the opens waiting for the library's first read.
 #[derive(Default)]
 pub(super) struct OpenLog {
+    writer_turn: Option<Arc<Mutex<()>>>,
     jobs: Option<mpsc::Sender<Job>>,
     done: Option<mpsc::Receiver<()>>,
     /// Why the log could not be written, as the writer found it, until the window has said so.
@@ -46,6 +47,14 @@ pub(super) struct OpenLog {
 }
 
 impl OpenLog {
+    /// Keep this window's opened-log write out of the toolkit's multi-step commits.
+    /// Only disk workers wait for this turn. Sibling windows use the toolkit lock.
+    pub(super) fn writer_turn(&mut self) -> Arc<Mutex<()>> {
+        self.writer_turn
+            .get_or_insert_with(Default::default)
+            .clone()
+    }
+
     /// Hands the open of `note` (as the library lists it) in the library folder `dir` to the
     /// writer, started now if it is not running. No thread to be had: the open is lost, as it
     /// always was, rather than stall the window.
@@ -98,10 +107,14 @@ impl OpenLog {
             let (tx, rx) = mpsc::channel::<Job>();
             let (done_tx, done_rx) = mpsc::channel::<()>();
             let (failed_tx, failed_rx) = mpsc::channel::<String>();
+            let turn = self.writer_turn();
             let started = std::thread::Builder::new()
                 .name("library-opens".into())
                 .spawn(move || {
                     for job in rx {
+                        let _turn = turn
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         write(job, &failed_tx);
                     }
                     let _ = done_tx.send(());
@@ -141,10 +154,16 @@ impl OpenLog {
 /// One job of the writer. A log that cannot be written loses its opens and nothing else; why is
 /// handed to the window when it can be woken to say so.
 fn write(job: Job, failed: &mpsc::Sender<String>) {
+    let record = |dir: &Path, note: &Path, when| {
+        super::library_write::retry_busy(|| {
+            library::times::record_open_coordinated(dir, note, when)
+        })
+        .map_err(super::library_write::library_io_notice)
+    };
     match job {
         Job::Record(dir, note, when, wake) => {
-            if let Err(e) = library::times::record_open(&dir, &note, when)
-                && failed.send(e.to_string()).is_ok()
+            if let Err(why) = record(&dir, &note, when)
+                && failed.send(why).is_ok()
                 && let Some(wake) = wake
             {
                 wake(super::Wake::Library);
@@ -154,9 +173,9 @@ fn write(job: Job, failed: &mpsc::Sender<String>) {
             let read = crate::library_pane::read_groups(&dir);
             for (file, when) in files {
                 if let Some((_, entry)) = library::tree::listing(&read, &file)
-                    && let Err(why) = library::times::record_open(&dir, &entry.path, when)
+                    && let Err(why) = record(&dir, &entry.path, when)
                 {
-                    let _ = failed.send(why.to_string());
+                    let _ = failed.send(why);
                 }
             }
         }

@@ -1054,6 +1054,10 @@ for t in "" "-dark"; do
     shot "move-results$t" $th --move-demo results
     shot "move-picture-check-limit$t" $th --move-demo picture-check-limit
     shot "move-apply-check-limit$t" $th --move-demo apply-check-limit
+    shot "move-library-busy$t" $th --move-demo library-busy
+    shot "move-legacy-review-kept$t" $th --move-demo legacy-review-kept
+    shot "move-legacy-review-edits$t" $th --move-demo legacy-review-edits
+    shot "move-legacy-return-folder$t" $th --move-demo legacy-return-folder
 done
 
 # "A Markdown note from a file." (5.8): what is sent, the request out, the answer's changes, the

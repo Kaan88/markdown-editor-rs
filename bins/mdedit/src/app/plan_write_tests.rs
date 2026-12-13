@@ -235,7 +235,16 @@ fn undo_from_the_report_takes_the_run_back_and_marks_the_record() {
     assert!(library.join("Trip/Tokyo/asakusa.md").is_file());
     // The answer.
     a.run_undo_for_test(record_path.clone());
-    assert!(!library.join("Trip/Tokyo/asakusa.md").exists());
+    assert!(
+        !library.join("Trip/Tokyo/asakusa.md").exists(),
+        "{} {:?}",
+        toast(&a),
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .map(|o| (&o.title, &o.rows))
+    );
     assert!(!library.join("Trip/Tokyo/nara.md").exists());
     assert!(!library.join("Trip.md").exists());
     let record = mdedit_core::runs::load(&record_path, &library).expect("the record stays");
@@ -1478,19 +1487,18 @@ fn pin_final_finish_shows_recovery_and_clear_does_not_finish_the_run() {
         .join(".run-locks")
         .join(run.path.file_name().unwrap())
         .with_extension("lock");
-    super::library_write::between::set(move || {
-        let competing = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(lock)
-            .unwrap();
-        assert!(
-            competing
-                .try_lock()
-                .map_err(std::io::Error::from)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
-        );
-    });
+    let competing = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    competing.try_lock().unwrap();
+    a.compose();
+    press(&mut a, KeyName::Enter);
+    assert!(marker.exists());
+    assert!(toast(&a).contains(crate::commands::strings::RUN_WRITE_BUSY));
+    competing.unlock().unwrap();
+    a.run_undo_ask(run.path.clone());
     a.compose();
     press(&mut a, KeyName::Enter);
     assert!(!marker.exists());

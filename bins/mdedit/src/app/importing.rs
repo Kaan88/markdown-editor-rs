@@ -427,10 +427,17 @@ fn import_links(
         // The whole file in one exclusive create, its heading, its `home:` line and its
         // links: no moment holds a group with no notes, and a file that took the name since
         // is left alone (audit 4, C9).
-        return match std::fs::create_dir_all(&library)
-            .and_then(|()| mdshared_app::files::create_new(&plan.group_file, new.as_bytes()))
-        {
+        let made = (|| {
+            std::fs::create_dir_all(&library)?;
+            let _lock =
+                super::library_write::coordinated(|| library::LibraryLock::try_acquire(&library))?;
+            mdshared_app::files::create_new(&plan.group_file, new.as_bytes())
+        })();
+        return match made {
             Ok(()) => Ok((links.len(), import_record(plan, &links, &before, true))),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(super::library_write::library_io_notice(e))
+            }
             Err(e) => Err(format!(
                 "{} could not be made: {e}",
                 import::shown(&plan.group_file)

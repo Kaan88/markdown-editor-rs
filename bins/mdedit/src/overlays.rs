@@ -1777,6 +1777,12 @@ pub fn draw_dialog(
             let mut x = r.right() - PAD;
             let labels = if recovering {
                 [("Clear recovery marker", true), ("Cancel", false)]
+            } else if runs
+                .move_review
+                .as_ref()
+                .is_some_and(|review| review.choose_root)
+            {
+                [("Choose return folder…", true), ("Cancel", false)]
             } else {
                 run_undo_buttons(can)
             };

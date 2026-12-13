@@ -335,7 +335,7 @@ impl PartsInput {
     /// [`PartsInput::parse`] against the names given, for a demo whose files are not on disk.
     pub fn parse_in(&self, answer: &str, folder: &[String]) -> Result<parts::Plan, parts::Fault> {
         let notes: Vec<_> = self.notes.iter().map(Snapshot::note).collect();
-        parts::parse_new(answer.as_bytes(), self.source.note(), &notes, folder)
+        parts::parse_new_exact(answer.as_bytes(), self.source.note(), &notes, folder)
     }
 }
 

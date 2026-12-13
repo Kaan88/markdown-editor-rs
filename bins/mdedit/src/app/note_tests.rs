@@ -507,10 +507,9 @@ fn a_write_that_makes_no_note_keeps_the_card_and_the_answer_and_leaves_no_record
 #[test]
 fn a_run_that_made_no_note_takes_its_record_and_its_empty_folders_away() {
     let dir = scratch("note-discard");
-    let runs = dir.join(".runs");
-    std::fs::create_dir_all(&runs).unwrap();
-    let record = runs.join("2026-11-24T10-00-00Z-markdown.json");
-    std::fs::write(&record, "{}").unwrap();
+    let (record, _) =
+        mdedit_core::runs::start_rewrite(&dir, "Test", None, &dir.join("note.md")).unwrap();
+    let (_, revision) = mdedit_core::runs::load_with_revision(&record, &dir).unwrap();
     std::fs::write(record.with_extension("done"), "started\n").unwrap();
     let made = dir.join("Recipes");
     let deeper = made.join("Pasta");
@@ -519,7 +518,11 @@ fn a_run_that_made_no_note_takes_its_record_and_its_empty_folders_away() {
     std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(kept.join("a.md"), "mine\n").unwrap();
     // Parents first, as a record lists the folders its run made.
-    super::note::discard_run(Some(&record), &[made.clone(), deeper.clone(), kept.clone()]);
+    super::note::discard_run(
+        &record,
+        &revision,
+        &[made.clone(), deeper.clone(), kept.clone()],
+    );
     assert!(!record.exists() && !record.with_extension("done").exists());
     assert!(
         !deeper.exists() && !made.exists(),
@@ -530,6 +533,24 @@ fn a_run_that_made_no_note_takes_its_record_and_its_empty_folders_away() {
         "a folder holding anything stays"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pin_discard_keeps_a_run_whose_revision_changed() {
+    use mdedit_core::runs;
+    let dir = scratch("note-discard-revision");
+    let (path, mut record) =
+        runs::start_rewrite(&dir, "Before", None, &dir.join("note.md")).unwrap();
+    let (_, revision) = runs::load_with_revision(&path, &dir).unwrap();
+    let folder = dir.join("Kept");
+    std::fs::create_dir(&folder).unwrap();
+    record.instruction = "Another writer changed the record".into();
+    record.close(&path, &dir).unwrap();
+    let changed = std::fs::read(&path).unwrap();
+    super::note::discard_run(&path, &revision, std::slice::from_ref(&folder));
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    assert!(folder.is_dir());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Audit 4, C12: a source with bare CR line ends (an old Mac file) gives a note with LF ends,

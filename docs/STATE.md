@@ -143,10 +143,9 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 ## Waiting for the owner
 
-- **Library writes across two programs** (release review, High 2): see "Known to be wrong". The
-  smallest safe fix is one lock file in the library folder that mdedit and mdview both take
-  around the read, the check and the replace (std's `File::lock`, no new crate), in the toolkit
-  beside `files::replace`; both apps then move their pin. Not built: the owner's word.
+- **Library writes across two programs** (release review, High 2): this branch opts into the
+  toolkit's shared library and run locks at `0cb5ec49`. Coordination with mdview starts when
+  it adopts the same lock. Repin to the toolkit merge commit after PR #387 merges.
 - **An older run's notes outside the library folder go to the Recycle Bin on undo** (D-357):
   one line in `recycle.rs` (`recoverable`) to take back.
 - **AI library work**, `docs/ai-library-plan.md` section 8: the resizer for V; a new crate to be
@@ -171,13 +170,13 @@ These findings cover `main` and the 1.8.0 release branch. D-397 sets the release
 - The stalled-save exit notice can be replaced or disappear before a second Close exits without saving the session.
 - Split Undo sends the verified note to the bin from `.mdedit-split-undo-*`, so the bin's Restore puts it back in that staging folder (D-383).
 - The HTTP picture byte count includes only requests that received a response confirming transmission (D-382).
-- **Two programs writing one library file** (release review, High 2): mdedit reads the file
-  again just before it replaces it, so a write by mdview (or a sync client) is lost only if it
-  lands in the instant between that read and the rename. No lock is shared between the apps.
+- Find a match in Open Tabs, close Results and the note, then move the closed note with File them. F4 still looks at the old path and says the file is missing. This also happens in 1.7.1.
+- Edit away a note's last match, close it without saving, and reopen it. Results can omit the restored match until you search again. This also happens in 1.7.1.
+- An older app or a sync client that writes without taking the library lock can still change a file between mdedit's final check and the rename.
 - **Exit is held once when `opened.ini` cannot be written** (D-335, review of #63): by design
   the first close shows the refusal and the second closes; the close waits up to 2 s for the
   writer. Left as decided.
-- An image decoder panic ends mdedit (`panic = "abort"`, audit C-02). The toolkit fix is in progress.
+- The release branch takes the toolkit's bounded picture-decoding and allocation fixes (audit C-02). Released 1.7.1 predates them.
 - Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
   a long string's can stop at a cut between two pieces of 10,000 characters.
 - **Scroll over the budget on a long-line file** (D-315): the 1.5 MB minified JavaScript file with
