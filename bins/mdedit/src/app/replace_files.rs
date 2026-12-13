@@ -101,13 +101,16 @@ impl App {
     fn replace_written(&mut self, outcome: Outcome, present: bool) {
         // Apply and Undo hold the Results model while writing. Keep the receipt for Undo
         // even after navigation, without opening the panel or changing focus.
-        self.ui.results.rows.clear();
         if present {
             self.show_workflow_outcome(outcome);
         } else {
+            self.ui.results.retire_matches();
             self.docs.set_toast(&outcome.title);
             self.ui.results.replace.outcome = Some(outcome);
             self.workflow_refresh_tabs();
+        }
+        if self.disk_exit.is_some() || self.disk_timed_exit {
+            self.resume_disk_exit();
         }
     }
 
@@ -143,12 +146,10 @@ impl App {
 
     fn install_outcome(&mut self, outcome: Outcome) {
         let res = &mut self.ui.results;
+        res.retire_matches();
         res.replace.outcome = Some(outcome);
         res.replace.generation += 1;
         res.open = true;
-        res.scroll = 0.0;
-        res.selected = None;
-        res.generation += 1;
     }
 
     /// Undo replace: puts back the files the last replacement changed.

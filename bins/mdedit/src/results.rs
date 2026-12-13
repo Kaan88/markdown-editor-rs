@@ -240,27 +240,35 @@ fn short(path: &Path) -> String {
 }
 
 impl Results {
-    fn reset(&mut self, what: &str, place: String) {
-        // A search still running stops; its events go nowhere.
+    /// Ends the live search together with every index and refresh that refers to its rows.
+    /// The replacement report and its Undo receipt belong to the panel independently.
+    pub fn retire_matches(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::new(AtomicBool::new(false));
         self.rx = None;
+        self.state = State::Idle;
         self.rows.clear();
         self.by_path.clear();
         self.by_doc.clear();
         self.seen.clear();
         self.scope = Scope::None;
+        self.query = None;
+        self.load = None;
         self.tab_order.clear();
         self.stale_files = 0;
         self.epoch += 1;
         self.refreshed.lock().unwrap().clear();
         (self.hits, self.files) = (0, 0);
-        self.what = what.to_string();
-        self.place = place;
         self.scroll = 0.0;
         self.selected = None;
-        self.open = true;
         self.generation += 1;
+    }
+
+    fn reset(&mut self, what: &str, place: String) {
+        self.retire_matches();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.what = what.to_string();
+        self.place = place;
+        self.open = true;
     }
 
     /// Starts a search of `root` on a worker thread.
@@ -720,7 +728,7 @@ impl Results {
         // them, and goes when it was among them.
         let gone = usize::from(added == 0);
         self.selected = match self.selected {
-            Some(s) if s <= file => Some(s),
+            Some(s) if s < file || (s == file && added != 0) => Some(s),
             Some(s) if s >= old.end => Some(s + added - removed - gone),
             _ => None,
         };
@@ -763,18 +771,9 @@ impl Results {
             return;
         }
         self.replace.clear();
-        self.cancel.store(true, Ordering::Relaxed);
-        self.rx = None;
-        if matches!(self.state, State::Running { .. }) {
-            self.state = State::Done {
-                skipped: 0,
-                truncated: false,
-                cancelled: true,
-            };
-        }
+        self.retire_matches();
         self.open = false;
         self.focused = false;
-        self.generation += 1;
     }
 
     /// Gives the panel the keyboard, or takes it away.
@@ -819,10 +818,8 @@ impl Results {
     pub fn step(&self, forward: bool) -> Option<usize> {
         let n = self.rows.len();
         let is_hit = |i: &usize| matches!(self.rows[*i], Row::Hit(_));
-        match (self.selected, forward) {
-            (Some(s), true) => (s + 1..n)
-                .chain(0..=s.min(n.saturating_sub(1)))
-                .find(is_hit),
+        match (self.selected.filter(|&row| row < n), forward) {
+            (Some(s), true) => (s + 1..n).chain(0..=s).find(is_hit),
             (Some(s), false) => (0..s.min(n)).rev().chain((s.min(n)..n).rev()).find(is_hit),
             (None, true) => (0..n).find(is_hit),
             (None, false) => (0..n).rev().find(is_hit),
@@ -869,6 +866,21 @@ impl Results {
         if changed {
             self.generation += 1;
         }
+    }
+
+    /// Re-search the original folder after a move. Its scope can gain or lose files, and a
+    /// rewritten copy can have different match offsets. Retire the old hits immediately.
+    pub fn refresh_folder(&mut self, waker: Waker) {
+        if !self.open || self.replace.busy() {
+            return;
+        }
+        let (Scope::Tree { root, filter }, Some(query), Some(load)) =
+            (&self.scope, &self.query, self.load)
+        else {
+            return;
+        };
+        let root = root.clone();
+        self.start_tree(&root, query.clone(), load, filter.clone(), waker);
     }
 
     /// Where a match row leads: its file or tab, and the match's range in the text.
@@ -1249,6 +1261,57 @@ mod tests {
             res.poll();
         }
         assert!(until(res), "timed out");
+    }
+
+    #[test]
+    fn r15_retiring_matches_rejects_a_late_tab_refresh() {
+        for close in [false, true] {
+            let mut res = Results::default();
+            res.set_tabs("foo", Vec::new(), false);
+            res.set_tab_search(query("foo"), &[(1, 1)]);
+            let late = Refreshed {
+                epoch: res.epoch,
+                doc: 1,
+                path: None,
+                name: "tab".into(),
+                closed: false,
+                revision: 2,
+                hits: found("foo", "foo"),
+                more: false,
+            };
+            if close {
+                res.close();
+            } else {
+                res.retire_matches();
+            }
+            res.refreshed.lock().unwrap().push(late);
+            assert!(!res.poll());
+            assert_eq!((res.rows.len(), res.files, res.hits), (0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn r15_row_removal_retires_its_selection() {
+        let mut res = Results::default();
+        res.set_tabs(
+            "foo",
+            vec![(1, "tab".into(), None, found("foo", "foo"), false)],
+            false,
+        );
+        res.select(0);
+        res.replace_file(0, Vec::new(), false);
+        assert_eq!(res.selected, None);
+        assert!(res.by_doc.is_empty() && res.by_path.is_empty());
+    }
+
+    #[test]
+    fn r15_walk_ignores_a_selection_from_an_old_list() {
+        let res = Results {
+            selected: Some(2),
+            ..Results::default()
+        };
+        assert_eq!(res.step(true), None);
+        assert_eq!(res.step(false), None);
     }
 
     #[test]

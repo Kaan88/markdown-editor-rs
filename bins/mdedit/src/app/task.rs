@@ -3940,19 +3940,22 @@ impl App {
                         }
                     }
                 }
-                for (from, to) in written.moved {
+                for (from, to) in &written.moved {
                     if self.docs.tabs.iter().any(|tab| {
                         tabs.contains(&tab.id)
                             && tab.is_loading()
                             && tab
                                 .path
                                 .as_deref()
-                                .is_some_and(|p| mdshared_app::paths::same_path(p, &from))
+                                .is_some_and(|p| mdshared_app::paths::same_path(p, from))
                     }) {
                         written.reload.push(to.clone());
                     }
                     self.docs
-                        .follow_resolved_move_in(&from, &to, |doc| tabs.contains(&doc));
+                        .follow_resolved_move_in(from, to, |doc| tabs.contains(&doc));
+                }
+                if !written.moved.is_empty() {
+                    self.ui.results.refresh_folder(self.docs.waker());
                 }
                 self.parts_refresh_tabs(&written.reload);
                 self.library_after_disk_change(written.read.filter(|_| present), revision);

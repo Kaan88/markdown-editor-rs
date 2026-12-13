@@ -1829,3 +1829,70 @@ fn r14_replace_plan_cannot_open_after_settings_or_navigation() {
         assert!(a.ui.results.replace.confirm.is_none() && a.ui.dialog.is_none());
     }
 }
+
+#[test]
+fn r15_edit_after_replace_report_cannot_refresh_retired_rows() {
+    let (mut a, _) = r14_start_replace("edit-after-replace-report");
+    pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+    a.replace_dialog_button(0);
+    pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.workflow_tabs.active.is_some() {
+        assert!(Instant::now() < deadline);
+        a.take_workflow_tabs();
+        std::thread::yield_now();
+    }
+    pump(&mut a, |a| {
+        a.docs.active_doc().is_some_and(|doc| !doc.is_loading()) && a.docs.active_ready().is_some()
+    });
+
+    assert!(a.docs.edit(EditOp::Insert("foo "), None));
+    let now = Instant::now();
+    if let Some(due) = a.results_sync(now) {
+        a.results_sync(due);
+        pump(&mut a, |a| a.ui.results.hits == 0);
+    }
+    a.woken(Wake::Results);
+    assert!(a.ui.results.rows.is_empty());
+    assert_eq!((a.ui.results.files, a.ui.results.hits), (0, 0));
+    assert!(a.ui.results.step(true).is_none());
+    assert!(
+        a.ui.results
+            .replace
+            .outcome
+            .as_ref()
+            .unwrap()
+            .report
+            .is_some(),
+        "the Undo receipt still belongs to the report"
+    );
+}
+
+#[test]
+fn r15_exit_waits_for_replace_apply_and_undo_reports() {
+    for undo in [false, true] {
+        let (mut a, dir) = r14_start_replace("exit-during-replace");
+        pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+        a.replace_dialog_button(0);
+        if undo {
+            pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+            a.replace_undo();
+            a.timed_exit();
+        } else {
+            a.request(After::Exit);
+        }
+        // Even if the file worker finished, the report is still on its way to the window.
+        assert!(a.ui.results.replace.busy() && !a.exit);
+        assert!(a.disk_exit.is_some() || a.disk_timed_exit);
+        pump(&mut a, |a| a.exit);
+        let result = a.ui.results.replace.outcome.as_ref().unwrap();
+        assert!(!a.ui.results.replace.busy());
+        if undo {
+            assert_eq!(read(&dir, "file.txt"), "foo\n");
+            assert!(result.title.starts_with("Put back"));
+        } else {
+            assert_eq!(read(&dir, "file.txt"), "bar\n");
+            assert_eq!(result.report.as_ref().unwrap().replacements, 1);
+        }
+    }
+}

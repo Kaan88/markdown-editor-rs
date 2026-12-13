@@ -4872,3 +4872,18 @@ exit. Timed exit reports the unfinished save and continues. A filesystem call al
 by the OS can finish independently of this choice.
 
 **From.** Round 14 of the 1.8.0 release review. Refines D-394 and D-395.
+
+## D-397 — 2026-12-13 — Release fixes cover ordinary use, crashes and regressions
+
+**Owner, 2026-12-13.** “note findings and leave extremely unlikely issues.”
+
+**Decision.** Fix failures users can encounter with normal files and clicks, a sync client,
+two windows or both apps open, one crash or power cut, or a slow disk that still responds.
+Fix every crash or abort, data loss in ordinary use, and any regression against `main`.
+Record the remaining findings and their triggers in STATE. These include deliberate
+tampering, links or files swapped mid-operation, a stopped network share, case-sensitive
+volumes, Unicode normalization collisions, two consecutive crashes, exact-instant timing,
+and allocation failure.
+
+This replaces the 1.8.0 release brief's rule that nothing rated Medium or higher could remain,
+and defines which STATE entries hold a release under the first check in RELEASE.

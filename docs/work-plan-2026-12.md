@@ -249,3 +249,4 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | A stalled instruction save offers waiting or another Close. | `history-exit-stalled` (both themes) |
 | Release review | Files dropped during File them publication are left out and reported. | `task-files-drop-during-write` (both themes) |
 | Release review | Folder import publishes the approved files in the background. | `import-adding` (both themes) |
+| Release review | Replace All shows its report and Undo replace after clearing the search. | `replace-files-report`, `replace-files-report-dark` |

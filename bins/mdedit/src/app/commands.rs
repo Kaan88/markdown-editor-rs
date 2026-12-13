@@ -1174,6 +1174,10 @@ impl App {
         self.move_busy || self.delete_busy || self.split_job.is_some()
     }
 
+    fn disk_exit_busy(&self) -> bool {
+        self.disk_busy() || self.ui.results.replace.busy()
+    }
+
     pub(super) fn resume_disk_exit(&mut self) {
         if self.disk_busy() {
             return;
@@ -1185,6 +1189,9 @@ impl App {
         #[cfg(target_os = "macos")]
         self.take_clipboard_image();
         if self.history_worker.saves > 0 && !self.history_exit_bypass {
+            return;
+        }
+        if self.disk_exit_busy() {
             return;
         }
         if std::mem::take(&mut self.disk_timed_exit) {
@@ -1209,10 +1216,11 @@ impl App {
             self.disk_exit = Some(after);
             return;
         }
+        if matches!(after, After::Exit | After::Restart) && self.disk_exit_busy() {
+            self.disk_exit = Some(after);
+            return;
+        }
         if self.disk_busy() {
-            if matches!(after, After::Exit | After::Restart) {
-                self.disk_exit = Some(after);
-            }
             return;
         }
         if matches!(after, After::Exit | After::Restart) {
@@ -1373,7 +1381,9 @@ impl App {
     }
 
     fn perform(&mut self, after: After) {
-        if matches!(after, After::Exit | After::Restart) && self.wait_for_history_exit() {
+        if matches!(after, After::Exit | After::Restart)
+            && (self.wait_for_history_exit() || self.disk_exit_busy())
+        {
             self.disk_exit = Some(after);
             return;
         }
@@ -1486,7 +1496,7 @@ impl App {
             self.disk_timed_exit = true;
             return;
         }
-        if self.disk_busy() {
+        if self.disk_exit_busy() {
             self.disk_timed_exit = true;
             return;
         }

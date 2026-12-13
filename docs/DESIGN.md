@@ -1617,9 +1617,12 @@ a worker (`replace_files::apply`): the panel's title row shows "Replacing… 120
 Cancel button, which stops between files (the files written stay written and are in the report).
 Then the panel shows the report: changed files with their counts, replaced, skipped and failed
 with the reasons. "Undo replace" is enabled until the next search or replace, the folder closes,
-or the program ends; its tip says how many files can still be undone. Tabs whose files changed
-reload by the existing reload-on-change path (`Docs::check_changed`); a tab with unsaved changes
-was left out of the plan and keeps its text.
+or the program ends; its tip says how many files can still be undone. The report retires the
+search's rows, indexes and pending tab refreshes together. Tabs whose files changed are checked
+by the tab-stamp worker. A tab with unsaved changes was left out of the plan and keeps its text.
+Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The
+existing Cancel button still stops the batch between files. After File them moves notes, an
+open Find in Files search retires its old results and searches the same folder and query again.
 
 Decisions without the owner: the dialog is one more `DialogKind` with the dialogs' own
 conventions (Enter replaces, Escape cancels; Up, Down, Home, End and Space move and tick in the

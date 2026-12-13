@@ -6246,6 +6246,62 @@ fn r14_file_them_writes_to_a_hand_written_group_without_home() {
 }
 
 #[test]
+fn r15_find_in_files_researches_a_moved_note_after_its_link_was_rewritten() {
+    use mdedit_core::prefs::FilesGo;
+    let (mut a, dir) = open("file-them-results", TaskKind::File, Vec::new());
+    a.recycle = Box::new(crate::recycle::FolderBin::new(&scratch(
+        "file-them-results-bin",
+    )));
+    let source = trip_with_picture(&dir);
+    let body = "# Trip\n\n![Beach](img/beach.png)\nA unique marker\n";
+    std::fs::write(&source, body).unwrap();
+    a.set_folder(dir.clone());
+    a.ui.results.kinds.set_text("*.md");
+    a.ui.find.set_text("unique marker");
+    a.find_in_files();
+    let wait = |a: &mut App| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while matches!(a.ui.results.state, crate::results::State::Running { .. }) {
+            assert!(Instant::now() < end);
+            a.woken(Wake::Results);
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut a);
+    let original_range = body.find("unique marker").unwrap();
+    assert_eq!(
+        a.ui.results.target(1),
+        Some((
+            Some(source.clone()),
+            None,
+            original_range..original_range + 13
+        ))
+    );
+
+    a.task_add_paths(vec![source.clone()]);
+    with_group(&mut a, "Trips");
+    a.task_act(Hit::FilesGo(FilesGo::Move));
+    a.task_run();
+    let destination = dir.join("library/Trips/trip.md");
+    let conflict = destination.parent().unwrap().join("img/beach.png");
+    std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+    std::fs::write(conflict, b"conflicting picture").unwrap();
+    a.task_file_write();
+    assert!(!source.exists());
+    wait(&mut a);
+    let copy = std::fs::read_to_string(&destination).unwrap();
+    let moved_range = copy.find("unique marker").unwrap();
+    assert_ne!(moved_range, original_range);
+    let targets: Vec<_> = (0..a.ui.results.rows.len())
+        .filter_map(|row| a.ui.results.target(row))
+        .collect();
+    assert_eq!(
+        targets,
+        [(Some(destination), None, moved_range..moved_range + 13)]
+    );
+}
+
+#[test]
 fn r14_file_them_does_not_recreate_a_renamed_destination() {
     let (mut a, dir) = open("file-them-renamed-group", TaskKind::File, Vec::new());
     a.task_add_paths(vec![pasta(&dir)]);
