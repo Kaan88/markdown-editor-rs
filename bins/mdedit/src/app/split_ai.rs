@@ -147,13 +147,12 @@ impl App {
             self.ai_load_prompts();
         } else {
             let path = self.ai_prompts_path();
-            let revision = self.prompt_cache_revision;
+            let revision = self.issue_prompt_read();
             self.read_for_workflow(
                 super::disk_scan::ReadLane::SplitPrompts,
                 move |_stop| super::ai_events::read_workflow_prompts(path),
                 move |app, prompts| {
-                    if app.prompt_cache_revision == revision && app.plan_behind.is_some() {
-                        app.apply_workflow_prompts(prompts);
+                    if app.plan_behind.is_some() && app.accept_prompt_read(revision, prompts) {
                         app.ai.tick += 1;
                         app.redraw();
                     }

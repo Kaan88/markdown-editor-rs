@@ -1037,3 +1037,36 @@ fn r13_saving_from_a_departed_task_still_updates_the_shared_prompt_cache() {
             .any(|p| p.instruction == "Saved from the earlier task")
     );
 }
+
+#[test]
+fn r14_exit_can_leave_a_stalled_history_save_and_preserve_the_previous_session() {
+    let (mut a, dir) = open("history-stalled-exit", TaskKind::Parts, false);
+    a.save = true;
+    let settings = dir.join("settings.ini");
+    std::fs::write(&settings, "previous session").unwrap();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    a.split_background_in_test = true;
+    a.history_save_work(
+        move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(9));
+            Ok::<_, String>(())
+        },
+        |_, _| {},
+    );
+    a.request(After::Exit);
+    let due = a.history_exit_due.expect("a deadline for the choice");
+    assert!(!a.exit);
+    a.timers(due);
+    assert_eq!(
+        a.docs.toast_line().unwrap().text,
+        super::commands::HISTORY_EXIT_CHOICE
+    );
+    a.request(After::Exit);
+    assert!(a.exit && a.history_worker.saves == 1);
+    a.finish_session();
+    release.send(()).ok();
+    assert_eq!(
+        std::fs::read_to_string(settings).unwrap(),
+        "previous session"
+    );
+}

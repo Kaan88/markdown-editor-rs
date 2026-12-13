@@ -366,6 +366,7 @@ pub(super) enum ReadLane {
     LibraryMenu,
     PaletteLibrary,
     OpenExternal,
+    ReplaceFiles,
     LibraryMove,
     NoteOpen,
     RecycleBin,
@@ -425,6 +426,7 @@ impl WindowOrigin {
                     | LibraryMove
                     | NoteOpen
                     | Runs
+                    | ReplaceFiles
                     | SplitPreview
                     | Import
                     | UndoPrepare
@@ -466,6 +468,7 @@ impl WindowOrigin {
                     | TaskOpen
                     | LibraryMove
                     | PaletteLibrary
+                    | ReplaceFiles
                     | RecycleBin
                     | UndoPrepare
                     | SplitPreview
@@ -481,6 +484,7 @@ impl WindowOrigin {
                     | TaskOpen
                     | LibraryMove
                     | AiPrompts
+                    | ReplaceFiles
                     | PaletteLibrary
                     | SplitPrompts
                     | UndoPrepare
@@ -706,6 +710,9 @@ impl super::App {
     }
 
     pub(super) fn take_workflow_tabs(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
         if let Some((stamps, pending)) = self.workflow_tabs.result() {
             self.docs.apply_disk_stamps(stamps);
             if pending {
@@ -1520,4 +1527,29 @@ mod round13_tests {
         }
         assert!(a.ui.tree.rows().is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn r14_tab_stamps_wait_until_write_outcomes_have_been_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("waiting.md");
+    std::fs::write(&path, "# Present").unwrap();
+    let mut a = super::files_tests::app();
+    let tab = super::files_tests::open_now(&mut a, &path);
+    std::fs::remove_file(&path).unwrap();
+    let (send, result) = mpsc::channel();
+    send.send(crate::docs::read_disk_stamps(a.docs.tracked_paths()))
+        .unwrap();
+    a.workflow_tabs.active = Some(Scan {
+        stop: Arc::new(AtomicBool::new(false)),
+        result,
+    });
+    a.move_busy = true;
+    a.take_workflow_tabs();
+    assert!(!a.docs.tabs[tab].missing);
+    assert!(a.workflow_tabs.active.is_some());
+    a.move_busy = false;
+    a.resume_disk_exit();
+    assert!(a.docs.tabs[tab].missing);
 }

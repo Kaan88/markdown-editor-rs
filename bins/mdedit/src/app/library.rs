@@ -258,7 +258,7 @@ impl App {
         // Not while a note or group is pressed in the pane, moving or not: the rows must not
         // move under it. The result waits, and the first pass after the release takes it
         // (review of #53, F4).
-        if matches!(self.ui.drag, Some(Drag::LibraryNote { .. })) {
+        if self.disk_busy() || matches!(self.ui.drag, Some(Drag::LibraryNote { .. })) {
             return;
         }
         self.library_times_take();
@@ -678,7 +678,10 @@ impl App {
         }
         // A finished read is taken first, whatever else this pass does.
         self.library_read_take();
-        if !(self.ui.panes.files && self.ui.library.on) || !self.ui.library.due(now) {
+        if self.disk_busy()
+            || !(self.ui.panes.files && self.ui.library.on)
+            || !self.ui.library.due(now)
+        {
             return;
         }
         self.ui.library.checked = Some(now);
@@ -912,7 +915,11 @@ impl App {
     /// "Add this file to the notes library": asks where to keep it, once there is a file to
     /// keep. The answer is a [`crate::palette::Target::NotePlace`].
     pub(super) fn library_add(&mut self) {
-        let Some(path) = self.docs.active_doc().and_then(|d| d.path.clone()) else {
+        let Some((doc, path)) = self
+            .docs
+            .active_doc()
+            .and_then(|d| d.path.clone().map(|p| (d.id, p)))
+        else {
             self.docs.set_toast(strings::LIBRARY_NEEDS_FILE);
             return;
         };
@@ -920,6 +927,12 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NO_FOLDER);
             return;
         };
+        let source = crate::palette::NoteSource {
+            doc,
+            path: path.clone(),
+            library: dir.clone(),
+        };
+        let picker = self.palette.generation;
         let work = move || {
             let read = crate::library_pane::read_library_for_commit(&dir);
             let same = mdshared_app::paths::canonical_or_absolute(&path);
@@ -933,7 +946,11 @@ impl App {
             })
         };
         let deliver =
-            |app: &mut Self, result: Option<(crate::library_pane::LibraryRead, Option<String>)>| {
+            move |app: &mut Self,
+                  result: Option<(crate::library_pane::LibraryRead, Option<String>)>| {
+                if app.palette.generation != picker {
+                    return;
+                }
                 let Some((read, listed)) = result else {
                     app.docs
                         .fail_toast("The notes library changed while it was read. Try again.");
@@ -945,7 +962,7 @@ impl App {
                 }
                 app.library_hold_read(read);
                 app.palette
-                    .open_library_add(&app.docs, &app.ui, &mut app.macros);
+                    .open_library_add(source, &app.docs, &app.ui, &mut app.macros);
                 app.redraw();
             };
         if self.split_runs_inline() || self.args.shot.is_some() {
@@ -969,6 +986,31 @@ impl App {
             self.docs.set_toast(strings::LIBRARY_NEEDS_FILE);
             return;
         };
+        self.library_put_path(file, section, path);
+    }
+
+    pub(super) fn library_put_source(
+        &mut self,
+        source: &crate::palette::NoteSource,
+        file: &Path,
+        section: &[String],
+    ) {
+        if self.library_dir().as_ref() != Some(&source.library)
+            || self
+                .docs
+                .index_of_id(source.doc)
+                .and_then(|i| self.docs.tabs[i].path.as_ref())
+                != Some(&source.path)
+        {
+            self.docs
+                .fail_toast("The original tab or notes library changed. Choose Add again.");
+            self.redraw();
+            return;
+        }
+        self.library_put_path(file, section, source.path.clone());
+    }
+
+    fn library_put_path(&mut self, file: &Path, section: &[String], path: PathBuf) {
         // Open in a tab with changes not saved: writing the file under them would be lost to
         // that tab's next save, as the saved prompts file is protected (audit 1 round 5).
         if let Err(why) = self.library_file_free(file) {

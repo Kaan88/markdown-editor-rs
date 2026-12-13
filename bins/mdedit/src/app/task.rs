@@ -31,6 +31,9 @@ use task_ui::parts_state::{
 
 type FileTaskTarget = (PathBuf, String, Vec<String>);
 
+pub(super) const FILE_DROP_DURING_WRITE: &str =
+    "Files dropped while writing were left out. Add them after the write.";
+
 struct FileTaskCommit {
     group: Group,
     base: PathBuf,
@@ -47,6 +50,8 @@ struct FileTaskCommit {
 struct FileTaskWritten {
     rows: Vec<usize>,
     first: Option<(PathBuf, Vec<String>)>,
+    moved: Vec<(PathBuf, PathBuf)>,
+    reload: Vec<PathBuf>,
     read: Option<crate::library_pane::LibraryRead>,
     message: String,
     recorded: bool,
@@ -55,6 +60,7 @@ struct FileTaskWritten {
 struct FileTaskRefusal {
     message: String,
     names: Vec<(usize, task_ui::CopyName)>,
+    retained: Vec<PathBuf>,
 }
 
 impl From<String> for FileTaskRefusal {
@@ -62,6 +68,7 @@ impl From<String> for FileTaskRefusal {
         Self {
             message,
             names: Vec::new(),
+            retained: Vec::new(),
         }
     }
 }
@@ -69,6 +76,27 @@ impl From<String> for FileTaskRefusal {
 impl From<&str> for FileTaskRefusal {
     fn from(message: &str) -> Self {
         message.to_owned().into()
+    }
+}
+
+fn file_task_home(base: &Path, name: &str, home: Option<&Path>) -> PathBuf {
+    home.map(Path::to_path_buf)
+        .unwrap_or_else(|| base.join(mdshared_app::library::folder_name(name)))
+}
+
+fn copy_refusal(
+    message: String,
+    written: &mdedit_core::moves::copy_in::Written,
+) -> FileTaskRefusal {
+    mdedit_core::moves::copy_in::take_back(written);
+    let retained = written.files.iter().chain(&written.pictures)
+        .filter(|copy| copy.created && !matches!(copy.path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound))
+        .map(|copy| copy.path.clone())
+        .collect();
+    FileTaskRefusal {
+        message,
+        names: Vec::new(),
+        retained,
     }
 }
 
@@ -104,11 +132,13 @@ impl FileTaskCommit {
         }
         let listed_library = crate::library_pane::read_parts_listing(&library)
             .ok_or("The notes library could not be checked. Nothing was added.")?;
-        if let Some(current) = listed_library.groups.iter().find(|g| g.file == group.file) {
-            let home = current.home.as_deref().unwrap_or(&listed_library.dir);
-            if home != group.home {
-                return Err("The destination's home changed. Choose it again.".into());
-            }
+        let current = listed_library
+            .groups
+            .iter()
+            .find(|g| mdshared_app::paths::same_path(&g.file, &group.file))
+            .ok_or("The destination group is gone. Choose it again.")?;
+        if file_task_home(&base, &current.name, current.home.as_deref()) != group.home {
+            return Err("The destination's home changed. Choose it again.".into());
         }
         // THE FILES on "Copy them in" (pictures plan 4.3, D-209): the copies are made first,
         // each in the folder its group and section give it, and the lines lead to them. A file
@@ -160,6 +190,7 @@ impl FileTaskCommit {
                     return Err(FileTaskRefusal {
                         message: task_ui::NAMES_CHANGED.to_owned(),
                         names,
+                        retained: Vec::new(),
                     });
                 }
             };
@@ -209,14 +240,31 @@ impl FileTaskCommit {
                     let mut k = keep.iter();
                     rows.retain(|_| k.next().copied().unwrap_or(true));
                     if targets.is_empty() {
-                        copy_in::take_back(&written);
-                        return Err("Nothing was added: the library lists every one of these files already.".into());
+                        return Err(copy_refusal("Nothing was added: the library lists every one of these files already.".into(), &written));
                     }
                     copies = Some((plan, written));
                 }
                 Err(why) => {
-                    // Nothing was added, and what was copied is taken away again.
-                    return Err(format!("Nothing was added to the library: {why}.").into());
+                    // The pinned writer cleans up its own copies on error. A planned new
+                    // destination still present is reported without claiming its ownership.
+                    let mut retained = Vec::new();
+                    for row in &plan {
+                        if let copy_in::Copy::New { to, .. } = &row.copy {
+                            retained.push(to.clone());
+                        }
+                        retained.extend(
+                            row.pictures
+                                .iter()
+                                .filter(|p| !p.there)
+                                .map(|p| p.to.clone()),
+                        );
+                    }
+                    retained.retain(|path| !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound));
+                    return Err(FileTaskRefusal {
+                        message: format!("Nothing was added to the library: {why}."),
+                        names: Vec::new(),
+                        retained,
+                    });
                 }
             }
         }
@@ -236,7 +284,7 @@ impl FileTaskCommit {
             })
             .collect();
         match task_file_links(&group, &base, &links) {
-            Ok((before, created)) => {
+            Ok(before) => {
                 // The run's record, so "AI runs…" can undo it (the pictures plan, section 14):
                 // made after the add, since a run of links writes nothing it could leave half
                 // made; a record that cannot be written is said, and the links stay.
@@ -249,7 +297,7 @@ impl FileTaskCommit {
                 let rec_group = runs::Group {
                     name: group.name.clone(),
                     file: group.file.clone(),
-                    created,
+                    created: false,
                     home,
                 };
                 // "Move them in" (phase C2, D-210): what goes from where it was is decided now,
@@ -316,8 +364,41 @@ impl FileTaskCommit {
                 // The originals go last, once the record holds them: the library's notes that
                 // lead to them first, then each original to the Recycle Bin. A record that could
                 // not be written moves nothing: the files are copied in.
+                let mut moved = Vec::new();
+                let mut reload = Vec::new();
                 let moved_out = moving_plan.as_ref().map(|mp| {
-                    mdedit_core::moves::copy_in::move_out(mp, &mut crate::recycle::Through(bin))
+                    // Resolve before recycling so a new object at the old name cannot
+                    // supply the source binding. move_out proves the copy at disposition.
+                    let resolved: Vec<_> = mp
+                        .removes
+                        .iter()
+                        .map(|entry| {
+                            (
+                                entry,
+                                mdshared_app::paths::canonical_or_absolute(&entry.path),
+                                mdshared_app::paths::canonical_or_absolute(&entry.copy),
+                            )
+                        })
+                        .collect();
+                    let out = mdedit_core::moves::copy_in::move_out(
+                        mp,
+                        &mut crate::recycle::Through(bin),
+                    );
+                    let removed: HashSet<_> = out.removed.iter().collect();
+                    for (entry, from, to) in resolved {
+                        if removed.contains(&entry.path) {
+                            if entry.sha256 != entry.copy_sha256 {
+                                reload.push(to.clone());
+                            }
+                            moved.push((from, to));
+                        }
+                    }
+                    reload.extend(
+                        out.relinked
+                            .iter()
+                            .map(|path| mdshared_app::paths::canonical_or_absolute(path)),
+                    );
+                    out
                 });
                 let copied = copies.as_ref().map(|(plan, written)| {
                     match (moving_plan.as_ref(), moved_out.as_ref(), not_moved.as_ref()) {
@@ -350,6 +431,8 @@ impl FileTaskCommit {
                 };
                 Ok(FileTaskWritten {
                     rows,
+                    moved,
+                    reload,
                     first: targets
                         .into_iter()
                         .next()
@@ -359,68 +442,40 @@ impl FileTaskCommit {
                     recorded,
                 })
             }
-            Err(why) => {
-                // Nothing was written: the window stays, for the owner to put it right, and the
-                // copies made for the lines are taken away again.
-                if let Some((_, written)) = &copies {
-                    mdedit_core::moves::copy_in::take_back(written);
-                }
-                Err(why.into())
-            }
+            Err(why) => Err(match copies {
+                Some((_, written)) => copy_refusal(why, &written),
+                None => why.into(),
+            }),
         }
     }
 }
 
-/// Writes File them's links into the group's library file in one write: a new group's file
-/// made whole by one exclusive create, from the library's template; a group the library has
-/// through the window's gate, refused while a tab holds it unsaved, a byte order mark kept and
-/// a file that is not UTF-8 left alone (W1, RB3). Gives the file's text before the links and
-/// whether the run made the file; `Err` is what the toast says, with nothing written.
-fn task_file_links(
-    group: &task_ui::Group,
-    base: &Path,
-    links: &[runs::Link],
-) -> Result<(String, bool), String> {
+/// Adds to a selected group. A new group is created only by the separate New group action.
+fn task_file_links(group: &Group, base: &Path, links: &[runs::Link]) -> Result<String, String> {
     use super::library_write::Wrote;
-    use crate::commands::strings;
-    if !group.file.exists() {
-        let stem = group
-            .file
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| group.name.clone());
-        let template =
-            mdshared_app::library::new_group_with_home(&group.name, Some(Path::new(&stem)))
-                .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
-        let new = runs::with_links_added(&template, links);
-        if !runs::check_links_added(
-            &mdshared_app::library::parse(&template, base),
-            &mdshared_app::library::parse(&new, base),
-            links,
-            base,
-        ) {
-            return Err(strings::library_failed(
-                "the new group would not read back as these notes",
-            ));
-        }
-        std::fs::create_dir_all(base)
-            .and_then(|()| mdshared_app::files::create_new(&group.file, new.as_bytes()))
-            .map_err(|e| strings::library_failed(&e.to_string()))?;
-        return Ok((template, true));
-    }
     let mut before = String::new();
+    let mut changed_home = false;
     match super::library_write::library_attempt_on_disk(
         &group.file,
         base,
         |text| {
+            let parsed = mdshared_app::library::parse(text, base);
+            let name = parsed.name.as_deref().unwrap_or(&group.name);
+            changed_home = file_task_home(base, name, parsed.home.as_deref()) != group.home;
+            if changed_home {
+                return None;
+            }
             before = text.to_owned();
             Some(runs::with_links_added(text, links))
         },
         |old, new| runs::check_links_added(old, new, links, base),
         || Ok(()),
     ) {
-        Wrote::Done => Ok((before, false)),
-        Wrote::Nothing => Err("The library file was not changed.".to_string()),
+        Wrote::Done => Ok(before),
+        Wrote::Nothing if changed_home => {
+            Err("The destination's home changed. Choose it again.".into())
+        }
+        Wrote::Nothing => Err("The library file was not changed.".into()),
         Wrote::Refused(why) => Err(why),
     }
 }
@@ -900,13 +955,12 @@ impl App {
         };
         let path = self.ai_prompts_path();
         let expected = path.clone();
-        let revision = self.prompt_cache_revision;
+        let revision = self.issue_prompt_read();
         self.read_for_workflow(
             ReadLane::TaskPrompts,
             move |_| super::ai_events::read_workflow_prompts(path),
             move |app, prompts| {
-                if app.prompt_cache_revision != revision
-                    || app.ai_prompts_path() != expected
+                if app.ai_prompts_path() != expected
                     || !app
                         .task
                         .as_ref()
@@ -914,7 +968,7 @@ impl App {
                 {
                     return;
                 }
-                app.apply_workflow_prompts(prompts);
+                app.accept_prompt_read(revision, prompts);
                 let prompts = app.task_prompts(kind);
                 if let Some(s) = app.task.as_mut() {
                     s.prompts = prompts;
@@ -997,7 +1051,7 @@ impl App {
             return;
         };
         let prompts = self.ai_prompts_path();
-        let prompt_revision = self.prompt_cache_revision;
+        let prompt_revision = self.issue_prompt_read();
         let revision = self.library_read_revision;
         self.read_for_workflow(
             ReadLane::TaskOpen,
@@ -1013,10 +1067,8 @@ impl App {
                     && app.library_dir().as_deref() == Some(&read.library.dir)
                 {
                     app.library_hold_read(read);
-                    if app.prompt_cache_revision == prompt_revision
-                        && let Some(prompts) = prompts
-                    {
-                        app.apply_workflow_prompts(prompts);
+                    if let Some(prompts) = prompts {
+                        app.accept_prompt_read(prompt_revision, prompts);
                     }
                     app.task_open_loaded(kind, add);
                     opened(app);
@@ -1060,10 +1112,7 @@ impl App {
             .map(|g| Group {
                 name: g.name.clone(),
                 file: g.file.clone(),
-                home: g
-                    .home
-                    .clone()
-                    .unwrap_or_else(|| root.join(mdshared_app::library::folder_name(&g.name))),
+                home: file_task_home(&root, &g.name, g.home.as_deref()),
             })
             .collect();
         let dest = if let Some(first) = (groups.len() == 1).then_some(0) {
@@ -1183,6 +1232,12 @@ impl App {
     /// [`task_ui::ASK_FILES`] new files are asked about first, and not one of them is read until
     /// "Add them".
     pub(super) fn task_add_paths(&mut self, paths: Vec<PathBuf>) {
+        if let Some(task) = self.task.as_mut().filter(|task| task.filing) {
+            task.refused_drop = true;
+            self.docs.fail_toast(FILE_DROP_DURING_WRITE);
+            self.task_say(FILE_DROP_DURING_WRITE);
+            return;
+        }
         let Some(window) = self.task.as_ref().map(|s| s.id) else {
             return;
         };
@@ -3720,6 +3775,14 @@ impl App {
     }
 
     fn task_file_write_checked(&mut self) {
+        if self.task_job.is_some()
+            || !self.task_queue.is_empty()
+            || self.task_held.is_some()
+            || self.task_answer.is_some()
+        {
+            self.task_say("Finish adding the selected files before writing this plan.");
+            return;
+        }
         if self.disk_busy() {
             return;
         }
@@ -3794,8 +3857,9 @@ impl App {
         let revision = self.library_read_revision;
         let owner = s.id;
         let group_file = commit.group.file.clone();
+        let tabs: HashSet<_> = self.docs.tabs.iter().map(|tab| tab.id).collect();
         let deliver = move |app: &mut Self, present: bool, result| {
-            app.file_task_written(owner, &group_file, revision, present, result);
+            app.file_task_written(owner, &group_file, revision, present, &tabs, result);
         };
         if self.split_runs_inline() || self.args.shot.is_some() {
             let result = commit.run(&mut *self.recycle);
@@ -3819,19 +3883,27 @@ impl App {
         group_file: &Path,
         revision: u64,
         present: bool,
+        tabs: &HashSet<mdedit_highlight::DocId>,
         result: Result<FileTaskWritten, FileTaskRefusal>,
     ) {
-        let task = self.task.as_mut().filter(|task| task.id == owner);
+        let mut task = self.task.as_mut().filter(|task| task.id == owner);
         let present = present && task.is_some();
+        let dropped = task
+            .as_mut()
+            .is_some_and(|task| std::mem::take(&mut task.refused_drop));
         if let Some(task) = task {
             task.filing = false;
-            if task.notice.as_deref() == Some("Adding the files…") {
+            if dropped || task.notice.as_deref() == Some("Adding the files…") {
                 task.notice = None;
             }
             task.tick += 1;
         }
         match result {
-            Ok(written) => {
+            Ok(mut written) => {
+                if dropped {
+                    written.message.push(' ');
+                    written.message.push_str(FILE_DROP_DURING_WRITE);
+                }
                 if let Some(task) = self.task.as_mut().filter(|task| task.id == owner) {
                     for i in written.rows {
                         if let Some(file) = task.files.get_mut(i) {
@@ -3840,6 +3912,21 @@ impl App {
                         }
                     }
                 }
+                for (from, to) in written.moved {
+                    if self.docs.tabs.iter().any(|tab| {
+                        tabs.contains(&tab.id)
+                            && tab.is_loading()
+                            && tab
+                                .path
+                                .as_deref()
+                                .is_some_and(|p| mdshared_app::paths::same_path(p, &from))
+                    }) {
+                        written.reload.push(to.clone());
+                    }
+                    self.docs
+                        .follow_resolved_move_in(&from, &to, |doc| tabs.contains(&doc));
+                }
+                self.parts_refresh_tabs(&written.reload);
                 self.library_after_disk_change(written.read.filter(|_| present), revision);
                 self.workflow_refresh_tabs();
                 if present {
@@ -3854,7 +3941,24 @@ impl App {
                     self.docs.fail_toast(&written.message);
                 }
             }
-            Err(refused) => {
+            Err(mut refused) => {
+                if dropped {
+                    refused.message.push(' ');
+                    refused.message.push_str(FILE_DROP_DURING_WRITE);
+                }
+                if !refused.retained.is_empty() {
+                    refused.message.push_str(&format!(
+                        " Files remain at {}.",
+                        refused
+                            .retained
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    self.library_after_disk_change(None, revision);
+                    self.workflow_refresh_tabs();
+                }
                 if present {
                     if let Some(task) = self.task.as_mut() {
                         for (i, name) in refused.names {
@@ -5865,7 +5969,10 @@ impl App {
             TaskKind::Rewrite => "Make the method clearer, not longer.",
             TaskKind::Parts => "Each recipe to the note of its dish.",
         });
-        if matches!(name, "files-plan" | "files-adding") {
+        if matches!(
+            name,
+            "files-plan" | "files-adding" | "files-drop-during-write"
+        ) {
             demo_plan(s);
         }
         if name == "files-plan-nogroup" {
@@ -5926,7 +6033,9 @@ impl App {
                 s.files_go = mdedit_core::prefs::FilesGo::Move;
             }
         }
-        if name.starts_with("files-names") || name == "files-adding" {
+        if name.starts_with("files-names")
+            || matches!(name, "files-adding" | "files-drop-during-write")
+        {
             // A copy named from its title (phase 5): "Copy them in" into a group whose folder
             // is `fixtures/task-demo-library/Recipes`, where `Pasta/fresh-pasta.md` is already.
             // `files-names` names each copy from the title the model gave it (the PDF keeps its
@@ -6124,9 +6233,16 @@ impl App {
             let label = s.primary_label();
             s.notice = Some(changed_since_sent(&name, &label));
         }
-        if name == "files-adding" {
+        if matches!(name, "files-adding" | "files-drop-during-write") {
             s.filing = true;
-            s.notice = Some("Adding the files…".into());
+            s.notice = Some(
+                if name == "files-drop-during-write" {
+                    FILE_DROP_DURING_WRITE
+                } else {
+                    "Adding the files…"
+                }
+                .into(),
+            );
         }
         if name == "files-ask" {
             // The question a folder add of more than 200 files asks (D-249): the shots
@@ -6461,20 +6577,29 @@ pub(super) fn task_read(
         }
     }
     let mut room = room;
+    let mut overflow = None;
     for path in direct {
         if cancel() {
             return TaskAdd::default();
         }
-        if add.explicit.len() == task_ui::FILES_MAX {
-            break;
-        }
         let key = path_key(&path);
-        if known.borrow_mut().insert(key.clone()) {
-            if !held.remove(&key) {
-                room = room.saturating_sub(1);
-            }
-            add.explicit.push(probe.file(&path));
+        if known.borrow().contains(&key) {
+            continue;
         }
+        if !held.remove(&key) {
+            if room == 0 {
+                overflow.get_or_insert_with(|| {
+                    format!(
+                        "Stopped at {} files; the rest was left out.",
+                        import::group_digits(task_ui::FILES_MAX)
+                    )
+                });
+                continue;
+            }
+            room -= 1;
+        }
+        known.borrow_mut().insert(key);
+        add.explicit.push(probe.file(&path));
     }
     let held_count = held.len();
     known.borrow_mut().extend(held);
@@ -6487,11 +6612,13 @@ pub(super) fn task_read(
         if left == 0 {
             // The window is full and the folder is not walked: the window says what it left
             // out, even so (D-250).
-            add.notes.push(format!(
-                "Stopped at {} files; the rest of {} was left out.",
-                import::group_digits(task_ui::FILES_MAX),
-                folder_name(&path)
-            ));
+            overflow.get_or_insert_with(|| {
+                format!(
+                    "Stopped at {} files; the rest of {} was left out.",
+                    import::group_digits(task_ui::FILES_MAX),
+                    folder_name(&path)
+                )
+            });
             continue;
         }
         let wanted = |p: &Path| !known.borrow().contains(&path_key(p));
@@ -6507,7 +6634,11 @@ pub(super) fn task_read(
         // What the walk left out and what it could not open are both kept (D-251).
         let notes_before = add.notes.len();
         if let Some(note) = walk_stopped_note(&path, &found) {
-            add.notes.push(note);
+            if found.more {
+                overflow.get_or_insert(note);
+            } else {
+                add.notes.push(note);
+            }
         }
         if let Some(bad) = found.unreadable.first() {
             add.notes
@@ -6533,6 +6664,9 @@ pub(super) fn task_read(
             // what other folders of the same read said (D-252).
             add.empty.push(folder_name(&path));
         }
+    }
+    if let Some(notice) = overflow {
+        add.notes.push(notice);
     }
     if probe_when_small && walked.len() + add.explicit.len() + held_count <= task_ui::ASK_FILES {
         add.probed = true;
@@ -6711,4 +6845,61 @@ fn task_list_vp(s: &task_ui::TaskScreen) -> Viewport {
     );
     vp.offset = (0.0, f64::from(s.list.scroll));
     vp
+}
+
+#[cfg(test)]
+#[test]
+fn r14_file_them_final_link_writer_checks_the_home_in_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Group.md");
+    let group = Group {
+        name: "Group".into(),
+        file: file.clone(),
+        home: dir.path().join("Approved"),
+    };
+    let changed = "# Group\n\nhome: Changed\n";
+    std::fs::write(&file, changed).unwrap();
+    let link = runs::Link {
+        line: "- [Note](Note.md)".into(),
+        path: PathBuf::from("Note.md"),
+        title: "Note".into(),
+        sections: Vec::new(),
+    };
+    assert!(
+        task_file_links(&group, dir.path(), &[link])
+            .unwrap_err()
+            .contains("home changed")
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), changed);
+}
+
+#[cfg(test)]
+#[test]
+fn r14_move_receipt_leaves_a_new_tab_at_the_reused_source_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("source.md");
+    let to = dir.path().join("destination.md");
+    std::fs::write(&from, "# A replacement at the old name").unwrap();
+    std::fs::write(&to, "# What was moved").unwrap();
+    let mut a = super::files_tests::app();
+    let current = super::files_tests::open_now(&mut a, &from);
+    let result = FileTaskWritten {
+        rows: Vec::new(),
+        first: None,
+        moved: vec![(from.clone(), to)],
+        reload: Vec::new(),
+        read: None,
+        message: "Moved".into(),
+        recorded: true,
+    };
+    // No tab was on the original at submission. A new tab opened the reused name.
+    a.file_task_written(
+        0,
+        &from,
+        a.library_read_revision,
+        false,
+        &HashSet::new(),
+        Ok(result),
+    );
+    assert_eq!(a.docs.tabs[current].path.as_ref(), Some(&from));
 }

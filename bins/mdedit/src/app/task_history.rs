@@ -99,6 +99,7 @@ impl App {
         }
         if self.history_worker.saves == 0 && self.history_exit_waiting {
             self.history_exit_waiting = false;
+            self.history_exit_due = None;
             if let Some(why) = self.history_save_error.take() {
                 if self.disk_timed_exit {
                     eprintln!("mdedit: the saved instruction write failed: {why}");

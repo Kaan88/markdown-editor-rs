@@ -234,182 +234,81 @@ impl App {
     /// "Add the files": everything that can be refused is refused first, and the card stays open
     /// with the reason; then the links are written in one go and the pane opens on the group.
     pub(super) fn import_write(&mut self) {
+        if self.disk_busy() {
+            return;
+        }
+        if !self.split_runs_inline()
+            && self.args.shot.is_none()
+            && let Err(why) = self.split_worker.ensure("write-split")
+        {
+            self.docs
+                .fail_toast(&format!("Could not start adding the folder: {why}"));
+            return;
+        }
         let Some(mut card) = self.importer.take() else {
             return;
         };
-        if card.demo {
-            card.refusal =
-                Some("A demonstration of the import card: it writes nothing.".to_string());
+        let refusal = if card.demo {
+            Some("A demonstration of the import card: it writes nothing.")
+        } else if self.library_dir().as_ref() != Some(&card.plan.library) {
+            Some("The notes library changed. Add the folder again.")
+        } else {
+            None
+        };
+        if let Some(why) = refusal {
+            card.refusal = Some(why.into());
             card.tick += 1;
             self.importer = Some(card);
+            self.redraw();
             return;
         }
-        match self.import_links(&card.plan) {
-            Ok(added) => {
-                let name = card.plan.group_name.clone();
-                let file = card.plan.group_file.clone();
-                let first = card
-                    .plan
-                    .notes
-                    .iter()
-                    .find(|n| n.ticked)
-                    .map(|n| (n.path.clone(), n.sections.clone()));
-                self.docs.set_toast(&format!(
-                    "{} in the library under \u{201c}{name}\u{201d}.",
-                    if added == 1 {
-                        "1 file is".to_string()
-                    } else {
-                        format!("{added} files are")
+        let unsaved = self.undo_unsaved_paths();
+        let revision = self.library_read_revision;
+        let work = move || {
+            let result = import_links(&card.plan, &unsaved);
+            let read = crate::library_pane::read_library_for_commit(&card.plan.library);
+            super::plan_write::SplitWork::ListingEdited(Box::new(move |app, present| {
+                app.library_after_disk_change(read.filter(|_| present), revision);
+                app.workflow_refresh_tabs();
+                match result {
+                    Ok((added, warning)) => {
+                        if present && let Some(first) = card.plan.notes.iter().find(|n| n.ticked) {
+                            app.open_imported(&card.plan.group_file, &first.sections, &first.path);
+                        }
+                        if let Some(warning) = warning {
+                            app.docs.fail_toast(&warning);
+                        } else {
+                            let count = if added == 1 {
+                                "1 file is".into()
+                            } else {
+                                format!("{added} files are")
+                            };
+                            app.docs.set_toast(&format!(
+                                "{count} in the library under “{}”.",
+                                card.plan.group_name
+                            ));
+                        }
                     }
-                ));
-                self.ui.tree.refresh();
-                self.library_rows();
-                if let Some((path, sections)) = first {
-                    self.open_imported(&file, &sections, &path);
+                    Err(why) => {
+                        app.docs.fail_toast(&why);
+                        if present {
+                            card.refusal = Some(why);
+                            card.tick += 1;
+                            app.importer = Some(card);
+                        }
+                    }
                 }
+                app.redraw();
+            }))
+        };
+        if self.split_runs_inline() || self.args.shot.is_some() {
+            if let super::plan_write::SplitWork::ListingEdited(deliver) = work() {
+                deliver(self, true);
             }
-            Err(why) => {
-                self.docs.set_toast(&why);
-                card.refusal = Some(why);
-                card.tick += 1;
-                self.importer = Some(card);
-            }
+        } else if self.start_split_work(work) {
+            self.docs.set_toast("Adding the folder's files…");
         }
         self.redraw();
-    }
-
-    /// The links of a plan written into the group's library file, in one write: a new group's
-    /// file is made whole by one exclusive create, a group the library has is rewritten through
-    /// the window's gate. `Err` is what the card says, with nothing written.
-    fn import_links(&mut self, plan: &import::Plan) -> Result<usize, String> {
-        if let Some(why) = plan.problem() {
-            return Err(why);
-        }
-        let library = plan.library.clone();
-        if self.library_dir().as_ref() != Some(&library) {
-            return Err("The notes library changed. Add the folder again.".into());
-        }
-        if library.as_os_str().is_empty() || !library.is_absolute() {
-            return Err(strings::LIBRARY_NO_FOLDER.to_string());
-        }
-        self.library_file_free(&plan.group_file)?;
-        let links = plan.links();
-        let group_text = if plan.group_new {
-            if plan.group_file.exists() {
-                return Err(format!(
-                    "{} is in the library folder already.",
-                    import::shown(&plan.group_file)
-                ));
-            }
-            let group_count = super::plan_write::library_files(&library)
-                .map_err(|e| format!("The library could not be checked in full: {e}."))?;
-            if group_count >= library::MAX_FILES {
-                return Err(format!(
-                    "The library already holds its {} files.",
-                    library::MAX_FILES
-                ));
-            }
-            let text = plan
-                .group_text()
-                .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
-            let read = library::parse(&text, &library);
-            if read.name.as_deref().map(str::trim) != Some(plan.group_name.trim())
-                || read.home.is_none()
-            {
-                return Err(format!(
-                    "{} would not read back as its notes.",
-                    import::shown(&plan.group_file)
-                ));
-            }
-            Some(text)
-        } else {
-            // As File them reads it: without a byte order mark, which the writer keeps, so the
-            // run's record holds the text exactly as the links were added to it.
-            match super::library_write::library_text(&plan.group_file) {
-                Ok((text, _)) => Some(text),
-                Err(e) => {
-                    return Err(format!(
-                        "{} could not be read: {e}",
-                        import::shown(&plan.group_file)
-                    ));
-                }
-            }
-        };
-        // The dry run, before the library file is made: the links exactly as the write would put
-        // them, against the file as it reads now.
-        let before = group_text.unwrap_or_default();
-        let new = runs::with_links_added(&before, &links);
-        let old = library::parse(&before, &library);
-        // The group's folder as its file names it now, which may not be what it named when the
-        // card opened (audit 4, C4).
-        if !plan.group_new
-            && let Some(home) = old.home.as_deref()
-            && !home_holds(home, &plan.folder)
-        {
-            return Err(import::home_apart_reason(&plan.group_name, home));
-        }
-        if !runs::check_links_added(&old, &library::parse(&new, &library), &links, &library) {
-            return Err(format!(
-                "{} would not read back as its old notes plus the new ones.",
-                import::shown(&plan.group_file)
-            ));
-        }
-        if plan.group_new {
-            // The whole file in one exclusive create, its heading, its `home:` line and its
-            // links: no moment holds a group with no notes, and a file that took the name since
-            // is left alone (audit 4, C9).
-            return match std::fs::create_dir_all(&library)
-                .and_then(|()| mdshared_app::files::create_new(&plan.group_file, new.as_bytes()))
-            {
-                Ok(()) => {
-                    self.import_record(plan, &links, &before, true);
-                    self.library_load();
-                    Ok(links.len())
-                }
-                Err(e) => Err(format!(
-                    "{} could not be made: {e}",
-                    import::shown(&plan.group_file)
-                )),
-            };
-        }
-        let wrote = self.library_attempt_at(
-            &plan.group_file,
-            &library,
-            |text| Some(runs::with_links_added(text, &links)),
-            |old, new| runs::check_links_added(old, new, &links, &library),
-        );
-        match wrote {
-            Wrote::Done => {
-                self.import_record(plan, &links, &before, false);
-                Ok(links.len())
-            }
-            Wrote::Nothing => Err("The library file was not changed.".to_string()),
-            Wrote::Refused(why) => Err(why),
-        }
-    }
-
-    /// The import's record, a run of links, so "AI runs…" can undo it (the pictures plan,
-    /// section 14): made after the links are in, since a run of links leaves nothing half made.
-    /// A record that cannot be written leaves the links, and the import is not undone by it.
-    fn import_record(
-        &mut self,
-        plan: &import::Plan,
-        links: &[runs::Link],
-        before: &str,
-        made: bool,
-    ) {
-        let group = runs::Group {
-            name: plan.group_name.clone(),
-            file: plan.group_file.clone(),
-            created: made,
-            home: plan.folder.clone(),
-        };
-        if let Err(e) = runs::links_record(&plan.library, "", group, links, before) {
-            self.docs.fail_toast(&format!(
-                "The folder's notes are in, but the run's record could not be written ({e}), so \
-                 AI runs\u{2026} cannot undo it."
-            ));
-        }
     }
 
     /// The pane opens on the group the import wrote into, its cursor on the first note added.
@@ -446,6 +345,137 @@ impl App {
 }
 
 /// Whether the folder `folder` is the group's folder `home` or inside it, as the disk has them.
+fn import_links(
+    plan: &import::Plan,
+    unsaved: &[PathBuf],
+) -> Result<(usize, Option<String>), String> {
+    if let Some(why) = plan.problem() {
+        return Err(why);
+    }
+    let library = plan.library.clone();
+    if library.as_os_str().is_empty() || !library.is_absolute() {
+        return Err(strings::LIBRARY_NO_FOLDER.to_string());
+    }
+    if let Some(file) = unsaved
+        .iter()
+        .find(|path| crate::recycle::same_file(path, &plan.group_file))
+    {
+        return Err(strings::library_unsaved(&file.display().to_string()));
+    }
+    let links = plan.links();
+    let group_text = if plan.group_new {
+        if plan.group_file.exists() {
+            return Err(format!(
+                "{} is in the library folder already.",
+                import::shown(&plan.group_file)
+            ));
+        }
+        let group_count = super::plan_write::library_files(&library)
+            .map_err(|e| format!("The library could not be checked in full: {e}."))?;
+        if group_count >= library::MAX_FILES {
+            return Err(format!(
+                "The library already holds its {} files.",
+                library::MAX_FILES
+            ));
+        }
+        let text = plan
+            .group_text()
+            .ok_or_else(|| "The group's name cannot be a heading.".to_string())?;
+        let read = library::parse(&text, &library);
+        if read.name.as_deref().map(str::trim) != Some(plan.group_name.trim())
+            || read.home.is_none()
+        {
+            return Err(format!(
+                "{} would not read back as its notes.",
+                import::shown(&plan.group_file)
+            ));
+        }
+        Some(text)
+    } else {
+        // As File them reads it: without a byte order mark, which the writer keeps, so the
+        // run's record holds the text exactly as the links were added to it.
+        match super::library_write::library_text(&plan.group_file) {
+            Ok((text, _)) => Some(text),
+            Err(e) => {
+                return Err(format!(
+                    "{} could not be read: {e}",
+                    import::shown(&plan.group_file)
+                ));
+            }
+        }
+    };
+    // The dry run, before the library file is made: the links exactly as the write would put
+    // them, against the file as it reads now.
+    let before = group_text.unwrap_or_default();
+    let new = runs::with_links_added(&before, &links);
+    let old = library::parse(&before, &library);
+    // The group's folder as its file names it now, which may not be what it named when the
+    // card opened (audit 4, C4).
+    if !plan.group_new
+        && let Some(home) = old.home.as_deref()
+        && !home_holds(home, &plan.folder)
+    {
+        return Err(import::home_apart_reason(&plan.group_name, home));
+    }
+    if !runs::check_links_added(&old, &library::parse(&new, &library), &links, &library) {
+        return Err(format!(
+            "{} would not read back as its old notes plus the new ones.",
+            import::shown(&plan.group_file)
+        ));
+    }
+    if plan.group_new {
+        // The whole file in one exclusive create, its heading, its `home:` line and its
+        // links: no moment holds a group with no notes, and a file that took the name since
+        // is left alone (audit 4, C9).
+        return match std::fs::create_dir_all(&library)
+            .and_then(|()| mdshared_app::files::create_new(&plan.group_file, new.as_bytes()))
+        {
+            Ok(()) => Ok((links.len(), import_record(plan, &links, &before, true))),
+            Err(e) => Err(format!(
+                "{} could not be made: {e}",
+                import::shown(&plan.group_file)
+            )),
+        };
+    }
+    let wrote = super::library_write::library_attempt_on_disk(
+        &plan.group_file,
+        &library,
+        |text| (text == before).then(|| new.clone()),
+        |old, new| runs::check_links_added(old, new, &links, &library),
+        || Ok(()),
+    );
+    match wrote {
+        Wrote::Done => Ok((links.len(), import_record(plan, &links, &before, false))),
+        Wrote::Nothing => Err("The library file was not changed.".to_string()),
+        Wrote::Refused(why) => Err(why),
+    }
+}
+
+/// The import's record, a run of links, so "AI runs…" can undo it (the pictures plan,
+/// section 14): made after the links are in, since a run of links leaves nothing half made.
+/// A record that cannot be written leaves the links, and the import is not undone by it.
+fn import_record(
+    plan: &import::Plan,
+    links: &[runs::Link],
+    before: &str,
+    made: bool,
+) -> Option<String> {
+    let group = runs::Group {
+        name: plan.group_name.clone(),
+        file: plan.group_file.clone(),
+        created: made,
+        home: plan.folder.clone(),
+    };
+    runs::links_record(&plan.library, "", group, links, before)
+        .err()
+        .map(|e| {
+            format!(
+                "The folder's notes are in, but the run's record could not be written ({e}), so \
+             AI runs\u{2026} cannot undo it."
+            )
+        })
+}
+
 fn prepare_import(
     dir: &Path,
     library: &Path,

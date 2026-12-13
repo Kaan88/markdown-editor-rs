@@ -289,7 +289,7 @@ pub enum Picked {
     Files(Vec<PathBuf>),
     Folder(Option<PathBuf>),
     /// The file to compare the active one with.
-    CompareFile(Vec<PathBuf>),
+    CompareFile(DocId, u64, Vec<PathBuf>),
     /// The file a note of the notes library was found at (the note it is for goes with it), and
     /// the folder chosen for it.
     LibraryFile(crate::library_pane::Moving, Vec<PathBuf>),
@@ -575,7 +575,11 @@ struct App {
     split_write_origin: Option<disk_scan::WindowOrigin>,
     split_preview_origin: Option<disk_scan::WindowOrigin>,
     history_worker: disk_scan::HistoryWorker,
+    replace_origin: Option<(disk_scan::WindowOrigin, u64, u64)>,
     history_exit_waiting: bool,
+    history_exit_due: Option<Instant>,
+    history_exit_bypass: bool,
+    prompt_read_sequence: u64,
     prompt_cache_revision: u64,
     history_save_error: Option<String>,
     history_generation: u64,
@@ -843,7 +847,11 @@ impl App {
             split_write_origin: None,
             split_preview_origin: None,
             history_worker: disk_scan::HistoryWorker::default(),
+            replace_origin: None,
             history_exit_waiting: false,
+            history_exit_due: None,
+            history_exit_bypass: false,
+            prompt_read_sequence: 0,
             prompt_cache_revision: 0,
             history_save_error: None,
             history_generation: 0,
@@ -3470,7 +3478,12 @@ impl App {
     /// Writes the session when it changed since the last write; not during a drag (the Files
     /// pane's width moves with it).
     fn persist_if_changed(&mut self) {
-        if !self.save || self.session_path.is_none() || self.ui.drag.is_some() {
+        if !self.save
+            || self.session_path.is_none()
+            || self.ui.drag.is_some()
+            || self.history_worker.saves > 0
+            || self.history_exit_bypass
+        {
             return;
         }
         // A write that failed is tried again after a pause, not on every pass.
@@ -3504,7 +3517,8 @@ impl App {
             self.timers(now),
             self.recover_due,
             self.results_due,
-            self.session_retry,
+            self.session_retry
+                .filter(|_| self.history_worker.saves == 0 && !self.history_exit_bypass),
         ]
         .into_iter()
         .flatten()
@@ -3522,6 +3536,9 @@ impl App {
     /// At exit: the session is written, and the recovery copies go, except those of text the
     /// session could not keep (its write failed): those stay for the next start.
     fn finish_session(&mut self) {
+        if self.history_exit_bypass {
+            return;
+        }
         let saved = self.save_session();
         self.recovery.finish(&self.docs, saved);
     }

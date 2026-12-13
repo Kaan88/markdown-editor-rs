@@ -127,7 +127,22 @@ impl App {
             }
             _ => Vec::new(),
         };
-        self.apply_workflow_prompts(all);
+        let ticket = self.issue_prompt_read();
+        self.accept_prompt_read(ticket, all);
+    }
+
+    pub(super) fn issue_prompt_read(&mut self) -> u64 {
+        self.prompt_read_sequence = self.prompt_read_sequence.wrapping_add(1);
+        self.prompt_read_sequence
+    }
+
+    pub(super) fn accept_prompt_read(&mut self, ticket: u64, prompts: Vec<SavedPrompt>) -> bool {
+        if ticket <= self.prompt_cache_revision {
+            return false;
+        }
+        self.prompt_cache_revision = ticket;
+        self.apply_workflow_prompts(prompts);
+        true
     }
 
     pub(super) fn refresh_ai_prompts(&mut self) {
@@ -137,23 +152,19 @@ impl App {
         }
         let path = self.ai_prompts_path();
         let expected = path.clone();
-        let revision = self.prompt_cache_revision;
+        let revision = self.issue_prompt_read();
         self.read_for_workflow(
             super::disk_scan::ReadLane::AiPrompts,
             move |_| read_workflow_prompts(path),
             move |app, all| {
-                if app.prompt_cache_revision != revision || app.ai_prompts_path() != expected {
-                    return;
+                if app.ai_prompts_path() == expected && app.accept_prompt_read(revision, all) {
+                    app.redraw();
                 }
-                app.apply_workflow_prompts(all);
-                app.ai_settings_refresh();
-                app.redraw();
             },
         );
     }
 
     pub(super) fn apply_workflow_prompts(&mut self, all: Vec<SavedPrompt>) {
-        self.cancel_workflow_read(super::disk_scan::ReadLane::AiPrompts);
         let of = |kind: PromptKind| -> Vec<SavedPrompt> {
             all.iter().filter(|p| p.kind == kind).cloned().collect()
         };
@@ -172,10 +183,11 @@ impl App {
         if rewrite_changed && self.palette_open() {
             self.palette_rebuild();
         }
+        self.ai_settings_refresh();
     }
 
     pub(super) fn prompt_save_completed(&mut self, prompts: Option<Vec<SavedPrompt>>) {
-        self.prompt_cache_revision = self.prompt_cache_revision.wrapping_add(1);
+        self.prompt_cache_revision = self.issue_prompt_read();
         self.ai.prompts_stamp = None;
         if let Some(prompts) = prompts {
             self.apply_workflow_prompts(prompts);

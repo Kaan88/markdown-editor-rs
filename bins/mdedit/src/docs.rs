@@ -3764,8 +3764,17 @@ impl Docs {
     /// so it does not read as gone. Its text, changes and history are kept; nothing is read. The
     /// recent files, its place and its bookmarks follow it too, as a rename's do (audit 4, F11d).
     pub(crate) fn follow_resolved_move(&mut self, from: &Path, to: &Path) {
+        self.follow_resolved_move_in(from, to, |_| true);
+    }
+
+    pub(crate) fn follow_resolved_move_in(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        eligible: impl Fn(DocId) -> bool,
+    ) {
         for doc in &mut self.tabs {
-            if doc.path.as_deref().is_some_and(|p| same_path(p, from)) {
+            if eligible(doc.id) && doc.path.as_deref().is_some_and(|p| same_path(p, from)) {
                 doc.path = Some(to.to_path_buf());
                 self.watch_changed = true;
             }

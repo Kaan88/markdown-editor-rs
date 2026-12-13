@@ -2570,3 +2570,35 @@ fn r13_add_to_library_and_palette_load_their_snapshots_on_workers() {
             .any(|(lane, _)| { *lane == super::disk_scan::ReadLane::PaletteLibrary })
     );
 }
+
+#[test]
+fn r14_add_picker_does_not_replace_a_newer_palette() {
+    let (mut a, l) = lib("add-late-picker");
+    let note = l.dir.join("New.md");
+    std::fs::write(&note, "# A").unwrap();
+    open_now(&mut a, &note);
+    a.split_background_in_test = true;
+    a.library_add();
+    let deliver = a.workflow_reads.pop().unwrap().1.wait().unwrap();
+    a.open_languages();
+    let serial = a.palette.open.as_ref().unwrap().serial;
+    deliver(&mut a);
+    assert_eq!(a.palette.open.as_ref().unwrap().serial, serial);
+}
+
+#[test]
+fn r14_add_destination_uses_the_original_tab_after_an_open() {
+    let (mut a, l) = lib("add-picker-tab");
+    let note = l.dir.join("Original.md");
+    let newer = l.dir.join("Newer.md");
+    std::fs::write(&note, "# Original").unwrap();
+    std::fs::write(&newer, "# Newer").unwrap();
+    open_now(&mut a, &note);
+    a.library_add();
+    let target = a.palette.open.as_ref().unwrap().target(0).unwrap().clone();
+    open_now(&mut a, &newer);
+    a.run_target(target);
+    let text = read(&l.file);
+    assert!(text.contains("[Original]"));
+    assert!(!text.contains("[Newer]"));
+}

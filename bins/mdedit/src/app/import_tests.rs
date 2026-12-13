@@ -800,3 +800,21 @@ fn r13_import_discards_a_walk_prepared_for_a_previous_library() {
     assert!(a.importer.is_none());
     assert!(toast(&a).contains("library or view changed"));
 }
+
+#[test]
+fn r14_import_confirm_publishes_and_refreshes_on_the_writer() {
+    let (mut a, l) = lib("import-background-write");
+    open_card(&mut a, &l);
+    a.ui.tree.set_root(Some(l.dir.clone()));
+    a.split_background_in_test = true;
+    a.import_write();
+    assert!(a.disk_busy());
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < until {
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert_eq!(mdedit_core::runs::list(&l.library).len(), 1);
+    assert!(a.workflow_files.active.is_some() && a.ui.library.on);
+}

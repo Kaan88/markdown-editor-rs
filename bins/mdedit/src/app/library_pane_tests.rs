@@ -788,3 +788,35 @@ fn r13_slower_notes_check_does_not_immediately_start_another() {
     a.library_tick(Instant::now());
     assert!(a.library_job.is_none(), "the cooldown starts at completion");
 }
+
+#[test]
+fn r14_a_listing_from_the_active_write_cannot_supersede_its_presentation() {
+    let dir = scratch("notes-check-active-writer");
+    let _ = library_in(&dir);
+    let mut a = app_in(&dir);
+    a.command(C::ToggleLibraryPane);
+    let revision = a.library_read_revision;
+    let library = a.library_dir().unwrap();
+    a.library_job = Some(
+        mdshared_app::job::Job::start(
+            || {},
+            move |_, _| {
+                super::disk_scan::LibraryPoll::Read(Box::new(
+                    crate::library_pane::read_library_now(&library),
+                ))
+            },
+        )
+        .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.library_job.as_ref().unwrap().running() && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    a.delete_busy = true;
+    a.library_read_take();
+    assert_eq!(a.library_read_revision, revision);
+    assert!(a.library_job.is_some());
+    a.delete_busy = false;
+    a.library_read_take();
+    assert!(a.library_job.is_none() && a.library_read_revision != revision);
+}

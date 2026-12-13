@@ -4850,3 +4850,25 @@ exit barrier. Document writers drain deferred editor work as soon as their barri
 and leaves the completed disk operation in effect. The window still needs its actual result.
 
 **From.** Round 13 of the 1.8.0 release review.
+
+## D-396 — 2026-12-13 — Keep worker outcomes bound to their files and view
+
+File them returns each recycled source and the destination proved by the move. The tabs that
+held those sources follow the destination before old-path stamps are applied. Rewritten copies
+and in-flight loads read the destination. File them uses the same effective home on its card
+and in its final link write, and adding files to a group requires that group to exist. A refused
+copy write reports paths that may remain. Drops during a write receive a refusal that survives
+the completion message.
+
+Background Notes listing delivery waits for the document writer. Compare and Add this file
+carry their originating tabs, and Replace All's confirmation also checks Results and Settings.
+The shared prompt cache accepts reads in sequence and refreshes visible Settings after installing
+a list.
+
+Exit initially waits for ordered prompt and history writes. If work is still pending after
+four seconds, the window offers another Close to exit without waiting or saving the session.
+The editor keeps existing recovery files and still asks about unsaved documents on manual
+exit. Timed exit reports the unfinished save and continues. A filesystem call already blocked
+by the OS can finish independently of this choice.
+
+**From.** Round 14 of the 1.8.0 release review. Refines D-394 and D-395.

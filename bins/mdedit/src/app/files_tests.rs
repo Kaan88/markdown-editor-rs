@@ -1763,3 +1763,69 @@ fn a_change_on_disk_keeps_an_unsaved_encoding_choice() {
     assert_eq!(d.ready().unwrap().info.encoding, Encoding::Utf16Le);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn r14_compare_picker_does_not_retarget_after_a_tab_open() {
+    let dir = scratch("compare-picker-owner");
+    let a_path = dir.join("a.txt");
+    let b_path = dir.join("b.txt");
+    let picked = dir.join("picked.txt");
+    for path in [&a_path, &b_path, &picked] {
+        std::fs::write(path, "text\n").unwrap();
+    }
+    let mut a = app();
+    let tab = open_now(&mut a, &a_path);
+    let doc = a.docs.tabs[tab].id;
+    let navigation = a.docs.navigation_revision;
+    let other = open_now(&mut a, &b_path);
+    a.compare_picked(doc, navigation, &picked);
+    assert_eq!(a.docs.active(), Some(other));
+    assert!(a.compare_wait.is_none() && a.docs.tabs.len() == 2);
+    a.docs.activate(tab);
+    a.compare_picked(doc, navigation, &picked);
+    assert!(a.compare_wait.is_none() && a.docs.tabs.len() == 2);
+}
+
+fn r14_start_replace(tag: &str) -> (App, PathBuf) {
+    let dir = scratch(tag);
+    let path = dir.join("file.txt");
+    std::fs::write(&path, "foo\n").unwrap();
+    let mut a = app();
+    a.set_folder(dir.clone());
+    open_now(&mut a, &path);
+    a.ui.find.set_text("foo");
+    a.docs.find_set("foo", a.ui.options());
+    a.find_in_files();
+    pump(&mut a, |a| {
+        matches!(a.ui.results.state, crate::results::State::Done { .. })
+    });
+    a.ui.results.replace.field.set_text("bar");
+    a.split_background_in_test = true;
+    a.replace_all_in_files();
+    (a, dir)
+}
+
+#[test]
+fn r14_replace_completion_queues_tab_and_tree_refreshes() {
+    let (mut a, dir) = r14_start_replace("replace-refresh-workers");
+    pump(&mut a, |a| a.ui.results.replace.confirm.is_some());
+    a.replace_dialog_button(0);
+    pump(&mut a, |a| a.ui.results.replace.outcome.is_some());
+    assert_eq!(read(&dir, "file.txt"), "bar\n");
+    assert!(a.workflow_tabs.active.is_some() && a.workflow_files.active.is_some());
+}
+
+#[test]
+fn r14_replace_plan_cannot_open_after_settings_or_navigation() {
+    for settings in [true, false] {
+        let (mut a, _) = r14_start_replace("replace-plan-view");
+        if settings {
+            a.open_settings();
+            a.close_settings();
+        } else {
+            a.docs.select_in(a.docs.active().unwrap(), 1..2);
+        }
+        pump(&mut a, |a| !a.ui.results.replace.running());
+        assert!(a.ui.results.replace.confirm.is_none() && a.ui.dialog.is_none());
+    }
+}

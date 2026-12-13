@@ -246,3 +246,6 @@ Each new visible state, its shot names (light and dark) and the phase, added as 
 | Release review | Exit waits for pending instruction changes. | `history-exit-pending` (both themes) |
 | Release review | File them is adding the approved files on its worker. | `task-files-adding` (both themes) |
 | Release review | Exit is available again after an instruction file lock times out. | `history-exit-locked` (both themes) |
+| Release review | A stalled instruction save offers waiting or another Close. | `history-exit-stalled` (both themes) |
+| Release review | Files dropped during File them publication are left out and reported. | `task-files-drop-during-write` (both themes) |
+| Release review | Folder import publishes the approved files in the background. | `import-adding` (both themes) |

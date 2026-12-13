@@ -6166,3 +6166,227 @@ fn r13_duplicate_explicit_file_leaves_room_for_the_folders_new_file() {
             .any(|f| f.path == fresh)
     );
 }
+
+#[test]
+fn r14_file_them_move_follows_a_rewritten_copy_before_stamp_refresh() {
+    use mdedit_core::prefs::FilesGo;
+    struct Resync(crate::recycle::FolderBin);
+    impl crate::recycle::RecycleBin for Resync {
+        fn bin_refusal(&self, path: &Path) -> Option<crate::platform::BinRefusal> {
+            self.0.bin_refusal(path)
+        }
+        fn recycle(&mut self, path: &Path) -> Result<(), String> {
+            self.0.recycle(path)?;
+            if path.extension().is_some_and(|ext| ext == "md") {
+                std::fs::write(path, "# A different synced file").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        fn open(&self) -> bool {
+            false
+        }
+        fn can_open(&self) -> bool {
+            false
+        }
+    }
+    let (mut a, dir) = open("file-them-move-follows-tabs", TaskKind::File, Vec::new());
+    a.recycle = Box::new(Resync(crate::recycle::FolderBin::new(&dir.join("bin"))));
+    let note = trip_with_picture(&dir);
+    let tab = open_now(&mut a, &note);
+    a.task_add_paths(vec![note.clone()]);
+    with_group(&mut a, "Trips");
+    a.task_act(Hit::FilesGo(FilesGo::Move));
+    a.task_run();
+    let destination = dir.join("library/Trips/trip.md");
+    let conflict = destination.parent().unwrap().join("img/beach.png");
+    std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+    std::fs::write(conflict, b"conflicting picture").unwrap();
+    a.task_file_write();
+    assert_eq!(a.docs.tabs[tab].path.as_ref(), Some(&destination));
+    let until = Instant::now() + Duration::from_secs(4);
+    while a.docs.tabs[tab].is_loading() && Instant::now() < until {
+        a.docs
+            .wait_load(Instant::now() + Duration::from_millis(5), None, false);
+    }
+    let copy = std::fs::read_to_string(destination).unwrap();
+    assert!(
+        !copy.contains("](img/beach.png)"),
+        "the link was rewritten: {copy}"
+    );
+    assert_eq!(
+        a.docs.tabs[tab].ready().unwrap().buffer.rope().to_string(),
+        copy
+    );
+    assert_eq!(
+        std::fs::read_to_string(note).unwrap(),
+        "# A different synced file"
+    );
+}
+
+#[test]
+fn r14_file_them_writes_to_a_hand_written_group_without_home() {
+    use mdedit_core::prefs::FilesGo;
+    for mode in [FilesGo::Link, FilesGo::Copy] {
+        let (mut a, dir) = open("file-them-default-home", TaskKind::File, Vec::new());
+        let source = pasta(&dir);
+        a.task_close();
+        let group = dir.join("library/Recipes.md");
+        std::fs::write(&group, "# Recipes\n").unwrap();
+        a.task_open(TaskKind::File, vec![source.clone()]);
+        a.task_act(Hit::FilesGo(mode));
+        a.task_run();
+        a.task_file_write();
+        assert!(a.task.is_none(), "{}", said(&a));
+        assert!(std::fs::read_to_string(group).unwrap().contains("[Pasta]"));
+        assert_eq!(
+            dir.join("library/Recipes/pasta.md").exists(),
+            mode == FilesGo::Copy
+        );
+    }
+}
+
+#[test]
+fn r14_file_them_does_not_recreate_a_renamed_destination() {
+    let (mut a, dir) = open("file-them-renamed-group", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    let group = dir.join("library/Recipes.md");
+    let renamed = group.with_file_name("Renamed.md");
+    std::fs::rename(&group, &renamed).unwrap();
+    a.task_file_write();
+    assert!(!group.exists() && renamed.exists());
+    assert!(said(&a).contains("group is gone"), "{}", said(&a));
+    assert!(!dir.join("library/Recipes/pasta.md").exists());
+}
+
+#[test]
+fn r14_drop_during_file_them_write_is_refused_visibly() {
+    let (mut a, dir) = open("file-them-drop-busy", TaskKind::File, Vec::new());
+    let first = pasta(&dir);
+    a.task_add_paths(vec![first]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    a.split_background_in_test = true;
+    a.task_file_write();
+    if let Some((_, read)) = a.workflow_reads.pop() {
+        read.wait().unwrap()(&mut a);
+    }
+    assert!(a.disk_busy());
+    let late = dir.join("late.md");
+    std::fs::write(&late, "# Late").unwrap();
+    a.dropped(late);
+    assert!(
+        a.docs
+            .toast(Instant::now())
+            .unwrap_or("")
+            .contains("dropped while writing")
+    );
+    assert!(a.task_queue.is_empty() && a.task_batch.is_empty() && a.task_job.is_none());
+    a.task_say("Another result arrived.");
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.disk_busy() && Instant::now() < until {
+        a.split_take_written();
+        std::thread::yield_now();
+    }
+    assert!(!a.disk_busy());
+    assert!(
+        a.docs
+            .toast(Instant::now())
+            .unwrap_or("")
+            .contains("dropped while writing")
+    );
+}
+
+#[test]
+fn r14_refused_file_them_reports_a_copy_kept_by_rollback() {
+    let (mut a, dir) = open("file-them-refusal-keeps-copy", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    with_group(&mut a, "Recipes");
+    a.task_run();
+    let copy = dir.join("library/Recipes/pasta.md");
+    let group = dir.join("library/Recipes.md");
+    let edited = copy.clone();
+    super::library_write::between::set(move || {
+        std::fs::write(edited, "# Changed copy").unwrap();
+        std::fs::write(group, "# Changed group").unwrap();
+    });
+    let revision = a.library_read_revision;
+    a.task_file_write();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Changed copy");
+    assert!(
+        said(&a)
+            .replace('\\', "/")
+            .contains(&copy.display().to_string().replace('\\', "/")),
+        "{}",
+        said(&a)
+    );
+    assert_ne!(a.library_read_revision, revision);
+}
+
+#[test]
+fn r14_explicit_capacity_is_checked_before_probing_and_reported_once() {
+    let (mut a, dir) = open("file-them-explicit-capacity", TaskKind::File, Vec::new());
+    a.task_add_paths(vec![pasta(&dir)]);
+    let files = &mut a.task.as_mut().unwrap().files;
+    let first = files[0].clone();
+    for i in 1..crate::task_ui::FILES_MAX - 1 {
+        let mut row = first.clone();
+        row.path = dir.join(format!("already-{i}.md"));
+        files.push(row);
+    }
+    let added = dir.join("fits.md");
+    let extra = dir.join("extra.md");
+    std::fs::write(&added, "# Fits").unwrap();
+    std::fs::write(&extra, "# Extra").unwrap();
+    let folder = dir.join("new-folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("inside.md"), "# Inside").unwrap();
+    let paths = vec![added.clone(), extra, folder];
+    let read = super::task::task_read(
+        paths.clone(),
+        0,
+        a.probe(),
+        None,
+        Default::default(),
+        1,
+        Default::default(),
+        true,
+        false,
+        &|| false,
+    );
+    assert_eq!(read.reads, 1);
+    assert_eq!(read.notes.len(), 1);
+    a.split_background_in_test = true;
+    a.task_add_paths(paths);
+    read_folder(&mut a);
+    assert_eq!(a.task.as_ref().unwrap().files.last().unwrap().path, added);
+    assert_eq!(said(&a).matches("Stopped at").count(), 1);
+}
+
+#[test]
+fn r14_a_late_task_prompt_read_cannot_replace_newer_settings_prompts() {
+    let (mut a, _) = open("prompt-read-sequence", TaskKind::File, Vec::new());
+    let path = a.ai_prompts_path().unwrap();
+    std::fs::write(&path, "## Earlier\nEarlier instruction\n").unwrap();
+    a.split_background_in_test = true;
+    a.task_settings_closed();
+    use super::disk_scan::ReadLane;
+    let take = |app: &mut App, lane| {
+        let i = app
+            .workflow_reads
+            .iter()
+            .position(|(kind, _)| *kind == lane)
+            .unwrap();
+        app.workflow_reads.remove(i).1.wait().unwrap()
+    };
+    let earlier = take(&mut a, ReadLane::TaskPrompts);
+    std::fs::write(&path, "## Later\nLater instruction\n").unwrap();
+    a.open_settings();
+    let later = take(&mut a, ReadLane::AiPrompts);
+    let repaint = a.ui.overlay_tick;
+    later(&mut a);
+    assert!(a.ui.overlay_tick > repaint);
+    earlier(&mut a);
+    assert_eq!(a.docs.ai_prompts[0].name, "Later");
+}

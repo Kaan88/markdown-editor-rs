@@ -270,7 +270,7 @@ impl App {
         }
     }
 
-    fn run_target(&mut self, target: Target) {
+    pub(super) fn run_target(&mut self, target: Target) {
         match target {
             Target::Cmd(id) => self.command(id),
             Target::Tab(doc) => {
@@ -288,7 +288,9 @@ impl App {
                 self.open_note(&path);
             }
             Target::LibraryFile(path) => self.open(&path),
-            Target::NotePlace(file, section) => self.library_put(&file, &section),
+            Target::NotePlace(source, file, section) => {
+                self.library_put_source(&source, &file, &section)
+            }
             Target::NoteMoveTo(file, section) => self.library_move_to(&file, &section),
             Target::Prefix(_) => {}
         }

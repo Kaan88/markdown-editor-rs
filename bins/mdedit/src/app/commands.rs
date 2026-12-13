@@ -79,6 +79,8 @@ enum SaveAs {
     Waiting,
 }
 
+pub(super) const HISTORY_EXIT_CHOICE: &str = "Saved instructions are still waiting. Close again to exit without saving the session, or keep waiting.";
+
 impl App {
     // ---- activation and commands -------------------------------------------------------------
 
@@ -1139,9 +1141,9 @@ impl App {
                     self.library_group_home_picked(&file, dir);
                 }
             }
-            Picked::CompareFile(paths) => {
+            Picked::CompareFile(doc, navigation, paths) => {
                 if let Some(path) = paths.first() {
-                    self.compare_with(path);
+                    self.compare_picked(doc, navigation, path);
                 }
             }
             Picked::Save { doc, to, after } => {
@@ -1176,12 +1178,13 @@ impl App {
         if self.disk_busy() {
             return;
         }
+        self.take_workflow_tabs();
         if self.ai.run.is_some() {
             self.ai_wake();
         }
         #[cfg(target_os = "macos")]
         self.take_clipboard_image();
-        if self.history_worker.saves > 0 {
+        if self.history_worker.saves > 0 && !self.history_exit_bypass {
             return;
         }
         if std::mem::take(&mut self.disk_timed_exit) {
@@ -1193,6 +1196,15 @@ impl App {
     }
 
     pub(super) fn request(&mut self, after: After) {
+        if matches!(after, After::Exit | After::Restart)
+            && self.history_exit_waiting
+            && self.history_exit_due.is_none()
+            && self.history_worker.saves > 0
+        {
+            self.history_exit_waiting = false;
+            self.history_exit_bypass = true;
+            self.disk_exit = None;
+        }
         if matches!(after, After::Exit | After::Restart) && self.wait_for_history_exit() {
             self.disk_exit = Some(after);
             return;
@@ -1262,6 +1274,9 @@ impl App {
     /// round 5, #4). False when there is no session to come back to, or a text or the session
     /// could not be written: then the user is asked, and the session keeps the list it had.
     fn keep_unsaved(&mut self) -> bool {
+        if self.history_exit_bypass {
+            return false;
+        }
         let Some(dir) = self.backup_dir() else {
             return false;
         };
@@ -1363,6 +1378,7 @@ impl App {
             return;
         }
         if matches!(after, After::Exit | After::Restart)
+            && !self.history_exit_bypass
             && let Some(why) = self.library_opens_closing()
         {
             self.cancel_pending();
@@ -1374,6 +1390,7 @@ impl App {
             return;
         }
         if matches!(after, After::Exit | After::Restart)
+            && !self.history_exit_bypass
             && let Some(error) = self.task_rewrite_closing()
         {
             self.cancel_pending();
@@ -1430,14 +1447,38 @@ impl App {
     /// own exit, unsaved text kept, when the run keeps a session; else straight out, nothing to keep
     /// (audit 2: these exits skipped keeping the text and then removed its recovery copies).
     fn wait_for_history_exit(&mut self) -> bool {
-        if self.history_worker.saves == 0 {
+        if self.history_worker.saves == 0 || self.history_exit_bypass {
             return false;
         }
-        self.history_exit_waiting = true;
-        self.docs
-            .set_toast("Finishing saved instruction changes before exit…");
-        self.redraw();
+        if !self.history_exit_waiting {
+            self.history_exit_waiting = true;
+            self.history_exit_due = Some(Instant::now() + Duration::from_secs(4));
+            self.docs
+                .set_toast("Finishing saved instruction changes before exit…");
+            self.redraw();
+        }
         true
+    }
+
+    fn history_exit_tick(&mut self, now: Instant) -> Option<Instant> {
+        let due = self.history_exit_due?;
+        if now < due {
+            return Some(due);
+        }
+        self.history_exit_due = None;
+        if self.history_worker.saves == 0 {
+            return None;
+        }
+        if self.disk_timed_exit {
+            self.history_exit_bypass = true;
+            self.history_exit_waiting = false;
+            eprintln!("mdedit: saved instruction changes may be unfinished after timed exit");
+            self.resume_disk_exit();
+        } else {
+            self.docs.set_toast(HISTORY_EXIT_CHOICE);
+            self.redraw();
+        }
+        None
     }
 
     pub(super) fn timed_exit(&mut self) {
@@ -1450,7 +1491,9 @@ impl App {
             return;
         }
         self.dismiss_undo_check();
-        if let Some(error) = self.task_rewrite_closing() {
+        if !self.history_exit_bypass
+            && let Some(error) = self.task_rewrite_closing()
+        {
             eprintln!("mdedit: the run record could not be updated: {error}");
         }
         if self.save && self.session_path.is_some() {
@@ -1501,6 +1544,7 @@ impl App {
 
     /// The question was cancelled: nothing closes, and changes given up on the way count again.
     fn cancel_pending(&mut self) {
+        self.history_exit_bypass = false;
         self.ui.pending = None;
         for d in &mut self.docs.tabs {
             d.discard = false;
@@ -2945,6 +2989,9 @@ impl App {
         const AI_TICK: Duration = Duration::from_millis(50);
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(due) = self.history_exit_tick(now) {
+            at(due);
+        }
         // Caret blink, only while the window has focus and the text or the find box has the keys,
         // and no menu is open: a menu holds the caret still, shown (`compose_frame`).
         let blinking = self.focused
@@ -3150,12 +3197,12 @@ impl App {
             }
         }
         if let Some(due) = self.size_save_due {
-            if now >= due {
+            if now < due {
+                at(due);
+            } else if self.history_worker.saves == 0 && !self.history_exit_bypass {
                 self.size_save_due = None;
                 self.save_size();
                 self.save_session();
-            } else {
-                at(due);
             }
         }
         if let Some(due) = self.link_due {

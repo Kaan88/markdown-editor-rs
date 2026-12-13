@@ -5895,7 +5895,23 @@ listing revision. Files rows keep the paths returned by enumeration
 after a spelling-only rename and preserve native case-sensitive names. File them checks copy
 names, plans copies and publishes on workers. Starting a title edit invalidates a pending Add.
 The palette and Add this file load the library on a worker. The folder importer builds its
-plan on the walk worker, bound to the starting library. File them keeps an explicit
+plan on the walk worker, bound to the starting library. Its group, record and refresh run on the shared writer. File them keeps an explicit
 file add separate from the folder question. Parts retains its submitted request card while
 the reply is being parsed and refuses an incomplete group listing. Task group creation
 checks the group's capacity before publication.
+
+The Notes listing waits while a document write is active. Tab-stamp delivery also waits so
+it cannot reload a path while File them is moving its original. The File them worker returns
+verified source/destination associations for removed originals. The original tabs follow their
+copies, and rewritten copies or interrupted loads are reloaded. File them validates the same
+effective group home during planning and in the final link input, and leaves group creation to
+the explicit New group action.
+
+Compare and Add this file retain the originating tab. The Add picker also has a generation
+and carries the original document and path in each destination action. Replace All's plan
+checks navigation, Settings and Results. Its writes refresh tabs and Files asynchronously.
+Independent prompt readers use a shared sequence, and accepted data rebuilds visible Settings.
+
+If the instruction writer stalls, Exit first waits. After four seconds another Close can
+leave the pending operation, skip session persistence and keep existing recovery copies.
+Manual Exit still offers the ordinary unsaved-document choices.

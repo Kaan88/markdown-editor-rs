@@ -86,7 +86,7 @@ delivery. Workers bind replies to the relevant tab, library, selection or workfl
 The Files tree and tab stamps refresh independently, with coalesced rescans. Notes stamps
 are checked on a worker. History and saved prompts lock their own files across processes,
 recheck the original revision and finish queued writes before Exit. See D-383, D-386,
-D-393, D-394 and D-395. Workers always apply the disk outcome and gate presentation on the current view.
+D-393, D-394, D-395 and D-396. Workers always apply the disk outcome and gate presentation on the current view.
 
 AI Off closes provider admission and lets one supervisor drain credentials and confirm
 termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix
