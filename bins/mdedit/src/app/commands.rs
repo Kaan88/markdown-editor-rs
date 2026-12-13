@@ -545,7 +545,7 @@ impl App {
             !self
                 .ui
                 .results
-                .check_destination(&self.docs.tabs[i], &self.docs.waker())
+                .check_destination(row, &range, &self.docs.tabs[i], &self.docs.waker())
         }) || self.ui.results.is_stale(row)
         {
             self.docs.set_toast(strings::RESULT_STALE);
@@ -566,9 +566,13 @@ impl App {
                 return;
             }
         };
+        let source = if self.docs.tabs[i].ready().is_none() {
+            self.ui.results.match_source(row)
+        } else {
+            None
+        };
         self.ui.results.select(row);
-        self.docs
-            .select_in(i, range, self.ui.results.disk_text_at(row));
+        self.docs.select_in(i, range, source);
         self.ui.find_focused = false;
         self.ui.results.set_focus(false);
         self.caret_reset();

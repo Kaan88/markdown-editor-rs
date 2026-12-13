@@ -1453,6 +1453,81 @@ fn r18_f4_validates_a_folder_search_hit_when_the_file_loads() {
 }
 
 #[test]
+fn r19_f4_rechecks_a_match_when_results_closed_first() {
+    let (mut a, _dir, _) = close_open_tabs_hit(true);
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 6..14);
+    assert!(a.docs.toast_line().is_none());
+}
+
+#[test]
+fn r19_f4_rechecks_a_match_when_tab_closed_first() {
+    let (mut a, _dir, _) = close_open_tabs_hit(false);
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 6..14);
+    assert!(a.docs.toast_line().is_none());
+}
+
+fn close_open_tabs_hit(results_first: bool) -> (App, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matches.txt");
+    std::fs::write(&path, "first\nonly hit\n").unwrap();
+    let mut a = app();
+    let tab = open_now(&mut a, &path);
+    let id = a.docs.tabs[tab].id;
+    a.ui.find.set_text("only hit");
+    a.command(C::FindInTabs);
+    assert_eq!(a.ui.results.hits, 1);
+    if results_first {
+        a.command(C::CloseResults);
+        a.request(After::CloseTab(id));
+    } else {
+        // Both close actions arrive before the event loop schedules the disk reread.
+        a.request(After::CloseTab(id));
+        a.command(C::CloseResults);
+    }
+    assert!(!a.ui.results.open && a.docs.tabs.is_empty());
+    assert!(matches!(
+        a.ui.results.match_source(1),
+        Some(crate::docs::MatchSource::Buffer(_))
+    ));
+    (a, dir, path)
+}
+
+#[test]
+fn r19_f4_rejects_an_old_offset_again_after_the_file_reopens() {
+    let (mut a, _dir, path) = close_open_tabs_hit(true);
+    std::fs::write(path, "new line\nfirst\nonly hit\n").unwrap();
+
+    press(&mut a, KeyName::F(4), None);
+    pump(&mut a, |a| a.docs.active_ready().is_some());
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 0..0);
+    assert_eq!(
+        a.docs.toast_line().unwrap().text,
+        crate::commands::strings::RESULT_CHANGED_ON_OPEN
+    );
+
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(
+        sel.anchor..sel.caret,
+        0..0,
+        "F4 still cannot use the old offset"
+    );
+    pump(&mut a, |a| {
+        a.ui.results.target(1).is_some_and(|t| t.2 == (15..23))
+    });
+    press(&mut a, KeyName::F(4), None);
+    let sel = &a.docs.active_ready().unwrap().view.sel;
+    assert_eq!(sel.anchor..sel.caret, 15..23);
+}
+
+#[test]
 fn r18_recolouring_keeps_the_selected_search_hit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("matches.txt");

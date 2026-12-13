@@ -5,7 +5,7 @@
 
 use crate::app::Wake;
 use crate::chrome::{Ctx, glyph};
-use crate::docs::{Doc, Waker};
+use crate::docs::{Doc, MatchSource, Waker};
 use crate::ui::{Drag, Hit, Scroller, Ui};
 use mdedit_core::find::Query;
 use mdedit_core::load::LoadOptions;
@@ -568,12 +568,31 @@ impl Results {
 
     /// Checks a destination even when the panel is closed. A newer revision is searched
     /// immediately on the worker, so a later F4 can use its new offsets.
-    pub fn check_destination(&mut self, doc: &Doc, waker: &Waker) -> bool {
+    pub fn check_destination(
+        &mut self,
+        row: usize,
+        range: &Range<usize>,
+        doc: &Doc,
+        waker: &Waker,
+    ) -> bool {
         let Some(tab) = TabRev::of(doc) else {
             return true;
         };
         if doc.is_loading() {
             return false;
+        }
+        // A reopened tab's revision says nothing about hits from the old tab's buffer.
+        if matches!(self.file_at_hit(row), Some(Row::File { disk: None, doc: owner, .. })
+            if *owner != Some(tab.id))
+            && !self
+                .query
+                .as_ref()
+                .zip(doc.ready())
+                .is_some_and(|(query, ready)| {
+                    mdedit_core::find::is_match(ready.buffer.rope(), query, range.clone())
+                })
+        {
+            self.see_tab(&tab).revision = u64::MAX;
         }
         self.refresh_tab(
             &tab,
@@ -1021,9 +1040,15 @@ impl Results {
         Some((path.clone(), *doc, hit.range.clone()))
     }
 
-    pub fn disk_text_at(&self, row: usize) -> Option<FileText> {
+    pub(crate) fn match_source(&self, row: usize) -> Option<MatchSource> {
         match self.file_at_hit(row)? {
-            Row::File { disk, .. } => *disk,
+            Row::File {
+                disk: Some(disk), ..
+            } => Some(MatchSource::Disk(*disk)),
+            Row::File { disk: None, .. } => self
+                .query
+                .clone()
+                .map(|query| MatchSource::Buffer(Box::new(query))),
             Row::Hit(_) => None,
         }
     }

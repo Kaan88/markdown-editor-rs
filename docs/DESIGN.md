@@ -1621,8 +1621,11 @@ or the program ends; its tip says how many files can still be undone. The report
 search's rows, indexes and pending tab refreshes together. Closing the Results panel retains the
 matches for F4 and Shift+F4 and stops the folder search. Per-tab refreshes can finish for those
 retained matches. Navigation checks the text revision, which advances on edits and reloads
-independently of colour changes, and requests a background refresh if needed. Opening a file
-for a match applies its byte range only if the load confirms the searched file stamp and decoding.
+independently of colour changes, and requests a background refresh if needed. For a match found
+on disk, the load checks the searched file stamp and decoding before applying the byte range.
+For an Open Tabs match retained from a closed buffer, the query is checked at that range in the
+reopened text before selection. A later navigation rechecks any still-unverified range and refreshes
+the retained results if it no longer matches.
 Open Tabs results follow the document's new path when File them moves it. The tab-stamp worker checks
 tabs whose files changed. A tab with unsaved changes was left out of the plan and keeps its text.
 Close and timed exit wait for Apply or Undo replace to finish and deliver the report. The

@@ -1088,6 +1088,12 @@ pub struct Recovered {
     pub encoding: String,
 }
 
+/// How to check the range of a search result once the document has loaded.
+pub(crate) enum MatchSource {
+    Disk(mdedit_core::search::FileText),
+    Buffer(Box<Query>),
+}
+
 pub struct Doc {
     pub id: DocId,
     /// The file, or `None` for a new document that has not been saved yet.
@@ -1105,7 +1111,7 @@ pub struct Doc {
     /// the close is cancelled.
     pub discard: bool,
     /// A range to select once the text is read: a result of "Find in files" was opened.
-    pending_select: Option<(Range<usize>, Option<mdedit_core::search::FileText>)>,
+    pending_select: Option<(Range<usize>, Option<MatchSource>)>,
     /// A line and column (from 1) to put the caret at once the text is read: a request from the
     /// other application arrived before it was.
     pub pending_goto: Option<(usize, usize)>,
@@ -1930,19 +1936,14 @@ impl Docs {
     }
 
     /// Selects `range` in tab `i`, now or when its text has been read.
-    pub fn select_in(
-        &mut self,
-        i: usize,
-        range: Range<usize>,
-        disk: Option<mdedit_core::search::FileText>,
-    ) {
+    pub(crate) fn select_in(&mut self, i: usize, range: Range<usize>, source: Option<MatchSource>) {
         let Some(doc) = self.tabs.get_mut(i) else {
             return;
         };
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
         match doc.ready_mut() {
             Some(r) => r.select_clamped(range),
-            None => doc.pending_select = Some((range, disk)),
+            None => doc.pending_select = Some((range, source)),
         }
     }
 
@@ -2912,8 +2913,15 @@ impl Docs {
                     r.restore_place(place);
                 }
                 let mut stale_match = false;
-                if let Some((range, disk)) = doc.pending_select.take() {
-                    if !restored && disk == Some((&r.info).into()) {
+                if let Some((range, source)) = doc.pending_select.take() {
+                    let current = match source {
+                        Some(MatchSource::Disk(disk)) => !restored && disk == (&r.info).into(),
+                        Some(MatchSource::Buffer(query)) => {
+                            find::is_match(r.buffer.rope(), &query, range.clone())
+                        }
+                        None => false,
+                    };
+                    if current {
                         r.select_clamped(range);
                     } else {
                         stale_match = true;

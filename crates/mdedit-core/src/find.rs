@@ -641,9 +641,8 @@ pub(crate) fn walk_within(
 
 /// Whether `range` is exactly a match of `query` in `rope`: the query, tried at `range.start`,
 /// matches up to `range.end` (and passes the whole-word test, when set). This accepts a match
-/// that [`find_all`] skipped for overlapping an earlier one. For re-checking a match before
-/// replacing it.
-pub(crate) fn is_match(rope: &Rope, query: &Query, range: Range<usize>) -> bool {
+/// that [`find_all`] skipped for overlapping an earlier one.
+pub fn is_match(rope: &Rope, query: &Query, range: Range<usize>) -> bool {
     let len = rope.len_bytes();
     if range.start >= range.end || range.end > len {
         return false;
