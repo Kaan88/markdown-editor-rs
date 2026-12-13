@@ -5243,10 +5243,14 @@ fn shot_toasts(app: &mut App) {
     let (last, earlier) = (last.clone(), earlier.to_vec());
     app.motion.shot_fade();
     app.compose();
-    // A text that starts with "!" says a failure (a warning glyph), not a confirmation.
-    let say = |docs: &mut crate::docs::Docs, text: &str| match text.strip_prefix('!') {
-        Some(failure) => docs.fail_toast(failure),
-        None => docs.confirm_toast(text),
+    let say = |docs: &mut crate::docs::Docs, text: &str| {
+        if let Some(failure) = text.strip_prefix('!') {
+            docs.fail_toast(failure);
+        } else if let Some(status) = text.strip_prefix('~') {
+            docs.set_toast(status);
+        } else {
+            docs.confirm_toast(text);
+        }
     };
     for text in &earlier {
         say(&mut app.docs, text);
