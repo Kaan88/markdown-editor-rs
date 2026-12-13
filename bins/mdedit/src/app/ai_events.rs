@@ -196,6 +196,10 @@ impl App {
         }
     }
 
+    pub(super) fn prompt_save_snapshot(&mut self, ticket: u64, prompts: Vec<SavedPrompt>) {
+        self.prompt_save_completed((ticket > self.prompt_cache_revision).then_some(prompts));
+    }
+
     /// Whether the instruction panel is the split's (5.2).
     fn ai_panel_splits(&self) -> bool {
         matches!(&self.ai.panel, Some(Panel::Instruction(i)) if i.split.is_some())
@@ -237,6 +241,7 @@ impl App {
             return;
         }
         let instruction = text.clone();
+        let ticket = self.issue_prompt_read();
         self.history_save_work(
             move || {
                 let name = save_workflow_prompt(&path, &text, kind)?;
@@ -244,7 +249,7 @@ impl App {
             },
             move |app, result| match result {
                 Ok((name, prompts)) => {
-                    app.prompt_save_completed(Some(prompts));
+                    app.prompt_save_snapshot(ticket, prompts);
                     let k = app.ai_panel_prompts().iter().position(|p| p.name == name);
                     if app.ai_panel_splits() == (kind == PromptKind::Split)
                         && let Some(panel) = app.ai.instruction()

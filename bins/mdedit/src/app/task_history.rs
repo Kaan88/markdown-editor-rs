@@ -325,6 +325,7 @@ impl App {
         let id = self.task.as_ref().map(|s| s.id);
         self.task_history_close();
         let origin = super::disk_scan::WindowOrigin::of(self, super::disk_scan::ReadLane::History);
+        let ticket = self.issue_prompt_read();
         self.history_save_work(
             move || {
                 let name =
@@ -335,7 +336,7 @@ impl App {
                 let present = origin.current(app, super::disk_scan::ReadLane::History);
                 let said = match result {
                     Ok((name, prompts)) => {
-                        app.prompt_save_completed(Some(prompts));
+                        app.prompt_save_snapshot(ticket, prompts);
                         let prompts = app.task_prompts(task);
                         if let Some(s) = app
                             .task

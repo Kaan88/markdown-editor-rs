@@ -1039,6 +1039,48 @@ fn r13_saving_from_a_departed_task_still_updates_the_shared_prompt_cache() {
 }
 
 #[test]
+fn r14_a_late_save_snapshot_cannot_replace_a_newer_prompt_read() {
+    use super::disk_scan::ReadLane;
+
+    let (mut a, _) = open("history-save-prompt-sequence", TaskKind::File, false);
+    a.task_history_record(TaskKind::File, "Saved before the external edit");
+    a.task_history_open();
+    a.split_background_in_test = true;
+    a.task_history_save();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let saved = loop {
+        if let Some(result) = a.history_worker.take() {
+            break result;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let path = a.ai_prompts_path().unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Saved before the external edit")
+    );
+    std::fs::write(path, "## External edit\nNew instruction\n").unwrap();
+    a.open_settings();
+    let index = a
+        .workflow_reads
+        .iter()
+        .position(|(lane, _)| *lane == ReadLane::AiPrompts)
+        .unwrap();
+    a.workflow_reads.remove(index).1.wait().unwrap()(&mut a);
+    assert_eq!(a.docs.ai_prompts[0].name, "External edit");
+    let revision = a.prompt_cache_revision;
+
+    saved(&mut a);
+    assert_eq!(a.history_worker.saves, 0);
+    assert!(a.prompt_cache_revision > revision);
+    assert_eq!(a.docs.ai_prompts[0].name, "External edit");
+    assert!(a.docs.ai_file_prompts.is_empty());
+}
+
+#[test]
 fn r14_exit_can_leave_a_stalled_history_save_and_preserve_the_previous_session() {
     let (mut a, dir) = open("history-stalled-exit", TaskKind::Parts, false);
     a.save = true;
