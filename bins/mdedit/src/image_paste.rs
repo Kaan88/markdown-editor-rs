@@ -13,6 +13,16 @@ const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// The most image data a paste takes: a larger clipboard is not an image to put in a text file.
 pub const MAX_BYTES: usize = 64 << 20;
 
+/// Check native data length before allocating space for its copy.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn bounded_png_copy(len: usize, copy: impl FnOnce() -> Vec<u8>) -> Option<Vec<u8>> {
+    if len > MAX_BYTES {
+        return None;
+    }
+    let bytes = copy();
+    (bytes.len() == len && is_png(&bytes)).then_some(bytes)
+}
+
 /// The macOS raster fallback accepts one classic TIFF image within the bitmap budget.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn bounded_tiff(bytes: &[u8]) -> Option<()> {
@@ -609,6 +619,18 @@ mod tests {
         );
         assert!(parse_uri_list("").is_empty());
         assert!(parse_uri_list("\u{e7}\u{e7}\u{e7}\u{e7}").is_empty());
+    }
+
+    #[test]
+    fn oversized_native_png_is_refused_before_copying() {
+        assert_eq!(
+            bounded_png_copy(MAX_BYTES + 1, || panic!("oversized PNG was copied")),
+            None
+        );
+        assert_eq!(
+            bounded_png_copy(SIGNATURE.len(), || SIGNATURE.to_vec()),
+            Some(SIGNATURE.to_vec())
+        );
     }
 
     #[test]

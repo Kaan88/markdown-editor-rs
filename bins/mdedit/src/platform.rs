@@ -362,9 +362,8 @@ pub fn clipboard_png() -> Option<Vec<u8>> {
     let board = NSPasteboard::generalPasteboard();
     // SAFETY: the type constants are immutable strings AppKit defines.
     let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
-    let bytes = match board.dataForType(png) {
-        Some(data) if data.len() <= MAX_BYTES => data.to_vec(),
-        Some(_) => return None,
+    match board.dataForType(png) {
+        Some(data) => crate::image_paste::bounded_png_copy(data.len(), || data.to_vec()),
         None => {
             let tiff = board.dataForType(tiff)?;
             if tiff.len() > MAX_BYTES {
@@ -380,13 +379,9 @@ pub fn clipboard_png() -> Option<Vec<u8>> {
                     &NSDictionary::new(),
                 )
             }?;
-            if data.len() > MAX_BYTES {
-                return None;
-            }
-            data.to_vec()
+            crate::image_paste::bounded_png_copy(data.len(), || data.to_vec())
         }
-    };
-    (bytes.len() <= MAX_BYTES && crate::image_paste::is_png(&bytes)).then_some(bytes)
+    }
 }
 
 /// The system's ANSI code page (`GetACP`), for files that are neither UTF-8 nor marked.

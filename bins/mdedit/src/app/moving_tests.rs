@@ -679,10 +679,10 @@ fn case_distinct_pictures_are_both_in_the_approved_request_on_a_case_sensitive_v
     // At this pin the toolkit's macOS preflight folds destinations. Both remain safe until
     // the toolkit accepts the two distinct identities.
     a.move_write();
-    #[cfg(target_os = "macos")]
-    assert!(a.mover.is_some() && upper.exists() && lower.exists());
-    #[cfg(not(target_os = "macos"))]
-    if a.mover.is_none() {
+    if cfg!(target_os = "linux") {
+        assert!(a.mover.is_none(), "{}", toast(&a));
         assert!(carried[0].to.is_file() && carried[1].to.is_file());
+    } else {
+        assert!(a.mover.is_some() && upper.exists() && lower.exists());
     }
 }
