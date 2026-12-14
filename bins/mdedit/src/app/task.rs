@@ -6913,6 +6913,8 @@ fn r14_move_receipt_leaves_a_new_tab_at_the_reused_source_name() {
     std::fs::write(&to, "# What was moved").unwrap();
     let mut a = super::files_tests::app();
     let current = super::files_tests::open_now(&mut a, &from);
+    let from = mdshared_app::paths::canonical_or_absolute(&from);
+    let to = mdshared_app::paths::canonical_or_absolute(&to);
     let result = FileTaskWritten {
         rows: Vec::new(),
         first: None,

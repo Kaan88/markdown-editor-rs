@@ -171,8 +171,11 @@ fn delete_confirmed(
 }
 
 #[cfg(all(unix, test))]
+type DeleteBeforeRename = fn(&Path, &Path);
+
+#[cfg(all(unix, test))]
 thread_local! {
-    static DELETE_BEFORE_RENAME: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    static DELETE_BEFORE_RENAME: std::cell::Cell<Option<DeleteBeforeRename>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) const DELETE_LISTING_CHANGED: &str =
