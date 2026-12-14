@@ -1,30 +1,28 @@
 # State of the work
 
-Last updated 2026-12-14 after the 1.8.0 release.
+Last updated 2026-12-14 after the 1.8.1 release.
 
 ## Released
 
-- **mdedit 1.8.0**, 2026-12-14, tag `v1.8.0` at `81a70ea`, toolkit `6f5532b2`
-  (markdown-shared-rs #387). Release notes: `docs/release-notes/1.8.0.md`; checks and run IDs:
-  `docs/release-log.md`. Released beside mdview 1.4.0 on the same toolkit pin.
-- Before it: 1.7.1 (toolkit `7613c96`), 1.7.0 (`f405725`), and earlier releases; the tags
+- **mdedit 1.8.1**, 2026-12-14, tag `v1.8.1` at `0fc1d64`, toolkit `0588e518`
+  (markdown-shared-rs #389). Release notes: `docs/release-notes/1.8.1.md`; checks and run IDs:
+  `docs/release-log.md`. Released beside mdview 1.4.1.
+- Before it: 1.8.0 (toolkit `6f5532b2`), 1.7.1 (`7613c96`), and earlier releases; the tags
   and `docs/release-notes/` have each. The shared crates are pinned by commit; Hub is its own app.
-- After 1.8.0, fix its recorded known issues in mdedit STATE, mdview HANDOFF, and the toolkit's Known limits in `docs/features/release-library-run-writes.md`.
+- Fix the recorded known issues in mdedit STATE, mdview HANDOFF, and the toolkit's Known limits in `docs/features/release-library-run-writes.md`.
 
 ## On main, not released
 
-mdedit 1.8.1 is being released with the frosted menu hover-line fix (#80), using toolkit
-`0588e518` (markdown-shared-rs #389).
+Nothing.
 
 ## Not verified
 
 - The installer on Windows, an installed copy updating itself, and the Mac and Linux files on
-  a desktop. Nothing of 1.8.0 has been checked by hand in a real window.
+  a desktop. Nothing of 1.8.1 has been checked by hand in a real window.
 - First frame on a quiet machine: phase 0 and 1 figures were taken on a busy machine (about
   120 to 130 ms, the same on `main` and the branches; about 80 ms on a quieter one).
 - Unix FIFO handling and native macOS Control-click delivery and exclusive renames on Linux and
   macOS still need their platforms. The real AI run on a copy of the owner's wiki is not done.
-- Native macOS CI still needs to confirm the process-group shutdown fix on `fix/macos-stop-eperm`.
 - Older: the 1.6.x motion and palette changes by hand; the hosted Mac self-update test (D-288);
   the real AppImage updater; Linux launch and idle costs.
 
@@ -42,7 +40,7 @@ mdedit 1.8.1 is being released with the frosted menu hover-line fix (#80), using
 
 ## Known to be wrong
 
-These findings cover 1.8.0 and `main`. D-399 narrows D-397 for this release.
+These findings cover 1.8.1 and `main`. D-399 narrows D-397 for this release.
 
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
 - File them can retarget a source tab to a destination already owned by another open tab.

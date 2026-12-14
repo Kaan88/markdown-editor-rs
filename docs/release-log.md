@@ -7,6 +7,29 @@ edit an old one. How a release is cut is in `docs/RELEASE.md`.
 The sections for 0.1.0 to 1.2.1 were moved here unchanged from `docs/RELEASE.md` on 2026-11-21,
 and only put in order. There is no section for 0.5.1: the old file had none.
 
+## v1.8.1 (published 2026-12-14 by the release workflow, from the tag at commit 0fc1d64)
+
+Release run 49282041888: meta, Windows, Linux, macOS aarch64 and x86_64, and publish all green.
+The `ci` run 49269926174 on `main` at `0fc1d64` passed on Windows, Linux and both Macs.
+The first `ci` run of the 1.8.1 bump commit `f3b8f85` failed on macOS aarch64 with the
+process-group stop EPERM; #82 fixed it before the tag. Release notes: `docs/release-notes/1.8.1.md`.
+mdview 1.4.1 was released beside it.
+
+What's in it: frosted menus no longer show a line under the hovered row (#80, toolkit `0588e518`,
+markdown-shared-rs #389). On macOS, stopping a cancelled or timed-out command-line AI run now
+waits for an exiting provider process group before reporting failure (#82).
+
+Verified against the live release:
+- 17 assets, not a draft or pre-release;
+- `mdedit-update.txt`, `mdedit-update-2.txt`, `mdedit-update-macos.txt` and `hub.txt` name 1.8.1;
+  `hub.txt`'s `notes.file`, `release-notes-1.8.1.md`, exists as a release asset;
+- all 13 files named by the manifests download with the SHA-256 they give;
+- the published Windows exe's `--check-update` says "nothing newer"; 1.8.0's says
+  "mdedit 1.8.1 is available".
+
+Not verified: the installer run on Windows, an installed copy updating itself, the Mac and Linux
+files on a desktop, or a hand check in a real window.
+
 ## v1.8.0 (published 2026-12-14 by the release workflow, from the tag at commit 81a70ea)
 
 Release run 49208328210: meta, Windows, Linux, macOS aarch64 and x86_64, and publish all green.
