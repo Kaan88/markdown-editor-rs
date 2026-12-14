@@ -1,0 +1,1 @@
+- Hovering in a frosted menu fades in the row highlight without a line beneath it.

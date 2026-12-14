@@ -819,6 +819,9 @@ for t in "" "-dark"; do
     shot "preview-menu-mdview$t" $th --pref preview_mode=mdview --menu preview "$fx/sample.md"
     shot "bar-new-save-ai$t" $th --pref ai_connection=claude-api --type x "$fx/sample.md"
     shot "bar-ai-menu$t" $th --pref ai_connection=claude-api --menu bar-ai "$fx/sample.md"
+    # A saved-prompt row early in its hover fade, with the Modify buttons showing.
+    shot "bar-ai-prompt-hover$t" $th --pref ai_connection=claude-api --menu bar-ai-prompts --motion-clock 17 "$fx/sample.md"
+    shot "bar-ai-prompt-hover-150$t" $th --scale 1.5 --pref ai_connection=claude-api --menu bar-ai-prompts --motion-clock 17 "$fx/sample.md"
     # A document with no preview: AI edit takes the Preview button's place beside Notes.
     shot "bar-ai-no-preview$t" $th --pref ai_connection=claude-api "$fx/sample.rs"
     shot "bar-900$t" $th --size 900x500 --pref ai_connection=claude-api --type x "$fx/sample.md"

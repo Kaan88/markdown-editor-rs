@@ -13,7 +13,9 @@ Last updated 2026-12-14 after the 1.8.0 release.
 
 ## On main, not released
 
-Nothing after the 1.8.0 tag.
+On `fix/menu-hover-line`, frosted menus use just the fading fill for pointer hover. Keyboard
+highlights keep the contrast cue. The branch uses the toolkit's `fix/glass-row-cue` revision
+until its merge commit is available.
 
 ## Not verified
 

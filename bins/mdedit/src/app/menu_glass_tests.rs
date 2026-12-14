@@ -281,6 +281,81 @@ fn a_frosted_menus_row_fades_in_and_rests() {
     assert_eq!(taken(&a), copies, "on the copy the menu had");
 }
 
+#[test]
+fn pointer_hover_in_frosted_menus_fades_without_a_line() {
+    use crate::motion::Motion;
+    use mdedit_core::ai::{Connection, PROMPTS_TEMPLATE, parse_prompts};
+    use mdshared_ui::anim::ManualClock;
+
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        for scale in [1.0, 1.5] {
+            for name in ["AI edit", "Notes", "Main"] {
+                let mut a = app();
+                a.docs.theme = theme;
+                a.scale = scale;
+                a.size = ((1280.0 * scale) as u32, (1000.0 * scale) as u32);
+                a.motion = Motion::moving(ManualClock::new());
+                a.focused = false;
+                a.docs.prefs.ai_connection = Connection::ClaudeApi;
+                a.ai.prompts_stamp = Some(None);
+                a.docs.ai_prompts = parse_prompts(PROMPTS_TEMPLATE);
+                open_now(&mut a, &file());
+                a.compose();
+                match name {
+                    "AI edit" => a.open_popup(PopupKind::Ai),
+                    "Notes" => assert!(a.library_demo("group-menu")),
+                    _ => a.open_popup(PopupKind::Main),
+                }
+                a.compose();
+                let tick = |a: &mut App| {
+                    a.motion.clock.as_ref().unwrap().advance_ms(17);
+                    a.compose();
+                };
+                for _ in 0..18 {
+                    tick(&mut a);
+                }
+                let menu = a.ui.popup.as_ref().expect("the menu opened").root();
+                assert!(menu.glass().is_some());
+                let i = menu
+                    .items
+                    .iter()
+                    .position(|item| {
+                        item.enabled && (name != "AI edit" || item.id == Act::AiPrompt(2))
+                    })
+                    .expect("an enabled menu row");
+                let row = menu.row_rect(i);
+                let x = (row.cx() * scale).round() as usize;
+                let y = (row.bottom() * scale).round() as usize;
+                let stride = a.screen.width as usize * 4;
+                let has_line = |a: &App| {
+                    let pixel = |y| {
+                        let from = y * stride + x * 4;
+                        &a.screen.pixels[from..from + 4]
+                    };
+                    pixel(y - 3) == [0, 0, 0, 255] && pixel(y - 2) == [255; 4]
+                };
+
+                let idle = a.screen.pixels.clone();
+                a.pointer_moved(row.x + 24.0, row.cy());
+                a.compose();
+                assert_eq!(a.ui.popup.as_ref().unwrap().root().hover, Some(i));
+                for _ in 0..14 {
+                    assert!(
+                        !has_line(&a),
+                        "{name} at {scale}: pointer hover drew the contrast line"
+                    );
+                    tick(&mut a);
+                }
+                assert!(
+                    !has_line(&a),
+                    "{name} at {scale}: the resting row has a line"
+                );
+                assert!(a.screen.pixels != idle, "{name} at {scale}: the row is lit");
+            }
+        }
+    }
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]

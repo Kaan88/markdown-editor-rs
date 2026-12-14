@@ -5141,10 +5141,13 @@ them). A submenu is drawn after its parent and blurs it where they meet; the cas
 would watch that itself, but `draw_popup` draws the two menus one by one, so before the
 submenu is drawn `Popup::glass_over` hashes the root's pixels where the submenu's blur reads them,
 with the root's count of copies, and the submenu takes a new copy when that changed (another row
-lit beside it). On a frosted menu the toolkit marks the row the pointer or the keys light with two
-strokes while its fill is too faint to tell from the glass, which includes the first frames of a
-row's hover fade (`motion_tests::a_menu_row_fades_its_fill_in_and_then_rests` therefore runs on
-an opaque menu, and `a_frosted_menus_row_fades_in_and_rests` checks the frosted fade).
+lit beside it). All frosted menus use `Glass::with_pointer_hover_fill_only()` through
+`ui::popup_look`. Pointer hover fades with the usual fill. The two contrast strokes stay
+available to keyboard highlights when the fill is faint. The frame's menu signature includes
+`Menu::pointer_hover_fill_only()` so that switching input on the same row repaints it.
+The `bar-ai-prompt-hover` shots show the fill early in the fade, with the Modify buttons, at
+100% and 150% in both themes. `--menu bar-ai-prompts` uses the default saved prompts and hovers
+the third one unless the shot supplies its own pointer position.
 
 **The bar's menus hang from their buttons.** mdedit has no menu bar of titles (`MenuStrip`); its
 bar's buttons open its menus: "⋯" the main menu, Recent, AI edit, and the Preview button's arrow.

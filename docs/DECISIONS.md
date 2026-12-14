@@ -4915,3 +4915,13 @@ in a separate pin-only change.
 
 **Decision.** Ship 1.8.0 with the recorded known issues, without fixing them for this release.
 Fix them after 1.8.0. This narrows D-397 for the release.
+
+## D-400 — 2026-12-14 — Use just the fill for pointer hover on frosted menus
+
+**Decision.** Extend D-320. Opt all mdedit frosted menus into
+`Glass::with_pointer_hover_fill_only()`. A hover keeps the fading fill. Keyboard navigation
+keeps the contrast strokes when its highlight is faint. Opaque menus retain their highlight.
+
+**Why.** The owner reported a line appearing as the pointer hovered menu items. The two
+strokes are helpful for finding the keyboard highlight and read as a separator during a
+pointer hover.

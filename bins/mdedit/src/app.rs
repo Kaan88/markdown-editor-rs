@@ -2152,7 +2152,11 @@ impl App {
                     // one's place drawn again (F3).
                     (p.kind, p.serial, p.cues),
                     (bits(Some(p.root().rect())), bits(p.sub().map(|s| s.rect()))),
-                    (p.root().hover, p.root().scroll().to_bits()),
+                    (
+                        p.root().hover,
+                        p.root().pointer_hover_fill_only(),
+                        p.root().scroll().to_bits(),
+                    ),
                     p.root().items.len(),
                     (p.kind == PopupKind::Ai)
                         .then(|| crate::ai_ui::menu_modify_at(p.root(), self.ui.mouse)),
@@ -2160,6 +2164,7 @@ impl App {
                         (
                             p.sub_kind(),
                             s.hover,
+                            s.pointer_hover_fill_only(),
                             s.scroll().to_bits(),
                             // A saved prompt's Modify button lit under the pointer (the owner:
                             // it lit only half a second later, with the next other change).
@@ -4807,6 +4812,26 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.open_popup(PopupKind::Preview);
         }
         Some(ShotMenu::BarAi) => app.open_popup(PopupKind::Ai),
+        Some(ShotMenu::BarAiPrompts) => {
+            use mdedit_core::ai::{PROMPTS_TEMPLATE, parse_prompts};
+            app.docs.ai_prompts = parse_prompts(PROMPTS_TEMPLATE);
+            app.open_popup_cached(PopupKind::Ai);
+            if app.args.hover.is_none() {
+                app.compose();
+                let row = app.ui.popup.as_ref().and_then(|p| {
+                    let menu = p.root();
+                    menu.items
+                        .iter()
+                        .position(|item| item.id == Act::AiPrompt(2) && item.enabled)
+                        .map(|i| menu.row_rect(i))
+                });
+                let Some(row) = row else {
+                    eprintln!("mdedit: the AI menu shot did not show the saved prompt");
+                    return 1;
+                };
+                app.args.hover = Some((row.x + 24.0, row.cy()));
+            }
+        }
         Some(ShotMenu::MainView) => {
             app.open_popup(PopupKind::Main);
             app.compose();
