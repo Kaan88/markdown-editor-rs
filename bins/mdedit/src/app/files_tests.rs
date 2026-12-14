@@ -1254,7 +1254,7 @@ fn r16_a_files_refresh_keeps_the_users_scroll_position() {
     a.woken(Wake::Files);
     assert!(a.workflow_files.active.is_some());
     wait_for_files_refresh(&mut a);
-    assert!(a.ui.tree.visible(&added).is_some());
+    assert!(a.ui.tree.visible(&canonical_or_absolute(&added)).is_some());
     assert_eq!(a.ui.panes.files_scroll, 0.0);
 }
 
@@ -1269,6 +1269,7 @@ fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
     }
     let active = notes.join("z.md");
     std::fs::write(&active, "Active note").unwrap();
+    let resolved_active = canonical_or_absolute(&active);
     for (read_before_expansion, user_scrolled, switched_back) in [
         (true, false, false),
         (false, false, false),
@@ -1288,7 +1289,7 @@ fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
         let last = open_now(&mut a, &active);
         a.follow_active_file();
         assert!(a.pending_files_reveal.is_some());
-        assert!(a.ui.tree.visible(&active).is_none());
+        assert!(a.ui.tree.visible(&resolved_active).is_none());
         if user_scrolled {
             assert!(a.ui.panes.scroll_by(panes::ROW));
         }
@@ -1297,7 +1298,7 @@ fn r16_a_deferred_files_reveal_respects_newer_user_actions() {
             a.docs.activate(last);
         }
         wait_for_files_refresh(&mut a);
-        assert!(a.ui.tree.visible(&active).is_some());
+        assert!(a.ui.tree.visible(&resolved_active).is_some());
         if user_scrolled {
             assert_eq!(a.ui.panes.files_scroll, panes::ROW);
         } else if switched_back {
@@ -1668,6 +1669,8 @@ fn r20_a_reopened_tab_returns_to_open_tabs_results_when_its_match_returns() {
     let tab = open_now(&mut a, &path);
     let old_id = a.docs.tabs[tab].id;
     open_now(&mut a, &other);
+    let path = canonical_or_absolute(&path);
+    let other = canonical_or_absolute(&other);
     a.ui.find.set_text("foo");
     a.command(C::FindInTabs);
     a.request(After::CloseTab(old_id));
