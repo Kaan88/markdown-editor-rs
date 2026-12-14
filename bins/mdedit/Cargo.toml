@@ -44,6 +44,9 @@ mdview-render = { workspace = true, optional = true }
 # lock through `mdedit-ai`, which holds its own entry for its picture check: no new package.
 sha2 = "0.11"
 
+[dev-dependencies]
+mdedit-highlight = { path = "../../crates/mdedit-highlight", features = ["test-hooks"] }
+
 [target.'cfg(windows)'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = { version = "=0.4.8", default-features = false }

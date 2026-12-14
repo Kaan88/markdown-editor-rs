@@ -26,10 +26,11 @@ fn pixel(a: &App, x: f32, y: f32) -> [u8; 4] {
 
 #[test]
 fn the_main_menu_hangs_from_its_button_drawn_as_its_tab() {
+    // In high contrast the tab uses a solid fill. A glass tab can legitimately
+    // match the bar behind it, so it cannot prove the interior was painted here.
+    let contrast = crate::ui::high_contrast();
+    crate::ui::set_high_contrast(true);
     let mut a = window();
-    // Make the fill distinguishable even when the default palette blends it into the bar.
-    a.pal.popup = [40, 70, 160];
-    a.compose();
     let more = a.hit_rect(Hit::Bar(BarItem::More)).expect("the ⋯ button");
     let at = (more.x, more.cy());
     let bar = pixel(&a, at.0, at.1);
@@ -48,14 +49,18 @@ fn the_main_menu_hangs_from_its_button_drawn_as_its_tab() {
     let outline = [r, g, b, 255];
     assert_ne!(bar, outline, "the closed button has no tab outline");
     assert_eq!(pixel(&a, at.0, at.1), outline, "the tab's side is drawn");
-    assert_ne!(
+    let [r, g, b] = a.pal.popup;
+    let fill = [r, g, b, 255];
+    assert_ne!(closed_fill, fill, "the fixture distinguishes the tab fill");
+    assert_eq!(
         pixel(&a, interior.0, interior.1),
-        closed_fill,
+        fill,
         "the interior is drawn as the menu's tab"
     );
     a.ui.popup = None;
     a.compose();
     assert!(a.screen.pixels == before, "closed, the bar is as it was");
+    crate::ui::set_high_contrast(contrast);
 }
 
 #[test]
