@@ -7,6 +7,33 @@ edit an old one. How a release is cut is in `docs/RELEASE.md`.
 The sections for 0.1.0 to 1.2.1 were moved here unchanged from `docs/RELEASE.md` on 2026-11-21,
 and only put in order. There is no section for 0.5.1: the old file had none.
 
+## v1.8.0 (published 2026-12-14 by the release workflow, from the tag at commit 81a70ea)
+
+Release run 49208328210: meta, Windows, Linux, macOS aarch64 and x86_64, and publish all green.
+The `ci` push run 49200708813 on `main` at `81a70ea` passed on Linux, Windows and both Macs.
+The pull-request run 49200704757 of the same commit failed
+`process_tree::stopping_a_wrapper_confirms_its_descendant_is_gone` on macOS aarch64 (job
+151357343319): the process-group stop returned EPERM. See the known issue in `docs/STATE.md`.
+Release notes: `docs/release-notes/1.8.0.md`. mdview 1.4.0 was released beside it the same
+day, on toolkit `6f5532b2` (markdown-shared-rs #387).
+
+What's in it: library sorting and manual ordering, File its parts creating notes, improvements
+to Split, Move and Undo, AI task reviews and prompt history, background file and library
+refreshes, picture handling in the preview, and long-line colouring. The shared toolkit is pinned
+at `6f5532b2`; the release notes describe the changes.
+
+Verified against the live release:
+- 17 assets, not a draft or pre-release;
+- `releases/latest/download/` serves `mdedit-update.txt`, `mdedit-update-2.txt`,
+  `mdedit-update-macos.txt` and `hub.txt` naming 1.8.0 with the note line; `hub.txt`'s
+  `notes.file` is `release-notes-1.8.0.md`, an asset of the release;
+- all 13 files named by the manifests download with the SHA-256 they give;
+- the published Windows exe's `--check-update` says "nothing newer"; 1.7.1's says
+  "mdedit 1.8.0 is available".
+
+Not verified: the installer run on Windows, an installed copy updating itself, the Mac and Linux
+files on a desktop, a hand check in a real window, or first frame on a quiet machine.
+
 ## v1.7.0 (published 2026-11-29 by the release workflow, from the tag at commit f405725)
 
 Release run 46232420838, every job green; `ci` run 46207574511 on `main` at `f405725` passed

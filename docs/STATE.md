@@ -1,151 +1,33 @@
 # State of the work
 
-Last updated 2026-12-14 for the 1.8.0 release gate on `fix/release-known`.
+Last updated 2026-12-14 after the 1.8.0 release.
 
 ## Released
 
-- **mdedit 1.7.1**, 2026-11-30, tag `v1.7.1`, notes `docs/release-notes/1.7.1.md`, toolkit
-  `7613c96` (D-304): DirectWrite text on Windows, the toolkit's R3 fixes. Measured against 1.7.0:
-  [measurements](measurements/2026-11-30-1.7.1-against-1.7.0.md). Released with mdview 1.3.0.
-- Before it: 1.7.0 (`f405725`, File its parts), 1.6.2, 1.6.1, 1.6.0, 1.5.0; the tags and
-  `docs/release-notes/` have each. mdview: 1.3.0 with 1.7.1.
-- The shared crates are not released; the apps pin them by commit. **Hub** is its own app.
-- Next: **one complete 1.8.0, with mdview 1.4.0 beside it, on the owner's word only** (the owner,
-  2026-12-07 and 2026-12-11). No tag before then.
+- **mdedit 1.8.0**, 2026-12-14, tag `v1.8.0` at `81a70ea`, toolkit `6f5532b2`
+  (markdown-shared-rs #387). Release notes: `docs/release-notes/1.8.0.md`; checks and run IDs:
+  `docs/release-log.md`. Released beside mdview 1.4.0 on the same toolkit pin.
+- Before it: 1.7.1 (toolkit `7613c96`), 1.7.0 (`f405725`), and earlier releases; the tags
+  and `docs/release-notes/` have each. The shared crates are pinned by commit; Hub is its own app.
 - After 1.8.0, fix its recorded known issues in mdedit STATE, mdview HANDOFF, and the toolkit's Known limits in `docs/features/release-library-run-writes.md`.
 
-## On main, not released (1.8.0)
+## On main, not released
 
-Every phase of `docs/work-plan-2026-12.md` is merged. The base for this review is `main` at
-`c01a66f` after #70 and #71, with the CI fixes from #72 (`eed8cc4`) underneath this branch.
-The release notes are `docs/release-notes/1.8.0.md`. The workspace version is 1.8.0.
-- Phase 0 (the outside audit): a key goes only over `https://` or to this computer (#30); pasted
-  pictures in a private folder (#29); CI checks dependencies and pins its actions (#28); nothing
-  is signed (D-305); the crash-copy notice (#31).
-- Phase 1: the toolkit's pieces (frosted menus hung from their buttons, heading and danger rows,
-  the menu key, the AI bar as an `InfoBar`, `tip_shortcut`, `BarPointer`, undo in the bar's
-  boxes, the API key's wiping, the updater's `Guarded`; DESIGN 102 and the sections before it),
-  undo only of this account's signed runs and the marks in "AI runs…" (D-310), Settings over a
-  review (#34, D-311), prompt history (D-312, DESIGN 101), long lines coloured (D-315, D-316).
-- Phase 2: example prompts, "Put in…" (#61, D-350, DESIGN 107), the report's link to the next
-  task.
-- Phase 3: pictures capped in the preview's lists (D-345), the library's sorts, ages, opens and
-  manual drags (D-327 to D-331, DESIGN 103). WebDAV sync is not built (D-319).
-- Phase 4: File its parts makes new notes (D-324, D-342, D-344).
-- Phase 5: keep a part in the source (#67, D-352, DESIGN 108), Edit each asks one file ahead
-  (D-326, D-333, DESIGN 104), copy names from titles (D-349, DESIGN 106), same-bytes marks
-  (D-332, DESIGN 105).
-- The owner accepts the exe growth of the pin moves (2026-12-11: mdedit +345 KiB, mdview
-  +602 KiB).
-
-The first release review (#70, D-354 to D-358) is merged. The engine refuses requests with the
-AI off. Write them up stops on a record failure and records the library text its add read.
-Outside reads are bounded, and new note creation and a library rename avoid replacing files.
-File its parts rereads the library before making notes. Undo asks again when a move's plan
-changes, and older runs can recycle notes outside the library. Unreadable histories are kept.
-The AI task window and Split by AI boxes support Ctrl+Z. #71 requires a fresh Enter after the
-task picker and overlays (D-360).
-
-## Gap review branch
-
-`fix/release-known` carries #73 from `fix/gap-review`. These changes follow #72 and clear held input on focus loss, end text drags when a visual
-block closes, hides an old tab's preview, and schedules briefly busy rewrite locks through the
-event loop. It checks the room for new request totals before a rewrite and preserves the undo
-record when a checkpoint is refused. It also bounds local library reads to regular files,
-refuses lossy prompt history, consumes outside presses on task popovers, and cancels a pending
-picture when the keyboard palette opens. The AI shutdown watchdog can still stop a child after
-its stdout closes. Filing rechecks a copy-only source; the toolkit checks duplicate cuts against exact
-line content. A cross-group move verifies the source row and destination before removing the
-old listing, and reports a partial move if that fails. History accepts one UTF-8 BOM. Unix title
-reads and Edit each Apply check the opened file before reading. Editor close drains pending
-rewrite checkpoints within their retry windows.
-
-Group moves use checked listings and deletion requires a complete scan. Group renames use native
-no-replace operations. Saved prompts and note actions read bounded regular files. A failed rewrite
-keeps its record. Focus loss releases the Move and Markdown-note buttons. See D-369 through D-371.
-
-Deletion and Move Apply use workers for complete listings, identity and revision checks, and
-commit. Delete checks listed-target bindings after bulk reads. Unix deletion keeps groups at a
-no-replace recovery path and reports where they are retained. Move checks ownership input
-digests, defers document edits during commit and hands resolved destinations to the window.
-Split reads the source and record through bounded descriptors. Its worker holds the run lock
-through batched checkpoints and records each note's identity before publication. Worker checks
-cover preview preflight, destination changes, task source reads and recycling. Split refuses a
-changed home or a buffer that does not match its decoded source, and keeps the source if it is
-also one of the outputs. Automatic opening loads the verified file identity and bytes on the
-worker. Finish also checks the approved home. Undo's read-only worker can be dismissed.
-Confirmed Undo and filing run on the write worker. Split Undo checks its record revision and
-consent, names permanent group removal and refuses if its group tab has unsaved edits.
-Recovery marker comparisons and removal run under the run lock on the write worker.
-A Split task carries its submitted AI instruction, accepts the report first and keeps partial
-files selected. Undo keeps notes from older Splits that have no identity receipt. A directory
-whose parent could not be flushed carries a witness across restarts. File its parts checks a
-stable read, binds each request and retry to the submitted selection and connection, and refuses
-an unstable listing before writing. Runs, Notes menu availability, the Move to picker, and task
-prompts use independent reads. The library worker filters listed notes from groups before
-delivery. Workers bind replies to the relevant tab, library, selection or workflow revision.
-The Files tree and tab stamps refresh independently, with coalesced rescans. Notes stamps
-are checked on a worker. History and saved prompts lock their own files across processes,
-recheck the original revision and finish queued writes before Exit. See D-383, D-386,
-D-393, D-394, D-395 and D-396. Workers always apply the disk outcome and gate presentation on the current view.
-Replace All retires search rows and their refreshes when its report appears. Closing the Results
-panel keeps matches for F4 and Shift+F4. Close waits for Replace All and Undo replace.
-File them refreshes an open folder search after moving files. Background Files updates keep
-the user's scroll position. Only an active-file reveal can ask its worker to scroll.
-
-AI Off closes provider admission and lets one supervisor drain credentials and confirm
-termination by a deadline. Settings reports failure if termination cannot be confirmed. A Unix
-helper that leaves the engine's process group and detaches before it is identified can survive
-Off (D-382). Changing the effective AI service, endpoint, model or effort invalidates Edit each's
-request ahead, including a promoted request. A linked viewer uses one shared exit wait for
-the local registration. A window that starts without focus leaves its caret timer disarmed.
-The macOS TIFF paste worker checks the decoded byte budget. See D-372 through D-378. BOM-less UTF-16 files with NUL bytes are protected
-from library and saved-prompt writes. Edit each holds deferred Apply across Settings and reuses
-a detached run record on retry. The timed exit drains queued run checkpoints. A provider wrapper
-exit stops its stdin writer, including a blocked Windows write when a helper holds the pipe.
-Move shares its ownership allowance across Apply validation and mutation. It explains when its
-byte limit keeps pictures in place. A newer library order supersedes disk worker snapshots,
-including orders saved in this window. See D-387 through D-389.
-
-The branch pins toolkit `6f5532b2` (toolkit PR #387).
-Verification of the combined branch remains.
-
-## For the owner's look at the end
-
-One look at every new visible state, both themes, before 1.8.0 (the plan's shots table):
-- prompt history `task-history-*`; its dates drop at 600 px where the mockup said 520 px;
-- Settings over a review: `settings-library-held`, `import-folder-settings`,
-  `settings-prompts-held`;
-- the last line: `nowrap-*`; the crash-copy notice, cut to "…" at 520 px with a crowded strip;
-- `settings-field-focus` (the toolkit's accent outline on a focused box, #32);
-- the library: `library-sort-*`, `library-manual-drag`, `library-group-drag`, `library-search`;
-- gap review: `preview-switch-waiting-*`, history read refusals, `library-move-partial`, rewrite checkpoint warnings,
-  AI URL and redirect refusals, and the joined menu at 1.25× and 1.5× in both themes;
-- release gate: `library-delete-replaced-*`, the group-limit footer and split refusal,
-  `plan-split-relink*`, `move-ownership-changed*`, `move-checking*`, `move-writing*`, and
-  `library-delete-recovered-*`, the `paste-image-*` conversion and target-change notices,
-  `settings-ai-shutdown-failed*`, `plan-split-writing*`, `plan-split-checking*` and
-  `move-picture-size-*`, `plan-split-open-skipped*` and `move-apply-check-limit*`;
-- mdview: italic CJK, symbols and keycaps now slant (`italic-*`, `emoji-light`); its settings
-  focus outline (`settings-font-focus-*`).
+Nothing after the 1.8.0 tag.
 
 ## Not verified
 
-- Nothing of 1.8.0 has been run by hand in a real window. Linux and macOS are checked by CI only.
-- The gap review is verified locally on Windows. Unix FIFO handling and native macOS Control-click
-  delivery and exclusive renames on Linux and macOS still need their platforms.
-- Budgets: the phase 0 and 1 figures were taken on a busy machine (first frame about 120 to 130
-  ms, the same on `main` and the branches; about 80 ms on a quieter one). A measurement on a
-  quiet machine is owed before 1.8.0.
-- The real AI run on a copy of the owner's wiki (phase 1, item 7) is not done.
-- Older: the 1.6.x motion and palette changes by hand; the installer and packages by hand; the
-  hosted Mac self-update test (D-288); the real AppImage updater; Linux launch and idle costs.
+- The installer on Windows, an installed copy updating itself, and the Mac and Linux files on
+  a desktop. Nothing of 1.8.0 has been checked by hand in a real window.
+- First frame on a quiet machine: phase 0 and 1 figures were taken on a busy machine (about
+  120 to 130 ms, the same on `main` and the branches; about 80 ms on a quieter one).
+- Unix FIFO handling and native macOS Control-click delivery and exclusive renames on Linux and
+  macOS still need their platforms. The real AI run on a copy of the owner's wiki is not done.
+- Older: the 1.6.x motion and palette changes by hand; the hosted Mac self-update test (D-288);
+  the real AppImage updater; Linux launch and idle costs.
 
 ## Waiting for the owner
 
-- **Library writes across two programs** (release review, High 2): this branch opts into the
-  toolkit's shared library and run locks at `6f5532b2`. Coordination with mdview starts when
-  it adopts the same lock.
 - **An older run's notes outside the library folder go to the Recycle Bin on undo** (D-357):
   one line in `recycle.rs` (`recoverable`) to take back.
 - **AI library work**, `docs/ai-library-plan.md` section 8: the resizer for V; a new crate to be
@@ -158,8 +40,13 @@ One look at every new visible state, both themes, before 1.8.0 (the plan's shots
 
 ## Known to be wrong
 
-These findings cover `main` and the 1.8.0 release branch. D-399 narrows D-397 for this release.
+These findings cover 1.8.0 and `main`. D-399 narrows D-397 for this release.
 
+- On macOS, stopping an AI engine wrapper can intermittently return EPERM ("Operation not
+  permitted") from the process-group stop in `bins/process_tree.rs` `Tree::end`. Seen in
+  `process_tree::stopping_a_wrapper_confirms_its_descendant_is_gone`, PR-run job 151357343319.
+  Cancelling or timing out a command-line provider run can end with an error instead of a clean
+  cancel; nothing is lost.
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
 - File them can retarget a source tab to a destination already owned by another open tab.
 - Renaming an open file in Explorer and then opening it by the new name leaves the old tab marked missing and opens a separate tab at the new path. File them retargeting can then give the tabs the same path.
@@ -184,7 +71,6 @@ These findings cover `main` and the 1.8.0 release branch. D-399 narrows D-397 fo
 - **Exit is held once when `opened.ini` cannot be written** (D-335, review of #63): by design
   the first close shows the refusal and the second closes; the close waits up to 2 s for the
   writer. Left as decided.
-- The release branch takes the toolkit's bounded picture-decoding and allocation fixes (audit C-02). Released 1.7.1 predates them.
 - Lines over 50,000 characters are coloured only up to there (D-315); a `//` comment's colour or
   a long string's can stop at a cut between two pieces of 10,000 characters.
 - **Scroll over the budget on a long-line file** (D-315): the 1.5 MB minified JavaScript file with
@@ -209,15 +95,3 @@ re-read; side-by-side has no scrollbar; no access keys in the line-ending and en
 function list for Vue or Svelte; column selection pads short lines on typing only; no compare
 arrows with wrap on; the Markdown menu needs more than 800 px. Split by AI has no progress row
 with Cancel and no headings per source; the Recycle Bin cannot restore an original (D-071).
-
-## Pins, branches, worktrees
-
-- Shared crates and embedded preview: `main` pins toolkit `9d016e82` (#382, D-353), after
-  `744f4b1e` (#67, D-352) and `2344308d` (#66, D-351); 1.7.1 shipped on `7613c96`, 1.7.0 on
-  `e7342ff`. The opt-ins taken are listed in `docs/CODE.md` and the decisions it names. The
-  1.0.6 updater test pin `49de4ec` serves `tests/release_manifest.rs`. winit `62fa727`,
-  softbuffer `dd18fec`. On Linux, mdedit finds a co-installed viewer off `PATH` (D-286).
-- Branches: `main`; `fix/ci-main` (#72); `fix/gap-review` (this review); the merged `feat/*`, `fix/*` and `f/*`
-  branches kept on origin; the unmerged `mock/*` drawings, `spike/v-resizer`,
-  `spike/frosted-window`, `chore/dependabot`.
-- Worktrees: `main` in `Desktop\markdown-editor-ai`; `Desktop\md-wt\gap-fixes` (gap review).
