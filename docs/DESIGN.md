@@ -5145,6 +5145,9 @@ lit beside it). On a frosted menu the toolkit marks the row the pointer or the k
 strokes while its fill is too faint to tell from the glass, which includes the first frames of a
 row's hover fade (`motion_tests::a_menu_row_fades_its_fill_in_and_then_rests` therefore runs on
 an opaque menu, and `a_frosted_menus_row_fades_in_and_rests` checks the frosted fade).
+The `bar-ai-prompt-hover` shots show this on the saved prompts, with their Modify buttons, at
+100% and 150% in both themes. `--menu bar-ai-prompts` uses the default saved prompts and hovers
+the third one unless the shot supplies its own pointer position.
 
 **The bar's menus hang from their buttons.** mdedit has no menu bar of titles (`MenuStrip`); its
 bar's buttons open its menus: "⋯" the main menu, Recent, AI edit, and the Preview button's arrow.

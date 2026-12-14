@@ -42,6 +42,10 @@ Nothing after the 1.8.0 tag.
 
 These findings cover 1.8.0 and `main`. D-399 narrows D-397 for this release.
 
+- Hovering a frosted menu row can show a thin horizontal line along its bottom, including on
+  saved prompts in AI edit. The shared menu draws a black-and-white cue when the hover fill has
+  low contrast.
+
 - On macOS, stopping an AI engine wrapper can intermittently return EPERM ("Operation not
   permitted") from the process-group stop in `bins/process_tree.rs` `Tree::end`. Seen in
   `process_tree::stopping_a_wrapper_confirms_its_descendant_is_gone`, PR-run job 151357343319.

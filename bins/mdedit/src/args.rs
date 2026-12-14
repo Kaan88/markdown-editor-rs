@@ -70,6 +70,8 @@ pub enum ShotMenu {
     Preview,
     /// The AI menu under the bar's AI edit button (needs `--pref ai_connection=…`).
     BarAi,
+    /// The same menu with the default saved prompts and their Modify buttons.
+    BarAiPrompts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,6 +673,7 @@ impl Args {
                         "text-markdown" => Some(ShotMenu::TextMarkdown),
                         "preview" => Some(ShotMenu::Preview),
                         "bar-ai" => Some(ShotMenu::BarAi),
+                        "bar-ai-prompts" => Some(ShotMenu::BarAiPrompts),
                         _ => None,
                     })
                 }
@@ -826,6 +829,7 @@ mod tests {
             ("complete-snippet", ShotMenu::CompleteSnippet),
             ("preview", ShotMenu::Preview),
             ("bar-ai", ShotMenu::BarAi),
+            ("bar-ai-prompts", ShotMenu::BarAiPrompts),
         ] {
             assert_eq!(parse(&format!("--menu {name}")).menu, Some(m));
         }

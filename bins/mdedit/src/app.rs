@@ -4807,6 +4807,26 @@ fn shot(mut app: App, path: &Path) -> i32 {
             app.open_popup(PopupKind::Preview);
         }
         Some(ShotMenu::BarAi) => app.open_popup(PopupKind::Ai),
+        Some(ShotMenu::BarAiPrompts) => {
+            use mdedit_core::ai::{PROMPTS_TEMPLATE, parse_prompts};
+            app.docs.ai_prompts = parse_prompts(PROMPTS_TEMPLATE);
+            app.open_popup_cached(PopupKind::Ai);
+            if app.args.hover.is_none() {
+                app.compose();
+                let row = app.ui.popup.as_ref().and_then(|p| {
+                    let menu = p.root();
+                    menu.items
+                        .iter()
+                        .position(|item| item.id == Act::AiPrompt(2) && item.enabled)
+                        .map(|i| menu.row_rect(i))
+                });
+                let Some(row) = row else {
+                    eprintln!("mdedit: the AI menu shot did not show the saved prompt");
+                    return 1;
+                };
+                app.args.hover = Some((row.x + 24.0, row.cy()));
+            }
+        }
         Some(ShotMenu::MainView) => {
             app.open_popup(PopupKind::Main);
             app.compose();
