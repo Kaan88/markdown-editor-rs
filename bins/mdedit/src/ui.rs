@@ -688,7 +688,7 @@ pub fn frosted(kind: PopupKind) -> bool {
 /// and high contrast is off.
 pub fn popup_look(kind: PopupKind, mut look: mdshared_ui::menu::Look) -> mdshared_ui::menu::Look {
     let on = frosted(kind) && !HIGH_CONTRAST.get();
-    look.glass = on.then_some(mdshared_ui::menu::Glass::DEFAULT);
+    look.glass = on.then_some(mdshared_ui::menu::Glass::DEFAULT.with_pointer_hover_fill_only());
     look
 }
 

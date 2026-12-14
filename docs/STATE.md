@@ -13,7 +13,9 @@ Last updated 2026-12-14 after the 1.8.0 release.
 
 ## On main, not released
 
-Nothing after the 1.8.0 tag.
+On `fix/menu-hover-line`, frosted menus use just the fading fill for pointer hover. Keyboard
+highlights keep the contrast cue. The branch uses the toolkit's `fix/glass-row-cue` revision
+until its merge commit is available.
 
 ## Not verified
 
@@ -41,10 +43,6 @@ Nothing after the 1.8.0 tag.
 ## Known to be wrong
 
 These findings cover 1.8.0 and `main`. D-399 narrows D-397 for this release.
-
-- Hovering a frosted menu row can show a thin horizontal line along its bottom, including on
-  saved prompts in AI edit. The shared menu draws a black-and-white cue when the hover fill has
-  low contrast.
 
 - On macOS, stopping an AI engine wrapper can intermittently return EPERM ("Operation not
   permitted") from the process-group stop in `bins/process_tree.rs` `Tree::end`. Seen in

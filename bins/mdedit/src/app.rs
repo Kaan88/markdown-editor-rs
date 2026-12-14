@@ -2152,7 +2152,11 @@ impl App {
                     // one's place drawn again (F3).
                     (p.kind, p.serial, p.cues),
                     (bits(Some(p.root().rect())), bits(p.sub().map(|s| s.rect()))),
-                    (p.root().hover, p.root().scroll().to_bits()),
+                    (
+                        p.root().hover,
+                        p.root().pointer_hover_fill_only(),
+                        p.root().scroll().to_bits(),
+                    ),
                     p.root().items.len(),
                     (p.kind == PopupKind::Ai)
                         .then(|| crate::ai_ui::menu_modify_at(p.root(), self.ui.mouse)),
@@ -2160,6 +2164,7 @@ impl App {
                         (
                             p.sub_kind(),
                             s.hover,
+                            s.pointer_hover_fill_only(),
                             s.scroll().to_bits(),
                             // A saved prompt's Modify button lit under the pointer (the owner:
                             // it lit only half a second later, with the next other change).
