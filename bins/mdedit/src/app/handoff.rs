@@ -1594,11 +1594,17 @@ mod tests {
         let file = a.docs.tabs[i].path.clone().unwrap();
         // Linked long enough ago that the viewer is past starting.
         let started = Instant::now().checked_sub(link::GRACE).unwrap();
+        let (probed, probe) = std::sync::mpsc::channel();
         let link = |a: &mut App| {
             a.docs
                 .links
                 .link(id, file.clone().into(), Some(1), None, started);
-            a.docs.links.start(a.docs.waker());
+            let probed = probed.clone();
+            a.docs.links.start_with_test_probe(a.docs.waker(), move || {
+                let alive = sister::alive(link::VIEWER);
+                let _ = probed.send(alive);
+                alive
+            });
         };
         let settle = |a: &mut App| {
             let end = Instant::now() + Duration::from_secs(5);
@@ -1610,7 +1616,7 @@ mod tests {
         link(&mut a);
         // The viewer runs: the window gaining focus asks, and the preview goes on.
         a.focus_gained();
-        std::thread::sleep(Duration::from_millis(300));
+        assert!(probe.recv_timeout(Duration::from_secs(5)).unwrap());
         a.woken(Wake::Link);
         assert!(a.docs.links.contains(id));
         // The viewer is closed, and nothing is sent to it: the next focus finds it gone.

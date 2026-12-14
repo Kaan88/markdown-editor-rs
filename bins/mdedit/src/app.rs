@@ -5742,10 +5742,10 @@ mod tests {
         let path = dir.join("note.md");
         std::fs::write(&path, &text).unwrap();
         let mut app = super::files_tests::app();
-        // The quick pass always handles its first short line. Keep the worker at its wake
+        // Give the first short line the test's time budget, then hold the worker
         // after that answer so the full reply cannot be queued until we release it.
         let (release, gate) = std::sync::mpsc::channel::<()>();
-        app.service = Some(HighlightService::spawn(move || {
+        app.service = Some(HighlightService::spawn_for_test(move || {
             let _ = gate.recv();
         }));
         let dark = app.dark();

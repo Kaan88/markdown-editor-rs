@@ -343,6 +343,28 @@ impl Links {
         });
     }
 
+    /// Exercise focus and menu probes without watching the test process's own
+    /// listener lock. Leave startup and follow-up probes out of this fixture.
+    #[cfg(test)]
+    pub(crate) fn start_with_test_probe(
+        &mut self,
+        waker: Waker,
+        alive: impl Fn() -> bool + Send + 'static,
+    ) {
+        self.courier.get_or_insert_with(|| {
+            Courier::spawn(
+                |request| sister::deliver(VIEWER, request),
+                alive,
+                Timing {
+                    retry: RETRY,
+                    text_retry: TEXT_RETRY,
+                    recheck: Duration::from_secs(60),
+                },
+                move || waker(Wake::Link),
+            )
+        });
+    }
+
     pub fn unlink(&mut self, id: DocId) {
         self.keep(|l| l.id != id);
     }

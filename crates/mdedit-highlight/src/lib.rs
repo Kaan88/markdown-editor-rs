@@ -135,12 +135,24 @@ impl HighlightService {
     /// Starts the worker thread. `wake` is called from it after results are queued (at most once
     /// per batch); the shell sends itself a winit user event from it.
     pub fn spawn(wake: impl Fn() + Send + 'static) -> HighlightService {
+        Self::start(wake, QUICK_SLICE)
+    }
+
+    /// Leave the app test's watchdog in charge. It tests the order of the two
+    /// replies, even if the CI host pauses this worker for longer than QUICK_SLICE.
+    #[cfg(feature = "test-hooks")]
+    pub fn spawn_for_test(wake: impl Fn() + Send + 'static) -> HighlightService {
+        Self::start(wake, Duration::from_secs(60))
+    }
+
+    fn start(wake: impl Fn() + Send + 'static, quick_slice: Duration) -> HighlightService {
         let (commands, command_rx) = mpsc::channel();
         let (result_tx, results) = mpsc::channel();
         let worker = Worker {
             commands: command_rx,
             results: result_tx,
             wake: Box::new(wake),
+            quick_slice,
             docs: HashMap::new(),
             active: None,
             stopped: false,
@@ -350,6 +362,7 @@ struct Worker {
     commands: Receiver<Command>,
     results: Sender<Colored>,
     wake: Box<dyn Fn() + Send>,
+    quick_slice: Duration,
     docs: HashMap<DocId, Doc>,
     /// The most recently viewed document, the one whose parse runs on in the background.
     active: Option<DocId>,
@@ -551,7 +564,7 @@ impl Worker {
                 // The first answer leaves long lines plain, so the first frame has the colours
                 // of every other line without waiting for theirs; the request stays pending and
                 // the full answer follows. Given up, and made in full, if it is not quick.
-                let deadline = Instant::now() + QUICK_SLICE;
+                let deadline = Instant::now() + self.quick_slice;
                 if let Some(lines) =
                     spans_short_only(&mut doc.highlighter, &doc.rope, range, &long, deadline)
                 {
