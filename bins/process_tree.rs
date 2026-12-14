@@ -95,7 +95,7 @@ impl Tree {
     }
 
     /// Signal the processes in this job or group.
-    pub(crate) fn terminate(&self) -> io::Result<()> {
+    fn terminate(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -115,10 +115,6 @@ impl Tree {
             if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::ESRCH) {
-                    return Ok(());
-                }
-                #[cfg(target_os = "macos")]
-                if err.raw_os_error() == Some(libc::EPERM) && mac_group_has_ended(group) {
                     return Ok(());
                 }
                 return Err(err);
@@ -240,7 +236,7 @@ impl Tree {
         Ok(info.ActiveProcesses != 0)
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn active(&self) -> io::Result<bool> {
         let Some(group) = self.0 else {
             return Ok(false);
@@ -249,10 +245,6 @@ impl Tree {
         if unsafe { libc::kill(-group, 0) } != 0 {
             let e = io::Error::last_os_error();
             if e.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(false);
-            }
-            #[cfg(target_os = "macos")]
-            if e.raw_os_error() == Some(libc::EPERM) && mac_group_has_ended(group) {
                 return Ok(false);
             }
             return Err(e);
@@ -324,74 +316,125 @@ impl Tree {
     /// The sole reaper signals before releasing the leader's PID, then waits within a deadline.
     pub(crate) fn end(&self, child: &mut Child) -> io::Result<std::process::ExitStatus> {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let retry = || {
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            true
+        };
         let terminated = self.terminate();
         let _ = child.kill();
+        #[cfg(target_os = "macos")]
+        let terminated = if let Some(group) = self.0 {
+            // Both SIGKILL and a signal-zero probe can see no signalable members before
+            // the last descendant reaches SZOMB. Verify while we still hold the leader PID.
+            confirm_mac_group_exit(terminated, || mac_group_has_ended(group), retry)
+        } else {
+            terminated
+        };
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if std::time::Instant::now() >= until {
+            if !retry() {
+                terminated?;
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         };
         terminated?;
         #[cfg(windows)]
         self.wait_members(until)?;
         // No further group signal can be sent once the leader is reaped.
+        #[cfg(not(target_os = "macos"))]
         while self.active()? {
-            if std::time::Instant::now() >= until {
+            if !retry() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         Ok(status)
     }
 }
 
-/// Darwin's group signal skips zombies and can return EPERM for a group with only
-/// zombies. Prove that before accepting EPERM, since a live member may really be
-/// protected from us. The caller still owns the leader when sending the signal.
+/// Darwin's killpg1 skips members that proc_find can no longer look up. This can
+/// happen before proc_exit marks them as zombies, so the first check can be too early.
+/// Keep a permission error unless a later check confirms the whole group exited.
+#[cfg(any(target_os = "macos", test))]
+fn confirm_mac_group_exit(
+    signalled: io::Result<()>,
+    mut ended: impl FnMut() -> bool,
+    mut retry: impl FnMut() -> bool,
+) -> io::Result<()> {
+    let denied = match signalled {
+        Ok(()) => None,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Some(e),
+        Err(e) => return Err(e),
+    };
+    while !ended() {
+        if !retry() {
+            return Err(denied.unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+        }
+    }
+    Ok(())
+}
+
+/// Verify that every member has left the group or finished exiting.
 #[cfg(target_os = "macos")]
 fn mac_group_has_ended(group: libc::pid_t) -> bool {
     // SAFETY: a null buffer asks libproc for the number of slots to allocate.
     let slots = unsafe { libc::proc_listpgrppids(group, std::ptr::null_mut(), 0) };
-    let Ok(slots) = usize::try_from(slots) else {
+    if slots <= 0 {
         return false;
-    };
-    let slots = slots.max(1);
+    }
+    let slots = slots as usize;
     let Ok(bytes) = i32::try_from(slots.saturating_mul(size_of::<libc::pid_t>())) else {
         return false;
     };
     let mut pids = vec![0; slots];
-    // SAFETY: pids is writable for bytes and libproc returns the number of entries.
-    let count = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), bytes) };
+    // SAFETY: errno is local to this thread and pids is writable for bytes. Libproc
+    // returns zero for both an empty group and a syscall failure that sets errno.
+    let (count, failed) = unsafe {
+        let errno = libc::__error();
+        *errno = 0;
+        let count = libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), bytes);
+        (count, count == 0 && *errno != 0)
+    };
     let Ok(count) = usize::try_from(count) else {
         return false;
     };
-    if count >= slots {
-        return false; // The snapshot might have been truncated.
+    if failed || count >= slots {
+        return false; // The snapshot failed or might have been truncated.
     }
-    pids[..count].iter().all(|&pid| {
-        // SAFETY: libproc gets a writable struct of the specified size. Passing 1
-        // asks for zombie info as well, so we can distinguish dead and live members.
-        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
-        let size = size_of::<libc::proc_bsdshortinfo>() as i32;
-        let read = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDT_SHORTBSDINFO,
-                1,
-                (&raw mut info).cast(),
-                size,
-            )
-        };
-        if read == size {
-            info.pbsi_pgid != group as u32 || info.pbsi_status == libc::SZOMB
-        } else {
-            read == 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        }
-    })
+    pids[..count]
+        .iter()
+        .all(|&pid| match mac_process_info(pid) {
+            Ok(info) => info.pbsi_pgid != group as u32 || info.pbsi_status == libc::SZOMB,
+            Err(e) => e.raw_os_error() == Some(libc::ESRCH),
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn mac_process_info(pid: libc::pid_t) -> io::Result<libc::proc_bsdshortinfo> {
+    // SAFETY: libproc gets a writable struct of the specified size. Passing 1
+    // includes zombies and processes that are still in the kernel's exit path.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdshortinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            1,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if read == size {
+        Ok(info)
+    } else if read == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 #[cfg(windows)]
@@ -516,8 +559,36 @@ fn stopping_a_wrapper_confirms_its_descendant_is_gone() {
         // SAFETY: signal zero just probes the child reported by the supervised wrapper.
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0);
         tree.end(&mut wrapper).unwrap();
+        assert!(wrapper.try_wait().unwrap().is_some());
+        #[cfg(not(target_os = "macos"))]
         assert!(!tree.active().unwrap());
+        #[cfg(target_os = "macos")]
+        match mac_process_info(pid as i32) {
+            Ok(info) => assert_eq!(info.pbsi_status, libc::SZOMB),
+            Err(e) => assert_eq!(e.raw_os_error(), Some(libc::ESRCH)),
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn darwin_permission_denied_waits_for_the_descendants_exit() {
+    let mut observations = [false, true].into_iter();
+    confirm_mac_group_exit(
+        Err(io::ErrorKind::PermissionDenied.into()),
+        || observations.next().unwrap(),
+        || true,
+    )
+    .unwrap();
+    assert!(observations.next().is_none());
+
+    let denied = confirm_mac_group_exit(
+        Err(io::ErrorKind::PermissionDenied.into()),
+        || false,
+        || false,
+    )
+    .unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[cfg(all(test, unix))]
