@@ -24,6 +24,7 @@ mdedit 1.8.1 is being released with the frosted menu hover-line fix (#80), using
   120 to 130 ms, the same on `main` and the branches; about 80 ms on a quieter one).
 - Unix FIFO handling and native macOS Control-click delivery and exclusive renames on Linux and
   macOS still need their platforms. The real AI run on a copy of the owner's wiki is not done.
+- Native macOS CI still needs to confirm the process-group shutdown fix on `fix/macos-stop-eperm`.
 - Older: the 1.6.x motion and palette changes by hand; the hosted Mac self-update test (D-288);
   the real AppImage updater; Linux launch and idle costs.
 
@@ -43,11 +44,6 @@ mdedit 1.8.1 is being released with the frosted menu hover-line fix (#80), using
 
 These findings cover 1.8.0 and `main`. D-399 narrows D-397 for this release.
 
-- On macOS, stopping an AI engine wrapper can intermittently return EPERM ("Operation not
-  permitted") from the process-group stop in `bins/process_tree.rs` `Tree::end`. Seen in
-  `process_tree::stopping_a_wrapper_confirms_its_descendant_is_gone`, PR-run job 151357343319.
-  Cancelling or timing out a command-line provider run can end with an error instead of a clean
-  cancel; nothing is lost.
 - File them rollback can remove a sync client's byte-identical copy if it replaces the copy at the destination before rollback.
 - File them can retarget a source tab to a destination already owned by another open tab.
 - Renaming an open file in Explorer and then opening it by the new name leaves the old tab marked missing and opens a separate tab at the new path. File them retargeting can then give the tabs the same path.

@@ -5867,6 +5867,9 @@ checks the real location on a worker. The library read generation includes chang
 shared order accepted from another window or from a sort or drag in this window.
 
 A cancelled CLI request reports its terminal result when the process owner completes the check.
+On macOS, shutdown checks group membership until every member exits, before reaping the leader.
+Darwin can reject a group signal while a member is finishing its exit. A permission error is
+accepted only after the group check succeeds, within the existing shutdown deadline.
 Provider stdout and stderr are drained without waiting on inherited pipes. The CLI stops and
 joins its stdin pump on wrapper exit even when a helper retains the read handle. The Windows
 engine creates a synchronous stdin pipe so it can cancel the writer's blocked operation.
