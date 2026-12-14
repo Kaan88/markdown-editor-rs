@@ -114,9 +114,14 @@ impl Tree {
             // SAFETY: a negative, nonzero pid addresses that group only.
             if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
                 let err = io::Error::last_os_error();
-                if err.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(err);
+                if err.raw_os_error() == Some(libc::ESRCH) {
+                    return Ok(());
                 }
+                #[cfg(target_os = "macos")]
+                if err.raw_os_error() == Some(libc::EPERM) && mac_group_has_ended(group) {
+                    return Ok(());
+                }
+                return Err(err);
             }
         }
         Ok(())
@@ -243,11 +248,14 @@ impl Tree {
         // SAFETY: signal zero queries the process group without signalling it.
         if unsafe { libc::kill(-group, 0) } != 0 {
             let e = io::Error::last_os_error();
-            return if e.raw_os_error() == Some(libc::ESRCH) {
-                Ok(false)
-            } else {
-                Err(e)
-            };
+            if e.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(false);
+            }
+            #[cfg(target_os = "macos")]
+            if e.raw_os_error() == Some(libc::EPERM) && mac_group_has_ended(group) {
+                return Ok(false);
+            }
+            return Err(e);
         }
         #[cfg(target_os = "linux")]
         {
@@ -316,7 +324,7 @@ impl Tree {
     /// The sole reaper signals before releasing the leader's PID, then waits within a deadline.
     pub(crate) fn end(&self, child: &mut Child) -> io::Result<std::process::ExitStatus> {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        self.terminate()?;
+        let terminated = self.terminate();
         let _ = child.kill();
         let status = loop {
             if let Some(status) = child.try_wait()? {
@@ -327,6 +335,7 @@ impl Tree {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
+        terminated?;
         #[cfg(windows)]
         self.wait_members(until)?;
         // No further group signal can be sent once the leader is reaped.
@@ -338,6 +347,51 @@ impl Tree {
         }
         Ok(status)
     }
+}
+
+/// Darwin's group signal skips zombies and can return EPERM for a group with only
+/// zombies. Prove that before accepting EPERM, since a live member may really be
+/// protected from us. The caller still owns the leader when sending the signal.
+#[cfg(target_os = "macos")]
+fn mac_group_has_ended(group: libc::pid_t) -> bool {
+    // SAFETY: a null buffer asks libproc for the number of slots to allocate.
+    let slots = unsafe { libc::proc_listpgrppids(group, std::ptr::null_mut(), 0) };
+    let Ok(slots) = usize::try_from(slots) else {
+        return false;
+    };
+    let slots = slots.max(1);
+    let Ok(bytes) = i32::try_from(slots.saturating_mul(size_of::<libc::pid_t>())) else {
+        return false;
+    };
+    let mut pids = vec![0; slots];
+    // SAFETY: pids is writable for bytes and libproc returns the number of entries.
+    let count = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), bytes) };
+    let Ok(count) = usize::try_from(count) else {
+        return false;
+    };
+    if count >= slots {
+        return false; // The snapshot might have been truncated.
+    }
+    pids[..count].iter().all(|&pid| {
+        // SAFETY: libproc gets a writable struct of the specified size. Passing 1
+        // asks for zombie info as well, so we can distinguish dead and live members.
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_bsdshortinfo>() as i32;
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDT_SHORTBSDINFO,
+                1,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if read == size {
+            info.pbsi_pgid != group as u32 || info.pbsi_status == libc::SZOMB
+        } else {
+            read == 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        }
+    })
 }
 
 #[cfg(windows)]
