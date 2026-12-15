@@ -24,11 +24,33 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.KWEB_VM_ENABLED == 'true' &&
+          github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
+          ((github.ref_type == 'branch' &&
+             (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) ||
+            (github.event_name == 'pull_request' &&
+             github.event.pull_request.head.repo.full_name == github.repository &&
+             github.event.pull_request.user.login == 'Kaan88')) &&
+          fromJSON('["self-hosted","kweb-vm","linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify preinstalled system packages
+        if: runner.environment == 'self-hosted'
+        run: |
+          for package in \
+            cmake pkg-config fonts-noto-core fonts-dejavu-core fonts-noto-color-emoji \
+            libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev; do
+            if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package") != installed ]]; then
+              echo "::error::Missing VM package: $package"
+              exit 1
+            fi
+          done
       - name: System packages
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -65,7 +87,15 @@ jobs:
           retention-days: 14
 
   windows:
-    runs-on: windows-latest
+    runs-on: >-
+      ${{ vars.KWEB_VM_ENABLED == 'true' &&
+          github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
+          ((github.ref_type == 'branch' &&
+             (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) ||
+            (github.event_name == 'pull_request' &&
+             github.event.pull_request.head.repo.full_name == github.repository &&
+             github.event.pull_request.user.login == 'Kaan88')) &&
+          fromJSON('["self-hosted","kweb-vm","windows"]') || 'windows-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
