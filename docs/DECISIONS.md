@@ -4925,3 +4925,15 @@ keeps the contrast strokes when its highlight is faint. Opaque menus retain thei
 **Why.** The owner reported a line appearing as the pointer hovered menu items. The two
 strokes are helpful for finding the keyboard highlight and read as a separator during a
 pointer hover.
+
+## D-401 — 2026-12-24 — Releases no longer carry Hub's files
+
+**Decision.** The `publish` job writes no `hub.txt` and no `release-notes-<version>.md` asset, and
+`tools/write-hub-txt.ps1` is gone. This replaces D-231 and the
+`hub.txt` part of D-098. The version resource stays: Explorer and
+the installer show it.
+
+**Why.** Hub is retired. mdedit's own updater reads `mdedit-update.txt`, `mdedit-update-2.txt` and
+`mdedit-update-macos.txt`, and no release of mdedit ever read `hub.txt`.
+
+**Overturned by.** The owner.
